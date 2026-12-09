@@ -20,7 +20,7 @@ three lines that link here.
 |---|---|
 | `nomo-ai` is free on npm | `registry.npmjs.org/nomo-ai` → 404. `nomo` → 200 (taken) |
 | No npm session on this machine | `npm whoami` → `ENEEDAUTH`; no `~/.npmrc` |
-| Tarball is 4 files / 15.2 kB | `npm pack --dry-run`: `LICENSE`, `README.md`, `bin/nomo-ai.mjs`, `package.json` |
+| Tarball is 5 files / ~128 kB unpacked (2.5.8) | `bun pm pack --dry-run`: `LICENSE`, `README.md`, `bin/nomo-ai.mjs`, `package.json`, `plugin/bin/SHA256SUMS` |
 | `bin/nomo-ai.mjs` is mode `100755` | `git ls-tree HEAD bin/` |
 | All five manifests agree at `2.1.7` | grepped; `bun build.ts` enforces it |
 | **`main` is at `2.1.0` and has no OpenCode support at all** | `git show origin/main:.claude-plugin/marketplace.json`; `origin/main` has no `plugin/scripts/opencode-install.sh` and no `plugin/dist/opencode.js` |
@@ -34,8 +34,9 @@ three lines that link here.
 - **Claude Code** — `claude plugin marketplace add KarrixLee/nomo` reads `main`'s
   `.claude-plugin/marketplace.json` → installs **2.1.0**.
 - **Codex** — same via `.agents/plugins/marketplace.json` → installs **2.1.0**.
-- **OpenCode** — clones `main` to `~/.nomo`, then hits the installer's own guard at
-  `bin/nomo-ai.mjs:196`:
+- **OpenCode** — clones `main` to `~/.nomo`, then hits the installer's own guard (then in
+  `bin/nomo-ai.mjs`; since 2.5.8 the engine's `Ctx::ensure_checkout` in `engine/src/setup/checkout.rs`
+  clones, and `Ctx::prepare_checkout` in `engine/src/setup/agents.rs` refuses a checkout without its engine):
   `~/.nomo/plugin/scripts/opencode-install.sh is missing from the checkout` /
   *"Delete `~/.nomo` and re-run."*
   The hint is a **loop**: re-running clones `main` again and fails identically. OpenCode support
@@ -115,7 +116,7 @@ Recommendation: keep `main`. Two independent reasons, either sufficient:
   `codex plugin marketplace add KarrixLee/nomo` take an owner/repo and read the default branch. There
   is no tag argument. Pinning only the OpenCode leg would make the three legs install *different
   versions from the same command* — strictly worse than all three tracking one branch.
-- **A tag breaks the update path.** `bin/nomo-ai.mjs:180` runs `git pull --ff-only` on an existing
+- **A tag breaks the update path.** `Ctx::update_git` (`engine/src/setup/checkout.rs`) runs `git pull --ff-only` on an existing
   `~/.nomo`. A tag clone is a detached HEAD, where `git pull --ff-only` fails outright; pinning would
   force a rewrite to `git fetch --tags && git checkout <tag>` and a way to learn the new tag.
 
@@ -206,6 +207,25 @@ Subsequent releases publish straight to `latest`.
 
 ## 3. Pre-publish checklist
 
+### Publish order (enforced)
+
+From 2.5.8 the package downloads its engine from `raw.githubusercontent.com/KarrixLee/nomo/v<version>/plugin/bin`
+and checks it against the `plugin/bin/SHA256SUMS` it ships, and the checkout legs (OpenCode, Cursor,
+Antigravity, Devin) clone `main` and run its engine. A publish that goes out early breaks every fresh
+`bunx nomo-ai` on every OS. So, always in this order:
+
+1. `release/<version>` merged to `main`, with the release workflow's binaries and SHA256SUMS.
+2. Tag `v<version>` on a commit that has those binaries and that `main` contains, and push the tag.
+3. `npm publish` (or `bun publish`), from that commit.
+
+`package.json`'s `prepublishOnly` runs `tools/check-publish.ts`, which refuses the publish unless
+`plugin/bin/SHA256SUMS` lists exactly the five release engines and each matches the local file, tag
+`v<version>` exists on origin, `origin/main` contains it, and the tag's SHA256SUMS equals the local one.
+It asks origin directly and refuses when it cannot reach it. Emergency only (say why in the release
+notes): `NOMO_PUBLISH_SKIP_GUARD=1 npm publish` skips every check.
+
+### Checklist
+
 Every time. Roughly two minutes.
 
 ```sh
@@ -219,8 +239,9 @@ bun build.ts                              # refuses on manifest disagreement
 git diff --exit-code plugin/dist          # empty: committed dist/ == freshly built
 bun test
 
-# 3. Tarball: exactly 4 files, nothing else
-npm pack --dry-run                        # LICENSE, README.md, bin/nomo-ai.mjs, package.json
+# 3. Tarball: exactly 5 files, nothing else
+npm pack --dry-run                        # LICENSE, README.md, bin/nomo-ai.mjs, package.json,
+                                          # plugin/bin/SHA256SUMS
                                           # bun pm pack also works; npm's listing is clearer
 
 # 4. Run the ARTIFACT, not the working tree
@@ -228,7 +249,7 @@ npm pack && npm i -g ./nomo-ai-<v>.tgz
 nomo-ai --version && nomo-ai --dry-run --all
 npm rm -g nomo-ai && rm nomo-ai-<v>.tgz
 
-# 5. Publish (see D5 for the first one)
+# 5. Publish (see D5 for the first one); prepublishOnly runs tools/check-publish.ts (Publish order)
 npm whoami                                # not ENEEDAUTH
 bun publish --dry-run
 bun publish
@@ -439,6 +460,9 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    A `release/<next>` branch cut from `dev` therefore has no binaries until its own release workflow run.
    If it reached `main` without that run, the merge would delete them from `main`: that is exactly what
    `shipped-binaries` turns red.
+8. Only now publish npm (`npm publish`, from `main` at the tag; [Publish order](#publish-order-enforced)).
+   Push the tag first (`git push origin v<version>`) and merge with a merge commit, not a squash, so
+   `main` contains the tag: `tools/check-publish.ts` refuses otherwise.
 
 The jobs (review F2: building and signing never share a job, NOM-231):
 
