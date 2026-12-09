@@ -127,8 +127,10 @@ fn create_dir_all_kept(path: &Path, mode: u32, kept: Option<&Path>) -> io::Resul
         let mut at = root.to_path_buf();
         for part in below.components() {
             at.push(part);
+            // As std's `create_dir_all`: any error over a folder that is there is fine (Windows answers
+            // access denied, not `AlreadyExists`, for some existing folders).
             match create_dir_mode(&at, mode) {
-                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                Err(e) if !at.is_dir() => return Err(e),
                 _ => {}
             }
         }
@@ -1316,6 +1318,43 @@ mod text_tests {
     }
 }
 
+// The kept state folder (BS-NEW-128) on every platform: engine-windows runs it too.
+#[cfg(test)]
+mod kept_tests {
+    use super::testdir::TestDir;
+    use super::*;
+
+    #[test]
+    fn a_kept_state_folder_is_never_made_again_only_the_folders_below_it() -> io::Result<()> {
+        let dir = TestDir::new("fsx-kept");
+        let root = dir.path().join("cc-status");
+        fs::create_dir(&root)?;
+        let make = |p: &Path| create_dir_all_kept(p, 0o700, Some(&root));
+        // While it is there, a missing folder below it is made owner-only, as `mkdir -p` would.
+        atomic_write_creating_parent(&root.join("outbox/a/f"), b"1", None, make)?;
+        assert!(root.join("outbox/a").is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(root.join("outbox/a"))?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        // A folder below it that is already there is fine, as for `mkdir -p`.
+        create_dir_all_kept(&root.join("outbox/a"), 0o700, Some(&root))?;
+        // Removed under us (BS-NEW-128): the write fails and the folder stays gone, however deep the path.
+        fs::remove_dir_all(&root)?;
+        for target in ["usage-state.json", "sessions/s.json"] {
+            let err = atomic_write_creating_parent(&root.join(target), b"1", None, make);
+            assert_eq!(err.map_err(|e| e.kind()), Err(io::ErrorKind::NotFound));
+            assert!(!root.exists(), "{target}");
+        }
+        // A path outside the kept folder is still `mkdir -p`.
+        create_dir_all_kept(&dir.path().join("x/y"), 0o700, Some(&root))?;
+        assert!(dir.path().join("x/y").is_dir());
+        Ok(())
+    }
+}
+
 // Unix only: every case here is about modes, symbolic links, FIFOs and owners. Windows has its own below.
 #[cfg(test)]
 #[cfg(unix)]
@@ -1349,29 +1388,6 @@ mod tests {
             fs::metadata(dir.path().join("open"))?.permissions().mode() & 0o777,
             0o755
         );
-        Ok(())
-    }
-
-    #[test]
-    fn a_kept_state_folder_is_never_made_again_only_the_folders_below_it() -> io::Result<()> {
-        let dir = TestDir::new("fsx-kept");
-        let root = dir.path().join("cc-status");
-        fs::create_dir(&root)?;
-        let make = |p: &Path| create_dir_all_kept(p, 0o700, Some(&root));
-        // While it is there, a missing folder below it is made owner-only, as `mkdir -p` would.
-        atomic_write_creating_parent(&root.join("outbox/a/f"), b"1", None, make)?;
-        let mode = fs::metadata(root.join("outbox/a"))?.permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700);
-        // Removed under us (BS-NEW-128): the write fails and the folder stays gone, however deep the path.
-        fs::remove_dir_all(&root)?;
-        for target in ["usage-state.json", "sessions/s.json"] {
-            let err = atomic_write_creating_parent(&root.join(target), b"1", None, make);
-            assert_eq!(err.map_err(|e| e.kind()), Err(io::ErrorKind::NotFound));
-            assert!(!root.exists(), "{target}");
-        }
-        // A path outside the kept folder is still `mkdir -p`.
-        create_dir_all_kept(&dir.path().join("x/y"), 0o700, Some(&root))?;
-        assert!(dir.path().join("x/y").is_dir());
         Ok(())
     }
 

@@ -14,7 +14,7 @@ spec("BS-HD-55", "reconnects back off from 5 s doubling to a 300 s cap, park aft
   // Every proxy dies at once, in sh: the stand-in's own proxy is a bun process whose start-up (hundreds of ms on
   // a loaded runner, and uneven) sat inside every measured gap. Each spawn's time comes from the shim itself.
   const spawnLog = join(sb.root, "proxy-spawns");
-  sb.fakeBin("codex", `[ "$1 $2" = "app-server proxy" ] && /usr/bin/perl -MTime::HiRes=time -e 'printf "%.0f\\n", time * 1000' >> '${spawnLog}'\nexit 1`);
+  sb.fakeBin("codex", `[ "$1 $2" = "app-server proxy" ] && /usr/bin/perl -MTime::HiRes=time -e 'printf "%d\\n", time * 1000' >> '${spawnLog}'\nexit 1`);
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,activity,presence", NOMO_TIME_SCALE: String(scale), NOMO_POLL_MS: String(sweepMs) } });
 
   const spawns = () => (existsSync(spawnLog) ? readFileSync(spawnLog, "utf8").split("\n").filter(Boolean).map(Number) : []);
@@ -24,6 +24,11 @@ spec("BS-HD-55", "reconnects back off from 5 s doubling to a 300 s cap, park aft
   // per failure, worded by whichever the transport saw first: "stdout ended" or "exited with code 1".
   const failedAt = sb.trace("bridge").filter((t) => String(t.msg).startsWith("Codex app-server proxy ")).map((t) => t.ts as number);
   expect(failedAt.length).toBeGreaterThanOrEqual(11);
+  // Each failure line falls between its own spawn and the next (both stamps floored to the ms), so a missed or
+  // extra line cannot shift the pairs below and let a ceiling pass against the wrong failure.
+  for (let n = 0; n <= 10; n++) {
+    expect({ n, aligned: at[n]! <= failedAt[n]! && failedAt[n]! < at[n + 1]! }).toEqual({ n, aligned: true });
+  }
   const gaps = at.slice(1).map((t, i) => t - at[i]!);
   // 1 attempt + 10 reconnects, each waiting base × 2^n (capped) after the previous failure.
   for (let n = 0; n < 10; n++) {

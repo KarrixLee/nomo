@@ -4,7 +4,7 @@
 // the Antigravity reap/settle guards. Age gates never scale, so records are back-dated instead.
 import { expect } from "bun:test";
 import { chmodSync, rmSync } from "node:fs";
-import { crypto, expectJson, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
+import { crypto, expectJson, expectPacedByRetryAt, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const MIN = 60_000;
@@ -12,20 +12,6 @@ const strike = (n: number, pairingId: string = TEST_PAIRING.pairingId) => JSON.s
 const debt = (ts: number) => ({ lastEvent: "done", op: "done", sentDone: true, donePending: true, ts, title: "T" });
 const postsFor = (sb: Sandbox, id: string) => sb.relay.find("POST /v1/cc/event").filter((r) => r.json?.sessionId === id);
 
-/** A done debt's slow tries keep their back-off, on the helper's own clock and with no slack: each failed try
- *  says when the next may go (`retryAt`: its sweep's time plus `backoffMs`), armed in the sweep that sent it
- *  (after the try before it was written, and no later than its own POST began, `ts - ms`), and the next POST
- *  never begins earlier. The gap between trace lines undercounted the wait by what ran before the earlier
- *  POST in its sweep, and by that POST's own duration (160 ms read after a 200 ms back-off, NOM-363). */
-function expectPacedByRetryAt(tries: Record<string, any>[]): void {
-  const began = (t: Record<string, any>) => t.ts - t.ms;
-  for (let i = 1; i < tries.length; i++) {
-    const [prev, next] = [tries[i - 1]!, tries[i]!];
-    const armedFrom = prev.retryAt - prev.backoffMs;
-    expect({ i, armedFrom: armedFrom <= began(prev) && (i < 2 || armedFrom >= tries[i - 2]!.ts) }).toEqual({ i, armedFrom: true });
-    expect({ i, paced: began(next) >= prev.retryAt }).toEqual({ i, paced: true });
-  }
-}
 const at = () => new Date().toISOString();
 const ev = (type: string, extra: object = {}) => ({ timestamp: at(), type: "event_msg", payload: { type, ...extra } });
 const sealed = (sb: Sandbox, status = "working") =>
@@ -217,7 +203,7 @@ spec("BS-WDB-53", "with a read-only sessions dir the idle reap still stops at 5 
   expect(tries.slice(0, 5).map((t) => t.attempts)).toEqual([0, 1, 2, 3, 4]); // the count held in memory
   const slow = tries.slice(5, 11);
   expect(slow.map((t) => t.backoffMs)).toEqual([1, 2, 4, 8, 12, 12].map((k) => k * POLL));
-  expectPacedByRetryAt(slow);
+  expectPacedByRetryAt(slow, tries[4]);
   expect(postsFor(sb, "d1").every((r) => r.json.op === "done" && r.headers["x-cc-role"] === "watchdog")).toBe(true);
   expect([reap, owed].map((p) => sb.file(p).text)).toEqual(before);
 });
