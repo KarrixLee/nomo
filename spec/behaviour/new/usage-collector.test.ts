@@ -142,6 +142,28 @@ spec("BS-NEW-3076", "re-paired: the reading held for the old pairing goes to the
   expect(usageUploads(sb)).toHaveLength(1);
 });
 
+// The live PC end to end: a running helper, paired and up to date, is re-paired (`pair`, then the phone claims
+// while the helper's self-heal waits). The new pairing gets the held reading within a cycle, without a read.
+spec("BS-NEW-3078", "a running helper re-paired to a new pairing sends it the held reading within a cycle, with no new read", { entries: ["pair"] }, async (sb) => {
+  const t = Date.now() - 60_000;
+  const A = TEST_PAIRING.pairingId;
+  sb.write("usage-state.json", readMinuteAgo({ at: t, hash: "a", pairing: A, tried: t, status: 200, triedPairing: A }));
+  await sb.helper.start({ env: fakeAgy(sb) });
+  await Bun.sleep(500); // up to date with A: nothing goes up
+  expect(usageUploads(sb)).toEqual([]);
+
+  expect((await sb.run("pair")).exitCode).toBe(0); // revokes A, writes B's pending config
+  await sb.phone.claim();
+  await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the upload to the new pairing" });
+  const [up] = usageUploads(sb);
+  expect(up!.headers["x-cc-pairing"]).toBe(sb.phone.pairingId);
+  expect(sb.phone.pairingId).not.toBe(A);
+  expect((await sb.phone.open(up!.json.blob)).providers).toEqual([
+    { p: "antigravity", state: "ok", src: "agy-usage", ver: "1.5.22", at: t, groups: GROUPS, checked: t },
+  ]);
+  expect([sb.trace("usage-read"), sb.fakeCalls("agy")]).toEqual([[], []]);
+});
+
 spec("BS-NEW-3077", "a failed upload is retried 15 minutes after the attempt, not before, and without a new read", async (sb) => {
   const failedAgo = (ms: number) => readMinuteAgo({ tried: Date.now() - ms, status: 500, triedPairing: TEST_PAIRING.pairingId });
   sb.write("usage-state.json", failedAgo(60_000));

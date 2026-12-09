@@ -304,6 +304,20 @@ pub fn last_used(paths: &StatePaths, home: &str) -> Option<i64> {
     newest
 }
 
+/// When the `agy` CLI was last launched, as epoch ms: the mtime of its log folder, which gains a
+/// `cli-<time>.log` on every launch (seen on macOS: `agy usage --json` from the collector writes one too,
+/// but always before that read's `checked`). Signing in means launching the CLI, so this is the sign-in
+/// signal. The IDE's and app's folders (`antigravity`, `antigravity-ide`) are not looked at: using them
+/// says nothing about the CLI's sign-in. One stat.
+pub fn cli_launched_at(home: &str) -> Option<i64> {
+    mtime_ms(
+        &Path::new(home)
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("log"),
+    )
+}
+
 fn mtime_ms(path: &Path) -> Option<i64> {
     system_ms(std::fs::symlink_metadata(path).ok()?.modified().ok()?)
 }
@@ -640,6 +654,26 @@ mod tests {
             (ReadState::Error, Some(Why::Timeout))
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_cli_launch_is_its_log_folder_only() {
+        let dir = crate::base::fsx::testdir::TestDir::new("agy-cli-launch");
+        let home = dir.path().display().to_string();
+        assert_eq!(cli_launched_at(&home), None);
+        // IDE and app use (and the CLI's conversations) are not a CLI launch.
+        for app in ["antigravity-ide", "antigravity", "antigravity-cli"] {
+            let conv = dir.path().join(".gemini").join(app).join("conversations");
+            std::fs::create_dir_all(&conv).unwrap();
+            std::fs::write(conv.join("a.db"), "").unwrap();
+        }
+        assert_eq!(cli_launched_at(&home), None);
+        let log = dir.path().join(".gemini/antigravity-cli/log");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(log.join("cli-20261209_120000.log"), "").unwrap();
+        let at = cli_launched_at(&home).unwrap();
+        let now = system_ms(std::time::SystemTime::now()).unwrap();
+        assert!((now - at).abs() < 60_000);
     }
 
     #[test]
