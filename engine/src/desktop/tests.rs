@@ -285,6 +285,12 @@ fn sync_follows_the_rule_and_survives_what_the_user_did() {
         before,
         "re-added after the user turned it off"
     );
+    // Turned back ON in Task Manager / System Settings: on again, and an unpair then forgets it.
+    os.state = OsState::On;
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(login_item::report(&paths), Report::On);
+    login_item::sync(&paths, false, &mut os);
+    assert_eq!(login_item::report(&paths), Report::Unknown);
     // "Requires approval" is remembered as such.
     let mut waiting = FakeOs {
         state: OsState::Off,
@@ -319,6 +325,35 @@ fn an_item_the_user_deleted_stays_off_after_unpair() {
     std::fs::write(paths.login_item(), "on").unwrap();
     login_item::sync(&paths, false, &mut Gone);
     assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+}
+
+/// Windows' way back (`reset`): only the user's turned-off record is forgotten, so the next sync adds the item
+/// again; Nomo's own opt-out and an item that is on are left as they are.
+#[test]
+fn the_way_back_forgets_only_the_turned_off_record() {
+    let dir = TestDir::new("login-item-way-back");
+    let paths = StatePaths::at(dir.path());
+    assert!(!login_item::forget_turned_off(&paths), "nothing recorded");
+    std::fs::write(paths.login_item(), "on").unwrap();
+    assert!(!login_item::forget_turned_off(&paths));
+    assert_eq!(login_item::report(&paths), Report::On);
+    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    assert!(login_item::forget_turned_off(&paths));
+    assert_eq!(login_item::report(&paths), Report::Unknown);
+    // ... and the next sync adds it again, once, with the user's switch as they left it (off here).
+    let mut os = FakeOs {
+        state: OsState::Off,
+        allow: OsState::Off,
+        calls: Vec::new(),
+    };
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register"]);
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    // Nomo's own opt-out is not the OS's "off": kept.
+    std::fs::write(paths.no_login_item(), "").unwrap();
+    assert!(!login_item::forget_turned_off(&paths));
+    assert_eq!(login_item::report(&paths), Report::OptedOut);
 }
 
 /// An OS that leaves a just-added item off (Windows with the user's `StartupApproved` switch still off) is

@@ -127,8 +127,9 @@ pub fn report(paths: &StatePaths) -> Report {
     }
 }
 
-/// Apply the rule once: ask the OS, act, and record what the OS says now. Called by the companion at start
-/// and whenever pairing changes. Best-effort: a refused OS call changes nothing Nomo remembers.
+/// Apply the rule once: ask the OS, act, and record what the OS says now. Called by the companion before each
+/// helper it starts (so at start, at each pairing change, and after a `reset`). Best-effort: a refused OS call
+/// changes nothing Nomo remembers.
 pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
     let opted_out = fsx::flag_exists(&paths.no_login_item());
     let added = paths.login_item().exists();
@@ -154,7 +155,8 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
                 return;
             }
             // An item the user had turned off (or deleted) stays the user's "off": the record is kept, so a
-            // new pairing never adds it again. Only an item that was on is forgotten.
+            // new pairing never adds it again. Only an item that was on is forgotten. (While unpaired this
+            // Unregister comes back at each sync; harmless: NotFound counts as done, and nothing is written.)
             if before != OsState::Off {
                 fsx::remove_if_present(&paths.login_item());
                 return;
@@ -174,6 +176,20 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
         word.as_bytes(),
         Some(fsx::MODE_OWNER_ONLY),
     );
+}
+
+/// Windows' way back (NOM-328, from `reset`): forget that the user turned the item off, so the companion's
+/// next [`sync`] adds the Run value again. After an unpair while it was off the value is gone, and Task
+/// Manager lists nothing to switch back on; re-added, it shows again with the user's own switch as they left
+/// it (Windows keeps that switch apart from the value). An item still listed is rewritten unchanged and
+/// recorded off again. Only the turned-off record goes: Nomo's own opt-out and an item that is on stay. True
+/// when there was one to forget.
+pub fn forget_turned_off(paths: &StatePaths) -> bool {
+    let off = report(paths) == Report::TurnedOffInOs;
+    if off {
+        fsx::remove_if_present(&paths.login_item());
+    }
+    off
 }
 
 /// The user's switch (the menu's "Start at login", NOM-337/NOM-341): off writes the opt-out; on clears it and

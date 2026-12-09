@@ -192,6 +192,15 @@ fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
     // that wait: reset then runs as it did before 2.5.8 (a hook could always start a helper meanwhile).
     let _gate = take_reset_lock(paths);
     let desktop = crate::desktop::companion_alive(paths);
+    // Windows (NOM-328): the way back to start at sign-in after it was turned off (and, once unpaired, deleted:
+    // Task Manager then lists nothing). Before the helper stops, so Nomo Desktop's next sync, when it starts
+    // the helper again, already sees it.
+    #[cfg(windows)]
+    if crate::desktop::login_item::forget_turned_off(paths) {
+        print(
+            "Nomo Desktop adds itself to Startup apps again (it keeps the on/off switch you set in Task Manager).",
+        );
+    }
     // 1. The helper.
     print(match stop_helper(paths) {
         Stopped::Killed if desktop => {

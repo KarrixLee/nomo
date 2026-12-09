@@ -1476,6 +1476,11 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
         Report::NeedsApproval => parts.push(format!(
             "start at {at} waits for your approval in {settings}"
         )),
+        // Windows: after an unpair the value is gone, and Settings lists nothing to switch on; `reset` adds it
+        // back (`login_item::forget_turned_off`).
+        Report::TurnedOffInOs if cfg!(windows) => parts.push(format!(
+            "start at {at} turned off — switch it on in Task Manager > Startup apps, or run reset if Nomo Desktop is not listed"
+        )),
         Report::TurnedOffInOs => parts.push(format!("start at {at} turned off in {settings}")),
         Report::Unknown => {}
     }

@@ -71,13 +71,12 @@ pub fn keep_helper_running(paths: &StatePaths, engine: &Path, login: &mut dyn Lo
     };
     let mut bell = Doorbell::new(paths);
     let mut pause = Pause::default();
-    let mut was_paired = None;
     loop {
         let paired = keeper.is_paired();
-        if was_paired != Some(paired) {
-            login_item::sync(paths, paired, login);
-            was_paired = Some(paired);
-        }
+        // Before each helper start, not only when pairing changes: a `reset` that forgot the user's "off"
+        // (Windows' way back, `login_item::forget_turned_off`) stops the helper, which brings the loop here.
+        // Cheap: two file checks and the OS's state; it writes only when the rule says so.
+        login_item::sync(paths, paired, login);
         if !paired {
             bell.wait_until(None, || keeper.is_paired());
             continue;
