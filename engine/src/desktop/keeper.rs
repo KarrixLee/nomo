@@ -20,8 +20,9 @@
 //! The timers that remain, each a bound and never a poll: the restart pause (one wake per young death), the
 //! handover grace (one per helper end), [`START_WAIT`] (how long a start may keep a `reset` waiting),
 //! [`RESET_HOLD_WAIT`] (how long a `reset` may keep a start waiting), and,
-//! only where the state folder cannot be watched (Windows until its watch lands, NOM-343), a recheck every
-//! [`NO_WATCH_RECHECK`].
+//! only where neither the state folder nor its parent can be watched, a recheck every [`NO_WATCH_RECHECK`].
+//! A state folder that is gone (uninstalled, or removed by hand) is never made again here
+//! (`fsx::keep_state_root`): its parent is watched instead, so the `nomo pair` that makes it rings at once.
 //!
 //! The helpers it starts carry `--from-desktop` (their pidfile says so): they run in the login session's
 //! environment, so the first hook replaces such a helper once with one in its own environment
@@ -40,7 +41,6 @@ use serde::Serialize;
 use super::login_item::{self, LoginItemOs};
 use crate::base::clock::Clock;
 use crate::base::config;
-use crate::base::fsx;
 use crate::base::paths::StatePaths;
 use crate::base::trace::TraceFile;
 use crate::base::watch::{Files, FolderWatch};
@@ -64,8 +64,8 @@ const HANDOVER_GRACE: Duration = Duration::from_secs(2);
 const HEALTHY_LIFE: Duration = Duration::from_secs(60);
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const MAX_PAUSE: Duration = Duration::from_secs(300);
-/// With no folder watch (Windows until its watch lands, NOM-343, or a state folder that cannot be watched),
-/// how often a wait rechecks. The helper's own loop wakes as often.
+/// With no folder watch (neither the state folder nor its parent can be watched), how often a wait rechecks.
+/// The helper's own loop wakes as often.
 const NO_WATCH_RECHECK: Duration = Duration::from_secs(5);
 
 /// Run forever: keep the helper running while paired, and keep the login item in line with the rule
@@ -266,20 +266,21 @@ impl Keeper<'_> {
     }
 
     fn note(&self, result: &str, why: &str) {
-        note(&self.trace, result, why);
+        let _ = note(&self.trace, result, why);
     }
 }
 
 /// One `{event:"desktop-keeper",result,why}` line: something the loop could not do, and went on without.
-fn note(trace: &TraceFile, result: &str, why: &str) {
-    trace.write(
+/// `false` when the line could not be written.
+fn note(trace: &TraceFile, result: &str, why: &str) -> bool {
+    trace.wrote(
         Clock::real().now(),
         &KeeperTrace {
             event: "desktop-keeper",
             result,
             why,
         },
-    );
+    )
 }
 
 #[derive(Serialize)]
@@ -300,12 +301,16 @@ enum Event {
 
 /// The state folder's doorbell plus the helpers' exits, on one channel. The watch lives as long as the loop
 /// (made again if the folder is replaced), so a ring between a check and the wait after it is never lost.
+/// While the folder is gone the watch is on its parent, and moves back onto the folder once it is there.
 struct Doorbell {
     root: PathBuf,
     trace: TraceFile,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     watch: Option<FolderWatch>,
+    /// The watch is on the state folder itself, not on its parent.
+    on_root: bool,
+    /// The "no-watch" note is in the trace (it lives in the state folder, so not while that is gone).
     noted: bool,
 }
 
@@ -318,6 +323,7 @@ impl Doorbell {
             tx,
             rx,
             watch: None,
+            on_root: false,
             noted: false,
         }
     }
@@ -326,19 +332,35 @@ impl Doorbell {
         self.tx.clone()
     }
 
-    /// A live watch on the state folder, made (again) when there is none.
+    /// A live watch on the state folder, made (again) when there is none. With the folder gone, a watch on its
+    /// parent: what makes the folder again (a `nomo pair`) rings, and the next call moves the watch onto it.
     fn ensure_watch(&mut self) {
-        if self.watch.as_ref().is_some_and(FolderWatch::is_alive) {
-            return;
+        // Looked at again once a parent watch has begun: a folder made just before it rang nothing.
+        loop {
+            let root_there = self.root.is_dir();
+            if self.watch.as_ref().is_some_and(FolderWatch::is_alive)
+                && (self.on_root || !root_there)
+            {
+                return;
+            }
+            let dir = if root_there {
+                Some(self.root.as_path())
+            } else {
+                self.root.parent()
+            };
+            let ring = self.tx.clone();
+            self.on_root = root_there;
+            self.watch = dir.and_then(|dir| {
+                FolderWatch::new(dir, Files::FolderOnly, move || {
+                    let _ = ring.send(Event::Ring);
+                })
+            });
+            if self.watch.is_none() {
+                break;
+            }
         }
-        let _ = fsx::create_private_dir_all(&self.root);
-        let ring = self.tx.clone();
-        self.watch = FolderWatch::new(&self.root, Files::FolderOnly, move || {
-            let _ = ring.send(Event::Ring);
-        });
-        if self.watch.is_none() && !self.noted {
-            self.noted = true;
-            note(&self.trace, "no-watch", "rechecks every 5 s instead");
+        if !self.noted {
+            self.noted = note(&self.trace, "no-watch", "rechecks every 5 s instead");
         }
     }
 
@@ -393,6 +415,28 @@ impl Pause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A state folder that is gone is not made again: its parent is watched, so the folder's return rings, and
+    /// the watch moves onto it (so the config written there rings too).
+    #[test]
+    fn a_gone_state_folder_is_waited_for_on_its_parent() -> std::io::Result<()> {
+        let dir = crate::base::fsx::testdir::TestDir::new("keeper-parent");
+        let paths = StatePaths::at(dir.path().join("cc-status"));
+        let mut bell = Doorbell::new(&paths);
+        bell.ensure_watch();
+        assert!(bell.watch.is_some() && !bell.on_root);
+        assert!(!paths.root().exists(), "never made here");
+        std::fs::create_dir(paths.root())?;
+        let rang = bell.rx.recv_timeout(Duration::from_secs(5));
+        assert!(matches!(rang, Ok(Event::Ring)), "{rang:?}");
+        bell.ensure_watch();
+        assert!(bell.watch.is_some() && bell.on_root);
+        while bell.rx.try_recv().is_ok() {}
+        std::fs::write(paths.root().join("config.json"), b"{}")?;
+        let rang = bell.rx.recv_timeout(Duration::from_secs(5));
+        assert!(matches!(rang, Ok(Event::Ring)), "{rang:?}");
+        Ok(())
+    }
 
     #[test]
     fn the_restart_pause_grows_only_after_short_lives() {

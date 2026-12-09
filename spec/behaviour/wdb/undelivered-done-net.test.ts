@@ -1,10 +1,11 @@
 // WDB: Undelivered-done net — a done the hook wrote but never got to the relay (`donePending`) is re-posted,
 // with a grace for the hook's own send, a bounded retry, and a stand-down while the courier owns the session.
 import { expect } from "bun:test";
-import { type Sandbox, spec } from "../../harness";
+import { expectPacedByRetryAt, type Sandbox, spec } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const debt = (ts: number) => ({ lastEvent: "done", op: "done", sentDone: true, donePending: true, ts, title: "T" });
+
 
 spec("BS-WDB-08", "a done debt is re-posted once with its at frozen at the Stop; a debt younger than 4 s waits for the hook", async (sb) => {
   const ts = Date.now() - 10_000;
@@ -54,7 +55,7 @@ spec("BS-WDB-09", "a failing re-post is retried every sweep 5 times, then on the
   expect(lines.slice(0, 5).map((l) => [l.attempts, l.status, l.backoffMs])).toEqual([0, 1, 2, 3, 4].map((n) => [n, 503, undefined]));
   const slow = lines.slice(5, 11);
   expect(slow.map((l) => l.backoffMs)).toEqual([1, 2, 4, 8, 12, 12].map((k) => k * POLL)); // 5, 10, 20, 40, 60, 60 s
-  for (let i = 1; i < slow.length; i++) expect(slow[i]!.ts - slow[i - 1]!.ts).toBeGreaterThanOrEqual(slow[i - 1]!.backoffMs - 50);
+  expectPacedByRetryAt(slow, lines[4]);
   expect(lines.filter((l) => l.outcome === "capped")).toEqual([]);
   expect(sb.file("sessions/s1.json").json()).toMatchObject({ donePending: true, lastEvent: "done", op: "done" });
   expect(sb.relay.find("POST /v1/cc/event").every((r) => r.headers["x-cc-role"] === "watchdog")).toBe(true);

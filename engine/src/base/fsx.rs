@@ -9,6 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The error every Windows path that is not built yet returns (NOM-319): said plainly and passed up like any
@@ -56,6 +57,24 @@ pub const MODE_OWNER_ONLY: u32 = 0o600;
 /// a shorter record written over a longer one leaves a mixed, unparseable file.
 static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// The state folder this process found in place when it started ([`keep_state_root`]). Process-wide like
+/// [`WRITE_SEQ`]: it is a fact about this process's start, set once, and every folder the engine creates
+/// goes through [`create_dir_all_mode`], which reads it.
+static KEPT_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Remember `root` as a state folder that existed when this process started (plan D88): from now on no
+/// write in this process creates it again. A folder removed under a running process (an uninstall, the user
+/// deleting it, another folder renamed into place) used to come back empty with the next write's `mkdir -p`
+/// (the helper's usage save did it within one sweep), so the user's delete was undone and the folder renamed
+/// in could not take the name (BS-NEW-128). Folders below it are still created as needed. A process that
+/// started with no state folder (a hook's very first run) still creates it (plan D88). Called by the entry
+/// guard; a second call changes nothing.
+pub fn keep_state_root(root: &Path) {
+    if root.is_dir() {
+        let _ = KEPT_ROOT.set(root.to_path_buf());
+    }
+}
+
 /// Crash-safe write: a fully written temp file renamed over the target, so a concurrent reader never sees
 /// half a record. The temp is `<path>.<pid>.<seq>.tmp` (every reader skips `.tmp`, and the courier's
 /// temp cleanup keys on that shape). `mode` applies to the new inode and survives the rename; `None`
@@ -88,12 +107,35 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
 
 /// `mkdir -p` with `mode` on every folder it creates (`DirBuilder::mode`, under the umask). Windows: a plain
 /// `mkdir -p`, `mode` unused: the folders inherit the access list of the folder they are made in, the user's
-/// private profile (the Windows privacy rule above), and no access list is ever changed.
+/// private profile (the Windows privacy rule above), and no access list is ever changed. Inside the kept
+/// state folder ([`keep_state_root`]) only the folders below it are made, never the folder itself.
 ///
 /// # Errors
 ///
-/// The `mkdir` error.
+/// The `mkdir` error: `NotFound` for a path inside a kept state folder that is gone.
 pub fn create_dir_all_mode(path: &Path, mode: u32) -> io::Result<()> {
+    create_dir_all_kept(path, mode, KEPT_ROOT.get().map(PathBuf::as_path))
+}
+
+/// [`create_dir_all_mode`] with the kept root passed in. Below `kept`, one `mkdir` per missing folder, from the
+/// top down: the first fails with `NotFound` when `kept` itself is gone, in the same system call that would
+/// have made the folder, so no check-then-create window lets the root come back.
+fn create_dir_all_kept(path: &Path, mode: u32, kept: Option<&Path>) -> io::Result<()> {
+    if let Some(root) = kept
+        && let Ok(below) = path.strip_prefix(root)
+    {
+        let mut at = root.to_path_buf();
+        for part in below.components() {
+            at.push(part);
+            // As std's `create_dir_all`: any error over a folder that is there is fine (Windows answers
+            // access denied, not `AlreadyExists`, for some existing folders).
+            match create_dir_mode(&at, mode) {
+                Err(e) if !at.is_dir() => return Err(e),
+                _ => {}
+            }
+        }
+        return Ok(());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt as _;
@@ -1273,6 +1315,43 @@ mod text_tests {
         ] {
             assert!(!dot_segment(Path::new(good)), "{good}");
         }
+    }
+}
+
+// The kept state folder (BS-NEW-128) on every platform: engine-windows runs it too.
+#[cfg(test)]
+mod kept_tests {
+    use super::testdir::TestDir;
+    use super::*;
+
+    #[test]
+    fn a_kept_state_folder_is_never_made_again_only_the_folders_below_it() -> io::Result<()> {
+        let dir = TestDir::new("fsx-kept");
+        let root = dir.path().join("cc-status");
+        fs::create_dir(&root)?;
+        let make = |p: &Path| create_dir_all_kept(p, 0o700, Some(&root));
+        // While it is there, a missing folder below it is made owner-only, as `mkdir -p` would.
+        atomic_write_creating_parent(&root.join("outbox/a/f"), b"1", None, make)?;
+        assert!(root.join("outbox/a").is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(root.join("outbox/a"))?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        // A folder below it that is already there is fine, as for `mkdir -p`.
+        create_dir_all_kept(&root.join("outbox/a"), 0o700, Some(&root))?;
+        // Removed under us (BS-NEW-128): the write fails and the folder stays gone, however deep the path.
+        fs::remove_dir_all(&root)?;
+        for target in ["usage-state.json", "sessions/s.json"] {
+            let err = atomic_write_creating_parent(&root.join(target), b"1", None, make);
+            assert_eq!(err.map_err(|e| e.kind()), Err(io::ErrorKind::NotFound));
+            assert!(!root.exists(), "{target}");
+        }
+        // A path outside the kept folder is still `mkdir -p`.
+        create_dir_all_kept(&dir.path().join("x/y"), 0o700, Some(&root))?;
+        assert!(dir.path().join("x/y").is_dir());
+        Ok(())
     }
 }
 

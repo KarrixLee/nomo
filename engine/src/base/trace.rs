@@ -41,6 +41,12 @@ impl TraceFile {
         let _ = self.try_write(now, event, None);
     }
 
+    /// [`Self::write`], saying whether the line was written (a once-only note marks itself done only then).
+    #[must_use]
+    pub fn wrote<E: Serialize + ?Sized>(&self, now: UnixMillis, event: &E) -> bool {
+        self.try_write(now, event, None).is_some()
+    }
+
     /// [`Self::write`], then `agent` set LAST (`{ts, pid, ...event, agent}`): the OpenCode hold's sink tags
     /// every line it writes, and its tag is authoritative (an event's own `agent` keeps its slot, not its
     /// value), exactly like `ocTrace`.

@@ -343,6 +343,8 @@ Two kinds of wait, never mixed up:
 - `expectJson(actual, expected)`: same values AND the same key order at every level. Use it for blobs,
   envelopes, records and frames, where order is part of the contract.
 - `expectRecentMs(ts, t0)`: an epoch-ms stamp taken during the case. Never compare clocks for equality.
+- `expectPacedByRetryAt(slowTries, lastFastTry?)`: a done debt's slow `pending-done` tries never go before the
+  `retryAt` the try before them armed, checked on the helper's own clock with no slack.
 - **A latency bound measures only what the row promises.** macOS assesses a freshly written executable on its
   first exec (0.4-0.9 s on a busy Mac, more in Low Power Mode; ~20 ms after that): exec a script the case just
   wrote (a plugin copy, a stub) once off the clock before timing it (see `wrapperWith` in
