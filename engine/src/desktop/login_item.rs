@@ -60,6 +60,16 @@ impl LoginItemOs for Unsupported {
     }
 }
 
+/// Windows: is a Run-key item allowed to start, by its value under `…\Explorer\StartupApproved\Run`? Task
+/// Manager's Startup tab and Settings > Apps > Startup record the user's switch there as a `REG_BINARY` whose
+/// first byte is even when on (`02`, `06`) and odd when off (`03`, `07`). No value, or an empty one (the user
+/// never touched the switch): allowed. Platform-neutral, so every OS tests it.
+pub fn startup_approved(switch: Option<&[u8]>) -> bool {
+    switch
+        .and_then(<[u8]>::first)
+        .is_none_or(|first| first & 1 == 0)
+}
+
 /// What the companion does about the item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -73,6 +83,9 @@ pub fn decide(paired: bool, opted_out: bool, added: bool, os: OsState) -> Action
     let wanted = paired && !opted_out;
     match os {
         OsState::On | OsState::NeedsApproval if !wanted => Action::Unregister,
+        // Nomo added it and the user turned it off in the OS: still Nomo's item, removed once unwanted
+        // (Windows keeps a switched-off Run value; unpair promises it is gone).
+        OsState::Off if !wanted && added => Action::Unregister,
         OsState::Off if wanted && !added => Action::Register,
         OsState::On | OsState::NeedsApproval | OsState::Off | OsState::Unsupported => {
             Action::Nothing
@@ -120,7 +133,8 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
     let opted_out = fsx::flag_exists(&paths.no_login_item());
     let added = paths.login_item().exists();
     let before = os.state();
-    match decide(paired, opted_out, added, before) {
+    let action = decide(paired, opted_out, added, before);
+    match action {
         Action::Nothing => {}
         Action::Register => {
             if os.register().is_err() {
@@ -128,17 +142,31 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
             }
         }
         Action::Unregister => {
-            if os.unregister().is_ok() {
-                fsx::remove_if_present(&paths.login_item());
+            // Already gone (the user deleted it themselves) counts as done.
+            let done = os
+                .unregister()
+                .or_else(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => Ok(()),
+                    _ => Err(e),
+                })
+                .is_ok();
+            if !done {
+                return;
             }
-            return;
+            // An item the user had turned off (or deleted) stays the user's "off": the record is kept, so a
+            // new pairing never adds it again. Only an item that was on is forgotten.
+            if before != OsState::Off {
+                fsx::remove_if_present(&paths.login_item());
+                return;
+            }
         }
     }
     let word = match os.state() {
         OsState::On => ON,
         OsState::NeedsApproval => NEEDS_APPROVAL,
-        // Off after Nomo added it (now or earlier): the OS or the user turned it off. Never added = no record.
-        OsState::Off if added || before != OsState::Off => TURNED_OFF,
+        // Off after Nomo added it (now, earlier, or just now with the OS refusing to turn it on): the OS or the
+        // user turned it off, and it is never added again. Never added = no record.
+        OsState::Off if added || before != OsState::Off || action == Action::Register => TURNED_OFF,
         OsState::Off | OsState::Unsupported => return,
     };
     let _ = fsx::atomic_write(

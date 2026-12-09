@@ -175,8 +175,10 @@ fn the_login_item_rule() {
         ((true, true, false, On), Unregister),
         ((true, true, true, NeedsApproval), Unregister),
         ((true, true, false, Off), Nothing),
-        // Unpaired: removed at the next start.
+        // Unpaired: removed at the next start, even when the user switched it off (it is still Nomo's).
         ((false, false, true, On), Unregister),
+        ((false, false, true, Off), Unregister),
+        ((true, true, true, Off), Unregister),
         ((false, false, false, Off), Nothing),
         // No login item on this system: nothing, ever.
         ((true, false, false, Unsupported), Nothing),
@@ -265,6 +267,24 @@ fn sync_follows_the_rule_and_survives_what_the_user_did() {
     assert_eq!(login_item::report(&paths), Report::Unknown);
     login_item::sync(&paths, true, &mut os);
     assert_eq!(os.calls.last(), Some(&"register"));
+    // Switched off in the OS, then unpaired: removed all the same, but the user's "off" is remembered, so the
+    // next pairing never adds it again (on Windows a switched-off item keeps reading off: re-adding it would
+    // rewrite the Run value at every start).
+    os.state = OsState::Off;
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    let before = os.calls.len();
+    login_item::sync(&paths, false, &mut os);
+    assert_eq!(os.calls.get(before), Some(&"unregister"));
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    let before = os.calls.len();
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(
+        os.calls.len(),
+        before,
+        "re-added after the user turned it off"
+    );
     // "Requires approval" is remembered as such.
     let mut waiting = FakeOs {
         state: OsState::Off,
@@ -277,6 +297,47 @@ fn sync_follows_the_rule_and_survives_what_the_user_did() {
     assert_eq!(login_item::report(&paths), Report::NeedsApproval);
 }
 
+/// An item the user already deleted is the user's "off" too: unpairing finds nothing to remove and keeps the
+/// record, so a new pairing never adds it again.
+#[test]
+fn an_item_the_user_deleted_stays_off_after_unpair() {
+    #[derive(Debug)]
+    struct Gone;
+    impl LoginItemOs for Gone {
+        fn state(&self) -> OsState {
+            OsState::Off
+        }
+        fn register(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn unregister(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+    }
+    let dir = TestDir::new("login-item-gone");
+    let paths = StatePaths::at(dir.path());
+    std::fs::write(paths.login_item(), "on").unwrap();
+    login_item::sync(&paths, false, &mut Gone);
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+}
+
+/// An OS that leaves a just-added item off (Windows with the user's `StartupApproved` switch still off) is
+/// recorded as off at once, so the item is added once and never again at each start.
+#[test]
+fn an_item_the_os_keeps_off_is_added_once() {
+    let dir = TestDir::new("login-item-kept-off");
+    let paths = StatePaths::at(dir.path());
+    let mut os = FakeOs {
+        state: OsState::Off,
+        allow: OsState::Off,
+        calls: Vec::new(),
+    };
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register"]);
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+}
+
 #[test]
 fn an_os_without_login_items_records_nothing() {
     let dir = TestDir::new("login-item-none");
@@ -284,4 +345,18 @@ fn an_os_without_login_items_records_nothing() {
     login_item::sync(&paths, true, &mut login_item::Unsupported);
     assert!(!paths.login_item().exists());
     assert_eq!(login_item::report(&paths), Report::Unknown);
+}
+
+/// Task Manager's Startup switch (NOM-328): first byte even = on, odd = off; no value = never touched = on.
+#[test]
+fn the_startup_approved_switch() {
+    let on = |bytes: &[u8]| login_item::startup_approved(Some(bytes));
+    assert!(on(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    assert!(on(&[6, 0, 0, 0]));
+    assert!(!on(&[
+        3, 0, 0, 0, 0x66, 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 1
+    ]));
+    assert!(!on(&[7, 0, 0, 0]));
+    assert!(on(&[]), "an empty value: allowed");
+    assert!(login_item::startup_approved(None), "no value: allowed");
 }

@@ -13,10 +13,16 @@ use nomo::base::seams::Seams;
 use nomo::base::trace::TraceFile;
 use nomo::desktop::{self, login_item};
 
+#[cfg(windows)]
+mod run_key;
 #[cfg(target_os = "macos")]
 mod tray;
 
 fn main() {
+    // Windows (NOM-328): no child of ours inherits the pipes our starter handed us (`base::no_inherit`). First,
+    // while this is the only thread.
+    #[cfg(windows)]
+    nomo::base::no_inherit::keep_std_handles_from_children();
     let paths = StatePaths::from_env(&process_env).anchored();
     // The state-folder guard every `nomo` entry passes first (plan D93, D94): never a linked, foreign or
     // world-writable folder. Nothing is written there then, not even a trace line.
@@ -35,6 +41,9 @@ fn main() {
         Ok(claim) => claim,
         Err(why) => return note(&trace, "not-started", why.as_str()),
     };
+    // Windows: a newer companion asks this one to quit with `companion.stop` (Unix: SIGTERM).
+    #[cfg(windows)]
+    let _stop_watch = desktop::exit_when_asked_to_stop(&paths);
     let Some(engine) = std::env::current_exe()
         .ok()
         .as_deref()
@@ -67,9 +76,13 @@ fn main() {
     keep(&paths, &engine);
 }
 
-/// Keep the helper running, forever. The OS login-item calls come with the Mac app (NOM-341) and the Windows
-/// Run key (NOM-328).
+/// Keep the helper running, forever, and start at login in line with the rule: the Run key on Windows when
+/// this is the installed companion (NOM-328); the Mac app's login item comes with NOM-341.
 fn keep(paths: &StatePaths, engine: &std::path::Path) -> ! {
+    #[cfg(windows)]
+    if let Some(mut run_key) = run_key::RunKey::for_installed_companion() {
+        desktop::keeper::keep_helper_running(paths, engine, &mut run_key)
+    }
     desktop::keeper::keep_helper_running(paths, engine, &mut login_item::Unsupported)
 }
 

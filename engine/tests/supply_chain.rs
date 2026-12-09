@@ -109,10 +109,11 @@ fn no_http2_in_the_dependency_tree() {
     );
 }
 
-/// The engine's only `unsafe` is the audited `sysctl(KERN_PROCARGS2)` call (owner decision, NOM-227):
-/// one `#[allow(unsafe_code)]` and one `unsafe {` block, both in `base/procs/macos_argv.rs`.
+/// The engine's only `unsafe` is two audited calls, each one lint opt-in and one `unsafe {` block in a module of
+/// its own: `sysctl(KERN_PROCARGS2)` in `base/procs/macos_argv.rs` (owner decision, NOM-227) and
+/// `SetHandleInformation` in `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101).
 #[test]
-fn unsafe_lives_in_exactly_one_audited_place() {
+fn unsafe_lives_only_in_the_two_audited_places() {
     fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
@@ -147,16 +148,19 @@ fn unsafe_lives_in_exactly_one_audited_place() {
             ));
         }
     }
+    let audited = ["src/base/procs/macos_argv.rs:", "src/base/no_inherit.rs:"];
+    for place in audited {
+        assert_eq!(
+            hits.iter().filter(|h| h.starts_with(place)).count(),
+            2,
+            "{place} holds other than one opt-in and one block:\n{}",
+            hits.join("\n")
+        );
+    }
     assert_eq!(
         hits.len(),
-        2,
-        "unsafe outside the audited place:\n{}",
-        hits.join("\n")
-    );
-    assert!(
-        hits.iter()
-            .all(|h| h.starts_with("src/base/procs/macos_argv.rs:")),
-        "{}",
+        4,
+        "unsafe outside the audited places:\n{}",
         hits.join("\n")
     );
     assert!(engine_file("Cargo.toml").contains("unsafe_code = \"deny\""));

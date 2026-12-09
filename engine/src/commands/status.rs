@@ -1468,13 +1468,15 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
         ),
         None => format!("{} not running — the helper stops when idle", ids::APP_NAME),
     }];
+    // Windows says "sign-in" (Settings > Apps > Startup), macOS "login".
+    let at = if cfg!(windows) { "sign-in" } else { "login" };
     match login {
-        Report::On => parts.push("starts at login".to_owned()),
-        Report::OptedOut => parts.push("start at login off".to_owned()),
+        Report::On => parts.push(format!("starts at {at}")),
+        Report::OptedOut => parts.push(format!("start at {at} off")),
         Report::NeedsApproval => parts.push(format!(
-            "start at login waits for your approval in {settings}"
+            "start at {at} waits for your approval in {settings}"
         )),
-        Report::TurnedOffInOs => parts.push(format!("start at login turned off in {settings}")),
+        Report::TurnedOffInOs => parts.push(format!("start at {at} turned off in {settings}")),
         Report::Unknown => {}
     }
     Some(parts.join(" · "))

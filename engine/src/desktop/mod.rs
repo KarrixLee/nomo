@@ -10,6 +10,7 @@
 //! exclusively for its whole life, the OS lets go of it however the companion ends (a crash or `kill -9`
 //! included), and the helper asks [`companion_alive`] before an idle exit. No socket, no heartbeat file.
 
+pub mod install;
 pub mod keeper;
 pub mod login_item;
 pub mod menu;
@@ -76,9 +77,11 @@ pub struct CompanionClaim {
 }
 
 /// How long a starting companion waits for the lock while another process holds it: an older companion it
-/// asked to stop (SIGTERM), or one whose pidfile does not name a live companion (still starting, or a stale
-/// file), and how often it tries in that window. Only at start, and bounded. Not a blocked thread: one that
-/// outlived a failed wait would take the lock later, in a process that has given up on it.
+/// asked to stop (SIGTERM; on Windows after the stop request's grace), or one whose pidfile does not name a
+/// live companion (still starting, or a stale file). Only at start, and bounded. The older companion is waited
+/// for by a blocked thread that lets go of the lock if the claim gave up ([`lock_in_background`]); the other
+/// case tries every [`TAKEOVER_POLL`], so a process that goes on after a failed claim (the in-process tests)
+/// never sees the lock taken behind its back, not even for a moment.
 const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const TAKEOVER_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
@@ -112,8 +115,7 @@ impl NoClaim {
 /// version keeps it. An older one (the app was updated in place while it ran) is asked to stop with SIGTERM,
 /// only when its executable is named `nomo-desktop` (a recycled pid is never signalled). Whenever the lock is
 /// held and no live companion keeps the slot, the lock is waited for, within [`TAKEOVER_WAIT`]. On Windows an
-/// older one is never signalled (`terminate` there is a hard kill, and the installer stops the companion
-/// before an upgrade, NOM-341).
+/// older one is asked with `companion.stop` and stopped hard only after a grace ([`take_over`]).
 ///
 /// # Errors
 ///
@@ -125,16 +127,15 @@ pub fn claim_companion(paths: &StatePaths) -> Result<CompanionClaim, NoClaim> {
         Ok(()) => lock,
         Err(TryLockError::Error(_)) => return Err(NoClaim::LockFailed),
         Err(TryLockError::WouldBlock) => {
-            if let Some(holder) = ownership::read_pidfile(&paths.companion_pid())
-                .filter(|h| h.pid != Pid::current() && is_live_companion(h.pid))
+            let holder = ownership::read_pidfile(&paths.companion_pid())
+                .filter(|h| h.pid != Pid::current() && is_live_companion(h.pid));
+            if holder
+                .as_ref()
+                .is_some_and(|h| ownership::keeps_slot(h, false))
             {
-                if ownership::keeps_slot(&holder, false) {
-                    return Err(NoClaim::Kept);
-                }
-                ask_to_stop(holder.pid);
+                return Err(NoClaim::Kept);
             }
-            wait_for_lock(&lock)?;
-            lock
+            take_over(paths, lock, holder.map(|h| h.pid))?
         }
     };
     fsx::atomic_write(
@@ -161,18 +162,97 @@ fn names_nomo_desktop(cmd: &str) -> bool {
         .is_some_and(|n| n == format!("{}{}", ids::BINARY_NAME, std::env::consts::EXE_SUFFIX))
 }
 
+/// Take the lock, after asking the older companion `older` (when one runs) to quit: SIGTERM on Unix.
 #[cfg(unix)]
-fn ask_to_stop(pid: Pid) {
-    // A process that already exited cannot be signalled; the lock wait below decides either way.
+fn take_over(_paths: &StatePaths, lock: File, older: Option<Pid>) -> Result<File, NoClaim> {
+    let Some(pid) = older else {
+        return wait_for_lock(&lock, TAKEOVER_WAIT).map(|()| lock);
+    };
+    let held = lock_in_background(lock)?;
+    // A process that already exited cannot be signalled; the lock wait decides either way.
     let _ = crate::base::procs::terminate(pid);
+    taken_within(&held, TAKEOVER_WAIT)
 }
 
+/// Windows (NOM-328): ask with `companion.stop` (the companion quits when it sees it,
+/// [`exit_when_asked_to_stop`]); stop hard (`taskkill /F`) only a companion still running after
+/// [`ownership::STOP_GRACE`]. Safe even then: a companion holds a lock and nothing else.
 #[cfg(windows)]
-fn ask_to_stop(_pid: Pid) {}
+fn take_over(paths: &StatePaths, lock: File, older: Option<Pid>) -> Result<File, NoClaim> {
+    let Some(pid) = older else {
+        return wait_for_lock(&lock, TAKEOVER_WAIT).map(|()| lock);
+    };
+    let held = lock_in_background(lock)?;
+    let request = ownership::StopRequest::send(paths.companion_stop(), pid);
+    let mut taken = taken_within(&held, ownership::STOP_GRACE);
+    // Only the very companion asked (pid and start time, checked right before the kill).
+    if matches!(taken, Err(NoClaim::StillHeld)) && request.terminate_if_same() {
+        taken = taken_within(&held, TAKEOVER_WAIT);
+    }
+    request.clear();
+    taken
+}
 
-/// Take the lock once its holder lets go, within [`TAKEOVER_WAIT`].
-fn wait_for_lock(lock: &File) -> Result<(), NoClaim> {
-    let deadline = std::time::Instant::now() + TAKEOVER_WAIT;
+/// Block on `lock` in a thread of its own (no polling: the OS wakes it when the older companion is gone) and
+/// hand the file back once it is locked. A claim that gave up meanwhile has dropped the receiver: the thread's
+/// send then fails and the file, and its lock, are let go at once, so a process that goes on (a test) never
+/// keeps a lock it stopped waiting for.
+fn lock_in_background(lock: File) -> Result<std::sync::mpsc::Receiver<File>, NoClaim> {
+    let (tell, held) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("nomo-companion-lock".to_owned())
+        .spawn(move || {
+            if lock.lock().is_ok() {
+                let _ = tell.send(lock);
+            }
+        })
+        .map_err(|_| NoClaim::LockFailed)?;
+    Ok(held)
+}
+
+/// The lock [`lock_in_background`] took, within `wait`.
+fn taken_within(
+    held: &std::sync::mpsc::Receiver<File>,
+    wait: std::time::Duration,
+) -> Result<File, NoClaim> {
+    held.recv_timeout(wait).map_err(|e| match e {
+        std::sync::mpsc::RecvTimeoutError::Timeout => NoClaim::StillHeld,
+        std::sync::mpsc::RecvTimeoutError::Disconnected => NoClaim::LockFailed,
+    })
+}
+
+/// Windows (NOM-328): quit this companion as soon as `companion.stop` names it (a newer one taking over),
+/// seen through the state folder's doorbell. Quitting at once is its whole teardown: it holds a lock and
+/// nothing else, and its helper runs on. Keep the watch for the companion's life; `None` when the folder
+/// cannot be watched (a newer companion then stops it hard after the grace).
+#[cfg(windows)]
+pub fn exit_when_asked_to_stop(paths: &StatePaths) -> Option<crate::base::watch::FolderWatch> {
+    use crate::base::watch::{Files, FolderWatch};
+    fn quit_if_asked(stop_file: &Path, own: &str) {
+        if ownership::stop_requested(stop_file, own) {
+            ownership::clear_stop_request(stop_file, own);
+            std::process::exit(0);
+        }
+    }
+    let stop_file = paths.companion_stop();
+    let own = ownership::stop_request_text(Pid::current());
+    let watch = {
+        // The watch thread owns its copy; this thread keeps one for the first look below.
+        let (stop_file, own) = (stop_file.clone(), own.clone());
+        FolderWatch::new(paths.root(), Files::FolderOnly, move || {
+            quit_if_asked(&stop_file, &own);
+        })
+    };
+    // A request written before the watch began.
+    quit_if_asked(&stop_file, &own);
+    watch
+}
+
+/// Take the lock once its holder lets go, within `wait`, when no live companion holds it (one still starting,
+/// or a stale pidfile): checked every [`TAKEOVER_POLL`], bounded, only at start.
+// ponytail: 20 ms checks, here only; the takeover of a live older companion blocks in a thread instead.
+fn wait_for_lock(lock: &File, wait: std::time::Duration) -> Result<(), NoClaim> {
+    let deadline = std::time::Instant::now() + wait;
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(()),

@@ -382,6 +382,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/usage-tmp/` (`0700`) | the usage read's private temp and working folder, emptied before and after each read | watchdog |
 | `~/.config/cc-status/companion.lock`, `companion.pid` (`0600`) | Nomo Desktop's lock, held while it runs (the watchdog skips its idle exit while it is held), and which Nomo Desktop holds it (`<pid> <version> <build>`) | Nomo Desktop |
 | `~/.config/cc-status/watchdog.lock` (`0600`) | held by the running watchdog; Nomo Desktop waits on it to learn that the watchdog stopped | watchdog |
+| `~/.config/cc-status/watchdog.stop`, `companion.stop` (`0600`, Windows) | asks the watchdog, or Nomo Desktop, named by pid and start time to stop (Windows has no signal to ask with); that process removes it as it exits, any other ignores it, and the asker removes it once its target is gone | reset, a newer watchdog, a newer Nomo Desktop |
 | `~/.config/cc-status/reset.lock` (`0600`) | held while `reset` runs; Nomo Desktop starts no watchdog until it is let go | reset, Nomo Desktop |
 | `~/.config/cc-status/no-login-item` | opt-out: while it exists, Nomo Desktop never adds itself to start at login | you, Nomo Desktop |
 | `~/.config/cc-status/login-item` (`0600`) | Nomo Desktop added its login item, and what the OS said about it last (`on`, `needs-approval`, `turned-off`); an item you turned off in the OS is never added again | Nomo Desktop |
@@ -882,6 +883,19 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   runs in the login session's environment (its `watchdog.pid` ends in `desktop`), so the next hook replaces
   it once with one started in the hook's own environment; no environment is copied or written to disk.
   `reset` holds `reset.lock` while it runs, and Nomo Desktop starts no watchdog until it is let go.
+  **On Windows** Nomo Desktop is what starts the watchdog, since no hook does yet. It lives with its own
+  copy of `nomo.exe` in `%LOCALAPPDATA%\Programs\Nomo Desktop` (per user, no administrator rights). The
+  watchdog runs from that copy whenever its `build-stamp` file names the same build, so the plugin folder's
+  file is not kept in use: Windows cannot replace a running program, so an update renames the running copy
+  aside, puts the new one in its place and deletes old copies once nothing runs them. While paired, Nomo
+  Desktop adds itself to start at sign-in with a `Nomo Desktop` value under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, written by Nomo Desktop itself (no `reg.exe`, no
+  script): its data is the quoted path of `nomo-desktop.exe` and nothing else, and Nomo Desktop starts
+  `nomo.exe` directly, never through `cmd.exe` or PowerShell. If you turn it off in Task Manager or in
+  Settings > Apps > Startup (or delete it), it is never added again, not even after you pair again. Once
+  unpaired, Nomo Desktop removes the value. Both programs start with no console window. A watchdog is asked to stop
+  through `watchdog.stop`, an older Nomo Desktop through `companion.stop`, and either is stopped hard only
+  if it is still running 5 s later.
   On macOS, Nomo Desktop shows a menu bar icon (no Dock icon, no window, no web view): the link status,
   usage and approvals switches, pair and unpair, reset, start at login and help. Every item is also a
   command (`pair`, `unpair`, `reset`, `usage`, your agent's approvals command), and the menu writes the

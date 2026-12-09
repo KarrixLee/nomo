@@ -317,6 +317,11 @@ impl StatePaths {
     pub fn companion_pid(&self) -> PathBuf {
         self.file("companion.pid")
     }
+    /// Windows (NOM-328): asks the Nomo Desktop it names (pid and start time) to quit, as SIGTERM does on Unix
+    /// (`helper::ownership::StopRequest`).
+    pub fn companion_stop(&self) -> PathBuf {
+        self.file("companion.stop")
+    }
     /// Held exclusively by `reset` while it runs (NOM-338): Nomo Desktop takes it shared before it starts a
     /// helper, so it never starts one in the middle of a reset that is clearing what that helper would send.
     pub fn reset_lock(&self) -> PathBuf {

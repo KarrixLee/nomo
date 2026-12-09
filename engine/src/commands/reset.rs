@@ -95,8 +95,8 @@ fn should_clear(record_text: Option<&str>) -> bool {
     !js_pid_alive(pid)
 }
 
-/// `stopWatchdog`: pidfile → pid → VERIFY its command line names `cc-watchdog` → SIGTERM → wait for it to
-/// exit (bounded) → remove the pidfile. A stale pidfile (dead or recycled pid) is removed, nothing killed.
+/// `stopWatchdog`: pidfile → pid → VERIFY its command line names `cc-watchdog` → SIGTERM (Windows: a stop
+/// request, then a hard stop after its grace) → wait for it to exit (bounded) → remove the pidfile. A stale pidfile (dead or recycled pid) is removed, nothing killed.
 fn stop_helper(paths: &StatePaths) -> Stopped {
     let pidfile = paths.watchdog_pid();
     let Ok(raw) = fsx::read_limited(&pidfile, PIDFILE_READ_LIMIT) else {
@@ -108,7 +108,17 @@ fn stop_helper(paths: &StatePaths) -> Stopped {
         .and_then(Pid::from_f64)
         && procs::command_line(pid).is_some_and(|cmd| is_helper_command(&cmd))
     {
-        killed = procs::terminate(pid);
+        // Windows (NOM-328): asked to stop first, stopped hard only after the grace (Killed then, however long
+        // it takes to finish exiting); the wait below then follows it as on Unix.
+        #[cfg(windows)]
+        {
+            use crate::helper::ownership::{HelperStop, stop_helper_and_wait};
+            killed = stop_helper_and_wait(&pidfile, pid) != HelperStop::NotStopped;
+        }
+        #[cfg(unix)]
+        {
+            killed = procs::terminate(pid);
+        }
         // Let it finish exiting (its SIGTERM path takes ~250 ms) so a scan it had in flight cannot write
         // activity-days.json under the activity step below. Bounded at ~1 s.
         for _ in 0..20 {

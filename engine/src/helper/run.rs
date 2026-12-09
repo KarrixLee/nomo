@@ -309,6 +309,17 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     // helper keeps (`state_folder`, D93) name the folder it will really use.
     let _ = fsx::create_private_dir_all(paths.root());
     if std::env::set_current_dir(paths.root()).is_err() {
+        // Windows: the profile folder (NOM-328), only an absolute one (an unset USERPROFILE reads as the text
+        // `undefined`, a relative name); else `\`, the root of the drive it started on, never the folder
+        // that started it.
+        #[cfg(windows)]
+        {
+            let profile = std::path::PathBuf::from(crate::base::paths::home_text(&process_env));
+            if !profile.is_absolute() || std::env::set_current_dir(&profile).is_err() {
+                let _ = std::env::set_current_dir("\\");
+            }
+        }
+        #[cfg(unix)]
         let _ = std::env::set_current_dir("/");
     }
     let args: Vec<OsString> = args.into_iter().collect();
@@ -369,7 +380,7 @@ enum Exit {
 /// `run()` plus the entry's SIGTERM/SIGINT handler.
 async fn run(env: &HelperEnv) {
     // Installed before anything else, like the entry's `process.on("SIGTERM")`.
-    let mut signals = Signals::install();
+    let mut signals = Signals::install(&env.paths);
     // Held to the end of `run`: on Windows the claim IS the single-instance lock.
     let Some(claim) =
         ownership::claim_single_instance(&env.paths.watchdog_pid(), env.from_desktop).await
@@ -451,6 +462,9 @@ async fn run(env: &HelperEnv) {
             services.shutdown();
             services.stop_state_writers().await; // before the release (NOM-261)
             ownership::release_single_instance(&env.paths.watchdog_pid());
+            // Windows: a stop request naming this helper goes with it, however the loop ended.
+            #[cfg(windows)]
+            signals.clear_own_request();
             let ((), ()) = futures_join(services.stop_timers(&clear), courier.stop()).await;
         }
         Ended::Signal(exit_at) => {
@@ -463,6 +477,9 @@ async fn run(env: &HelperEnv) {
             services.shutdown();
             services.stop_state_writers().await;
             ownership::release_single_instance(&env.paths.watchdog_pid());
+            // Windows: the stop request this helper obeyed goes with it (never another process's).
+            #[cfg(windows)]
+            signals.clear_own_request();
             let ((), ()) = futures_join(courier.stop(), tokio::time::sleep_until(exit_at)).await;
         }
     }
@@ -947,9 +964,24 @@ async fn futures_join<A, B>(a: impl Future<Output = A>, b: impl Future<Output = 
 
 /// SIGTERM / SIGINT (the entry's `process.on`). A hook that outranks us SIGTERMs us; default handling
 /// would skip the teardown and leave the pidfile claimed by a dead pid.
+///
+/// Windows (NOM-328): a stop request, `watchdog.stop` naming this process (`ownership::StopRequest`), seen
+/// through the state folder's doorbell (`base/watch.rs`). Sign-out and shutdown end the helper without a word
+/// (it has no window to hear them); every state file is written atomically, so nothing is left half-written.
 struct Signals {
     #[cfg(unix)]
     streams: Vec<tokio::signal::unix::Signal>,
+    #[cfg(windows)]
+    stop_file: std::path::PathBuf,
+    /// The request that names this process (`ownership::stop_request_text`): pid and start time.
+    #[cfg(windows)]
+    own: String,
+    /// Rung by the watch thread. `Arc<Notify>`: the one value shared with that thread, holding at most one
+    /// stored wake-up however many rings come.
+    #[cfg(windows)]
+    rung: Option<std::sync::Arc<tokio::sync::Notify>>,
+    #[cfg(windows)]
+    _watch: Option<crate::base::watch::FolderWatch>,
 }
 
 impl std::fmt::Debug for Signals {
@@ -957,26 +989,52 @@ impl std::fmt::Debug for Signals {
         let mut s = f.debug_struct("Signals");
         #[cfg(unix)]
         s.field("streams", &self.streams.len());
-        s.finish()
+        #[cfg(windows)]
+        s.field("stop_file", &self.stop_file)
+            .field("watching", &self.rung.is_some());
+        s.finish_non_exhaustive()
     }
 }
 
-/// Windows: no console-signal handling yet (Ctrl+C, a closed window, sign-out: NOM-328), so [`Signals::next`]
-/// never resolves, as on Unix when no handler could be installed.
 #[cfg(windows)]
 impl Signals {
-    fn install() -> Self {
-        Self {}
+    fn install(paths: &StatePaths) -> Self {
+        use crate::base::watch::{Files, FolderWatch};
+        let rung = std::sync::Arc::new(tokio::sync::Notify::new());
+        let bell = std::sync::Arc::clone(&rung);
+        // The folder is made before the claim; one that cannot be watched leaves the takeover's pidfile check
+        // and the hard stop after the grace.
+        let _ = fsx::create_private_dir_all(paths.root());
+        let watch = FolderWatch::new(paths.root(), Files::FolderOnly, move || bell.notify_one());
+        Self {
+            stop_file: ownership::stop_request_path(&paths.watchdog_pid()),
+            own: ownership::stop_request_text(crate::base::procs::Pid::current()),
+            rung: watch.is_some().then_some(rung),
+            _watch: watch,
+        }
     }
 
+    /// Resolves once a stop request names this process. Never without a watch.
     async fn next(&mut self) {
-        std::future::pending::<()>().await;
+        let Some(rung) = &self.rung else {
+            return std::future::pending().await;
+        };
+        loop {
+            if ownership::stop_requested(&self.stop_file, &self.own) {
+                return;
+            }
+            rung.notified().await;
+        }
+    }
+
+    fn clear_own_request(&self) {
+        ownership::clear_stop_request(&self.stop_file, &self.own);
     }
 }
 
 #[cfg(unix)]
 impl Signals {
-    fn install() -> Self {
+    fn install(_paths: &StatePaths) -> Self {
         use tokio::signal::unix::{SignalKind, signal};
         Self {
             streams: [SignalKind::terminate(), SignalKind::interrupt()]

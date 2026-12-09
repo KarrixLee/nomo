@@ -252,6 +252,24 @@ async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32
     tier::clear_free_mode(&env.paths);
     // The helper completes a claimed-but-pending config if `wait` never runs (Ctrl-C, closed terminal).
     ensure_helper(&env.paths.watchdog_pid(), env.seams.skip_helper);
+    // Windows (NOM-328): no hook ever starts the helper there, so Nomo Desktop must run once paired: it adds
+    // the start at sign-in and keeps the helper running. It waits for this pairing to complete.
+    #[cfg(windows)]
+    if !env.seams.skip_helper
+        && let Some(installed) =
+            crate::desktop::install::installed(&crate::base::paths::process_env)
+    {
+        // Only this build's companion: an older one would start an older helper beside this pairing.
+        if crate::desktop::install::is_this_build(&installed.dir) {
+            // Best-effort: without it the helper still runs until it idles out, and nothing else restarts
+            // it until the next pairing (or sign-in, once the companion added its Run value).
+            let _ = crate::desktop::install::start_companion(&installed.companion);
+        } else {
+            print(
+                "Nomo Desktop was not started: the installed copy is from another version. Run `nomo setup` to update it.",
+            );
+        }
+    }
 
     let code = code.as_ref().map(|(c, _)| c.as_str());
     // `--show-code` skips the browser only when there IS a code to read instead (an old worker has none,
