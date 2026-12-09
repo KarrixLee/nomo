@@ -11,6 +11,10 @@ build = "build.rs"
 [[bin]]
 name = "nomo"
 path = "src/main.rs"
+# main.rs is the dispatch alone and holds no tests (they live in the library). Without its empty test exe, the
+# Windows linker no longer warns LNK4199 there: build.rs's `/DELAYLOAD` args reach that exe too, and it
+# imports neither DLL. The integration tests still build and run the binary itself.
+test = false
 
 # Nomo Desktop, the companion program (NOM-338): keeps the helper running while paired, and carries the menu
 # bar / tray icon (NOM-337). Its own binary so that `nomo`, which every hook starts, never links a UI
