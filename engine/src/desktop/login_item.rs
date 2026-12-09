@@ -8,9 +8,10 @@
 //! - an item the OS or the user turned off after Nomo added it is never added again (Ollama and Docker were
 //!   rightly criticised for that); only the user clears that: turning it back on in Nomo, or on Windows
 //!   running `reset` ([`forget_turned_off`]);
-//! - on Windows such an item that is gone from the list (an uninstall or an unpair deleted the Run value) is
-//!   put back switched off ([`Action::RestoreOff`]), so the user still finds it in Task Manager and can switch
-//!   it on there; it is never turned on;
+//! - on Windows such an item that NOMO took off the list (its `uninstall`, an unpair) is put back switched
+//!   off ([`Action::RestoreOff`]), so the user still finds it in Task Manager and can switch it on there; it
+//!   is never turned on. Only then: a value an antivirus, a cleaner or the user deleted stays deleted (putting
+//!   back what an antivirus removed is the persistence pattern behaviour engines score);
 //! - unpaired, the companion removes the item at its next start;
 //! - Windows' `uninstall` removes the item itself and forgets that Nomo added it ([`forget_added`]), so a
 //!   reinstall adds it again (a `turned-off` record stays, with Task Manager's switch saved for the restore).
@@ -92,12 +93,12 @@ pub fn startup_approved(switch: Option<&[u8]>) -> bool {
 /// FILETIME of the Unix epoch: 100 ns ticks since 1601-01-01.
 const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
 
-/// The `StartupApproved` bytes that list a restored item switched off: the user's own when they read off
-/// (their first byte and the time they switched it off, as Task Manager shows), else `03`, three zero bytes and
-/// `now` as a FILETIME, what Task Manager itself writes when switching an item off.
+/// The `StartupApproved` bytes that list a restored item switched off: the user's own when they are Task
+/// Manager's 12 bytes and read off (their first byte and the time they switched it off), else `03`, three zero
+/// bytes and `now` as a FILETIME, what Task Manager itself writes when switching an item off.
 pub fn off_switch(saved: Option<&[u8]>, now: UnixMillis) -> Vec<u8> {
     match saved {
-        Some(switch) if !startup_approved(Some(switch)) => switch.to_vec(),
+        Some(switch) if switch.len() == 12 && !startup_approved(Some(switch)) => switch.to_vec(),
         _ => {
             let ms = u64::try_from(now.0).unwrap_or(0);
             let ticks = ms
@@ -115,13 +116,15 @@ pub fn off_switch(saved: Option<&[u8]>, now: UnixMillis) -> Vec<u8> {
 pub enum Action {
     Register,
     Unregister,
-    /// Nomo added it, the user turned it off, and it reads off: [`LoginItemOs::restore_off`] lists it again,
-    /// switched off, when it is gone from the list (a no-op otherwise).
+    /// Nomo added it, the user turned it off, and it reads off: when Nomo itself took it off the list since (the
+    /// `login-item-switch` marker), [`LoginItemOs::restore_off`] lists it again, switched off (a no-op when it
+    /// is still listed); otherwise nothing.
     RestoreOff,
     Nothing,
 }
 
-/// THE RULE. `added` = Nomo added the item and has not removed it since (`login-item` exists).
+/// THE RULE. `added` = Nomo added the item and has not removed it since (`login-item` exists). A
+/// [`Action::RestoreOff`] is only a candidate: [`sync`] acts on it only when Nomo itself removed the value.
 pub fn decide(paired: bool, opted_out: bool, added: bool, os: OsState) -> Action {
     let wanted = paired && !opted_out;
     match os {
@@ -177,7 +180,13 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
     let opted_out = fsx::flag_exists(&paths.no_login_item());
     let added = paths.login_item().exists();
     let before = os.state();
-    let action = decide(paired, opted_out, added, before);
+    let removed_by_nomo = paths.login_item_switch().exists();
+    let action = match decide(paired, opted_out, added, before) {
+        // Off and gone because Nomo removed it: listed again, off. Anything else off (the user's switch, or a
+        // value an antivirus, a cleaner or the user deleted) is left exactly as it is.
+        Action::RestoreOff if !removed_by_nomo => Action::Nothing,
+        action => action,
+    };
     match action {
         Action::Nothing => {}
         Action::Register => {
@@ -186,7 +195,9 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
             }
         }
         Action::RestoreOff => {
-            if os.restore_off(saved_switch(paths).as_deref()).is_err() {
+            if let Err(e) = os.restore_off(saved_switch(paths).as_deref()) {
+                // The marker stays, so the next start tries again (once per start: [`SyncOnChange`]).
+                note(paths, "restore-failed", &e.kind().to_string());
                 return;
             }
             // The OS holds the switch again (put back, or never gone).
@@ -194,23 +205,23 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
         }
         Action::Unregister => {
             // Already gone (the user deleted it themselves) counts as done.
-            let done = os
-                .unregister()
-                .or_else(|e| match e.kind() {
-                    std::io::ErrorKind::NotFound => Ok(()),
-                    _ => Err(e),
-                })
-                .is_ok();
-            if !done {
-                return;
-            }
+            let deleted = match os.unregister() {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(_) => return,
+            };
             // An item the user had turned off (or deleted) stays the user's "off": the record is kept, so a
-            // new pairing never turns it on (Windows lists it again, switched off: [`Action::RestoreOff`]). Only an item that was on is forgotten. (While unpaired this
+            // new pairing never turns it on. Only an item that was on is forgotten. (While unpaired this
             // Unregister comes back at each sync; harmless: an item already gone counts as done, no OS key is
             // written, and only the `login-item` file is rewritten with the same word.)
             if before != OsState::Off {
                 fsx::remove_if_present(&paths.login_item());
                 return;
+            }
+            // Switched off and deleted by Nomo just now: the next pairing lists it again, off (Windows keeps
+            // the user's switch apart from the value). Never over a switch `uninstall` saved.
+            if deleted && !removed_by_nomo {
+                mark_removed_by_nomo(paths, &[]);
             }
         }
     }
@@ -227,6 +238,36 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
         word.as_bytes(),
         Some(fsx::MODE_OWNER_ONLY),
     );
+}
+
+/// `{event:"login-item",result,why}`: a step of the rule that could not be done.
+fn note(paths: &StatePaths, result: &str, why: &str) {
+    #[derive(serde::Serialize)]
+    struct Line<'a> {
+        event: &'static str,
+        result: &'a str,
+        why: &'a str,
+    }
+    crate::base::trace::TraceFile::new(paths.session_trace()).write(
+        crate::base::clock::Clock::real().now(),
+        &Line {
+            event: "login-item",
+            result,
+            why,
+        },
+    );
+}
+
+/// Write `login-item-switch`: Nomo removed the Run value of an item the user turned off, so the next sync lists
+/// it again switched off, with `switch` (hex; empty = none saved, `03` + now).
+fn mark_removed_by_nomo(paths: &StatePaths, switch: &[u8]) {
+    if let Err(e) = fsx::atomic_write(
+        &paths.login_item_switch(),
+        crate::crypto::hex(switch).as_bytes(),
+        Some(fsx::MODE_OWNER_ONLY),
+    ) {
+        note(paths, "mark-failed", &e.kind().to_string());
+    }
 }
 
 /// When the companion syncs: at its start, and whenever pairing or Nomo's record (`login-item`) changed since
@@ -259,7 +300,7 @@ impl SyncOnChange {
 /// own opt-out and an item that is on stay. True when there was one to forget.
 pub fn forget_turned_off(paths: &StatePaths) -> bool {
     // The record itself, not `report` (which says "opted out" first): the opt-out stays either way.
-    let off = fsx::read_limited(&paths.login_item(), 64).is_ok_and(|w| w.trim() == TURNED_OFF);
+    let off = is_turned_off(paths);
     if off {
         fsx::remove_if_present(&paths.login_item());
         fsx::remove_if_present(&paths.login_item_switch());
@@ -287,16 +328,14 @@ pub fn on_uninstall(paths: &StatePaths, switch: Option<&[u8]>) {
         Some(off) if !startup_approved(switch) => {
             // Its exact bytes (the user's first byte and the time they switched it off), so the reinstall lists
             // the item exactly as they left it ([`Action::RestoreOff`]).
-            let _ = fsx::atomic_write(
-                &paths.login_item_switch(),
-                crate::crypto::hex(off).as_bytes(),
-                Some(fsx::MODE_OWNER_ONLY),
-            );
-            let _ = fsx::atomic_write(
+            mark_removed_by_nomo(paths, off);
+            if let Err(e) = fsx::atomic_write(
                 &paths.login_item(),
                 TURNED_OFF.as_bytes(),
                 Some(fsx::MODE_OWNER_ONLY),
-            );
+            ) {
+                note(paths, "record-failed", &e.kind().to_string());
+            }
         }
         // Switched on there (an item the user switched back on after a sync recorded their "off"): their latest
         // choice is on, so the reinstall adds it again, on.
@@ -304,16 +343,37 @@ pub fn on_uninstall(paths: &StatePaths, switch: Option<&[u8]>) {
             fsx::remove_if_present(&paths.login_item_switch());
             fsx::remove_if_present(&paths.login_item());
         }
-        // Never touched (or no value at all): what Nomo recorded decides.
+        // Never touched (or no value at all): what Nomo recorded decides. A `turned-off` that stays is still
+        // Nomo's removal: listed again, off, with `03` + now.
         _ => {
-            fsx::remove_if_present(&paths.login_item_switch());
             forget_added(paths);
+            if is_turned_off(paths) {
+                mark_removed_by_nomo(paths, &[]);
+            } else {
+                fsx::remove_if_present(&paths.login_item_switch());
+            }
         }
     }
 }
 
-/// The switch `uninstall` saved, when it parses (hostile until then: a state file). Only one that reads off is
-/// ever written back ([`off_switch`]).
+/// Windows setup, before it starts Nomo Desktop: an `uninstall` from before 2.5.8 left `turned-off` but no
+/// marker, so the item is in no list at all (the owner's PC, NOM-332). The user running setup is the one moment
+/// that is surely Nomo's reinstall, so the marker is written once, and the companion's first sync lists the item
+/// again switched off. A marker already there (with the user's bytes) is kept; an item still listed is left as
+/// it is by the restore.
+pub fn on_setup(paths: &StatePaths) {
+    if is_turned_off(paths) && !paths.login_item_switch().exists() {
+        mark_removed_by_nomo(paths, &[]);
+    }
+}
+
+/// The record says the user turned the item off.
+fn is_turned_off(paths: &StatePaths) -> bool {
+    fsx::read_limited(&paths.login_item(), 64).is_ok_and(|w| w.trim() == TURNED_OFF)
+}
+
+/// The switch `uninstall` saved, when it parses (hostile until then: a state file). Only Task Manager's 12 bytes
+/// reading off are ever written back ([`off_switch`]); an empty marker is none.
 fn saved_switch(paths: &StatePaths) -> Option<Vec<u8>> {
     // 64 hex digits: Task Manager's are 12 bytes.
     let text = fsx::read_limited(&paths.login_item_switch(), 64).ok()?;

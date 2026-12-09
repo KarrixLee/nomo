@@ -85,15 +85,15 @@ const COMPANION_RUNNING: &str =
 #[cfg(any(windows, test))]
 const HELPER_RUNNING: &str = "the helper is still running; end it in Task Manager and try again.";
 
-/// The install's line once Nomo Desktop runs. "Starts again when you sign in" only while that is true: an item the
-/// user turned off in Task Manager stays off across a reinstall (listed there, switched off), and the line says
-/// where to switch it on.
+/// The install's line once Nomo Desktop runs. "Starts again when you sign in" only while that is true. Off after
+/// Nomo added it (the user's Task Manager switch, a value something else deleted, a write that was refused): it
+/// never says who turned it off, only where to switch it on.
 fn started_message(start_at_sign_in: crate::desktop::login_item::Report) -> &'static str {
     use crate::desktop::login_item::Report;
     match start_at_sign_in {
         Report::TurnedOffInOs => {
             "  Nomo Desktop started: it keeps Nomo running while this computer is paired. Starting at sign-in is\n  \
-             off, because you turned it off in Task Manager > Startup apps. Switch it on there if you want it."
+             off. To turn it on, switch Nomo Desktop on in Task Manager > Startup apps."
         }
         Report::OptedOut => {
             "  Nomo Desktop started: it keeps Nomo running while this computer is paired. Starting at sign-in is\n  \
@@ -222,6 +222,8 @@ impl Ctx {
         }
         // By its absolute path, no shell; a running older one hands over to it (`claim_companion`).
         let paths = crate::base::paths::StatePaths::from_env(&crate::base::paths::process_env);
+        // An item an older `uninstall` took off Startup apps while switched off is listed there again, off.
+        crate::desktop::login_item::on_setup(&paths);
         let up = install::start_companion_checked(&installed.companion, &paths)
             .map_err(|e| format!("could not start {}: {e}", installed.companion.display()))?;
         if up {
@@ -738,7 +740,11 @@ mod tests {
         );
         assert!(!why.contains("FAILED"));
         let off = started_message(Report::TurnedOffInOs);
-        assert!(off.contains("Task Manager > Startup apps. Switch it on there"));
+        assert!(off.contains("switch Nomo Desktop on in Task Manager > Startup apps."));
+        assert!(
+            !off.contains("you turned"),
+            "it may not be the user who turned it off"
+        );
         assert!(!off.contains("sign in to Windows"));
         assert!(!started_message(Report::OptedOut).contains("sign in to Windows"));
         for on in [Report::On, Report::Unknown, Report::NeedsApproval] {

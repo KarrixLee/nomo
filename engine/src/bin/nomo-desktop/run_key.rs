@@ -151,9 +151,10 @@ impl LoginItemOs for RunKey {
     }
 
     fn unregister(&mut self) -> io::Result<()> {
-        // Already gone: done, without opening `Run` for writing.
+        // Already gone: `NotFound`, without opening `Run` for writing. The rule counts it as done, and as
+        // nothing Nomo deleted (no restore at the next pairing).
         if matches!(self.read(self.run), Ok(None)) {
-            return Ok(());
+            return Err(io::ErrorKind::NotFound.into());
         }
         RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey_with_flags(self.run, KEY_SET_VALUE)?
@@ -262,14 +263,18 @@ mod tests {
 
         key.unregister().unwrap();
         assert_eq!(key.state(), OsState::Off);
-        assert!(key.unregister().is_ok(), "nothing left to delete: done");
+        assert!(
+            matches!(key.unregister(), Err(e) if e.kind() == io::ErrorKind::NotFound),
+            "nothing left to delete"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// NOM-332, the owner's PC: switched off in Task Manager, `uninstall`, reinstall. The reinstall lists the item
     /// again, switched off with the user's exact bytes (Task Manager shows it Disabled, and Enabling it there is
     /// respected); an old uninstall that saved nothing gets `03` + now; an unpair's leftover switch is kept as it
-    /// is; a value already listed keeps its own switch; and it never lands switched on.
+    /// is; a value already listed keeps its own switch; it never lands switched on; and a value an antivirus
+    /// deleted is never put back.
     #[test]
     fn a_turned_off_item_is_listed_again_switched_off() {
         let _cleanup = RemoveTestKeys(RESTORE_ROOT);
@@ -341,12 +346,33 @@ mod tests {
         set(&users);
         key.restore_off(Some(&[7, 0, 0, 0])).unwrap();
         assert_eq!(switch(&key).as_deref(), Some(users.as_slice()));
-        // A switch that reads on with no value (the user deleted the value): written off, never left on.
+        // `restore_off` itself never leaves a gone item switched on, whatever it is handed (the rule calls it
+        // only after Nomo removed the value).
         key.unregister().unwrap();
         set(&[2, 0, 0, 0]);
         key.restore_off(Some(&[2, 0, 0, 0])).unwrap();
         assert!(!login_item::startup_approved(switch(&key).as_deref()));
         assert_eq!(key.state(), OsState::Off);
+        // An antivirus (or the user) deletes the value of an item recorded on: the next start records it off and
+        // writes nothing back, again and again.
+        std::fs::write(paths.login_item(), "on").unwrap();
+        key.unregister().unwrap();
+        approved.delete_value(name).unwrap();
+        for _ in 0..3 {
+            login_item::sync(&paths, true, &mut key);
+        }
+        assert_eq!(key.read(RESTORE_RUN).unwrap(), None);
+        assert_eq!(switch(&key), None);
+        assert_eq!(
+            login_item::report(&paths),
+            login_item::Report::TurnedOffInOs
+        );
+        // Setup after an older uninstall (turned off, nothing saved): one restore, `03` + now.
+        login_item::on_setup(&paths);
+        login_item::sync(&paths, true, &mut key);
+        assert!(key.names_this_exe());
+        assert_eq!(switch(&key).and_then(|s| s.first().copied()), Some(3));
+        assert!(!paths.login_item_switch().exists());
         // Listed already, even naming another path: left as it is.
         let elsewhere = r#""C:\Nowhere\nomo-desktop.exe""#;
         hkcu.open_subkey_with_flags(RESTORE_RUN, KEY_SET_VALUE)

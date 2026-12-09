@@ -169,8 +169,8 @@ fn the_login_item_rule() {
         ((true, false, false, On), Nothing),
         ((true, false, true, On), Nothing),
         ((true, false, true, NeedsApproval), Nothing),
-        // Nomo added it, the OS or the user turned it off: never turned on; listed again switched off when an
-        // uninstall or an unpair took it off the list (Windows; a no-op elsewhere).
+        // Nomo added it, the OS or the user turned it off: never turned on; listed again switched off only when
+        // Nomo itself removed it (`sync` checks the marker; Windows; a no-op elsewhere).
         ((true, false, true, Off), RestoreOff),
         // Opted out: removed, never added.
         ((true, true, false, On), Unregister),
@@ -566,8 +566,9 @@ impl LoginItemOs for Restoring {
 }
 
 /// NOM-332, the owner's PC: switched off in Task Manager, uninstalled, reinstalled. Uninstall saves the switch's
-/// exact bytes; the reinstall's sync hands them to `restore_off` (the Run value back, switched off), never
-/// registers it on, and forgets the saved copy. Turned on in Task Manager afterwards, the record follows.
+/// exact bytes (the marker that Nomo removed it); the reinstall's sync hands them to `restore_off` (the Run value
+/// back, switched off), never registers it on, and drops the marker. Turned on in Task Manager afterwards, the
+/// record follows.
 #[test]
 fn uninstall_while_off_then_reinstall_restores_the_same_switch() {
     let dir = TestDir::new("login-item-restore");
@@ -585,26 +586,48 @@ fn uninstall_while_off_then_reinstall_restores_the_same_switch() {
     assert_eq!(os.registered, 0, "turned on against the user's switch");
     assert!(!paths.login_item_switch().exists(), "the OS holds it again");
     assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
-    // Already listed: the next start asks again, with nothing saved (the OS keeps its own switch).
+    // Restored once: later starts leave the OS alone.
     login_item::sync(&paths, true, &mut os);
-    assert_eq!(os.restored, [Some(switch.to_vec()), None]);
+    assert_eq!(os.restored.len(), 1);
     // Switched on in Task Manager: on, and Nomo's record follows.
     os.on = true;
     login_item::sync(&paths, true, &mut os);
     assert_eq!(login_item::report(&paths), Report::On);
     assert_eq!(os.registered, 0);
 
-    // An uninstall from before the fix saved nothing: the restore gets nothing and writes `03` + now itself.
+    // An uninstall from before the fix saved nothing: nothing happens on its own, but setup (the user
+    // reinstalling) marks it once, and the restore gets an empty marker (`03` + now).
     let dir = TestDir::new("login-item-restore-old");
     let paths = StatePaths::at(dir.path());
     std::fs::write(paths.login_item(), "turned-off").unwrap();
     let mut os = Restoring::default();
     login_item::sync(&paths, true, &mut os);
-    assert_eq!(os.restored, [None]);
-    // A saved file that does not parse is nothing too.
+    assert_eq!(
+        os.restored.len(),
+        0,
+        "restored with no sign Nomo removed it"
+    );
+    login_item::on_setup(&paths);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.restored, [Some(Vec::new())]);
+    login_item::on_setup(&paths);
+    assert!(paths.login_item_switch().exists(), "setup marks again");
+    // A marker that does not parse is a marker with nothing saved.
     std::fs::write(paths.login_item_switch(), "not hex").unwrap();
     login_item::sync(&paths, true, &mut os);
-    assert_eq!(os.restored, [None, None]);
+    assert_eq!(os.restored, [Some(Vec::new()), None]);
+    // Setup keeps a marker that holds the user's bytes; it marks only a turned-off record.
+    let bytes = "070000000000000000000000";
+    std::fs::write(paths.login_item_switch(), bytes).unwrap();
+    login_item::on_setup(&paths);
+    assert_eq!(
+        std::fs::read_to_string(paths.login_item_switch()).unwrap(),
+        bytes
+    );
+    std::fs::remove_file(paths.login_item_switch()).unwrap();
+    std::fs::write(paths.login_item(), "on").unwrap();
+    login_item::on_setup(&paths);
+    assert!(!paths.login_item_switch().exists());
 
     // Enabled, uninstalled, reinstalled: added again, on, nothing saved or restored.
     let dir = TestDir::new("login-item-restore-on");
@@ -621,10 +644,71 @@ fn uninstall_while_off_then_reinstall_restores_the_same_switch() {
     assert_eq!(os.registered, 1);
     assert_eq!(os.restored.len(), 0, "restored an item that was on");
     assert_eq!(login_item::report(&paths), Report::On);
+
+    // A turned-off record with no switch left at uninstall: still Nomo's removal, marked empty.
+    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    login_item::on_uninstall(&paths, None);
+    assert_eq!(
+        std::fs::read_to_string(paths.login_item_switch()).unwrap(),
+        ""
+    );
 }
 
-/// The switch a restore writes: the user's own when it reads off, else `03 00 00 00` and now as a FILETIME
-/// (little-endian 100 ns ticks since 1601), what Task Manager writes. Never one that reads on.
+/// An antivirus, a cleaner or the user deletes the Run value Nomo added: Nomo Desktop's next start reads off
+/// and records it, and writes nothing (putting back what an antivirus removed is the persistence pattern a
+/// behaviour engine scores). An unpair that deletes a switched-off value is Nomo's own removal: the next
+/// pairing lists it again, off; one that found nothing to delete is not.
+#[test]
+fn only_what_nomo_removed_is_listed_again() {
+    let dir = TestDir::new("login-item-av");
+    let paths = StatePaths::at(dir.path());
+    std::fs::write(paths.login_item(), "on").unwrap();
+    let mut os = Restoring::default();
+    for _ in 0..3 {
+        login_item::sync(&paths, true, &mut os);
+    }
+    assert_eq!((os.registered, os.restored.len()), (0, 0));
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    assert!(!paths.login_item_switch().exists());
+    // Unpaired: a switched-off value Nomo deletes is marked, and the next pairing lists it again, off.
+    let dir = TestDir::new("login-item-unpair");
+    let paths = StatePaths::at(dir.path());
+    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    let mut os = Restoring::default();
+    login_item::sync(&paths, false, &mut os);
+    assert_eq!(
+        std::fs::read_to_string(paths.login_item_switch()).unwrap(),
+        ""
+    );
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.restored, [Some(Vec::new())]);
+    assert!(!paths.login_item_switch().exists());
+    // Unpaired again with the value already gone (deleted by someone else): nothing to delete, no mark.
+    let mut gone = GoneOff;
+    login_item::sync(&paths, false, &mut gone);
+    assert!(!paths.login_item_switch().exists());
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+}
+
+/// Off, and nothing there to delete.
+#[derive(Debug)]
+struct GoneOff;
+
+impl LoginItemOs for GoneOff {
+    fn state(&self) -> OsState {
+        OsState::Off
+    }
+    fn register(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn unregister(&mut self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+}
+
+/// The switch a restore writes: the user's own when it is Task Manager's 12 bytes reading off, else
+/// `03 00 00 00` and now as a FILETIME (little-endian 100 ns ticks since 1601), what Task Manager writes. Never
+/// one that reads on.
 #[test]
 fn the_restored_switch_always_reads_off() {
     use crate::base::clock::UnixMillis;
@@ -639,6 +723,7 @@ fn the_restored_switch_always_reads_off() {
         None,
         Some([2_u8, 0, 0, 0].as_slice()),
         Some(&[6]),
+        Some(&[3, 0, 0, 0]),
         Some(&[]),
     ] {
         let switch = login_item::off_switch(saved, now);

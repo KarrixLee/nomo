@@ -876,7 +876,7 @@ fn said_elevated_refusal(ctx: &Ctx) -> bool {
         error: Some(&why),
         hint: None,
     });
-    ctx.say("  not installed");
+    // Once, on stderr (where every setup refusal goes), not again under the heading.
     ctx.err(&format!("nomo-ai: Nomo — not installed: {why}"));
     true
 }
