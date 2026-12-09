@@ -3,8 +3,9 @@
 # allowlist: every hook starts nomo.exe and the loader maps each one at start, so a new one fails the build. The
 # names come from the PE import table (`llvm-readobj --coff-imports`, from rustup's `llvm-tools`), never from
 # strings in the file: packed data can run into a name (webpki's "...issuingdistributionpointntdll.dll" read as
-# a DLL in #93's run). Delay-loaded imports cost nothing at start; they are printed, not checked. Set
-# LLVM_READOBJ to use another llvm-readobj. An empty import list fails too, so a broken parse can never pass.
+# a DLL in #93's run). Delay-loaded imports cost nothing at start, but their list is exact too, so a new one
+# shows up here rather than slipping by. Set LLVM_READOBJ to use another llvm-readobj. An empty import list
+# fails too, so a broken parse can never pass.
 # --desktop: nomo-desktop.exe (NOM-331 ships it), the engine's list plus the tray icon's own DLLs.
 set -eu
 desktop=
@@ -14,13 +15,17 @@ f=$1
 readobj=${LLVM_READOBJ:-$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-readobj}
 
 # The tray icon's user32/gdi32/comctl32/uxtheme/dwmapi belong to nomo-desktop.exe, never here (NOM-338/339).
-# shell32.dll is here only because sysinfo (NOM-321) imports CommandLineToArgvW to split another process's
-# command line; as a static import it loads, with user32 and gdi32, at every hook start. It must leave this
-# list once nomo delay-loads it (NOM-343). dbghelp.dll is no import today (std loads it with LoadLibrary only
-# to print a backtrace); it stays listed so that becoming one is not a failure.
-allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll dbghelp.dll kernel32.dll ntdll.dll oleaut32.dll pdh.dll powrprof.dll psapi.dll shell32.dll userenv.dll ws2_32.dll"
-# Nomo Desktop starts once per sign-in, not per hook: the tray icon's windowing DLLs are fine there.
-[ -z "$desktop" ] || allowed="$allowed comctl32.dll dwmapi.dll gdi32.dll ole32.dll user32.dll uxtheme.dll"
+# shell32, oleaut32, pdh and powrprof are sysinfo's (NOM-321): nomo delay-loads them (engine/build.rs, NOM-349),
+# so a start that reads no other process's command line never maps them, nor the user32, gdi32 and combase
+# they bring. dbghelp.dll is no import (std loads it with LoadLibrary only to print a backtrace).
+allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll kernel32.dll ntdll.dll psapi.dll userenv.dll ws2_32.dll"
+delay_expected="oleaut32.dll pdh.dll powrprof.dll shell32.dll"
+# Nomo Desktop starts once per sign-in, not per hook: the tray icon's windowing DLLs are fine there, and it
+# links sysinfo's four statically (no delay-load).
+if [ -n "$desktop" ]; then
+  allowed="$allowed comctl32.dll dwmapi.dll gdi32.dll ole32.dll oleaut32.dll pdh.dll powrprof.dll shell32.dll user32.dll uxtheme.dll"
+  delay_expected=
+fi
 
 dump=$("$readobj" --coff-imports "$f")
 # The DLL names of one kind of block (`Import` or `DelayImport`), lower-cased, sorted, once each (a
@@ -37,7 +42,7 @@ if [ -z "$got" ]; then
   exit 1
 fi
 echo "check-windows-imports: $f imports:" $got
-[ -z "$delayed" ] || echo "check-windows-imports: $f delay-loads (not checked):" $delayed
+echo "check-windows-imports: $f delay-loads:" ${delayed:-none}
 status=0
 for dll in $got; do
   case " $allowed " in
@@ -45,4 +50,10 @@ for dll in $got; do
     *) echo "check-windows-imports: $f imports $dll, which is not on the allowlist" >&2; status=1 ;;
   esac
 done
+# Sorted the same way as `names`, so one string comparison checks the delay-load list both ways.
+want=$(printf '%s\n' $delay_expected | sed '/^$/d' | sort -u)
+if [ "$delayed" != "$want" ]; then
+  echo "check-windows-imports: $f delay-loads [" $delayed "], expected [" $want "]" >&2
+  status=1
+fi
 exit "$status"

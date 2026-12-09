@@ -72,6 +72,21 @@ fn main() {
         if dev { "1" } else { "0" }
     );
 
+    // Windows (NOM-349): every hook starts `nomo`, and the loader maps each STATIC import at every start, with
+    // what that DLL imports in turn (shell32 brings user32, gdi32 and imm32; oleaut32 brings combase; powrprof
+    // brings umpdc). These four are there only for sysinfo: pdh and powrprof for its CPU counters and oleaut32
+    // for windows-core's rich error text, none of which we call, and shell32 for the `CommandLineToArgvW` that
+    // splits another process's command line. Delay-loaded, each maps on its first call instead, so a start
+    // that reads no command line never maps any of them (NOM-343's runner measurement for shell32 + oleaut32:
+    // 13.1 -> 8.3 ms per start). `delayimp.lib` is MSVC's delay-load helper. The `nomo` binary only: Nomo
+    // Desktop starts once per sign-in. tools/check-windows-imports.sh expects exactly this list.
+    if target("CARGO_CFG_TARGET_OS") == "windows" && target("CARGO_CFG_TARGET_ENV") == "msvc" {
+        for dll in ["shell32.dll", "oleaut32.dll", "pdh.dll", "powrprof.dll"] {
+            println!("cargo:rustc-link-arg-bin=nomo=/DELAYLOAD:{dll}");
+        }
+        println!("cargo:rustc-link-arg-bin=nomo=delayimp.lib");
+    }
+
     let mut files = Vec::new();
     collect(Path::new("src"), &mut files);
     // Everything that decides what the binary does: every file under src (not only .rs: an
