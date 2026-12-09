@@ -120,7 +120,7 @@ export function npmPackage(sb: Sandbox, version = INSTALLER_VERSION): string {
 /** A fake installed plugin copy at `root` (absolute): `dist/<entry>.mjs` for each entry and a run.sh that
  *  appends `<entry> <args>` to `<root>/calls.log`, prints `from-<entry>`, then runs `body` (default exit 0). */
 export function fakeCopy(sb: Sandbox, root: string, opts: { entries?: string[]; body?: string; version?: string } = {}): { root: string; calls: () => string } {
-  for (const e of opts.entries ?? ["pair", "reset", "status-cmd", "unpair"]) sb.write(join(root, "dist", `${e}.mjs`), "");
+  for (const e of opts.entries ?? ["pair", "reset", "status-cmd", "unpair", "usage"]) sb.write(join(root, "dist", `${e}.mjs`), "");
   if (opts.version) sb.write(join(root, ".claude-plugin", "plugin.json"), { name: "nomo-cc", version: opts.version });
   sb.write(join(root, "scripts", "run.sh"),
     `#!/bin/sh\ne=$(basename "$1" .mjs); shift; echo "$e $*" >> '${join(root, "calls.log")}'; echo "from-$e"\n${opts.body ?? "exit 0"}\n`, { mode: 0o755 });
