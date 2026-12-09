@@ -113,7 +113,7 @@ fn no_http2_in_the_dependency_tree() {
 /// its own: `sysctl(KERN_PROCARGS2)` in `base/procs/macos_argv.rs` (owner decision, NOM-227) and
 /// `SetHandleInformation` in `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101).
 #[test]
-fn unsafe_lives_in_exactly_one_audited_place() {
+fn unsafe_lives_only_in_the_two_audited_places() {
     fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();

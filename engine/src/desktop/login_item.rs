@@ -133,7 +133,8 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
     let opted_out = fsx::flag_exists(&paths.no_login_item());
     let added = paths.login_item().exists();
     let before = os.state();
-    match decide(paired, opted_out, added, before) {
+    let action = decide(paired, opted_out, added, before);
+    match action {
         Action::Nothing => {}
         Action::Register => {
             if os.register().is_err() {
@@ -141,25 +142,31 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
             }
         }
         Action::Unregister => {
-            // Already gone (the user deleted it themselves) is removed too.
-            if os
+            // Already gone (the user deleted it themselves) counts as done.
+            let done = os
                 .unregister()
                 .or_else(|e| match e.kind() {
                     std::io::ErrorKind::NotFound => Ok(()),
                     _ => Err(e),
                 })
-                .is_ok()
-            {
-                fsx::remove_if_present(&paths.login_item());
+                .is_ok();
+            if !done {
+                return;
             }
-            return;
+            // An item the user had turned off (or deleted) stays the user's "off": the record is kept, so a
+            // new pairing never adds it again. Only an item that was on is forgotten.
+            if before != OsState::Off {
+                fsx::remove_if_present(&paths.login_item());
+                return;
+            }
         }
     }
     let word = match os.state() {
         OsState::On => ON,
         OsState::NeedsApproval => NEEDS_APPROVAL,
-        // Off after Nomo added it (now or earlier): the OS or the user turned it off. Never added = no record.
-        OsState::Off if added || before != OsState::Off => TURNED_OFF,
+        // Off after Nomo added it (now, earlier, or just now with the OS refusing to turn it on): the OS or the
+        // user turned it off, and it is never added again. Never added = no record.
+        OsState::Off if added || before != OsState::Off || action == Action::Register => TURNED_OFF,
         OsState::Off | OsState::Unsupported => return,
     };
     let _ = fsx::atomic_write(

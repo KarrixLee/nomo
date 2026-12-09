@@ -19,6 +19,10 @@ mod run_key;
 mod tray;
 
 fn main() {
+    // Windows (NOM-328): no child of ours inherits the pipes our starter handed us (`base::no_inherit`). First,
+    // while this is the only thread.
+    #[cfg(windows)]
+    nomo::base::no_inherit::keep_std_handles_from_children();
     let paths = StatePaths::from_env(&process_env).anchored();
     // The state-folder guard every `nomo` entry passes first (plan D93, D94): never a linked, foreign or
     // world-writable folder. Nothing is written there then, not even a trace line.

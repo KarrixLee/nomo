@@ -77,9 +77,11 @@ pub struct CompanionClaim {
 }
 
 /// How long a starting companion waits for the lock while another process holds it: an older companion it
-/// asked to stop (SIGTERM), or one whose pidfile does not name a live companion (still starting, or a stale
-/// file), and how often it tries in that window. Only at start, and bounded. Not a blocked thread: one that
-/// outlived a failed wait would take the lock later, in a process that has given up on it.
+/// asked to stop (SIGTERM; on Windows after the stop request's grace), or one whose pidfile does not name a
+/// live companion (still starting, or a stale file). Only at start, and bounded. The older companion is waited
+/// for by a blocked thread that lets go of the lock if the claim gave up ([`lock_in_background`]); the other
+/// case tries every [`TAKEOVER_POLL`], so a process that goes on after a failed claim (the in-process tests)
+/// never sees the lock taken behind its back, not even for a moment.
 const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const TAKEOVER_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
@@ -133,8 +135,7 @@ pub fn claim_companion(paths: &StatePaths) -> Result<CompanionClaim, NoClaim> {
             {
                 return Err(NoClaim::Kept);
             }
-            take_over(paths, &lock, holder.map(|h| h.pid))?;
-            lock
+            take_over(paths, lock, holder.map(|h| h.pid))?
         }
     };
     fsx::atomic_write(
@@ -161,32 +162,63 @@ fn names_nomo_desktop(cmd: &str) -> bool {
         .is_some_and(|n| n == format!("{}{}", ids::BINARY_NAME, std::env::consts::EXE_SUFFIX))
 }
 
-/// Wait for the lock, after asking the older companion `older` (when one runs) to quit: SIGTERM on Unix.
+/// Take the lock, after asking the older companion `older` (when one runs) to quit: SIGTERM on Unix.
 #[cfg(unix)]
-fn take_over(_paths: &StatePaths, lock: &File, older: Option<Pid>) -> Result<(), NoClaim> {
-    if let Some(pid) = older {
-        // A process that already exited cannot be signalled; the lock wait decides either way.
-        let _ = crate::base::procs::terminate(pid);
-    }
-    wait_for_lock(lock, TAKEOVER_WAIT)
+fn take_over(_paths: &StatePaths, lock: File, older: Option<Pid>) -> Result<File, NoClaim> {
+    let Some(pid) = older else {
+        return wait_for_lock(&lock, TAKEOVER_WAIT).map(|()| lock);
+    };
+    let held = lock_in_background(lock)?;
+    // A process that already exited cannot be signalled; the lock wait decides either way.
+    let _ = crate::base::procs::terminate(pid);
+    taken_within(&held, TAKEOVER_WAIT)
 }
 
 /// Windows (NOM-328): ask with `companion.stop` (the companion quits when it sees it,
 /// [`exit_when_asked_to_stop`]); stop hard (`taskkill /F`) only a companion still running after
 /// [`ownership::STOP_GRACE`]. Safe even then: a companion holds a lock and nothing else.
 #[cfg(windows)]
-fn take_over(paths: &StatePaths, lock: &File, older: Option<Pid>) -> Result<(), NoClaim> {
+fn take_over(paths: &StatePaths, lock: File, older: Option<Pid>) -> Result<File, NoClaim> {
     let Some(pid) = older else {
-        return wait_for_lock(lock, TAKEOVER_WAIT);
+        return wait_for_lock(&lock, TAKEOVER_WAIT).map(|()| lock);
     };
+    let held = lock_in_background(lock)?;
     let request = ownership::StopRequest::send(paths.companion_stop(), pid);
-    let mut taken = wait_for_lock(lock, ownership::STOP_GRACE);
+    let mut taken = taken_within(&held, ownership::STOP_GRACE);
     // Only the very companion asked (pid and start time, checked right before the kill).
-    if taken == Err(NoClaim::StillHeld) && request.terminate_if_same() {
-        taken = wait_for_lock(lock, TAKEOVER_WAIT);
+    if matches!(taken, Err(NoClaim::StillHeld)) && request.terminate_if_same() {
+        taken = taken_within(&held, TAKEOVER_WAIT);
     }
     request.clear();
     taken
+}
+
+/// Block on `lock` in a thread of its own (no polling: the OS wakes it when the older companion is gone) and
+/// hand the file back once it is locked. A claim that gave up meanwhile has dropped the receiver: the thread's
+/// send then fails and the file, and its lock, are let go at once, so a process that goes on (a test) never
+/// keeps a lock it stopped waiting for.
+fn lock_in_background(lock: File) -> Result<std::sync::mpsc::Receiver<File>, NoClaim> {
+    let (tell, held) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("nomo-companion-lock".to_owned())
+        .spawn(move || {
+            if lock.lock().is_ok() {
+                let _ = tell.send(lock);
+            }
+        })
+        .map_err(|_| NoClaim::LockFailed)?;
+    Ok(held)
+}
+
+/// The lock [`lock_in_background`] took, within `wait`.
+fn taken_within(
+    held: &std::sync::mpsc::Receiver<File>,
+    wait: std::time::Duration,
+) -> Result<File, NoClaim> {
+    held.recv_timeout(wait).map_err(|e| match e {
+        std::sync::mpsc::RecvTimeoutError::Timeout => NoClaim::StillHeld,
+        std::sync::mpsc::RecvTimeoutError::Disconnected => NoClaim::LockFailed,
+    })
 }
 
 /// Windows (NOM-328): quit this companion as soon as `companion.stop` names it (a newer one taking over),
@@ -216,7 +248,9 @@ pub fn exit_when_asked_to_stop(paths: &StatePaths) -> Option<crate::base::watch:
     watch
 }
 
-/// Take the lock once its holder lets go, within `wait`.
+/// Take the lock once its holder lets go, within `wait`, when no live companion holds it (one still starting,
+/// or a stale pidfile): checked every [`TAKEOVER_POLL`], bounded, only at start.
+// ponytail: 20 ms checks, here only; the takeover of a live older companion blocks in a thread instead.
 fn wait_for_lock(lock: &File, wait: std::time::Duration) -> Result<(), NoClaim> {
     let deadline = std::time::Instant::now() + wait;
     loop {

@@ -170,10 +170,6 @@ fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     Ok(std::fs::read(a)? == std::fs::read(b)?)
 }
 
-/// Delete every renamed-aside copy in `dir`. One that still runs cannot be deleted on Windows and is left
-/// for the next install.
-// ponytail: an old copy in use waits for the next install (a few MB on disk); a prune at companion start is
-// the upgrade if that ever matters.
 /// Written in the last minute (or its time cannot be read: then left alone too).
 fn recently_written(entry: &std::fs::DirEntry) -> bool {
     entry
@@ -186,6 +182,10 @@ fn recently_written(entry: &std::fs::DirEntry) -> bool {
         })
 }
 
+/// Delete every renamed-aside copy in `dir`. One that still runs cannot be deleted on Windows and is left
+/// for the next install.
+// ponytail: an old copy in use waits for the next install (a few MB on disk); a prune at companion start is
+// the upgrade if that ever matters.
 fn prune_old_copies(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -195,7 +195,7 @@ fn prune_old_copies(dir: &Path) {
         let name = name.to_string_lossy();
         // Old copies, and a `.new` an install that was cut off left behind (not one written in the last
         // minute: another install may be copying it right now).
-        if name.contains(OLD_MARK) || name.ends_with(NEW_MARK) && !recently_written(&entry) {
+        if name.contains(OLD_MARK) || (name.ends_with(NEW_MARK) && !recently_written(&entry)) {
             let _ = std::fs::remove_file(entry.path());
         }
     }

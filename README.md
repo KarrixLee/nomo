@@ -887,12 +887,13 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   copy of `nomo.exe` in `%LOCALAPPDATA%\Programs\Nomo Desktop` (per user, no administrator rights). The
   watchdog runs from that copy whenever its `build-stamp` file names the same build, so the plugin folder's
   file is not kept in use: Windows cannot replace a running program, so an update renames the running copy
-  aside, puts the new one in its place and deletes old copies once nothing runs them. While paired, Nomo Desktop adds itself to start at sign-in with a `Nomo Desktop` value under
+  aside, puts the new one in its place and deletes old copies once nothing runs them. While paired, Nomo
+  Desktop adds itself to start at sign-in with a `Nomo Desktop` value under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, written by Nomo Desktop itself (no `reg.exe`, no
   script): its data is the quoted path of `nomo-desktop.exe` and nothing else, and Nomo Desktop starts
-  `nomo.exe` directly, never through `cmd.exe` or PowerShell.
-  If you turn it off in Task Manager or in Settings > Apps > Startup, it is never added again. Once unpaired,
-  Nomo Desktop removes the value. Both programs start with no console window. A watchdog is asked to stop
+  `nomo.exe` directly, never through `cmd.exe` or PowerShell. If you turn it off in Task Manager or in
+  Settings > Apps > Startup (or delete it), it is never added again, not even after you pair again. Once
+  unpaired, Nomo Desktop removes the value. Both programs start with no console window. A watchdog is asked to stop
   through `watchdog.stop`, an older Nomo Desktop through `companion.stop`, and either is stopped hard only
   if it is still running 5 s later.
   On macOS, Nomo Desktop shows a menu bar icon (no Dock icon, no window, no web view): the link status,

@@ -1,4 +1,5 @@
-//! Windows (NOM-328): our own stdin, stdout and stderr made non-inheritable before a long-lived child starts.
+//! Windows (NOM-328): our own stdin, stdout and stderr made non-inheritable, first thing in each binary's
+//! `main` (single-threaded then, so no spawn races it).
 //!
 //! `CreateProcess` as std calls it (`bInheritHandles = TRUE`, no handle list) hands the child EVERY inheritable
 //! handle of ours, not only the three it was given. The pipes a caller reads our output through (node, Claude
@@ -20,11 +21,13 @@ use windows_sys::Win32::Foundation::{
     HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
 };
 
-/// Clear the inherit flag of our three standard handles. Idempotent and best-effort: a missing handle (a GUI
-/// program started with none) is skipped, and a refused call changes nothing.
-// ponytail: std handles only; another inheritable handle a caller passed through the C runtime's hidden
-// table would still go along. `Command::inherit_handles(false)` (Rust 1.101.0) closes both: replace this
-// module with it at the next toolchain bump.
+/// Clear the inherit flag of our three standard handles. Called first thing in `main` (both binaries), before
+/// any thread or child exists. Idempotent and best-effort: a missing handle (a GUI program started with none)
+/// is skipped, and a refused call changes nothing.
+// ponytail: std handles only; any OTHER inheritable handle a parent passed us (through the C runtime's hidden
+// table, or any handle it simply had marked inheritable) would still go along to our children.
+// `Command::inherit_handles(false)` (Rust 1.101.0) closes that: replace this module with it at the toolchain
+// bump (NOM-361), with a test, since it also changes how std's own `Stdio::null()` handles are passed.
 #[expect(unsafe_code, reason = "the audited call, NOM-328")]
 pub fn keep_std_handles_from_children() {
     let handles = [
@@ -37,10 +40,11 @@ pub fn keep_std_handles_from_children() {
             continue;
         }
         // SAFETY: `SetHandleInformation` takes a handle VALUE and two flag words and touches no memory of
-        // ours: no pointer is read or written. `handle` is one of this process's standard handles, which
-        // nothing in the engine closes; a value that is no live handle only makes the call fail
-        // (`ERROR_INVALID_HANDLE`). The mask names only `HANDLE_FLAG_INHERIT` and the value clears it, so the
-        // worst any call can do is make one of our own handles non-inheritable.
+        // ours: no pointer is read or written. `handle` is the value this process holds as a standard handle,
+        // which nothing in the engine closes; were it stale, it could only name ANOTHER handle of this process
+        // (handle values are per process) or none (the call fails). The mask names only `HANDLE_FLAG_INHERIT`
+        // and the value clears it, so the whole effect is bounded to clearing the inherit flag on one of our
+        // own handles.
         let _ = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
     }
 }

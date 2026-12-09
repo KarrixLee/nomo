@@ -267,14 +267,24 @@ fn sync_follows_the_rule_and_survives_what_the_user_did() {
     assert_eq!(login_item::report(&paths), Report::Unknown);
     login_item::sync(&paths, true, &mut os);
     assert_eq!(os.calls.last(), Some(&"register"));
-    // Switched off in the OS, then unpaired: removed all the same, and nothing is remembered.
+    // Switched off in the OS, then unpaired: removed all the same, but the user's "off" is remembered, so the
+    // next pairing never adds it again (on Windows a switched-off item keeps reading off: re-adding it would
+    // rewrite the Run value at every start).
     os.state = OsState::Off;
     login_item::sync(&paths, true, &mut os);
     assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
     let before = os.calls.len();
     login_item::sync(&paths, false, &mut os);
     assert_eq!(os.calls.get(before), Some(&"unregister"));
-    assert_eq!(login_item::report(&paths), Report::Unknown);
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    let before = os.calls.len();
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(
+        os.calls.len(),
+        before,
+        "re-added after the user turned it off"
+    );
     // "Requires approval" is remembered as such.
     let mut waiting = FakeOs {
         state: OsState::Off,
@@ -287,9 +297,10 @@ fn sync_follows_the_rule_and_survives_what_the_user_did() {
     assert_eq!(login_item::report(&paths), Report::NeedsApproval);
 }
 
-/// An item the user already deleted: unregistering finds nothing, and Nomo forgets it all the same.
+/// An item the user already deleted is the user's "off" too: unpairing finds nothing to remove and keeps the
+/// record, so a new pairing never adds it again.
 #[test]
-fn an_item_already_gone_is_forgotten_on_unpair() {
+fn an_item_the_user_deleted_stays_off_after_unpair() {
     #[derive(Debug)]
     struct Gone;
     impl LoginItemOs for Gone {
@@ -305,9 +316,26 @@ fn an_item_already_gone_is_forgotten_on_unpair() {
     }
     let dir = TestDir::new("login-item-gone");
     let paths = StatePaths::at(dir.path());
-    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    std::fs::write(paths.login_item(), "on").unwrap();
     login_item::sync(&paths, false, &mut Gone);
-    assert!(!paths.login_item().exists());
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+}
+
+/// An OS that leaves a just-added item off (Windows with the user's `StartupApproved` switch still off) is
+/// recorded as off at once, so the item is added once and never again at each start.
+#[test]
+fn an_item_the_os_keeps_off_is_added_once() {
+    let dir = TestDir::new("login-item-kept-off");
+    let paths = StatePaths::at(dir.path());
+    let mut os = FakeOs {
+        state: OsState::Off,
+        allow: OsState::Off,
+        calls: Vec::new(),
+    };
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register"]);
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
 }
 
 #[test]

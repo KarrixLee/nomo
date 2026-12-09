@@ -57,17 +57,19 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
 - **Comments explain why** (a trap, a field incident, a frozen name), never what the next line does.
   Carry over the TypeScript comments that record incidents; that history is the point.
 - **No `unsafe`, with exactly two audited exceptions.** Kernel facts come from vetted crates (plan D2).
-  The single exception (owner decision, NOM-227) is the `sysctl(KERN_PROCARGS2)` call that reads another
+  The first (owner decision, NOM-227) is the `sysctl(KERN_PROCARGS2)` call that reads another
   process's argv on macOS, because no vetted crate exposes it safely. It lives in one isolated module,
   `engine/src/base/procs/macos_argv.rs`: one private function carries `#[allow(unsafe_code)]`, its block
   holds the one FFI call with a written `SAFETY` argument, the parser around it is safe, Miri-checked and
-  fuzzed. The crate lint is `unsafe_code = "deny"` (not `forbid`) only so that one function can opt in;
+  fuzzed. The crate lint is `unsafe_code = "deny"` (not `forbid`) only so these two functions can opt in;
   `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` and `unsafe_op_in_unsafe_fn` are denied,
-  and `engine/tests/supply_chain.rs` fails if `unsafe` appears anywhere else. The second (NOM-328) is the
-  `SetHandleInformation` call in `engine/src/base/no_inherit.rs`, Windows only, built the same way: without
-  it every detached child inherits a caller's output pipes and the caller hangs, std's fix
-  (`Command::inherit_handles`) is stable only from Rust 1.101, and it is deleted at that toolchain bump.
-  Nowhere else, ever.
+  and `engine/tests/supply_chain.rs` fails if `unsafe` appears anywhere else. The second (owner decision,
+  NOM-328) is Windows only: `engine/src/base/no_inherit.rs`, one `pub fn keep_std_handles_from_children`
+  carrying `#[expect(unsafe_code, reason = ..)]` (a crate-visible function, called first thing in both
+  binaries' `main`), whose one block calls `SetHandleInformation` to clear the inherit flag on our three
+  standard handles, with a written `SAFETY` argument. Without it every child inherits a caller's output
+  pipes and a long-lived one makes the caller hang; std's fix (`Command::inherit_handles`) is stable only
+  from Rust 1.101, and the module is deleted at that toolchain bump (NOM-361). Nowhere else, ever.
 - **No clever macros, trait gymnastics or generic layers with one user.** Boring and obvious wins.
 
 ## 5. Tests
