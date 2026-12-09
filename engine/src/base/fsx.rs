@@ -267,10 +267,46 @@ fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
 }
 
 /// `ACCESS_DENIED`, `SHARING_VIOLATION` or `LOCK_VIOLATION`: what a rename over a file another program holds
-/// open fails with (`ACCESS_DENIED` when that program opened it for deletion or mapped it).
-#[cfg(windows)]
+/// open fails with (`ACCESS_DENIED` when that program opened it for deletion or mapped it). Win32 codes:
+/// meaningful only on Windows (elsewhere 5 and 32 are errnos), so callers off Windows never ask.
 fn is_in_use(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// The first pause of [`retry_while_in_use`], doubled after each try: 10 + 20 + … + 1280 ms, ~2.5 s in all, as
+/// `bin/nomo-ai.mjs`'s `renameRetried`.
+const IN_USE_FIRST_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+const IN_USE_PAUSES: u32 = 8;
+
+/// `op` (a rename or a delete in the install folder), tried again while Windows says the file is in use
+/// ([`is_in_use`]): a scanner (Defender) holds a freshly written `.exe` open for a moment, and an Explorer window
+/// can hold the folder. Off Windows `op` runs once. Blocks this thread, so only one-shot CLI paths call it
+/// (setup's install and uninstall), never a hook or the helper.
+///
+/// # Errors
+///
+/// `op`'s last error.
+// ponytail: a blocking poll with backoff, bounded at ~2.5 s: nothing tells us when a scanner lets go.
+pub fn retry_while_in_use<T>(op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retried(IN_USE_FIRST_PAUSE, |e| cfg!(windows) && is_in_use(e), op)
+}
+
+/// [`retry_while_in_use`]'s loop: `op`, then up to [`IN_USE_PAUSES`] more tries while `again` says so, the pause
+/// doubling from `first`.
+fn retried<T>(
+    first: std::time::Duration,
+    again: impl Fn(&io::Error) -> bool,
+    mut op: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let mut pause = first;
+    for _ in 0..IN_USE_PAUSES {
+        match op() {
+            Err(e) if again(&e) => std::thread::sleep(pause),
+            done => return done,
+        }
+        pause = pause.saturating_mul(2);
+    }
+    op()
 }
 
 /// `{event:"atomic-write",result:"busy",file,code,tries}` in this process's state folder trace, as the panic
@@ -1150,6 +1186,68 @@ pub(crate) mod testdir {
 #[cfg(test)]
 mod text_tests {
     use super::*;
+
+    /// The install folder's renames and deletes are tried again only while the file is in use (a scanner
+    /// holding a fresh `.exe`), a bounded number of times; any other error, or success, ends it at once.
+    #[test]
+    fn an_in_use_file_is_tried_again_a_bounded_number_of_times() {
+        let in_use = || io::Error::from_raw_os_error(32);
+        let mut tries = 0;
+        let got = retried(std::time::Duration::ZERO, is_in_use, || {
+            tries += 1;
+            if tries < 3 { Err(in_use()) } else { Ok(tries) }
+        });
+        assert_eq!(got.ok(), Some(3), "released on the third try");
+
+        let mut tries = 0;
+        let got: io::Result<()> = retried(std::time::Duration::ZERO, is_in_use, || {
+            tries += 1;
+            Err(in_use())
+        });
+        assert_eq!(got.map_err(|e| e.raw_os_error()), Err(Some(32)));
+        assert_eq!(tries, IN_USE_PAUSES + 1, "bounded");
+
+        let mut tries = 0;
+        let got: io::Result<()> = retried(std::time::Duration::ZERO, is_in_use, || {
+            tries += 1;
+            Err(io::ErrorKind::NotFound.into())
+        });
+        assert!(got.is_err());
+        assert_eq!(tries, 1, "another error is never retried");
+        assert!(is_in_use(&io::Error::from_raw_os_error(5)));
+        assert!(!is_in_use(&io::Error::from_raw_os_error(2)));
+    }
+
+    /// Off Windows nothing is in use in the Win32 sense: one try, whatever the code. On Windows the same code
+    /// is tried again (`an_in_use_file_is_tried_again_a_bounded_number_of_times` pins the loop).
+    #[cfg(not(windows))]
+    #[test]
+    fn off_windows_an_op_runs_once() {
+        let mut tries = 0;
+        let got: io::Result<()> = retry_while_in_use(|| {
+            tries += 1;
+            Err(io::Error::from_raw_os_error(32))
+        });
+        assert!(got.is_err());
+        assert_eq!(tries, 1);
+    }
+
+    /// On Windows a sharing violation is tried again (here released on the second try).
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_sharing_violation_is_tried_again() {
+        let mut tries = 0;
+        let got = retry_while_in_use(|| {
+            tries += 1;
+            if tries < 2 {
+                Err(io::Error::from_raw_os_error(32))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(got.is_ok());
+        assert_eq!(tries, 2);
+    }
 
     /// The Windows state-root walk is lexical, so a `.`/`..` name (or one Windows trims to it) must never
     /// reach it (NOM-359).

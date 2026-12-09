@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use super::agents::AgentId;
 use super::ctx::Ctx;
+use crate::base::fsx::retry_while_in_use;
 use crate::desktop::{ids, install};
 
 /// Nomo Desktop as the release publishes it (`plugin/bin/`, SHA256SUMS) and the npx bootstrap saves it,
@@ -77,9 +78,10 @@ pub enum Removal {
 /// Why a test run's `uninstall` left the sign-in entry alone: its `--json` reason.
 pub const SIGN_IN_LEFT: &str = "sign-in entry left alone: NOMO_SKIP_WATCHDOG=1";
 
-/// The refusals when a stop did not take.
+/// The refusals when a stop did not take. Windows has no tray icon to quit from: Task Manager is the way out.
 #[cfg(any(windows, test))]
-const COMPANION_RUNNING: &str = "Nomo Desktop is still running; close it and try again.";
+const COMPANION_RUNNING: &str =
+    "Nomo Desktop is still running; end nomo-desktop.exe in Task Manager (Details) and try again.";
 #[cfg(any(windows, test))]
 const HELPER_RUNNING: &str = "the helper is still running; end it in Task Manager and try again.";
 
@@ -123,6 +125,16 @@ impl Ctx {
     ///
     /// What failed, in a line for the user.
     pub fn install_nomo_windows(&self) -> Result<(), String> {
+        let seams = crate::base::seams::Seams::from_env(&crate::base::paths::process_env);
+        // A test run starts nothing (NOMO_SKIP_WATCHDOG=1), so nothing would run elevated.
+        if !seams.skip_helper && elevated() {
+            return Err(format!(
+                "this terminal runs as Administrator, so Nomo Desktop and the helper would run elevated, where a \
+                 normal `{} uninstall` can neither see nor stop them. Run `{}` from a normal (not Administrator) \
+                 terminal.",
+                self.runner, self.runner
+            ));
+        }
         let hashes = expected_hashes(crate::base::paths::process_env(HASHES_VAR).as_deref())?;
         if hashes.is_none() && !crate::hook::shim_upkeep::DEV_BUILD {
             return Err(format!(
@@ -151,6 +163,10 @@ impl Ctx {
             self.say(&format!("  {} start Nomo Desktop", self.dim("would")));
             return Ok(());
         }
+        // Two `npx nomo-ai` at once would race on the same `nomo.exe.new`: one install folder changer at a time.
+        let _lock = self
+            .setup_lock(super::checkout::LOCK_WAIT)
+            .map_err(|f| format!("{} {}", f.error, f.hint))?;
         self.say(&format!("  {} copy {shown}", self.dim("$")));
         let [engine_sha, companion_sha] = hashes
             .as_ref()
@@ -167,15 +183,24 @@ impl Ctx {
             },
         )
         .map_err(|e| format!("could not install Nomo into {}: {e}", dir.display()))?;
-        if crate::base::seams::Seams::from_env(&crate::base::paths::process_env).skip_helper {
+        if seams.skip_helper {
             self.say(&self.dim("  not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)"));
             return Ok(());
         }
         // By its absolute path, no shell; a running older one hands over to it (`claim_companion`).
-        install::start_companion(&installed.companion)
+        let paths = crate::base::paths::StatePaths::from_env(&crate::base::paths::process_env);
+        let up = install::start_companion_checked(&installed.companion, &paths)
             .map_err(|e| format!("could not start {}: {e}", installed.companion.display()))?;
-        self.say("  Nomo Desktop started: it keeps Nomo running while this computer is paired, and starts");
-        self.say("  again when you sign in to Windows.");
+        if up {
+            self.say("  Nomo Desktop started: it keeps Nomo running while this computer is paired, and starts");
+            self.say("  again when you sign in to Windows.");
+        } else {
+            self.say("  Nomo Desktop was started but is not running after 5 s (an antivirus may still be");
+            self.say(&format!(
+                "  checking it). `{} status` shows whether it runs now; `{}` again starts it.",
+                self.runner, self.runner
+            ));
+        }
         Ok(())
     }
 
@@ -192,6 +217,7 @@ impl Ctx {
         // The spec sandbox's seam: a test run never touches this computer's real sign-in entry.
         let test_run =
             crate::base::seams::Seams::from_env(&crate::base::paths::process_env).skip_helper;
+        let paths = crate::base::paths::StatePaths::from_env(&crate::base::paths::process_env);
         if !dir.exists() {
             self.say(&format!(
                 "  nothing to remove: {} is not there",
@@ -200,9 +226,23 @@ impl Ctx {
             // The folder deleted by hand, or a test run's uninstall: its sign-in entry may still be there, and
             // removing one that is not is fine.
             if !self.dry {
-                self.say(&format!("  {} {}", self.dim("$"), unregister(test_run)?));
+                self.say(&format!(
+                    "  {} {}",
+                    self.dim("$"),
+                    unregister(test_run, &paths)?
+                ));
             }
             return Ok(Removal::NothingThere);
+        }
+        // The installed engine cannot delete its own running file: it would stop half way, with the stamp gone.
+        if let Ok(exe) = std::env::current_exe()
+            && runs_from(&dir, &exe)
+        {
+            return Err(format!(
+                "this is the installed copy of Nomo ({}), which cannot remove itself. Run `{} uninstall` instead.",
+                exe.display(),
+                self.runner
+            ));
         }
         let reason = test_run.then_some(SIGN_IN_LEFT);
         if self.dry {
@@ -213,7 +253,7 @@ impl Ctx {
             ));
             return Ok(Removal::Removed(reason));
         }
-        for line in take_out(&dir, stop_running, || unregister(test_run))? {
+        for line in take_out(&dir, stop_running, || unregister(test_run, &paths))? {
             self.say(&format!("  {} {line}", self.dim("$")));
         }
         Ok(Removal::Removed(reason))
@@ -256,8 +296,10 @@ fn take_out(
 /// another build), then `dir` itself. `Ok(false)`: other files are in it, so it stays. Never a recursive delete:
 /// the folder is the user's to put things in, and nothing of ours is in a subfolder.
 fn remove_our_files(dir: &Path) -> std::io::Result<bool> {
+    // Each delete tried again while a scanner (or an Explorer window) holds it for a moment.
+    let remove = |file: &Path| retry_while_in_use(|| std::fs::remove_file(file));
     let stamp = dir.join("build-stamp");
-    match std::fs::remove_file(&stamp) {
+    match remove(&stamp) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
@@ -266,7 +308,7 @@ fn remove_our_files(dir: &Path) -> std::io::Result<bool> {
         let entry = entry?;
         if entry.file_name().to_str().is_some_and(install::is_ours) && entry.file_type()?.is_file()
         {
-            std::fs::remove_file(entry.path())?;
+            remove(&entry.path())?;
         } else {
             foreign = true;
         }
@@ -274,8 +316,17 @@ fn remove_our_files(dir: &Path) -> std::io::Result<bool> {
     if foreign {
         return Ok(false);
     }
-    std::fs::remove_dir(dir)?;
+    retry_while_in_use(|| std::fs::remove_dir(dir))?;
     Ok(true)
+}
+
+/// Is `exe` in `dir` (this engine is the installed copy)? By folder identity, so another spelling of the same
+/// path (case, a short 8.3 name) still counts.
+fn runs_from(dir: &Path, exe: &Path) -> bool {
+    use crate::base::fsx::dir_id;
+    exe.parent()
+        .and_then(dir_id)
+        .is_some_and(|id| dir_id(dir) == Some(id))
 }
 
 /// Stop Nomo Desktop, then the helper; an error when either still runs. Whatever the stops reported (a
@@ -293,25 +344,19 @@ fn stop_running() -> Result<(), String> {
     both_gone(&paths, SETTLE_TRIES)
 }
 
-/// How many times [`both_gone`] looks, [`SETTLE_POLL`] apart: ~2 s for a stopped process to finish exiting.
+/// How many times [`both_gone`] looks, [`crate::desktop::SETTLE_POLL`] apart: ~2 s for a stopped process to
+/// finish exiting.
 #[cfg(windows)]
 const SETTLE_TRIES: u32 = 40;
-#[cfg(any(windows, test))]
-const SETTLE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The postcondition of the stops: neither Nomo Desktop's lock nor the helper's is held, the one sign that
 /// holds until the process is really gone (a crash included), unlike its pidfile. `Err` with the refusal
-/// when one is still held after `tries` looks.
-// ponytail: a bounded poll (~2 s) while an exiting process lets go of its lock; a blocking lock on a thread
-// is the upgrade if the wait ever matters.
+/// when one is still held after `tries` looks ([`crate::desktop::within`]).
 #[cfg(any(windows, test))]
 fn both_gone(paths: &crate::base::paths::StatePaths, tries: u32) -> Result<(), String> {
-    use crate::desktop::{companion_alive, helper_alive};
-    for _ in 1..tries {
-        if !companion_alive(paths) && !helper_alive(paths) {
-            return Ok(());
-        }
-        std::thread::sleep(SETTLE_POLL);
+    use crate::desktop::{companion_alive, helper_alive, within};
+    if within(tries, || !companion_alive(paths) && !helper_alive(paths)) {
+        return Ok(());
     }
     if companion_alive(paths) {
         Err(COMPANION_RUNNING.to_owned())
@@ -332,7 +377,10 @@ fn stop_running() -> Result<(), String> {
     Ok(())
 }
 
-/// Remove the sign-in entry, unless this is a test run (`test_run`), which never touches the real one.
+/// Remove the sign-in entry, unless this is a test run (`test_run`), which never touches the real one, and
+/// forget that Nomo added it ([`forget_added`](crate::desktop::login_item::forget_added)): with the value gone,
+/// a reinstall would otherwise read Nomo's own `on` as the user's "off" and never add it again. A `turned-off`
+/// record (the user's own "off") stays.
 #[cfg_attr(
     not(windows),
     expect(
@@ -340,14 +388,59 @@ fn stop_running() -> Result<(), String> {
         reason = "the registry step is Windows' alone"
     )
 )]
-fn unregister(test_run: bool) -> Result<&'static str, String> {
+fn unregister(
+    test_run: bool,
+    paths: &crate::base::paths::StatePaths,
+) -> Result<&'static str, String> {
     if test_run {
         return Ok("left the sign-in entry alone (NOMO_SKIP_WATCHDOG=1, a test run)");
     }
     #[cfg(windows)]
     remove_values(RUN_KEY, STARTUP_APPROVED_KEY, ids::WINDOWS_RUN_VALUE)
         .map_err(|e| format!("could not remove the sign-in entry: {e}"))?;
+    crate::desktop::login_item::forget_added(paths);
     Ok("removed the sign-in entry")
+}
+
+/// Would this process start Nomo Desktop and the helper elevated, where a normal terminal could have started
+/// them unelevated? `writable`: HKLM\SOFTWARE opened for writing (only an elevated administrator, or SYSTEM,
+/// may; nothing is written). `enable_lua`: the UAC policy (`Some(0)`: UAC off, every administrator always
+/// runs elevated, there is no normal terminal to ask for). `over_ssh`: an administrator signed in over SSH
+/// always gets an elevated token (the owner's test PC), so there is none there either.
+// ponytail: the built-in Administrator account with Admin Approval Mode off also always runs elevated and is
+// refused here; a token query (`GetTokenInformation(TokenElevationType)`) is the upgrade, through a vetted
+// crate, if anyone runs Nomo that way.
+#[cfg(any(windows, test))]
+fn refuses_elevated(writable: bool, enable_lua: Option<u32>, over_ssh: bool) -> bool {
+    writable && enable_lua != Some(0) && !over_ssh
+}
+
+/// [`refuses_elevated`] on this computer, with no `unsafe` (RUST-STYLE 4) and no shell: two registry opens
+/// through winreg, which never write.
+#[cfg(windows)]
+fn elevated() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE};
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let writable = hklm
+        .open_subkey_with_flags("SOFTWARE", KEY_SET_VALUE)
+        .is_ok();
+    let enable_lua = hklm
+        .open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+            KEY_QUERY_VALUE,
+        )
+        .and_then(|k| k.get_value::<u32, _>("EnableLUA"))
+        .ok();
+    let env = crate::base::paths::process_env;
+    let over_ssh = env("SSH_CONNECTION").is_some() || env("SSH_CLIENT").is_some();
+    refuses_elevated(writable, enable_lua, over_ssh)
+}
+
+/// Never asked off Windows (`windows_flow` is Windows' alone).
+#[cfg(not(windows))]
+const fn elevated() -> bool {
+    false
 }
 
 /// The sign-in entry's keys under HKCU, as NOM-328's `bin/nomo-desktop/run_key.rs` writes them.
@@ -537,18 +630,86 @@ mod tests {
         let mut unregistered = false;
         let out = take_out(
             &dir,
-            || Err("Nomo Desktop is still running; close it and try again.".to_owned()),
+            || Err(COMPANION_RUNNING.to_owned()),
             || {
                 unregistered = true;
                 Ok("removed the sign-in entry")
             },
         );
-        assert_eq!(
-            out,
-            Err("Nomo Desktop is still running; close it and try again.".to_owned())
-        );
+        assert_eq!(out, Err(COMPANION_RUNNING.to_owned()));
         assert!(!unregistered);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
+        // Windows has no tray icon to quit from: the refusal names Task Manager.
+        assert!(COMPANION_RUNNING.contains("nomo-desktop.exe in Task Manager (Details)"));
+    }
+
+    /// Setup refuses an elevated terminal only where a normal one was possible: UAC on (or unset: on by
+    /// default) and not over SSH (an administrator always gets an elevated token there).
+    #[test]
+    fn setup_refuses_an_elevated_terminal_only_where_a_normal_one_was_possible() {
+        assert!(refuses_elevated(true, Some(1), false));
+        assert!(
+            refuses_elevated(true, None, false),
+            "EnableLUA unset: UAC on"
+        );
+        assert!(
+            !refuses_elevated(false, Some(1), false),
+            "a normal terminal"
+        );
+        assert!(
+            !refuses_elevated(true, Some(0), false),
+            "UAC off: always elevated"
+        );
+        assert!(
+            !refuses_elevated(true, Some(1), true),
+            "over SSH: always elevated"
+        );
+    }
+
+    /// The installed engine refuses to uninstall itself (it cannot delete its own running file); a copy
+    /// anywhere else may.
+    #[test]
+    fn the_installed_engine_is_seen_as_running_from_the_install_folder() {
+        let tmp = TestDir::new("win-runs-from");
+        let dir = install_folder(&tmp);
+        let exe = std::env::consts::EXE_SUFFIX;
+        assert!(runs_from(&dir, &dir.join(format!("nomo{exe}"))));
+        let cache = tmp.path().join("nomo-ai").join("abc");
+        std::fs::create_dir_all(&cache).unwrap();
+        assert!(!runs_from(
+            &dir,
+            &cache.join(format!("nomo-windows-x86_64{exe}"))
+        ));
+        assert!(!runs_from(&tmp.path().join("gone"), &dir.join("nomo")));
+    }
+
+    /// A test run's uninstall leaves Nomo's login-item record alone, as it leaves the sign-in entry.
+    #[test]
+    fn a_test_runs_uninstall_keeps_the_login_item_record() {
+        let tmp = TestDir::new("win-unregister-test-run");
+        let paths = crate::base::paths::StatePaths::at(tmp.path());
+        std::fs::write(paths.login_item(), "on").unwrap();
+        assert!(unregister(true, &paths).is_ok());
+        assert!(paths.login_item().exists());
+    }
+
+    /// Off Windows (no registry to touch) the real `unregister` runs: Nomo's `on` is forgotten with the sign-in
+    /// entry, the user's `turned-off` stays. On Windows the same `forget_added` is pinned by
+    /// `desktop::tests::uninstall_then_reinstall_adds_the_item_again_and_keeps_the_users_off`.
+    #[cfg(not(windows))]
+    #[test]
+    fn uninstall_forgets_nomos_record_and_keeps_the_users_off() {
+        let tmp = TestDir::new("win-unregister");
+        let paths = crate::base::paths::StatePaths::at(tmp.path());
+        for (word, kept) in [
+            ("on", false),
+            ("needs-approval", false),
+            ("turned-off", true),
+        ] {
+            std::fs::write(paths.login_item(), word).unwrap();
+            assert!(unregister(false, &paths).is_ok());
+            assert_eq!(paths.login_item().exists(), kept, "{word}");
+        }
     }
 
     /// Only Nomo's files go (the programs, the stamp, old, cut-off and temp copies); a folder that then holds

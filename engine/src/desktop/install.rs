@@ -15,6 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::ids;
+use crate::base::fsx::retry_while_in_use;
 
 /// What is installed, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +168,24 @@ pub fn start_companion(companion: &Path) -> io::Result<()> {
     crate::helper::ownership::spawn_detached(companion, &[]).map(drop)
 }
 
+/// How many times [`start_companion_checked`] looks for the lock, [`super::SETTLE_POLL`] apart: ~5 s, room for
+/// an antivirus to check a fresh `.exe` on its first start.
+const START_TRIES: u32 = 100;
+
+/// [`start_companion`], then whether a Nomo Desktop holds its lock within ~5 s (the one just started, or an
+/// older one still handing over to it), so the caller says only what is true.
+///
+/// # Errors
+///
+/// The spawn's I/O error.
+pub fn start_companion_checked(
+    companion: &Path,
+    paths: &crate::base::paths::StatePaths,
+) -> io::Result<bool> {
+    start_companion(companion)?;
+    Ok(super::within(START_TRIES, || super::companion_alive(paths)))
+}
+
 /// The rename-aside suffix: `<name>.old-<pid>-<nanos>`, unique across processes and calls.
 const OLD_MARK: &str = ".old-";
 /// The copy being written: `<name>.new`, renamed into place once whole.
@@ -211,18 +230,20 @@ fn place(src: Source<'_>, dest: &Path) -> io::Result<()> {
         old.push(format!("{OLD_MARK}{}-{nanos}", std::process::id()));
         PathBuf::from(old)
     });
+    // Each rename tried again while a scanner holds the file (Defender reads a fresh `.exe` for a moment).
+    let rename = |from: &Path, to: &Path| retry_while_in_use(|| std::fs::rename(from, to));
     if let Some(aside) = &aside
-        && let Err(e) = std::fs::rename(dest, aside)
+        && let Err(e) = rename(dest, aside)
     {
         let _ = std::fs::remove_file(&new);
         return Err(e);
     }
-    if let Err(e) = std::fs::rename(&new, dest) {
+    if let Err(e) = rename(&new, dest) {
         let _ = std::fs::remove_file(&new);
         // Never leave the folder without this file: the old one goes back. When even that fails the error
         // says so, for the caller's trace: the folder then lacks `dest` until the next install.
         if let Some(aside) = &aside
-            && let Err(restore) = std::fs::rename(aside, dest)
+            && let Err(restore) = rename(aside, dest)
         {
             return Err(io::Error::new(
                 e.kind(),
@@ -266,8 +287,8 @@ fn recently_written(entry: &std::fs::DirEntry) -> bool {
         })
 }
 
-/// Delete every renamed-aside copy in `dir`. One that still runs cannot be deleted on Windows and is left
-/// for the next install.
+/// Delete every renamed-aside copy of ours in `dir` ([`is_ours`]: never a file of the user's that merely has
+/// such a suffix). One that still runs cannot be deleted on Windows and is left for the next install.
 // ponytail: an old copy in use waits for the next install (a few MB on disk); a prune at companion start is
 // the upgrade if that ever matters.
 fn prune_old_copies(dir: &Path) {
@@ -276,7 +297,9 @@ fn prune_old_copies(dir: &Path) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let name = name.to_string_lossy();
+        let Some(name) = name.to_str().filter(|n| is_ours(n)) else {
+            continue;
+        };
         // Old copies, and a `.new` an install that was cut off left behind (not one written in the last
         // minute: another install may be copying it right now).
         if name.contains(OLD_MARK) || (name.ends_with(NEW_MARK) && !recently_written(&entry)) {
@@ -354,11 +377,12 @@ mod tests {
         let src = tmp.path().join("e");
         write(&src, "x");
         let dir = tmp.path().join("d");
-        std::fs::create_dir_all(&dir).unwrap();
-        let stale = dir.join(format!("nomo{}.old-1-2", std::env::consts::EXE_SUFFIX));
+        // The pair already in place, so the install below copies nothing and only the prune can remove these.
+        install(&dir, &src, &src).unwrap();
+        let exe = std::env::consts::EXE_SUFFIX;
+        let stale = dir.join(format!("nomo{exe}.old-1-2"));
         write(&stale, "old");
-        // Names no install of this pair writes itself, so only the prune can remove them.
-        let half = dir.join(format!("cut-off{}.new", std::env::consts::EXE_SUFFIX));
+        let half = dir.join(format!("nomo{exe}.new"));
         write(&half, "cut off");
         std::fs::File::options()
             .write(true)
@@ -366,8 +390,23 @@ mod tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
             .unwrap();
-        let busy = dir.join(format!("in-progress{}.new", std::env::consts::EXE_SUFFIX));
+        let busy = dir.join(format!("nomo-desktop{exe}.new"));
         write(&busy, "another install is copying this right now");
+        // The user's own files with the same suffixes: not Nomo's names, never touched.
+        let theirs = [
+            dir.join(format!("notes{exe}.old-1-2")),
+            dir.join("report.old-draft"),
+            dir.join(format!("other{exe}.new")),
+        ];
+        for file in &theirs {
+            write(file, "mine");
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
+                .unwrap();
+        }
         install(&dir, &src, &src).unwrap();
         assert!(!stale.exists());
         assert!(
@@ -375,6 +414,9 @@ mod tests {
             "a half copy from a cut-off install is pruned too"
         );
         assert!(busy.exists(), "a copy written moments ago is left alone");
+        for file in &theirs {
+            assert!(file.exists(), "{} is the user's", file.display());
+        }
     }
 
     /// NOM-331: each copy is checked against the hash asked for in the install folder itself. A source swapped

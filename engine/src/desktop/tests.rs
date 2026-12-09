@@ -360,6 +360,48 @@ fn the_way_back_forgets_only_the_turned_off_record() {
     assert_eq!(login_item::report(&paths), Report::OptedOut);
 }
 
+/// Windows: install, uninstall (it deletes the Run value and forgets Nomo's `on`), reinstall: the item is added
+/// again. Without the forget, the reinstall's sync read "Nomo added it, the OS says off" as the user's own
+/// "off": recorded `turned-off`, never re-added, and `status` blamed Task Manager. A `turned-off` the user set
+/// survives the same round trip.
+#[test]
+fn uninstall_then_reinstall_adds_the_item_again_and_keeps_the_users_off() {
+    for allow in [OsState::On, OsState::NeedsApproval] {
+        let dir = TestDir::new("login-item-reinstall");
+        let paths = StatePaths::at(dir.path());
+        let mut os = FakeOs {
+            state: OsState::Off,
+            allow,
+            calls: Vec::new(),
+        };
+        login_item::sync(&paths, true, &mut os);
+        assert_eq!(os.calls, ["register"]);
+        // `uninstall`: Nomo Desktop stopped, the Run value deleted in-process, Nomo's record forgotten.
+        os.state = OsState::Off;
+        assert!(login_item::forget_added(&paths), "{allow:?}");
+        assert_eq!(login_item::report(&paths), Report::Unknown);
+        // Reinstalled, still paired: the companion's first sync adds it again.
+        login_item::sync(&paths, true, &mut os);
+        assert_eq!(os.calls, ["register", "register"], "{allow:?}");
+        assert_ne!(login_item::report(&paths), Report::TurnedOffInOs);
+    }
+
+    let dir = TestDir::new("login-item-reinstall-off");
+    let paths = StatePaths::at(dir.path());
+    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    assert!(!login_item::forget_added(&paths));
+    let mut os = FakeOs {
+        state: OsState::Off,
+        allow: OsState::On,
+        calls: Vec::new(),
+    };
+    login_item::sync(&paths, true, &mut os);
+    assert!(os.calls.is_empty(), "the user's off survives a reinstall");
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    std::fs::remove_file(paths.login_item()).unwrap();
+    assert!(!login_item::forget_added(&paths), "nothing recorded at all");
+}
+
 /// The companion syncs at start and on a change of pairing or of Nomo's record, never at every helper start:
 /// a refused register (an antivirus, a policy) is not retried by a helper crashing in a loop, and `reset`'s
 /// forgetting the user's "off" still brings a sync.

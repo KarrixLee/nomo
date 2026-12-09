@@ -386,9 +386,16 @@ impl LanService {
 /// OWNED BY M7: the Codex remote-input bridge supervisor (`createBridgeSupervisor`,
 /// `codex_bridge/supervisor.rs`). With `NOMO_NO_SERVICES=bridge` the supervisor still runs, with a probe
 /// that always says "no daemon" and no daemon start, exactly as TypeScript passes it (so `daemon_down`
-/// reads true while paired, there too). `None` only when no HTTP client could be built.
+/// reads true while paired, there too). `None` when no HTTP client could be built, and always on Windows.
 #[derive(Debug, Default)]
 struct BridgeService(Option<crate::codex_bridge::supervisor::BridgeSupervisor>);
+
+/// The Codex bridge runs only where Codex's app-server control socket can exist: a Unix socket. On Windows
+/// (Codex comes after 2.5.8) a supervisor would find no socket every cycle and run `codex app-server daemon
+/// start` every cooldown: a daemon nothing can use that outlives the helper, a pattern antivirus scores as
+/// hostile, and a `cxbridge:down` breadcrumb for an outage that is not one. No supervisor at all: never down,
+/// never started, every Codex wait and interrupt reads "unavailable".
+const BRIDGE_ON_THIS_SYSTEM: bool = cfg!(unix);
 
 impl BridgeService {
     fn start(
@@ -397,7 +404,7 @@ impl BridgeService {
         relay: Option<&RelayClient>,
         answers: &AnswerStore,
     ) -> Self {
-        BridgeService(relay.map(|relay| {
+        BridgeService(relay.filter(|_| BRIDGE_ON_THIS_SYSTEM).map(|relay| {
             crate::codex_bridge::supervisor::BridgeSupervisor::start(
                 env.paths,
                 env.seams,
@@ -732,5 +739,39 @@ impl FocusService {
                 reason: failure.as_str(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    /// The Codex bridge supervisor exists only where Codex's control socket (a Unix socket) can: on Windows the
+    /// helper never starts one, so no `codex app-server daemon start` every cooldown and no `cxbridge:down`
+    /// breadcrumb; elsewhere it runs as before.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_codex_bridge_runs_only_where_its_unix_socket_can() {
+        let dir = TestDir::new("bridge-service");
+        let paths = StatePaths::at(dir.path());
+        let seams = Seams::from_env(&|_: &str| None);
+        let relay = RelayClient::new().ok();
+        assert!(relay.is_some(), "no HTTP client: the test proves nothing");
+        let answers = AnswerStore::new(120_000, 8);
+        let env = ServiceEnv {
+            paths: &paths,
+            seams: &seams,
+        };
+        let mut bridge = BridgeService::start(env, false, relay.as_ref(), &answers);
+        assert_eq!(bridge.0.is_some(), cfg!(unix));
+        assert!(!bridge.daemon_down());
+        if cfg!(windows) {
+            let thread = SessionId::parse("t").unwrap();
+            assert_eq!(
+                bridge.thread_wait_state(&thread).await,
+                ThreadWaitState::Unavailable
+            );
+        }
+        bridge.shutdown();
     }
 }

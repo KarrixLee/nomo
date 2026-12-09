@@ -296,7 +296,11 @@ async function verified(name, want, file) {
  *  the engine, where `nomo setup` looks for it. */
 async function engine() {
   const name = engineName();
-  if (!name) die(`Nomo has no program for this system (${process.platform} ${process.arch}). It runs on macOS, Linux (x86_64, arm64) and Windows (x86_64).`);
+  if (!name) {
+    // Windows on Arm runs the x64 build under emulation; only a native arm64 Node.js asks for an arm64 one.
+    const arm = process.platform === "win32" && process.arch === "arm64" ? " On Windows on Arm, install the x64 Node.js; it runs under emulation, and so does Nomo." : "";
+    die(`Nomo has no program for this system (${process.platform} ${process.arch}). It runs on macOS, Linux (x86_64, arm64) and Windows (x86_64).${arm}`);
+  }
   const want = expectedHash(name);
   // Before anything is downloaded: a package that cannot check the companion installs nothing.
   const companion = WINDOWS ? expectedHash(COMPANION) : "";
