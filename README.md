@@ -900,7 +900,8 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   `nomo.exe` directly, never through `cmd.exe` or PowerShell. If you turn it off in Task Manager or in
   Settings > Apps > Startup (or delete it), it is never added again, not even after you pair again, unless
   you run `reset`. Once unpaired, Nomo Desktop removes the value, so after you turned it off and unpaired,
-  Startup apps no longer lists it: run `reset` and Nomo Desktop adds it back, with the on/off switch you left
+  Startup apps no longer lists it: run `reset` (it starts Nomo Desktop when none runs and this computer is
+  paired) and Nomo Desktop adds it back, with the on/off switch you left
   in Task Manager (Windows keeps that switch apart from the value; if another tool deleted the switch too,
   the item comes back on).
   Both programs start with no console window. A watchdog is asked to stop through `watchdog.stop`, an older
@@ -1055,9 +1056,15 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   agent ("not on Windows yet"; Antigravity: usage limits only), copies both programs into the install folder
   under `%LOCALAPPDATA%\Programs`, checking each copy there against the hash the bootstrap verified
   (`NOMO_AI_SHA256`; a file that does not match is refused and the old pair kept), starts Nomo Desktop there
-  (it keeps the helper running while paired and adds itself to sign-in, NOM-328), then asks to pair.
-  `nomo-ai uninstall` stops Nomo Desktop and the helper, removes the sign-in entry (in-process, no `reg.exe`)
-  and the install folder; the pairing stays (`unpair` ends it). `nomo setup pair|status|reset|unpair` run the installed
+  (it keeps the helper running while paired and adds itself to sign-in, NOM-328), then asks to pair. From
+  an Administrator terminal it refuses before changing anything (Nomo Desktop and the helper would run
+  elevated, out of reach of a normal uninstall), and `pair` and `reset` start no Nomo Desktop there; over SSH,
+  or with UAC off, there is no other kind, so it goes ahead. An account that always runs as administrator (the
+  built-in Administrator on EC2, Azure or Windows Server; WinRM or PowerShell remoting) sets
+  `NOMO_ALLOW_ELEVATED=1` to go ahead anyway. `nomo-ai uninstall` stops Nomo Desktop and the helper, removes the sign-in entry (in-process, no
+  `reg.exe`) and the install folder; the pairing stays (`unpair` ends it). The checked download in
+  `%LOCALAPPDATA%\nomo-ai` (about 20 MB, the program uninstall itself runs from) stays; delete that folder by
+  hand if you want it gone. `nomo setup pair|status|reset|unpair` run the installed
   engine. The pairing page opens in your default browser through `explorer.exe` (fixed path under
   `%SystemRoot%`); `pair code` prints the six-word code instead. Colour only in terminals that show it
   (Windows Terminal; the classic console window gets plain text).

@@ -8,7 +8,9 @@
 //! - an item the OS or the user turned off after Nomo added it is never added again (Ollama and Docker were
 //!   rightly criticised for that); only the user clears that: turning it back on in Nomo, or on Windows
 //!   running `reset` ([`forget_turned_off`]);
-//! - unpaired, the companion removes the item at its next start.
+//! - unpaired, the companion removes the item at its next start;
+//! - Windows' `uninstall` removes the item itself and forgets that Nomo added it ([`forget_added`]), so a
+//!   reinstall adds it again (a `turned-off` record stays).
 //!
 //! What Nomo remembers is `login-item`: present = Nomo added the item, and its word is what the OS said at
 //! the companion's last look, which `status` reports (the `nomo` binary never asks the OS itself: that would
@@ -215,6 +217,32 @@ pub fn forget_turned_off(paths: &StatePaths) -> bool {
         fsx::remove_if_present(&paths.login_item());
     }
     off
+}
+
+/// Windows' `uninstall` (NOM-331): it deletes the Run value itself, so Nomo's record that it added the item
+/// (`on`, `needs-approval`) goes with it; otherwise a reinstall's first sync would read "Nomo added it, the OS
+/// says off" as the user's own "off" and never add it again. The user's `turned-off` stays, so their "off"
+/// survives a reinstall. True when a record was forgotten.
+pub fn forget_added(paths: &StatePaths) -> bool {
+    let added = fsx::read_limited(&paths.login_item(), 64)
+        .is_ok_and(|w| matches!(w.trim(), ON | NEEDS_APPROVAL));
+    added && fsx::remove_if_present(&paths.login_item())
+}
+
+/// Windows' `uninstall`, before it deletes the Run value and its switch: `switch` is Nomo's value under
+/// `StartupApproved\Run`. Switched off there (the user turned it off in Task Manager while Nomo Desktop ran,
+/// and no sync has recorded it since), the user's "off" is recorded as `turned-off`, so a reinstall never turns
+/// it back on; otherwise [`forget_added`].
+pub fn on_uninstall(paths: &StatePaths, switch: Option<&[u8]>) {
+    if startup_approved(switch) {
+        forget_added(paths);
+    } else {
+        let _ = fsx::atomic_write(
+            &paths.login_item(),
+            TURNED_OFF.as_bytes(),
+            Some(fsx::MODE_OWNER_ONLY),
+        );
+    }
 }
 
 /// The user's switch (the menu's "Start at login", NOM-337/NOM-341): off writes the opt-out; on clears it and
