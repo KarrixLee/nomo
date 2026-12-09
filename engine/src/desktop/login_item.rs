@@ -205,7 +205,7 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
                 return;
             }
             // An item the user had turned off (or deleted) stays the user's "off": the record is kept, so a
-            // new pairing never adds it again. Only an item that was on is forgotten. (While unpaired this
+            // new pairing never turns it on (Windows lists it again, switched off: [`Action::RestoreOff`]). Only an item that was on is forgotten. (While unpaired this
             // Unregister comes back at each sync; harmless: an item already gone counts as done, no OS key is
             // written, and only the `login-item` file is rewritten with the same word.)
             if before != OsState::Off {
@@ -255,13 +255,14 @@ impl SyncOnChange {
 /// Windows' way back (NOM-328, from `reset`): forget that the user turned the item off, so the companion's
 /// next [`sync`] adds the Run value again (a gone item is normally put back switched off by
 /// [`Action::RestoreOff`]; this is the way back when that could not be done). An item still listed is
-/// rewritten unchanged and recorded off again. Only the turned-off record goes: Nomo's own opt-out and an item that is on stay. True
-/// when there was one to forget.
+/// rewritten unchanged and recorded off again. Only the turned-off record (and a saved switch) goes: Nomo's
+/// own opt-out and an item that is on stay. True when there was one to forget.
 pub fn forget_turned_off(paths: &StatePaths) -> bool {
     // The record itself, not `report` (which says "opted out" first): the opt-out stays either way.
     let off = fsx::read_limited(&paths.login_item(), 64).is_ok_and(|w| w.trim() == TURNED_OFF);
     if off {
         fsx::remove_if_present(&paths.login_item());
+        fsx::remove_if_present(&paths.login_item_switch());
     }
     off
 }
@@ -297,6 +298,13 @@ pub fn on_uninstall(paths: &StatePaths, switch: Option<&[u8]>) {
                 Some(fsx::MODE_OWNER_ONLY),
             );
         }
+        // Switched on there (an item the user switched back on after a sync recorded their "off"): their latest
+        // choice is on, so the reinstall adds it again, on.
+        Some([_, ..]) => {
+            fsx::remove_if_present(&paths.login_item_switch());
+            fsx::remove_if_present(&paths.login_item());
+        }
+        // Never touched (or no value at all): what Nomo recorded decides.
         _ => {
             fsx::remove_if_present(&paths.login_item_switch());
             forget_added(paths);
@@ -323,6 +331,7 @@ pub fn set_wanted(paths: &StatePaths, on: bool) -> std::io::Result<()> {
     if on {
         fsx::remove_if_present(&paths.no_login_item());
         fsx::remove_if_present(&paths.login_item());
+        fsx::remove_if_present(&paths.login_item_switch());
         Ok(())
     } else {
         fsx::atomic_write(&paths.no_login_item(), b"", Some(fsx::MODE_OWNER_ONLY))

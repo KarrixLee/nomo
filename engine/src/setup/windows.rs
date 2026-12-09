@@ -95,7 +95,11 @@ fn started_message(start_at_sign_in: crate::desktop::login_item::Report) -> &'st
             "  Nomo Desktop started: it keeps Nomo running while this computer is paired. Starting at sign-in is\n  \
              off, because you turned it off in Task Manager > Startup apps. Switch it on there if you want it."
         }
-        Report::OptedOut | Report::On | Report::NeedsApproval | Report::Unknown => {
+        Report::OptedOut => {
+            "  Nomo Desktop started: it keeps Nomo running while this computer is paired. Starting at sign-in is\n  \
+             off, because you turned it off in Nomo Desktop."
+        }
+        Report::On | Report::NeedsApproval | Report::Unknown => {
             "  Nomo Desktop started: it keeps Nomo running while this computer is paired, and starts\n  \
              again when you sign in to Windows."
         }
@@ -736,6 +740,7 @@ mod tests {
         let off = started_message(Report::TurnedOffInOs);
         assert!(off.contains("Task Manager > Startup apps. Switch it on there"));
         assert!(!off.contains("sign in to Windows"));
+        assert!(!started_message(Report::OptedOut).contains("sign in to Windows"));
         for on in [Report::On, Report::Unknown, Report::NeedsApproval] {
             assert!(started_message(on).contains("again when you sign in to Windows."));
         }

@@ -269,8 +269,7 @@ fn sync_follows_the_rule_and_survives_what_the_user_did() {
     login_item::sync(&paths, true, &mut os);
     assert_eq!(os.calls.last(), Some(&"register"));
     // Switched off in the OS, then unpaired: removed all the same, but the user's "off" is remembered, so the
-    // next pairing never adds it again (on Windows a switched-off item keeps reading off: re-adding it would
-    // rewrite the Run value at every start).
+    // next pairing never turns it on (Windows lists it again switched off, `restore_off`, a no-op here).
     os.state = OsState::Off;
     login_item::sync(&paths, true, &mut os);
     assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
@@ -307,7 +306,7 @@ fn sync_follows_the_rule_and_survives_what_the_user_did() {
 }
 
 /// An item the user already deleted is the user's "off" too: unpairing finds nothing to remove and keeps the
-/// record, so a new pairing never adds it again.
+/// record, so a new pairing never turns it on.
 #[test]
 fn an_item_the_user_deleted_stays_off_after_unpair() {
     #[derive(Debug)]
@@ -429,6 +428,21 @@ fn an_off_switch_no_sync_recorded_survives_uninstall_and_reinstall() {
         login_item::on_uninstall(&paths, switch);
         assert_eq!(login_item::report(&paths), Report::Unknown, "{switch:?}");
     }
+    // Recorded off, then switched back on in Task Manager before any sync saw it: the latest choice, on, wins,
+    // so the reinstall adds it on. With no switch at all, the recorded "off" stays.
+    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    login_item::on_uninstall(&paths, Some(&[2, 0, 0, 0]));
+    assert_eq!(login_item::report(&paths), Report::Unknown);
+    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    login_item::on_uninstall(&paths, None);
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    // The way back and Nomo's own switch drop a saved switch with the record.
+    std::fs::write(paths.login_item_switch(), "03").unwrap();
+    assert!(login_item::forget_turned_off(&paths));
+    assert!(!paths.login_item_switch().exists());
+    std::fs::write(paths.login_item_switch(), "03").unwrap();
+    login_item::set_wanted(&paths, true).unwrap();
+    assert!(!paths.login_item_switch().exists());
 }
 
 /// The companion syncs at start and on a change of pairing or of Nomo's record, never at every helper start:

@@ -230,8 +230,9 @@ fn companion_to_start(seams: &Seams) -> Option<std::path::PathBuf> {
 /// The way back's line (Windows, NOM-328): said only once a Nomo Desktop will act on it.
 const STARTUP_AGAIN: &str = "Nomo Desktop adds itself to Startup apps again (it keeps the on/off switch you set in Task Manager).";
 
-/// Windows (NOM-328): the way back to start at sign-in after it was turned off (and, once unpaired, deleted:
-/// Task Manager then lists nothing). Before the helper stops, so Nomo Desktop's next sync, when it starts the
+/// Windows (NOM-328): the way back to start at sign-in after it was turned off, when Task Manager lists nothing
+/// (Nomo Desktop normally lists a gone item again switched off, `login_item::Action::RestoreOff`; this is for when
+/// it could not). Before the helper stops, so Nomo Desktop's next sync, when it starts the
 /// helper again, already sees it. True when the user's "off" was forgotten. Said now only when a Nomo Desktop
 /// runs or waits for a pairing; a Nomo Desktop `reset` starts says it once it came up ([`start_desktop`]).
 fn way_back(paths: &StatePaths, comeback: &Comeback) -> bool {

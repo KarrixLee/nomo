@@ -7,7 +7,8 @@
 //! program writing a Run key is what behaviour engines score as persistence (Bitdefender blocked a
 //! shell → cmd → nomo.exe chain on the owner's PC). The user's own switch (Task Manager's Startup tab,
 //! Settings > Apps > Startup) lives in `…\Explorer\StartupApproved\Run`; an item switched off there reads as
-//! off, so it is never added again.
+//! off, so it is never turned on again. One that an uninstall or an unpair took off the list is listed again,
+//! still switched off (`restore_off`), so the user can switch it on there.
 
 use std::ffi::OsString;
 use std::io;
