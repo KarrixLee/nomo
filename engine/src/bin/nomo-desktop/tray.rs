@@ -315,7 +315,7 @@ fn tooltip(view: View) -> &'static str {
     }
 }
 
-// ---- the glyph: the approved template PNGs in engine/assets/tray (README there says how to regenerate) --------
+// ---- the glyph: the approved template PNGs in ./glyphs (its README says how to regenerate them) ---------------
 
 /// The menu bar glyph for a link state: 32 px drawn at 16 pt (2x), black on clear (a template: macOS tints
 /// it). Decoded only when the state changes, never per frame.
@@ -327,9 +327,9 @@ fn glyph(link: Link) -> Option<tray_icon::Icon> {
 /// Connected: the app icon's three arcs and the blob, eyes open. Otherwise: no arcs, a "zZ", eyes "- -".
 fn glyph_png(link: Link) -> &'static [u8] {
     match link {
-        Link::Connected => include_bytes!("../../../assets/tray/menubar-connected@2x.png"),
+        Link::Connected => include_bytes!("glyphs/menubar-connected@2x.png"),
         Link::Reconnecting | Link::NotPaired => {
-            include_bytes!("../../../assets/tray/menubar-disconnected@2x.png")
+            include_bytes!("glyphs/menubar-disconnected@2x.png")
         }
     }
 }
@@ -372,8 +372,8 @@ mod tests {
 
     #[test]
     fn each_state_gets_its_glyph() {
-        let connected = include_bytes!("../../../assets/tray/menubar-connected@2x.png");
-        let asleep = include_bytes!("../../../assets/tray/menubar-disconnected@2x.png");
+        let connected = include_bytes!("glyphs/menubar-connected@2x.png");
+        let asleep = include_bytes!("glyphs/menubar-disconnected@2x.png");
         assert_eq!(glyph_png(Link::Connected), connected);
         assert_eq!(glyph_png(Link::Reconnecting), asleep);
         assert_eq!(glyph_png(Link::NotPaired), asleep);
