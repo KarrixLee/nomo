@@ -133,6 +133,10 @@ impl Ctx {
             "disconnect this computer from your phone (every agent here)",
         ));
         u.push(self.row(
+            " usage",
+            "stop or resume sending your usage limits (`usage off`, `usage on`)",
+        ));
+        u.push(self.row(
             " uninstall",
             "remove Nomo from the agents you name (see below)",
         ));

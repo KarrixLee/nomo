@@ -12,8 +12,8 @@ use crate::hold::approvals::Switch;
 use super::print;
 
 const USAGE: &str = "usage: usage [on|off|status]  — turn usage from this computer on or off (the no-usage file), or show which";
-const OFF: &str = "Usage from this computer is OFF — Nomo reads no usage limits here. Your phone gets one empty list, then nothing.";
-const ON: &str = "Usage from this computer is ON — Nomo reads your usage limits here and sends them to your phone, sealed. A running helper reads them now.";
+const OFF: &str = "Usage from this computer is OFF — Nomo reads no usage limits here. A running helper sees this at its next check (within seconds) and sends your phone one empty list, then nothing.";
+const ON: &str = "Usage from this computer is ON — Nomo reads your usage limits here and sends them to your phone, sealed. A running helper reads them at its next check (within seconds).";
 const STATUS_OFF: &str = "Usage from this computer: OFF — no usage limits are read or sent. Run `on` to turn it back on.";
 const STATUS_ON: &str = "Usage from this computer: ON — your usage limits are read here and sent to your phone, sealed. Run `off` to stop.";
 
