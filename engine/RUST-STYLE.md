@@ -65,7 +65,7 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` and `unsafe_op_in_unsafe_fn` are denied,
   and `engine/tests/supply_chain.rs` fails if `unsafe` appears anywhere else. The second (owner decision,
   NOM-328) is Windows only: `engine/src/base/no_inherit.rs`, one `pub fn keep_std_handles_from_children`
-  carrying `#[expect(unsafe_code, reason = ..)]` (a crate-visible function, called first thing in both
+  carrying `#[expect(unsafe_code, reason = ..)]` (a public function, called first thing in both
   binaries' `main`), whose one block calls `SetHandleInformation` to clear the inherit flag on our three
   standard handles, with a written `SAFETY` argument. Without it every child inherits a caller's output
   pipes and a long-lived one makes the caller hang; std's fix (`Command::inherit_handles`) is stable only
