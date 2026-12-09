@@ -1254,7 +1254,11 @@ fn status_lines<E: EnvLookup>(
     if !plain && matches!(audience, None | Some(Agent::Codex)) {
         codex.detail.push((
             "Plan",
-            if (i.codex_socket)() {
+            if cfg!(windows) {
+                // No Codex bridge on Windows yet (helper/services.rs): no daemon to start, nothing is down.
+                "questions can only be answered here (answering them from your phone is not on Windows yet)"
+                    .to_owned()
+            } else if (i.codex_socket)() {
                 "questions are answerable from your phone".to_owned()
             } else {
                 // Not "socket missing": the socket FILE can outlive its daemon; nothing is listening.

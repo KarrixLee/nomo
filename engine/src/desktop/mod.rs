@@ -70,6 +70,23 @@ pub fn helper_alive(paths: &StatePaths) -> bool {
         .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
 }
 
+/// How far apart [`within`] looks.
+pub const SETTLE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Is `done()` true within `tries` looks, [`SETTLE_POLL`] apart? For the one-shot commands that wait while
+/// another process takes or lets go of its lock (setup starting and stopping Nomo Desktop, `reset`).
+// ponytail: a bounded poll (a few seconds at most, CLI only); a blocking lock on a thread is the upgrade if the
+// wait ever matters.
+pub fn within(tries: u32, mut done: impl FnMut() -> bool) -> bool {
+    for _ in 1..tries {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(SETTLE_POLL);
+    }
+    done()
+}
+
 /// Which companion runs, for `status`: its pidfile when a live companion holds the lock (`Some(None)` when
 /// the pidfile cannot be read), `None` when none runs.
 pub fn running(paths: &StatePaths) -> Option<Option<Pidfile>> {

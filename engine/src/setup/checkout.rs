@@ -418,7 +418,10 @@ impl Ctx {
 
     /// The setup lock (`<state folder>/setup.lock`, a blocking OS file lock, released when the file closes,
     /// even on a kill): a second run waits for the first, with no timer.
-    fn setup_lock(&self, wait: std::time::Duration) -> Result<Option<fs::File>, Failure> {
+    pub(super) fn setup_lock(
+        &self,
+        wait: std::time::Duration,
+    ) -> Result<Option<fs::File>, Failure> {
         if self.dry {
             return Ok(None);
         }
@@ -453,7 +456,7 @@ impl Ctx {
             Err(fs::TryLockError::WouldBlock) => {
                 self.say(&format!(
                     "  {}",
-                    self.dim("another nomo setup is changing ~/.nomo — waiting for it to finish")
+                    self.dim("another nomo setup is running — waiting for it to finish")
                 ));
                 // The other run may sit at a git prompt (an ssh passphrase, a host key) forever: the blocking
                 // lock waits on a helper thread, this one at most `wait`. If the wait runs out, the thread is
@@ -474,13 +477,14 @@ impl Ctx {
     }
 }
 
-/// How long a setup run waits for another one's hold on `~/.nomo` (a clone or pull, or the app's copy).
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a setup run waits for another one's hold on `~/.nomo` (a clone or pull, or the app's copy) or on
+/// the Windows install folder.
+pub(super) const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn lock_timed_out(wait: std::time::Duration) -> Failure {
     Failure::new(
         format!(
-            "another nomo setup kept ~/.nomo busy for {} s (it may be waiting at a git or ssh prompt in a terminal)",
+            "another nomo setup was still running after {} s (it may be waiting at a git or ssh prompt in a terminal)",
             wait.as_secs()
         ),
         "Finish or stop the other run (a terminal running `nomo setup` or `bunx nomo-ai`), then try again.",
@@ -633,7 +637,12 @@ mod tests {
             panic!("the first run takes the lock");
         };
         match ctx_at(&state).acquire_lock(&state, Duration::from_millis(300)) {
-            Err(f) => assert!(f.error.contains("kept ~/.nomo busy for 0 s"), "{}", f.error),
+            Err(f) => assert!(
+                f.error
+                    .contains("another nomo setup was still running after 0 s"),
+                "{}",
+                f.error
+            ),
             Ok(_) => panic!("the second run must not get the lock the first holds"),
         }
     }

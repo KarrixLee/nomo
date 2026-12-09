@@ -367,6 +367,24 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
 // a space and Korean letters, as a real one can (C:\Users\김 철수).
 // Field finding (NOM-331): Bitdefender flagged nomo.exe started at the end of powershell → cmd.exe. The bootstrap
 // starts only the verified engine and curl, by name, with no shell, on every system.
+// Windows on Arm: a native arm64 Node.js finds no engine; the x64 one (emulated) runs the x64 build. Node is made
+// to report win32/arm64 by a preload, so this runs on every system; it stops before any download.
+test("a native arm64 Node.js on Windows is told to install the x64 one, which runs under emulation", async () => {
+  const b = await box();
+  const preload = `data:text/javascript,${encodeURIComponent('Object.defineProperty(process, "platform", { value: "win32" }); Object.defineProperty(process, "arch", { value: "arm64" });')}`;
+  const proc = spawnTestProcess({
+    cmd: [NODE, "--import", preload, join(b.pkg, "bin", "nomo-ai.mjs")],
+    cwd: b.tmp,
+    env: isolatedTestEnv(join(b.tmp, "home"), { NOMO_AI_DOWNLOAD_BASE: b.base }),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const err = await new Response(proc.stderr).text();
+  expect(await proc.exited).toBe(1);
+  expect(err).toBe("nomo-ai: Nomo has no program for this system (win32 arm64). It runs on macOS, Linux (x86_64, arm64) and Windows (x86_64). On Windows on Arm, install the x64 Node.js; it runs under emulation, and so does Nomo.\n");
+  expect(b.hits()).toBe(0);
+});
+
 test("the bootstrap never starts a shell (no powershell, no cmd.exe, no `shell:` option)", async () => {
   const code = (await readFile(BOOTSTRAP, "utf8")).split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
   expect(code).not.toMatch(/powershell|cmd\.exe|["']cmd["']|shell:/i);
