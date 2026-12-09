@@ -50,10 +50,10 @@ pub struct Version(pub u32, pub u32, pub u32);
 /// puts it) and the other install folders. On Windows it is `agy.exe` on an absolute `PATH` entry, then
 /// `%LOCALAPPDATA%\agy\bin\agy.exe` (where Google's installer puts it; it adds that folder to the user's
 /// `PATH`, but a helper started before the install has the old one). `NOMO_AGY_BIN` (test seam, absolute
-/// only) replaces the whole search, so a test never reaches a real agy. `None` when none is a program file
-/// ([`is_executable_file`]).
+/// only, dev builds only: [`agy_seam`](crate::agents::antigravity::inbox::agy_seam)) replaces the whole
+/// search, so a test never reaches a real agy. `None` when none is a program file ([`is_executable_file`]).
 pub fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let seam = env("NOMO_AGY_BIN").is_some_and(|b| !b.is_empty());
+    let seam = crate::agents::antigravity::inbox::agy_seam(env).is_some();
     std::iter::once(crate::agents::antigravity::inbox::agy_binary(env))
         .chain(installer_dir(env).filter(|_| !seam))
         .find(|p| p.is_absolute() && is_executable_file(p))

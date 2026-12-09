@@ -361,9 +361,9 @@ impl Leg {
         }
         let root = &self.root;
         // The root is written inside single quotes in the hook commands.
-        if root.contains(['\'', '"', '$', '\\', '`', '\n']) {
+        if root.contains(['\'', '"', '$', '\\', '`', '\r', '\n']) {
             return Ok(self.fail(&format!(
-                "the plugin path contains a quote, $, \\ or ` and cannot be written safely into a hook command: {root} — nothing was changed"
+                "the plugin path contains a quote, $, \\, ` or a line break and cannot be written safely into a hook command: {root} — nothing was changed"
             )));
         }
         for f in ["dist/devin-status.mjs", "dist/devin-approve.mjs"] {

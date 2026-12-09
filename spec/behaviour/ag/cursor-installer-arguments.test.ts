@@ -65,7 +65,7 @@ spec("BS-AG-139", "a fresh install writes hooks.json (8 events, our command, 2-s
 spec("BS-AG-149", "a plugin path that is not shell-safe is refused before anything is written", async (sb) => {
   const dir = sb.path("~/.cursor");
   mkdirSync(dir);
-  for (const name of ["plug$(touch pwned)", "plug`touch pwned`", 'plug"q', "plug$&", "plug'q"]) {
+  for (const name of ["plug$(touch pwned)", "plug`touch pwned`", 'plug"q', "plug$&", "plug'q", "plug\nq", "plug\rq"]) {
     const r = await install(sb, pluginRoot(sb, name));
     expect([name, r.exitCode, r.stderr]).toEqual([name, 1, expect.stringContaining("cannot be written safely")]);
   }

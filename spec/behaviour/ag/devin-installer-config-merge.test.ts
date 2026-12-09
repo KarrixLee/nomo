@@ -96,7 +96,7 @@ spec("BS-AG-274", "every unsafe config or checkout is refused with exit 1, leavi
   await refuse("missing run.sh", install, "does not look like a nomo plugin directory");
   sb.write(join(root, "scripts/run.sh"), "#!/bin/sh\n", { mode: 0o755 });
 
-  for (const dir of ["it's/plugin", "a$b/plugin"]) await refuse(dir, checkout(sb, dir).install);
+  for (const dir of ["it's/plugin", "a$b/plugin", "a\nb/plugin", "a\rb/plugin"]) await refuse(JSON.stringify(dir), checkout(sb, dir).install);
   expect(sb.file(CONFIG).exists).toBe(false);
 
   sb.write(CONFIG, "{}");

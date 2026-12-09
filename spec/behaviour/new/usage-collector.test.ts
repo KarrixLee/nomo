@@ -3,9 +3,9 @@
 // reading with the pairing key as `{v:1, kind:"usage", …}` and uploads it to /v1/cc/full (`what:"usage"`).
 // The phone's sealed `usage-refresh` asks for one fresh read (at most one a minute), uploaded even unchanged.
 import { expect } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Sandbox, spec } from "../../harness";
+import { rebuildPluginCopy, type Sandbox, spec } from "../../harness";
 
 const RECORDED = readFileSync(join(import.meta.dir, "../../../engine/tests/fixtures/agy-usage-1.5.22.json"), "utf8");
 const env = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100", ANTHROPIC_API_KEY: "sk-must-not-reach-agy" };
@@ -96,4 +96,15 @@ spec("BS-NEW-3072", "no agy installed: nothing is uploaded; the no-usage file se
   expect((await sb.phone.open(usageUploads(sb)[0]!.json.blob)).providers).toEqual([]);
   await Bun.sleep(300);
   expect(usageUploads(sb)).toHaveLength(1);
+});
+
+spec("BS-NEW-3073", "a release build never runs NOMO_AGY_BIN: the test seam is a developer's build's only (NOM-359)", { timeoutMs: 600_000 }, async (sb) => {
+  const root = sb.pluginCopy();
+  rebuildPluginCopy(root); // a release build: no NOMO_DEV_BUILD (spec/harness/rebuild.ts)
+  // Not named `agy`: the sandbox's PATH holds the fake bin folder, and the real search must not find it either.
+  const marker = sb.path("~/seam-ran");
+  const seam = sb.fakeBin("seam-agy", `: > ${JSON.stringify(marker)}\n[ "$1" = --version ] && echo 1.5.22\nexit 0`);
+  await sb.helper.start({ pluginRoot: root, env: { ...env, NOMO_AGY_BIN: seam } });
+  await sb.waitFor(() => sb.trace("usage-read").length > 0, { what: "the usage-read trace line" });
+  expect([existsSync(marker), sb.fakeCalls("seam-agy")]).toEqual([false, []]);
 });

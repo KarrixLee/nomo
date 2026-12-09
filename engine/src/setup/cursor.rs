@@ -418,10 +418,11 @@ impl Leg {
     fn preflight(&self) -> Option<i32> {
         let root = &self.root;
         // The root is written inside single quotes in the hook command and inside DOUBLE quotes in every skill
-        // (`NOMOR="<root>"`), where `$(…)`, backticks, `"` and `\` would run, expand or break out.
-        if root.contains(['\'', '"', '$', '\\', '`']) {
+        // (`NOMOR="<root>"`), where `$(…)`, backticks, `"` and `\` would run, expand or break out, and a line
+        // break would end the command.
+        if root.contains(['\'', '"', '$', '\\', '`', '\r', '\n']) {
             return Some(self.fail(&format!(
-                "the plugin path contains one of ' \" $ \\ ` and cannot be written safely into a hook command: {root}\ncursor-install: move the checkout to a path without those characters and re-run — nothing was changed"
+                "the plugin path contains one of ' \" $ \\ ` or a line break and cannot be written safely into a hook command: {root}\ncursor-install: move the checkout to a path without those characters and re-run — nothing was changed"
             )));
         }
         let run = format!("{root}/scripts/run.sh");

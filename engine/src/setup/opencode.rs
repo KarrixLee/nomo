@@ -23,6 +23,7 @@ use std::fs;
 use std::path::Path;
 
 use super::out::Out;
+use crate::base::jsstr::is_js_line_terminator;
 use crate::base::paths::{home_text, opencode_stub_target, process_env};
 
 /// Carried by every file this writes, so a re-run can tell "mine, refresh it" from "someone else's nomo.js".
@@ -114,11 +115,12 @@ fn run(leg: &Leg, root: &str, project: bool) -> Result<(), i32> {
     if root.is_empty() {
         return leg.fail("could not resolve the plugin root from this program's location");
     }
-    // The stub is a JS string literal and the commands are baked shell: a path holding a quote or a backslash
-    // would produce a file that parses as something else, so refuse rather than generate it.
-    if root.contains(['"', '\\', '$', '`']) {
+    // The stub is a JS string literal after a `//` comment and the commands are baked shell: a path holding a
+    // quote, a backslash or a line break (JavaScript's four, U+2028/U+2029 included: either ends the comment
+    // and runs the rest) would produce a file that parses as something else, so refuse rather than generate it.
+    if root.contains(['"', '\\', '$', '`']) || root.contains(is_js_line_terminator) {
         return leg.fail(&format!(
-            "the plugin path contains a character that cannot be quoted safely: {root}"
+            "the plugin path contains a character or line break that cannot be quoted safely: {root}"
         ));
     }
     let bundle = format!("{root}/dist/opencode.js");
