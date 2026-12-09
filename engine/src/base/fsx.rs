@@ -978,10 +978,12 @@ pub fn secure_own_dir(path: &Path, _uid: u32) -> Result<DirCheck, DirProblem> {
 /// opened as itself, so a junction is seen, never followed.
 ///
 /// The walk is lexical, so a root with a `.` or `..` name in it ([`dot_segment`]) is refused before it:
-/// `C:\Users\me\..\Public\cc` names the profile on the way up yet opens a folder outside it (NOM-359).
+/// `C:\Users\me\..\Public\cc` names the profile on the way up yet opens a folder outside it (NOM-359). So
+/// is a root spelled with another kind of prefix than the profile (`\\?\` verbatim, `\\server\share` UNC,
+/// `\\.\` device, a drive letter): only the profile's own spelling is ever expected there.
 #[cfg(windows)]
 pub fn profile_problem(root: &Path, profile: &Path) -> Option<DirProblem> {
-    if dot_segment(root) {
+    if dot_segment(root) || prefix_kind(root) != prefix_kind(profile) {
         return Some(DirProblem::OutsideProfile);
     }
     let Ok(profile) = open_itself(profile).and_then(|f| file_key(&f)) else {
@@ -1007,6 +1009,15 @@ pub fn profile_problem(root: &Path, profile: &Path) -> Option<DirProblem> {
         }
     }
     Some(DirProblem::OutsideProfile)
+}
+
+/// Which kind of Windows prefix `path` starts with (drive letter, UNC, verbatim, device), `None` for none.
+#[cfg(windows)]
+fn prefix_kind(path: &Path) -> Option<std::mem::Discriminant<std::path::Prefix<'_>>> {
+    match path.components().next() {
+        Some(std::path::Component::Prefix(prefix)) => Some(std::mem::discriminant(&prefix.kind())),
+        _ => None,
+    }
 }
 
 /// Whether `path` has a `.` or `..` name, or any name made only of dots and spaces: Windows trims trailing
@@ -1547,6 +1558,16 @@ mod windows_tests {
         );
         assert_eq!(
             profile_problem(&profile.join(".").join("cc-status"), &profile),
+            Some(DirProblem::OutsideProfile)
+        );
+        // The same folder spelled with another kind of prefix than the profile's: refused (NOM-359).
+        let verbatim = PathBuf::from(format!(r"\\?\{}", root.display()));
+        assert!(
+            fs::metadata(&verbatim).is_ok(),
+            "the verbatim spelling names the folder"
+        );
+        assert_eq!(
+            profile_problem(&verbatim, &profile),
             Some(DirProblem::OutsideProfile)
         );
         // Inside by name, outside in fact: refused at the junction.

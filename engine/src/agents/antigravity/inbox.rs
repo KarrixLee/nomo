@@ -454,7 +454,7 @@ pub fn reply_route(record: &Record, resume_alive: bool, alive: &dyn Fn(Pid) -> b
     }
 }
 
-/// `NOMO_AGY_BIN`, the test seam, when set, non-empty and honoured: only by a dev build (tools/dev-bin.sh,
+/// `NOMO_AGY_BIN`, the test seam, when set, absolute and honoured: only by a dev build (tools/dev-bin.sh,
 /// which every behaviour-suite run builds) and unit tests. The helper runs agy on a timer, so in a release
 /// build an inherited `NOMO_AGY_BIN` must never pick the program it runs (NOM-359).
 pub fn agy_seam(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
@@ -462,7 +462,8 @@ pub fn agy_seam(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
 }
 
 fn agy_seam_in(env: &dyn Fn(&str) -> Option<String>, honoured: bool) -> Option<String> {
-    env("NOMO_AGY_BIN").filter(|b| honoured && !b.is_empty())
+    // Absolute only: a relative one would resolve against whatever directory the helper runs in.
+    env("NOMO_AGY_BIN").filter(|b| honoured && Path::new(b).is_absolute())
 }
 
 /// The `agy` to resume with (`agyBinary`): [`agy_seam`] (tests), else the first `agy` on an ABSOLUTE
@@ -972,6 +973,8 @@ mod tests {
         assert_eq!(agy_seam_in(&env, false), None);
         assert_eq!(agy_seam_in(&env, true).as_deref(), Some("/x/agy"));
         assert_eq!(agy_seam(&env).as_deref(), Some("/x/agy"), "unit tests");
+        let relative = |k: &str| (k == "NOMO_AGY_BIN").then(|| "x/agy".to_owned());
+        assert_eq!(agy_seam_in(&relative, true), None, "absolute only");
     }
 
     #[test]

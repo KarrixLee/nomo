@@ -258,21 +258,37 @@ fn cargo_deny_policy_is_in_place() {
 }
 
 /// The other half of deny.toml's sysinfo exception, which cargo-deny cannot scope to a target: sysinfo is
-/// a dependency on Windows only (NOM-359). On macOS and Linux its argv parser reads environment strings as
-/// arguments (NOM-227).
+/// in the resolved graph on Windows only (NOM-359). On macOS and Linux its argv parser reads environment
+/// strings as arguments (NOM-227). Checked for the platform the tests run on (each CI engine job covers its
+/// own), with the lock file and no network: `--offline` can only resolve the crates this machine fetched.
 #[test]
 fn sysinfo_is_a_windows_only_dependency() {
-    let manifest = engine_file("Cargo.toml");
-    let mut section = "";
-    let mut seen = Vec::new();
-    for line in manifest.lines() {
-        if line.starts_with('[') {
-            section = line;
-        } else if line.starts_with("sysinfo ") || line.starts_with("sysinfo=") {
-            seen.push(section);
-        }
-    }
-    assert_eq!(seen, ["[target.'cfg(windows)'.dependencies]"]);
+    let os = match std::env::consts::OS {
+        "macos" => "apple-darwin",
+        "linux" => "unknown-linux-gnu",
+        "windows" => "pc-windows-msvc",
+        other => panic!("no target triple for {other}"),
+    };
+    let triple = format!("{}-{os}", std::env::consts::ARCH);
+    let out = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--locked", "--offline"])
+        .args(["--filter-platform", &triple])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap_or_else(|e| panic!("cargo metadata: {e}"));
+    assert!(
+        out.status.success(),
+        "cargo metadata: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let meta: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("cargo metadata output: {e}"));
+    let linked = meta["resolve"]["nodes"].as_array().is_some_and(|nodes| {
+        nodes
+            .iter()
+            .any(|n| n["id"].as_str().is_some_and(|id| id.contains("#sysinfo@")))
+    });
+    assert_eq!(linked, cfg!(windows), "sysinfo in the {triple} graph");
 }
 
 /// The build stamp covers everything that decides what the binary does (review N1): every file under

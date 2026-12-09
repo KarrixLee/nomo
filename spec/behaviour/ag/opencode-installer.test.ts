@@ -73,7 +73,8 @@ spec("BS-AG-330", "the installer writes the stub and seven commands with the roo
   rmSync(cfg, { recursive: true });
   const dollar = sb.pluginCopy("a$b");
   expect((await install([], { from: dollar })).exitCode).toBe(1);
-  for (const name of ["a\nb", "a\rb"]) { // a line break would split the baked shell line (NOM-359)
+  // A line break would split the baked shell line, and U+2028/U+2029 end the stub's `//` comment (NOM-359).
+  for (const name of ["a\nb", "a\rb", "a\u2028b", "a\u2029b"]) {
     const r = await install([], { from: sb.pluginCopy(name) });
     expect([JSON.stringify(name), r.exitCode, r.stderr]).toEqual([JSON.stringify(name), 1, expect.stringContaining("cannot be quoted safely")]);
   }

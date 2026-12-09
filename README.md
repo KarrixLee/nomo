@@ -439,8 +439,9 @@ counterpart there. The state folder is `%USERPROFILE%\.config\cc-status`, inside
 `USERPROFILE` names; Windows sets it when you sign in), whose
 access list Windows already limits to your account, SYSTEM and the Administrators group. Nomo changes no
 access list: every folder and file it creates there inherits your user folder's. Instead, Nomo uses the state
-folder only when it lies inside your user folder (a `NOMO_CC_DIR` elsewhere, or one spelled with a `.` or
-`..` folder name, is refused, so no key is ever written where other users could read it), and only when no folder on the way from your user folder to it is a
+folder only when it lies inside your user folder (a `NOMO_CC_DIR` elsewhere is refused, and so is one spelled
+with a `.` or `..` folder name, a name made only of dots and spaces, or another kind of path prefix than your user
+folder's, such as `\\?\` or `\\server\share`, so no key is ever written where other users could read it), and only when no folder on the way from your user folder to it is a
 symbolic link or a junction (a folder link any user can make without administrator rights) or any other
 reparse point. The state folder, `sessions/`, `cursor-ignored/`, `outbox/` and `outbox-locks/` must each be a
 real folder, and every file in them is opened as itself, never through a link or junction: Nomo refuses
