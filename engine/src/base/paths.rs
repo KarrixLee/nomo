@@ -337,6 +337,11 @@ impl StatePaths {
     pub fn login_item(&self) -> PathBuf {
         self.file("login-item")
     }
+    /// Windows: Task Manager's "off" switch for Nomo Desktop (its `StartupApproved\Run` bytes, as hex), saved by
+    /// `uninstall` so a reinstall lists the item switched off exactly as the user left it. Gone once put back.
+    pub fn login_item_switch(&self) -> PathBuf {
+        self.file("login-item-switch")
+    }
     pub fn cursor_ignored_dir(&self) -> PathBuf {
         self.file("cursor-ignored")
     }
