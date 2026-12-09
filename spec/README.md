@@ -27,7 +27,8 @@ bun tools/pressure/run.ts         # the pressure test (tools/pressure/README.md)
   `bun test spec/`, runs once when a commit message says `[spec-gate]`: on the release's `[release-build]`
   commit, and to chase a suspected flake (or use the `spec-pick` workflow to repeat one case).
 - **Windows (NOM-320)** runs the suite under Git Bash on four `windows-latest` machines (`ci.yml`
-  `spec-windows`), only on a commit marked `[spec-gate]` or `[release-build]`. The harness starts the engine
+  `spec-windows`), only on a commit marked `[spec-gate]` or `[release-build]`; to check a Windows-only change
+  sooner, run the files it touches with `spec-pick` and `-f platform=windows-latest`. The harness starts the engine
   directly there (`bin/nomo-windows-x86_64.exe`: run.sh picks no Windows binary yet) and has no `spec-sandbox`
   process: each process is the test runner's own child, so `parentArgv`, `parents`, stand-in command lines,
   `keepStdinOpen`, `stdout: "closed"`, `sb.tty` and `sb.pty` throw. A case that cannot run there is listed in
