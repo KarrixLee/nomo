@@ -21,4 +21,7 @@ What it does (relay the printed summary):
 - Pairing and encryption keys are NOT touched — the phone stays paired. To disconnect entirely, use
   `/nomo:unpair`.
 
-It always exits 0 — "No watchdog running" / "No stale sessions to clear" are normal outcomes.
+It exits 0 — "No watchdog running" / "No stale sessions to clear" are normal outcomes. The one exception: when Nomo Desktop or another reset holds the reset up for 30 s (it prints
+"Waiting for … (up to 30 s)…" meanwhile), it prints a line starting "Nothing was reset:" and exits 1
+without changing anything. Show that line to the user verbatim and follow it: it says what to quit
+or wait for, and to run reset again.

@@ -284,6 +284,55 @@ fn the_companion_finds_the_engine_beside_itself() {
     );
 }
 
+/// NOM-345: a Nomo Desktop stuck while it holds `reset.lock` (this test holds it shared, as a Nomo Desktop
+/// start does, beside a live companion) no longer hangs `reset`: it gives up within its wait (3 s at this time
+/// scale), says Nomo Desktop is stuck, exits 1 and changes nothing, so the helper still runs. Held
+/// exclusively, as a reset holds it, the blame goes to another reset.
+#[test]
+fn reset_gives_up_on_a_stuck_holder_of_the_reset_lock() {
+    let mut rig = Rig::new("reset-stuck");
+    rig.pair();
+    rig.start_companion();
+    assert!(eventually(SOON, || rig.helper().is_some()));
+    let helper = rig.helper().unwrap();
+
+    let held_up_reset = || {
+        let started = Instant::now();
+        let out = Rig::command(rig.sandbox.nomo())
+            .arg("reset")
+            .env("NOMO_TIME_SCALE", "0.1")
+            .stdout(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(started.elapsed() < SOON, "{:?}", started.elapsed());
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let held = open_lock_file(&rig.paths.reset_lock(), true).unwrap();
+    held.lock_shared().unwrap();
+    let out = held_up_reset();
+    assert!(out.starts_with("Waiting for Nomo Desktop"), "{out}");
+    assert!(
+        out.contains("Nothing was reset: Nomo Desktop seems stuck"),
+        "{out}"
+    );
+    held.unlock().unwrap();
+
+    held.lock().unwrap();
+    let out = held_up_reset();
+    assert!(out.starts_with("Waiting for another reset"), "{out}");
+    assert!(
+        out.contains("Nothing was reset: another reset is still running"),
+        "{out}"
+    );
+    assert_eq!(
+        rig.helper(),
+        Some(helper),
+        "a held-up reset stopped the helper"
+    );
+    drop(held);
+}
+
 /// The companion waits for `reset` (bug 1 of the PR #84 review). Reset holds `reset.lock` from before it stops
 /// the helper until it returns, and the companion takes that lock (shared) before it starts one, so no courier
 /// replays the frames reset is clearing and no second activity scan writes beside reset's.
@@ -321,7 +370,11 @@ fn reset_and_the_companion_take_turns() {
     drop(held);
     let out = reset.wait_with_output().unwrap();
     let out = String::from_utf8(out.stdout).unwrap();
-    assert!(out.starts_with("No watchdog running."), "{out}");
+    assert!(
+        out.starts_with("Waiting for another reset to finish"),
+        "{out}"
+    );
+    assert!(out.contains("\nNo watchdog running.\n"), "{out}");
     assert!(
         eventually(SOON, || rig.helper().is_some()),
         "no helper after reset"

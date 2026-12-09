@@ -14,10 +14,12 @@
 //!   With none, a new one is started, after a growing pause (1 s doubling to 5 min) when the one before
 //!   stopped young, so a helper that cannot run never turns the companion into a spawn loop.
 //! - `reset` holds `reset.lock` while it runs; a start waits for it (shared), so no helper starts in the
-//!   middle of a reset.
+//!   middle of a reset. Both waits are bounded (NOM-345): a lock is let go when its process ends, never when
+//!   it hangs.
 //!
 //! The timers that remain, each a bound and never a poll: the restart pause (one wake per young death), the
-//! handover grace (one per helper end), [`START_WAIT`] (how long a start may keep a `reset` waiting), and,
+//! handover grace (one per helper end), [`START_WAIT`] (how long a start may keep a `reset` waiting),
+//! [`RESET_HOLD_WAIT`] (how long a `reset` may keep a start waiting), and,
 //! only where the state folder cannot be watched (Windows until its watch lands, NOM-343), a recheck every
 //! [`NO_WATCH_RECHECK`].
 //!
@@ -46,8 +48,15 @@ use crate::helper::ownership;
 
 /// How long a start may hold `reset.lock` (shared) before the new helper holds its own lock. A Unix helper
 /// waits up to 1 s for an outranked one's pidfile and 2 s for its lock, a Windows one up to 15 s for the lock
-/// (`WINDOWS_TAKEOVER_WAIT`). Past it a `reset` may run; the loop goes on following the helper.
-const START_WAIT: Duration = Duration::from_secs(20);
+/// (`WINDOWS_TAKEOVER_WAIT`). Past it a `reset` may run; the loop goes on following the helper. A `reset` waits
+/// a little longer than this before it calls the holder stuck (`commands::reset`).
+pub(crate) const START_WAIT: Duration = Duration::from_secs(20);
+/// How long a start waits for a running `reset` to let go of `reset.lock`. Far past a real reset (a few 2 s
+/// sends and one activity upload); only a reset that is stuck or suspended keeps it longer, and then the start
+/// goes ahead as it did before 2.5.8, rather than leave the computer without a helper. The trade-off: a reset
+/// that resumes after that runs beside a new helper (the NOM-261 race, at worst one replayed frame or one
+/// extra upload). PowerShell has no Ctrl-Z suspend, so on Windows only a reset that runs very long meets it.
+const RESET_HOLD_WAIT: Duration = Duration::from_secs(120);
 /// How long after a helper ended a successor may take to show up before it counts as gone. A hook's
 /// replacement writes its pidfile within milliseconds of the old one's exit (its lock wait ends there).
 const HANDOVER_GRACE: Duration = Duration::from_secs(2);
@@ -207,15 +216,23 @@ impl Keeper<'_> {
         }
     }
 
-    /// `reset.lock`, shared: blocks while a `reset` runs.
+    /// `reset.lock`, shared: waits while a `reset` runs, up to [`RESET_HOLD_WAIT`] (NOM-345: a reset the user
+    /// suspended with Ctrl-Z holds it as long as it stays suspended).
     fn reset_gate(&self) -> Option<File> {
-        let gate = ownership::open_lock_file(&self.paths.reset_lock(), true)
-            .and_then(|gate| gate.lock_shared().map(|()| gate));
-        match gate {
-            Ok(gate) => Some(gate),
-            Err(e) => {
-                // Safe to go on: a reset then races this start as it races a hook's.
-                self.note("no-reset-lock", &e.kind().to_string());
+        // Safe to go on without it: a reset then races this start as it races a hook's.
+        match super::lock_within(
+            &self.paths.reset_lock(),
+            super::LockMode::Shared,
+            RESET_HOLD_WAIT,
+            || {},
+        ) {
+            super::Gate::Held(gate) => Some(gate),
+            super::Gate::StillHeld => {
+                self.note("reset-lock-still-held", "started without it");
+                None
+            }
+            super::Gate::Failed(kind) => {
+                self.note("no-reset-lock", &kind.to_string());
                 None
             }
         }
