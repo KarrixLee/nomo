@@ -278,8 +278,14 @@ fn parse_bucket(raw: &RawValue) -> Option<Bucket> {
 }
 
 /// When Antigravity was last used, as epoch ms: the newest of its hook stamp (`last-hook-antigravity`) and
-/// the conversation databases (the folders the activity scan reads), by mtime. Stat calls only, at most
-/// [`USED_SCAN_MAX`] entries per folder; links are not followed.
+/// the conversation databases themselves (`<uuid>.db`, the files the activity scan reads), by mtime. Stat
+/// calls only, at most [`USED_SCAN_MAX`] entries per folder; links are not followed.
+///
+/// NOTHING OUR OWN READS TOUCH. On macOS (8 Dec) one `agy usage --json` from the collector bumped the
+/// `conversations` folders' own mtimes (the CLI's and the app's) and left `<uuid>.db-wal` / `-shm` beside
+/// the app's databases, as SQLite readers do; `conversation_summaries.db` beside the folder changed too.
+/// Counting any of those made every read look like use, so an idle user was read every 15 minutes instead
+/// of every 3 hours. The `.db` files only change when a conversation is written.
 pub fn last_used(paths: &StatePaths, home: &str) -> Option<i64> {
     let mut newest = mtime_ms(&paths.last_hook(Agent::Antigravity));
     for app in crate::activity::antigravity::AG_APPS {
@@ -287,11 +293,18 @@ pub fn last_used(paths: &StatePaths, home: &str) -> Option<i64> {
             .join(".gemini")
             .join(app)
             .join("conversations");
-        newest = newest.max(mtime_ms(&dir));
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten().take(USED_SCAN_MAX) {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .and_then(crate::activity::antigravity::conversation_uuid)
+                .is_none()
+            {
+                continue;
+            }
             // `DirEntry::metadata` does not follow a link.
             newest = newest.max(
                 entry
@@ -680,12 +693,53 @@ mod tests {
     fn last_used_takes_the_newest_stamp() {
         let dir = crate::base::fsx::testdir::TestDir::new("agy-last-used");
         let paths = StatePaths::at(dir.path().join("state"));
-        assert_eq!(last_used(&paths, &dir.path().display().to_string()), None);
+        let home = dir.path().display().to_string();
+        assert_eq!(last_used(&paths, &home), None);
         let conv = dir.path().join(".gemini/antigravity-cli/conversations");
         std::fs::create_dir_all(&conv).unwrap();
-        std::fs::write(conv.join("a.db"), "").unwrap();
-        let used = last_used(&paths, &dir.path().display().to_string()).unwrap();
+        std::fs::write(conv.join(format!("{UUID}.db")), "").unwrap();
+        let used = last_used(&paths, &home).unwrap();
         let now = system_ms(std::time::SystemTime::now()).unwrap();
         assert!((now - used).abs() < 60_000);
+    }
+
+    const UUID: &str = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0";
+
+    /// What one of our own reads leaves (macOS, 8 Dec) is not use; a new or written conversation is.
+    #[test]
+    fn our_own_read_is_not_use_a_conversation_is() {
+        let dir = crate::base::fsx::testdir::TestDir::new("agy-last-used-own-read");
+        let paths = StatePaths::at(dir.path().join("state"));
+        let home = dir.path().display().to_string();
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_hours(24);
+        let old_ms = system_ms(day_ago).unwrap();
+        for app in crate::activity::antigravity::AG_APPS {
+            let conv = dir.path().join(".gemini").join(app).join("conversations");
+            std::fs::create_dir_all(&conv).unwrap();
+            let db = std::fs::File::create(conv.join(format!("{UUID}.db"))).unwrap();
+            db.set_modified(day_ago).unwrap();
+        }
+        assert_eq!(last_used(&paths, &home), Some(old_ms));
+
+        // The read: SQLite's -wal/-shm beside each database, a temp file come and gone (the folders' own
+        // mtimes move), the summaries database beside the folder rewritten, a non-conversation file.
+        for app in crate::activity::antigravity::AG_APPS {
+            let root = dir.path().join(".gemini").join(app);
+            let conv = root.join("conversations");
+            std::fs::write(conv.join(format!("{UUID}.db-wal")), "").unwrap();
+            std::fs::write(conv.join(format!("{UUID}.db-shm")), "x").unwrap();
+            std::fs::write(conv.join("tmp"), "").unwrap();
+            std::fs::remove_file(conv.join("tmp")).unwrap();
+            std::fs::write(conv.join("summary.pb"), "").unwrap();
+            std::fs::write(root.join("conversation_summaries.db"), "").unwrap();
+        }
+        assert_eq!(last_used(&paths, &home), Some(old_ms), "our own read");
+
+        // A new conversation in the app is use.
+        let conv = dir.path().join(".gemini/antigravity/conversations");
+        std::fs::write(conv.join("1b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0.db"), "").unwrap();
+        let now = system_ms(std::time::SystemTime::now()).unwrap();
+        let used = last_used(&paths, &home).unwrap();
+        assert!((now - used).abs() < 60_000, "a new conversation");
     }
 }

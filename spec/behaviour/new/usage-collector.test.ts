@@ -121,15 +121,14 @@ spec("BS-NEW-3075", "a signed-out or failed read still uploads one blob with the
 // pairing without a new read: at once to a pairing not yet tried, 15 minutes after a failed attempt for it.
 const GROUPS = [{ name: "Gemini Models", buckets: [{ id: "gemini-weekly", window: "weekly", left: 1, resets: "2026-12-13T19:13:39Z" }] }];
 /** usage-state.json: an ok read a minute ago (not due again for hours), and `upload` as the last upload. */
-const readMinuteAgo = (upload: Record<string, unknown>) => {
-  const t = Date.now() - 60_000;
+const readMinuteAgo = (upload: Record<string, unknown>, t = Date.now() - 60_000) => {
   return { antigravity: { checked: t, state: "ok", ver: "1.5.22", fails: 0, at: t, groups: GROUPS }, upload };
 };
 const OLD_PAIRING = "ffffffffffffffffffffffffffffffff";
 
 spec("BS-NEW-3076", "re-paired: the reading held for the old pairing goes to the new one at once, with no new read", async (sb) => {
   const t = Date.now() - 60_000;
-  sb.write("usage-state.json", readMinuteAgo({ at: t, hash: "old", pairing: OLD_PAIRING, tried: t, status: 200, triedPairing: OLD_PAIRING }));
+  sb.write("usage-state.json", readMinuteAgo({ at: t, hash: "old", pairing: OLD_PAIRING, tried: t, status: 200, triedPairing: OLD_PAIRING }, t));
   await sb.helper.start({ env: fakeAgy(sb) });
   await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the upload to the new pairing" });
   expect((await sb.phone.open(usageUploads(sb)[0]!.json.blob)).providers).toEqual([
@@ -147,7 +146,7 @@ spec("BS-NEW-3076", "re-paired: the reading held for the old pairing goes to the
 spec("BS-NEW-3078", "a running helper re-paired to a new pairing sends it the held reading within a cycle, with no new read", { entries: ["pair"] }, async (sb) => {
   const t = Date.now() - 60_000;
   const A = TEST_PAIRING.pairingId;
-  sb.write("usage-state.json", readMinuteAgo({ at: t, hash: "a", pairing: A, tried: t, status: 200, triedPairing: A }));
+  sb.write("usage-state.json", readMinuteAgo({ at: t, hash: "a", pairing: A, tried: t, status: 200, triedPairing: A }, t));
   await sb.helper.start({ env: fakeAgy(sb) });
   await Bun.sleep(500); // up to date with A: nothing goes up
   expect(usageUploads(sb)).toEqual([]);
