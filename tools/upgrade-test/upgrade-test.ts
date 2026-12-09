@@ -142,9 +142,10 @@ function prepare(): Trees {
 
 // ── the sandbox machine ──────────────────────────────────────────────────────────────────────────
 /** A user's machine: hooks may spawn the helper, no pre-installed shim (2.5.4's run.sh installs its own), and the shim upkeep of a developer's
- *  engine build switched on (a release build does it unasked). */
+ *  engine build switched on (a release build does it unasked). The usage collector is off: a release build ignores the sandbox's
+ *  NOMO_AGY_BIN (NOM-359), so its helper would otherwise look for the real agy. */
 async function machine(opts: { paired?: boolean; env?: Record<string, string | undefined> } = {}): Promise<Sandbox> {
-  return Sandbox.create({ paired: opts.paired ?? true, helper: true, installShim: false, env: { NOMO_DEV_UPKEEP: "1", ...opts.env } });
+  return Sandbox.create({ paired: opts.paired ?? true, helper: true, installShim: false, env: { NOMO_DEV_UPKEEP: "1", NOMO_NO_SERVICES: "usage", ...opts.env } });
 }
 
 class Machine {

@@ -6,7 +6,9 @@ import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:f
 import { basename, dirname, join } from "node:path";
 import { PLUGIN, PLUGIN_VERSION, REPO, rebuildPluginCopy, rustBinary, type Sandbox, spec } from "../../harness";
 
-const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
+// `usage` too: BS-NEW-08's rebuilt copy is a release build, which ignores the sandbox's NOMO_AGY_BIN (NOM-359),
+// so its collector would search the real agy install folders.
+const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence,usage" };
 const toolUse = (id: string) => ({ session_id: id, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, cwd: "/tmp/p", transcript_path: "" });
 const argsOf = (pid: number) => spawnSync("/bin/ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
