@@ -1,17 +1,20 @@
-// AG: `nomo setup` on Windows (engine/src/setup/windows.rs + flow.rs `install_windows`, NOM-331), the usage-only
+// AG: `nomo setup` on Windows (engine/src/setup/windows.rs + flow.rs `windows_flow`, NOM-331), the usage-only
 // 2.5.8 release: one plain line per agent, Nomo and Nomo Desktop copied from beside the running engine into the
-// install folder, then pairing. Windows only. The profile folder has a space and Korean letters, as a real one
+// install folder (each checked there against the hashes the npx bootstrap passes in NOMO_AI_SHA256), then
+// pairing; `uninstall` takes it out again. Windows only. The profile folder has a space and Korean letters, as a real one
 // can (C:\Users\김 철수), and so does the folder the engine runs from (the npx bootstrap's cache is in it).
 //
 // The sandbox sets NOMO_SKIP_WATCHDOG=1, so Nomo Desktop is never started here (no process escapes the case).
 import { expect } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rustBinary, type Sandbox, spec } from "../../harness";
 import { INSTALLER } from "./cli-kit";
 
 const WINDOWS = { ...INSTALLER, platforms: ["win32" as const] };
 const DESKTOP = "a stand-in Nomo Desktop (never started: NOMO_SKIP_WATCHDOG=1)";
+const sha = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
 
 /** A profile `<root>\김 철수` with Claude Code's and Antigravity's folders, and this build's engine copied into
  *  `%LOCALAPPDATA%\nomo-ai\<a folder with a space>\` with a stand-in Nomo Desktop beside it, as the bootstrap
@@ -29,7 +32,7 @@ function profile(sb: Sandbox, opts: { companion?: boolean; cache?: string } = {}
   const env = { USERPROFILE: home, LOCALAPPDATA: local, NOMO_CC_DIR: join(home, ".config", "cc-status"), NO_COLOR: "1" };
   // NOM-328's install folder (desktop/install.rs): nomo.exe and nomo-desktop.exe in it.
   const installed = join(local, "Programs", "Nomo Desktop");
-  return { home, local, engine, env, installed };
+  return { home, local, cache, engine, env, installed };
 }
 
 spec("BS-AG-807", "installer on Windows: one plain line per detected agent, Nomo and Nomo Desktop copied into the install folder (a profile with a space and Korean letters), then `status` runs the installed engine", WINDOWS, async (sb) => {
@@ -64,12 +67,54 @@ spec("BS-AG-808", "installer on Windows: --json gives one `unsupported` result p
   expect(json.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l))).toEqual([
     { agent: "claude", ok: false, action: "unsupported", error: "not on Windows yet" },
     { agent: "antigravity", ok: false, action: "unsupported", error: "usage limits only (through agy); its sessions are not on Windows yet" },
+    { agent: "nomo", ok: true, action: "installed" },
   ]);
-  expect(json.stderr).not.toContain("Pair your phone");
   expect(existsSync(join(p.installed, "nomo.exe"))).toBe(true);
 
   const bare = profile(sb, { companion: false, cache: "bare 빈" });
   const missing = await sb.exec([bare.engine, "setup", "--yes"], { env: bare.env });
   expect(missing.exitCode).toBe(1);
   expect(missing.stderr).toContain("nomo-ai: Nomo — FAILED\n  Nomo Desktop (nomo-desktop-windows-x86_64.exe) is missing beside ");
+});
+
+spec("BS-AG-809", "installer on Windows: each copy is checked in the install folder against the bootstrap's NOMO_AI_SHA256; a second setup with a new Nomo Desktop replaces it; a swapped file is refused and the old pair kept; uninstall stops Nomo and removes the install folder", WINDOWS, async (sb) => {
+  const p = profile(sb);
+  const companion = join(p.cache, "nomo-desktop-windows-x86_64.exe");
+  const engineSha = sha(readFileSync(p.engine));
+  const setup = (desktop: string, args: string[] = ["--yes"]) =>
+    sb.exec([p.engine, "setup", ...args], { env: { ...p.env, NOMO_AI_SHA256: `${engineSha} ${sha(desktop)}` } });
+
+  expect((await setup(DESKTOP)).exitCode).toBe(0);
+  expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe(DESKTOP);
+
+  // The update path: a new release's Nomo Desktop replaces the installed one; nothing is left aside.
+  const v2 = "Nomo Desktop, the next release";
+  writeFileSync(companion, v2);
+  const update = await setup(v2);
+  expect(update.exitCode).toBe(0);
+  expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe(v2);
+  expect(readdirSync(p.installed).sort()).toEqual(["build-stamp", "nomo-desktop.exe", "nomo.exe"]);
+
+  // The file beside the engine is not the one the bootstrap checked: refused, the installed pair kept.
+  writeFileSync(companion, "something put there after the check");
+  const swapped = await setup("the release the bootstrap checked");
+  expect(swapped.exitCode).toBe(1);
+  expect(swapped.stderr).toContain("is not the file that was checked");
+  expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe(v2);
+  expect(readdirSync(p.installed).some((n) => n.endsWith(".new"))).toBe(false);
+
+  // Hashes that are not two SHA-256s are refused, never read as "unchecked".
+  const odd = await sb.exec([p.engine, "setup", "--yes"], { env: { ...p.env, NOMO_AI_SHA256: "not-a-hash" } });
+  expect(odd.exitCode).toBe(1);
+  expect(odd.stderr).toContain("nomo-ai: Nomo — FAILED\n  NOMO_AI_SHA256 is not two SHA-256s, so the files cannot be checked. Run the bootstrap again.\n");
+
+  const dry = await sb.exec([p.engine, "setup", "uninstall", "--dry-run"], { env: p.env });
+  expect(dry.exitCode).toBe(0);
+  expect(dry.stdout).toContain("would stop Nomo Desktop and the helper, remove the sign-in entry and ");
+  expect(existsSync(p.installed)).toBe(true);
+
+  const gone = await sb.exec([p.engine, "setup", "uninstall", "--json"], { env: p.env });
+  expect(gone.exitCode).toBe(0);
+  expect(gone.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l))).toEqual([{ agent: "nomo", ok: true, action: "removed" }]);
+  expect(existsSync(p.installed)).toBe(false);
 });

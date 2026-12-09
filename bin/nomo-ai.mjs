@@ -13,9 +13,10 @@
 //   4. refuse an engine that has no `setup` (`--entries`), then run `<engine> setup <the same arguments>`
 //      with the terminal attached, and exit with its status.
 //
-// WINDOWS (NOM-331): no Git for Windows, no shell. Only the verified .exe is ever run (and curl.exe behind a
-// proxy), never a .cmd (CVE-2024-27980), and the cache is %LOCALAPPDATA%\nomo-ai: the user's own by its access
-// list, so the owner and mode checks below are Unix-only.
+// WINDOWS (NOM-331): no Git for Windows, no shell. Only the verified .exe is ever run (and System32's curl.exe
+// behind a proxy, by its full path: Windows looks in the current folder first), never a .cmd (CVE-2024-27980),
+// and the cache is %LOCALAPPDATA%\nomo-ai: the user's own by its access list, so the owner and mode checks below
+// are Unix-only. `nomo setup` is told both hashes (NOMO_AI_SHA256) and checks its copies in the install folder.
 //
 // NO INSTALL LOGIC HERE, and no postinstall hook: everything an install does is in the engine, and it only runs
 // because a person typed the command.
@@ -82,14 +83,23 @@ function expectedHash(name) {
   return die(`SHA256SUMS lists no ${name}. Reinstall nomo-ai.`);
 }
 
+/** A Windows path that names one place whatever the current folder and drive: `C:\…` or `\\server\share\…`
+ *  (not `\cache`, which is on the current drive, nor `C:cache`). The engine's rule too (Rust's is_absolute).
+ *  @param {string} p */
+const windowsAbsolute = (p) => /^[A-Za-z]:[\\/]/.test(p) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(p);
+
 /** The cache base: XDG_CACHE_HOME when it is absolute (the XDG spec: a relative one is invalid, ignored),
- *  else ~/.cache (Windows: %LOCALAPPDATA%, else the profile's AppData\Local). */
+ *  else ~/.cache. Windows: %LOCALAPPDATA% only, where `nomo setup` installs too, so both refuse the same
+ *  missing or odd value (XDG_CACHE_HOME is a Unix convention, ignored there). */
 function cacheBase() {
+  if (WINDOWS) {
+    const local = process.env.LOCALAPPDATA ?? "";
+    if (!windowsAbsolute(local)) die(`LOCALAPPDATA is ${local ? `not a full path (${local})` : "not set"}, so there is no folder to put Nomo in. Sign in to Windows normally (it sets LOCALAPPDATA) and try again.`);
+    return local;
+  }
   const xdg = process.env.XDG_CACHE_HOME;
   if (xdg && isAbsolute(xdg)) return xdg;
-  if (!WINDOWS) return join(homedir(), ".cache");
-  const local = process.env.LOCALAPPDATA;
-  return local && isAbsolute(local) ? local : join(homedir(), "AppData", "Local");
+  return join(homedir(), ".cache");
 }
 const cacheRoot = () => join(cacheBase(), "nomo-ai");
 
@@ -174,6 +184,19 @@ function prune(keep) {
 // Node's fetch (18–22) ignores these; curl honours them.
 const PROXIED = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"].some((v) => process.env[v]);
 
+/** The largest file taken: the engines are ~10 MB, so anything near this is not one of ours. */
+const MAX_BYTES = 100 * 1024 * 1024;
+/** Only this scheme, redirects included: https (a test's local NOMO_AI_DOWNLOAD_BASE: its own). */
+const SCHEME = new URL(BASE).protocol.replace(":", "");
+
+/** curl: Windows' own (System32, since 1803) by its full path, as Windows would otherwise look in the current
+ *  folder first; elsewhere the one on PATH. */
+function curlProgram() {
+  if (!WINDOWS) return "curl";
+  const root = process.env.SystemRoot ?? "";
+  return join(windowsAbsolute(root) ? root : "C:\\Windows", "System32", "curl.exe");
+}
+
 /** Write `url` to `out`: fetch, or curl when a proxy is set or fetch cannot connect. Returns the error, or "".
  *  @param {string} url @param {string} out */
 async function download(url, out) {
@@ -182,15 +205,51 @@ async function download(url, out) {
     try {
       const res = await fetch(url);
       if (!res.ok) return `HTTP ${res.status}`; // the server answered: curl would get the same
-      writeFileSync(out, Buffer.from(await res.arrayBuffer()), { mode: 0o700 });
+      if (new URL(res.url).protocol !== `${SCHEME}:`) return `redirected to ${res.url}, which is not ${SCHEME}`;
+      if (Number(res.headers.get("content-length")) > MAX_BYTES) return "the file is too large to be Nomo";
+      const body = Buffer.from(await res.arrayBuffer());
+      if (body.length > MAX_BYTES) return "the file is too large to be Nomo";
+      writeFileSync(out, body, { mode: 0o700 });
       return "";
     } catch (e) {
       failed = `${why(e)}; `;
     }
   }
-  const r = spawnSync("curl", ["-fsSL", "--output", out, url], { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+  const r = spawnSync(CURL, ["-fsSL", "--proto", `=${SCHEME}`, "--proto-redir", `=${SCHEME}`, "--max-filesize", String(MAX_BYTES), "--output", out, url], {
+    cwd: dirname(out), // our private folder, never wherever the user ran this from
+    stdio: ["ignore", "ignore", "pipe"],
+    encoding: "utf8",
+  });
   if (r.status === 0) return "";
   return `${failed}curl: ${r.error ? r.error.message : r.stderr.trim() || `exit ${r.status}`}`;
+}
+const CURL = curlProgram();
+
+/** `renameSync`, retried a few times over ~2.5 s while Windows refuses it: a scanner (Defender) holds a freshly
+ *  written .exe open for a moment. @param {string} from @param {string} to */
+async function renameRetried(from, to) {
+  for (let pause = 10; ; pause *= 2) {
+    try {
+      return renameSync(from, to);
+    } catch (e) {
+      const code = /** @type {NodeJS.ErrnoException} */ (e).code ?? "";
+      if (!WINDOWS || pause > 1280 || !["EPERM", "EBUSY", "EACCES"].includes(code)) throw e;
+      await new Promise((r) => setTimeout(r, pause));
+    }
+  }
+}
+
+/** Downloads a killed run left in `dir` (`<file>.<pid>.tmp`), more than ten minutes old: a run still
+ *  downloading next to this one keeps its own. @param {string} dir */
+function pruneTmp(dir) {
+  for (const name of readdirSync(dir)) {
+    if (!/\.\d+\.tmp$/.test(name)) continue;
+    const tmp = join(dir, name);
+    try {
+      const st = lstatSync(tmp);
+      if (st.isFile() && Date.now() - st.mtimeMs > 10 * 60 * 1000) rmSync(tmp, { force: true });
+    } catch { /* gone already, or not ours to remove */ }
+  }
 }
 
 /** `name` at `file`, matching `want`: the cached copy, else a fresh download checked before it is kept.
@@ -211,16 +270,17 @@ async function verified(name, want, file) {
   }
   try {
     chmodSync(tmp, 0o755);
-    renameSync(tmp, file);
+    await renameRetried(tmp, file);
   } catch (e) {
     rmSync(tmp, { force: true });
-    return die(`could not save ${file}: ${why(e)}`);
+    return die(`could not save ${file}: ${why(e)}${WINDOWS ? ". Something (an antivirus scan?) kept it open; try again in a moment." : ""}`);
   }
   return true;
 }
 
-/** The verified engine: a repo clone's own committed one, else the cache, else a fresh download. On Windows
- *  Nomo Desktop is verified into the same folder, beside the engine, where `nomo setup` looks for it. */
+/** The verified engine (and the hashes `nomo setup` checks its copies against): a repo clone's own committed
+ *  one, else the cache, else a fresh download. On Windows Nomo Desktop is verified into the same folder, beside
+ *  the engine, where `nomo setup` looks for it. */
 async function engine() {
   const name = engineName();
   if (!name) die(`Nomo has no program for this system (${process.platform} ${process.arch}). It runs on macOS, Linux (x86_64, arm64) and Windows (x86_64).`);
@@ -229,21 +289,22 @@ async function engine() {
   const companion = WINDOWS ? expectedHash(COMPANION) : "";
   // Run from a clone of the repo: the committed engine sits beside SHA256SUMS. Used only when it matches.
   const local = join(PKG, "plugin", "bin", name);
-  if (matches(local, want) && (!WINDOWS || matches(join(PKG, "plugin", "bin", COMPANION), companion))) return local;
+  if (matches(local, want) && (!WINDOWS || matches(join(PKG, "plugin", "bin", COMPANION), companion))) return { bin: local, want, companion };
   // The base too: whoever can write there can swap our folder for theirs.
   baseDir(cacheBase());
   const root = cacheRoot();
   ownDir(root);
   const dir = join(root, want);
   ownDir(dir);
+  pruneTmp(dir);
   const file = join(dir, name);
   const fresh = await verified(name, want, file);
   const freshCompanion = WINDOWS && (await verified(COMPANION, companion, join(dir, COMPANION)));
   if (fresh || freshCompanion) prune(want);
-  return file;
+  return { bin: file, want, companion };
 }
 
-const bin = await engine();
+const { bin, want, companion } = await engine();
 // A pre-2.5.8 engine has no `setup` and exits 0 in silence on a name it does not know: ask it first.
 const listed = spawnSync(bin, ["--entries"], { encoding: "utf8" });
 if (!(listed.stdout ?? "").split("\n").some((l) => l.trim() === "setup")) {
@@ -261,6 +322,8 @@ const r = spawnSync(bin, ["setup", ...args], {
     // `nomo pair` vs `bunx nomo-ai pair` in what it prints; the runtime for the CVE floor warning.
     NOMO_AI_INVOKED: (process.argv[1] ?? "").split(/[\\/]/).pop() === "nomo" ? "nomo" : "nomo-ai",
     NOMO_AI_RUNTIME: process.versions.bun ? `bun ${process.versions.bun}` : `node ${process.versions.node}`,
+    // Windows: what `nomo setup` checks its copies in the install folder against (engine, then Nomo Desktop).
+    ...(WINDOWS ? { NOMO_AI_SHA256: `${want} ${companion}` } : {}),
   },
 });
 if (r.error) die(`could not run ${bin}: ${r.error.message}`);

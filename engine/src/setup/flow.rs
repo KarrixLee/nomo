@@ -11,7 +11,9 @@
 //! already-installed (with `update`, the host command to run, when there is one) | skipped (with `reason`) |
 //! unsupported (with `error`) | failed (with `error` and `hint`). `uninstall --json` answers removed |
 //! manual (Claude Code, Codex: `update` is the host's own removal command) | failed. The exit status is 1
-//! when any agent failed or none was found, 2 for a refused command line.
+//! when any agent failed or none was found, 2 for a refused command line. Windows (NOM-331) adds one row for
+//! Nomo itself: `{"agent":"nomo","ok":true,"action":"installed"}` (or removed | failed with `error`), after
+//! one `unsupported` row per agent.
 
 use serde::Serialize;
 
@@ -736,22 +738,25 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
         ctx.say(&line);
     }
 
+    if cfg!(windows) {
+        return windows_flow(ctx, &args, &picked);
+    }
     if args.uninstall {
         return ctx.uninstall(&picked);
-    }
-    if cfg!(windows) {
-        return install_windows(ctx, &args, &picked);
     }
 
     install(ctx, &args, picked, explicit)
 }
 
-/// Windows (NOM-331), usage only: one plain line per agent (the named ones, else those detected), Nomo into
-/// the install folder with Nomo Desktop started, then the pair question and "What's left". No picker (there is
-/// nothing to pick) and no short command (its PATH check is Unix-only; `npx nomo-ai pair` works the same).
-fn install_windows(ctx: &Ctx, args: &Args, picked: &[AgentId]) -> i32 {
-    ctx.runtime_floor();
-    let agents: Vec<AgentId> = if picked.is_empty() {
+/// Windows (NOM-331), usage only: one plain line per agent (the named ones, else those detected), then Nomo
+/// itself: into the install folder with Nomo Desktop started, then the pair question and "What's left"; or, for
+/// `uninstall`, out of it. No picker (there is nothing to pick) and no short command (its PATH check is
+/// Unix-only; `npx nomo-ai pair` works the same).
+fn windows_flow(ctx: &Ctx, args: &Args, picked: &[AgentId]) -> i32 {
+    if !args.uninstall {
+        ctx.runtime_floor();
+    }
+    let agents: Vec<AgentId> = if picked.is_empty() && !args.uninstall {
         ALL.into_iter().filter(|a| ctx.detect(*a)).collect()
     } else {
         picked.to_vec()
@@ -774,10 +779,28 @@ fn install_windows(ctx: &Ctx, args: &Args, picked: &[AgentId]) -> i32 {
     }
     ctx.say("");
     if ctx.dry {
-        ctx.say(&ctx.dim("dry run — nothing will be written\n"));
+        ctx.say(&ctx.dim(if args.uninstall {
+            "dry run — nothing will be removed\n"
+        } else {
+            "dry run — nothing will be written\n"
+        }));
     }
     ctx.say(&ctx.bold("Nomo"));
-    if let Err(e) = ctx.install_nomo_windows() {
+    let (done, outcome) = if args.uninstall {
+        ("removed", ctx.remove_nomo_windows())
+    } else {
+        ("installed", ctx.install_nomo_windows())
+    };
+    ctx.result(&Report {
+        agent: "nomo",
+        ok: outcome.is_ok(),
+        action: if outcome.is_ok() { done } else { "failed" },
+        update: None,
+        reason: None,
+        error: outcome.as_ref().err().map(String::as_str),
+        hint: None,
+    });
+    if let Err(e) = outcome {
         ctx.say(&format!("  {}", ctx.bold("FAILED")));
         ctx.err(&format!("nomo-ai: Nomo — FAILED\n  {e}"));
         return 1;
@@ -787,7 +810,7 @@ fn install_windows(ctx: &Ctx, args: &Args, picked: &[AgentId]) -> i32 {
         if ctx.dry { "ok (dry run)" } else { "ok" }
     ));
     ctx.say("");
-    if !ctx.dry && !ctx.out.json() {
+    if !args.uninstall && !ctx.dry && !ctx.out.json() {
         let was_paired = ctx.is_paired();
         if !was_paired && ctx.offer_pair(args.yes) {
             ctx.run_pair();

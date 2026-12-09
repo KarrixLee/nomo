@@ -391,7 +391,9 @@ impl ShortCommand {
 
 pub fn short_command_state(ctx: &Ctx) -> ShortCommand {
     let path = process_env("PATH").unwrap_or_default();
-    for dir in path.split(':') {
+    // The platform's separator (`;` on Windows, whose `C:\…` entries a `:` split would cut in two).
+    for dir in std::env::split_paths(&path) {
+        let dir = dir.to_string_lossy();
         if dir.is_empty() || dir.ends_with("/node_modules/.bin") {
             continue;
         }

@@ -6,7 +6,7 @@
 // fake engine) and a local server standing in for raw.githubusercontent.com (NOMO_AI_DOWNLOAD_BASE).
 
 import { createHash } from "node:crypto";
-import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -95,9 +95,9 @@ async function fakeCurl(b: Box, served: string) {
   const dir = join(b.tmp, "fakebin");
   await mkdir(dir, { recursive: true });
   await writeFile(join(b.tmp, "served"), served);
-  await writeFile(join(dir, "curl"), `#!/bin/sh\necho "$*" >>'${join(b.tmp, "curl.log")}'\nwhile [ $# -gt 0 ]; do [ "$1" = --output ] && out=$2; shift; done\ncp '${join(b.tmp, "served")}' "$out"\n`);
+  await writeFile(join(dir, "curl"), `#!/bin/sh\necho "$*" >>'${join(b.tmp, "curl.log")}'\npwd >'${join(b.tmp, "curl.cwd")}'\nwhile [ $# -gt 0 ]; do [ "$1" = --output ] && out=$2; shift; done\ncp '${join(b.tmp, "served")}' "$out"\n`);
   await chmod(join(dir, "curl"), 0o755);
-  return { PATH: `${dir}:${process.env.PATH}`, log: () => readFile(join(b.tmp, "curl.log"), "utf8") };
+  return { PATH: `${dir}:${process.env.PATH}`, log: () => readFile(join(b.tmp, "curl.log"), "utf8"), cwd: () => readFile(join(b.tmp, "curl.cwd"), "utf8") };
 }
 
 describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
@@ -305,12 +305,30 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     expect(await readFile(cached(b), "utf8")).toBe(FAKE);
   });
 
+  test("a download a killed run left behind is removed once it is ten minutes old; a fresh one is not", async () => {
+    const b = await box();
+    const dir = join(b.cache, "nomo-ai", sha(FAKE));
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await chmod(join(b.cache, "nomo-ai"), 0o700);
+    const [stale, fresh] = [join(dir, `${ENGINE}.111.tmp`), join(dir, `${ENGINE}.222.tmp`)];
+    await writeFile(stale, "half");
+    await writeFile(fresh, "another run is downloading this");
+    const old = new Date(Date.now() - 11 * 60 * 1000);
+    await utimes(stale, old, old);
+    const r = await run(b, ["-v"]);
+    expect(r.code).toBe(0);
+    expect([existsSync(stale), existsSync(fresh)]).toEqual([false, true]);
+  });
+
   test("behind a proxy (HTTPS_PROXY) the engine comes through curl, and is still checked", async () => {
     const b = await box();
     const curl = await fakeCurl(b, FAKE);
     let r = await run(b, ["-v"], { env: { PATH: curl.PATH, HTTPS_PROXY: "http://proxy.invalid:3128" } });
     expect([r.code, r.out]).toEqual([0, expect.stringContaining("ran: setup -v |")]);
-    expect(await curl.log()).toMatch(new RegExp(`^-fsSL --output ${cached(b).replace(/[.]/g, "\\.")}\\.\\d+\\.tmp ${b.base.replace(/[.]/g, "\\.")}/${ENGINE}\n$`));
+    // Only the base's own scheme (https for users; this test server's http), redirects included; a size cap.
+    expect(await curl.log()).toMatch(new RegExp(`^-fsSL --proto =http --proto-redir =http --max-filesize 104857600 --output ${cached(b).replace(/[.]/g, "\\.")}\\.\\d+\\.tmp ${b.base.replace(/[.]/g, "\\.")}/${ENGINE}\n$`));
+    // Run in our private folder, never the user's current one.
+    expect(realpathSync((await curl.cwd()).trim())).toBe(realpathSync(join(b.cache, "nomo-ai", sha(FAKE))));
     expect(b.hits()).toBe(0);
 
     const c = await box();
@@ -339,7 +357,9 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
 test("the bootstrap never starts a shell (no powershell, no cmd.exe, no `shell:` option)", async () => {
   const code = (await readFile(BOOTSTRAP, "utf8")).split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
   expect(code).not.toMatch(/powershell|cmd\.exe|["']cmd["']|shell:/i);
-  expect([...code.matchAll(/spawnSync\((\w+|"[^"]*")/g)].map((m) => m[1])).toEqual(['"getent"', '"curl"', "bin", "bin"]);
+  expect([...code.matchAll(/spawnSync\((\w+|"[^"]*")/g)].map((m) => m[1])).toEqual(['"getent"', "CURL", "bin", "bin"]);
+  // curl by its full path on Windows (System32), where a bare name is looked up in the current folder first.
+  expect(code).toContain('join(windowsAbsolute(root) ? root : "C:\\\\Windows", "System32", "curl.exe")');
 });
 
 describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", () => {
@@ -370,7 +390,8 @@ describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", ()
     const local = join(profile, "AppData", "Local");
     const env = {
       NOMO_AI_DOWNLOAD_BASE: `http://127.0.0.1:${server.port}`,
-      XDG_CACHE_HOME: undefined, USERPROFILE: profile, LOCALAPPDATA: local,
+      // XDG_CACHE_HOME stays set (run() points it at b.cache): Windows ignores it.
+      USERPROFILE: profile, LOCALAPPDATA: local,
     } as unknown as Record<string, string>;
     const stop = b.stop;
     b.stop = () => { server.stop(true); stop(); };
@@ -385,9 +406,19 @@ describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", ()
     expect(sha(await readFile(join(dir, ENGINE)))).toBe(sha(w.engine));
     expect(await readFile(join(dir, COMPANION), "utf8")).toBe(DESKTOP);
     expect(w.hits()).toBe(2);
+    expect(existsSync(w.b.cache)).toBe(false); // XDG_CACHE_HOME is a Unix convention
     // The second run downloads nothing.
     expect((await run(w.b, ["--version"], { env: w.env })).err).not.toContain("downloading");
     expect(w.hits()).toBe(2);
+  }, COLD);
+
+  test("`nomo setup` is told the hashes it checks its copies against: an install through the bootstrap ignores a NOMO_AI_SHA256 of the caller's", async () => {
+    const w = await winBox();
+    // Garbage the engine would refuse: the bootstrap's own value replaces it.
+    const r = await run(w.b, ["--yes", "--json"], { env: { ...w.env, NOMO_AI_SHA256: "garbage" } });
+    expect(r.code).toBe(0);
+    expect(r.out.trim().split("\n").map((l) => JSON.parse(l)).at(-1)).toEqual({ agent: "nomo", ok: true, action: "installed" });
+    expect(await readFile(join(w.local, "Programs", "Nomo Desktop", "nomo-desktop.exe"), "utf8")).toBe(DESKTOP);
   }, COLD);
 
   test("a Nomo Desktop that does not match SHA256SUMS is refused, and the engine is never run", async () => {
@@ -396,6 +427,15 @@ describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", ()
     const r = await run(w.b, ["--version"], { env: w.env });
     expect([r.code, r.out]).toEqual([1, ""]);
     expect(r.err).toContain(`the downloaded ${COMPANION} does not match its SHA-256`);
+  }, COLD);
+
+  test("a LOCALAPPDATA that is not a full path (\\cache: on whatever drive is current) is refused before any download", async () => {
+    const w = await winBox();
+    for (const local of ["\\cache", "C:cache"]) {
+      const r = await run(w.b, ["--version"], { env: { ...w.env, LOCALAPPDATA: local } });
+      expect([r.code, r.out, r.err]).toEqual([1, "", `nomo-ai: LOCALAPPDATA is not a full path (${local}), so there is no folder to put Nomo in. Sign in to Windows normally (it sets LOCALAPPDATA) and try again.\n`]);
+    }
+    expect(w.hits()).toBe(0);
   }, COLD);
 
   test("SHA256SUMS with no Nomo Desktop line: refused before anything is downloaded", async () => {

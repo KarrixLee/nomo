@@ -1,5 +1,6 @@
-# The release (plan 4.3-4.5, RELEASE.md "Engine binaries"): builds the four engine files from the release
-# commit, checks them, signs and notarises the macOS file, writes SHA256SUMS and commits all five to the
+# The release (plan 4.3-4.5, RELEASE.md "Engine binaries"): builds the four engine files and Windows' Nomo
+# Desktop (NOM-331) from the release commit, checks them, signs and notarises the macOS file, writes SHA256SUMS
+# and commits all six (five binaries and SHA256SUMS) to the
 # same release/<version> branch with `git add -f` (plugin/bin/ is ignored everywhere else). The Windows exe
 # (NOM-320) ships unsigned until NOM-324 (see the TODO(NOM-324) before the commit job).
 #

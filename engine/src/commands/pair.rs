@@ -767,6 +767,23 @@ fn wire_notify(env: &PairEnv, root: &str) -> i32 {
 mod tests {
     use super::*;
 
+    /// The pairing page opens through `<Windows folder>\explorer.exe` (NOM-331): `SystemRoot` only when it names
+    /// one place whatever the current folder and drive, else `C:\Windows`.
+    #[test]
+    fn the_windows_folder_is_systemroot_only_when_it_is_a_full_path() {
+        let at = |v: Option<&'static str>| {
+            windows_folder(&move |k: &str| v.filter(|_| k == "SystemRoot").map(str::to_owned))
+        };
+        let usual = PathBuf::from(r"C:\Windows");
+        assert_eq!(at(None), usual);
+        assert_eq!(at(Some("Windows")), usual, "a relative SystemRoot");
+        let full = if cfg!(windows) { r"D:\Win" } else { "/win" };
+        assert_eq!(at(Some(full)), PathBuf::from(full));
+        if cfg!(windows) {
+            assert_eq!(at(Some(r"\Windows")), usual, "on whatever drive is current");
+        }
+    }
+
     #[test]
     fn the_pair_url_omits_u_for_the_production_worker() {
         let p = "0123456789abcdef0123456789abcdef";

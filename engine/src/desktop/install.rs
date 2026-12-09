@@ -67,6 +67,41 @@ pub fn installed(env: &impl crate::base::paths::EnvLookup) -> Option<Installed> 
 /// The first copy or rename that failed. A failed replace puts the old file back, so the folder always holds
 /// a complete pair (one may then be the old version).
 pub fn install(dir: &Path, engine_src: &Path, companion_src: &Path) -> io::Result<Installed> {
+    install_checked(
+        dir,
+        Source::unchecked(engine_src),
+        Source::unchecked(companion_src),
+    )
+}
+
+/// A file to install, and the SHA-256 (lowercase hex) its copy in the install folder must have.
+#[derive(Debug, Clone, Copy)]
+pub struct Source<'a> {
+    pub path: &'a Path,
+    /// `None`: not checked (a developer's build, the tests). `nomo setup` passes what the npx bootstrap checked
+    /// its download against (NOM-331).
+    pub sha256: Option<&'a str>,
+}
+
+impl<'a> Source<'a> {
+    pub const fn unchecked(path: &'a Path) -> Self {
+        Source { path, sha256: None }
+    }
+}
+
+/// [`install`], with each copy checked against its [`Source::sha256`] INSIDE the install folder, after the copy
+/// and before it is renamed in: the source folder is not trusted to still hold what was checked (a file swapped
+/// after the bootstrap's check is refused, not installed). A file already in place with that hash is kept.
+///
+/// # Errors
+///
+/// As [`install`], and `InvalidData` for a copy whose hash is not the one asked for (it is removed, and the
+/// folder keeps its old pair).
+pub fn install_checked(
+    dir: &Path,
+    engine: Source<'_>,
+    companion: Source<'_>,
+) -> io::Result<Installed> {
     std::fs::create_dir_all(dir)?;
     let installed = Installed::at(dir);
     // No stamp while the pair changes: an install cut off half way reads as another build, never this one.
@@ -75,8 +110,8 @@ pub fn install(dir: &Path, engine_src: &Path, companion_src: &Path) -> io::Resul
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    place(engine_src, &installed.engine)?;
-    place(companion_src, &installed.companion)?;
+    place(engine, &installed.engine)?;
+    place(companion, &installed.companion)?;
     crate::base::fsx::atomic_write(&stamp, this_build().as_bytes(), None)?;
     prune_old_copies(dir);
     Ok(installed)
@@ -114,18 +149,36 @@ const OLD_MARK: &str = ".old-";
 /// The copy being written: `<name>.new`, renamed into place once whole.
 const NEW_MARK: &str = ".new";
 
-/// Put `src` at `dest`: copy to `<dest>.new`, rename the current `dest` aside, rename the copy in.
-fn place(src: &Path, dest: &Path) -> io::Result<()> {
-    if same_bytes(src, dest)? {
+/// Put `src` at `dest`: copy to `<dest>.new`, check it ([`Source::sha256`]), rename the current `dest` aside,
+/// rename the copy in.
+fn place(src: Source<'_>, dest: &Path) -> io::Result<()> {
+    let in_place = match src.sha256 {
+        // Checked: only the copy in the folder counts, never the source being "the same" as it.
+        Some(want) => has_sha256(dest, want),
+        None => same_bytes(src.path, dest)?,
+    };
+    if in_place {
         return Ok(());
     }
     let mut new = dest.as_os_str().to_owned();
     new.push(NEW_MARK);
     let new = PathBuf::from(new);
-    if let Err(e) = std::fs::copy(src, &new) {
+    if let Err(e) = std::fs::copy(src.path, &new) {
         // A copy that failed part way (a full disk) leaves no half file behind.
         let _ = std::fs::remove_file(&new);
         return Err(e);
+    }
+    if let Some(want) = src.sha256
+        && !has_sha256(&new, want)
+    {
+        let _ = std::fs::remove_file(&new);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} is not the file that was checked (its SHA-256 is not {want}); nothing was replaced",
+                src.path.display()
+            ),
+        ));
     }
     let aside = dest.exists().then(|| {
         let nanos = std::time::SystemTime::now()
@@ -156,6 +209,14 @@ fn place(src: &Path, dest: &Path) -> io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// Is `file`'s SHA-256 `want` (hex, either case)? A file that cannot be read is not. Whole file in memory, as
+/// [`same_bytes`]: ~10 MB, once per `nomo setup`.
+fn has_sha256(file: &Path, want: &str) -> bool {
+    std::fs::read(file).is_ok_and(|bytes| {
+        crate::crypto::hex(&crate::crypto::kdf::sha256(&bytes)).eq_ignore_ascii_case(want)
+    })
 }
 
 /// Are `a` and `b` the same bytes? A missing `b` is not. Whole files in memory: two engines of ~10 MB, once
@@ -291,6 +352,68 @@ mod tests {
             "a half copy from a cut-off install is pruned too"
         );
         assert!(busy.exists(), "a copy written moments ago is left alone");
+    }
+
+    /// NOM-331: each copy is checked against the hash asked for in the install folder itself. A source swapped
+    /// after it was checked is refused and the old pair stays; a copy already in place with that hash is kept,
+    /// and one in place with the same bytes as the source but another hash is replaced, never trusted.
+    #[test]
+    fn a_checked_install_refuses_a_copy_whose_hash_is_not_the_one_asked_for() {
+        let tmp = TestDir::new("install-checked");
+        let (engine, companion) = (tmp.path().join("e"), tmp.path().join("c"));
+        write(&engine, "engine v2");
+        write(&companion, "companion v2");
+        let hash = |text: &str| crate::crypto::hex(&crate::crypto::kdf::sha256(text.as_bytes()));
+        let (e2, c2) = (hash("engine v2"), hash("companion v2"));
+        let dir = tmp.path().join("Nomo Desktop");
+        let checked = |e: &str, c: &str| {
+            install_checked(
+                &dir,
+                Source {
+                    path: &engine,
+                    sha256: Some(e),
+                },
+                Source {
+                    path: &companion,
+                    sha256: Some(c),
+                },
+            )
+        };
+        let got = checked(&e2, &c2.to_uppercase()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&got.companion).unwrap(),
+            "companion v2"
+        );
+
+        // The bootstrap checked v3, but the source was swapped since: refused, nothing replaced, no half copy.
+        write(&companion, "something else");
+        let err = checked(&e2, &hash("companion v3")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&got.companion).unwrap(),
+            "companion v2"
+        );
+        assert!(
+            !names(&dir).iter().any(|n| n.ends_with(NEW_MARK)),
+            "{:?}",
+            names(&dir)
+        );
+
+        // The folder already holds the file with the hash asked for: kept, whatever the source holds now.
+        assert!(checked(&e2, &c2).is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&got.companion).unwrap(),
+            "companion v2"
+        );
+
+        // The folder's copy equals the source but not the hash asked for: the source is copied and refused.
+        write(&got.companion, "something else");
+        assert!(checked(&e2, &c2).is_err());
+        let hacked = hash("something else");
+        assert!(
+            checked(&e2, &hacked).is_ok(),
+            "the same bytes with their own hash are fine"
+        );
     }
 
     /// The stamp says which build the folder holds; an install cut off half way leaves none.

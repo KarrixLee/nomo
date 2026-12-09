@@ -60,7 +60,7 @@ short=$(printf %.12s "$built")
 touched=$(git diff-tree --root --no-commit-id --name-only -r "$built")
 outside=$(printf '%s\n' "$touched" | grep -v '^plugin/bin/' || true)
 [ -z "$outside" ] || fail "the binary commit $short also changes $(echo $outside): the release workflow's commit changes plugin/bin/ only"
-printf '%s\n' "$touched" | grep -Eqx 'plugin/bin/nomo-(darwin|linux-aarch64|linux-x86_64|windows-x86_64\.exe)' ||
+printf '%s\n' "$touched" | grep -Eqx 'plugin/bin/nomo-(darwin|linux-aarch64|linux-x86_64|windows-x86_64\.exe|desktop-windows-x86_64\.exe)' ||
   fail "the binary commit $short changes plugin/bin/SHA256SUMS but no binary: the release workflow's commit changes both"
 [ "$status" = 0 ] || exit 1
 # engine/tests is left out: integration tests are never compiled into the binary (tools/source-stamp.pl, which

@@ -59,7 +59,7 @@ fn take_reset_lock(paths: &StatePaths) -> Option<std::fs::File> {
 
 /// What stopping the helper found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stopped {
+pub(crate) enum Stopped {
     Killed,
     StalePidfile,
     None,
@@ -97,7 +97,7 @@ fn should_clear(record_text: Option<&str>) -> bool {
 
 /// `stopWatchdog`: pidfile → pid → VERIFY its command line names `cc-watchdog` → SIGTERM (Windows: a stop
 /// request, then a hard stop after its grace) → wait for it to exit (bounded) → remove the pidfile. A stale pidfile (dead or recycled pid) is removed, nothing killed.
-fn stop_helper(paths: &StatePaths) -> Stopped {
+pub(crate) fn stop_helper(paths: &StatePaths) -> Stopped {
     let pidfile = paths.watchdog_pid();
     let Ok(raw) = fsx::read_limited(&pidfile, PIDFILE_READ_LIMIT) else {
         return Stopped::None; // no pidfile: no helper to stop
