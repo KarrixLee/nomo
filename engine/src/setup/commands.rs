@@ -1,4 +1,4 @@
-//! `nomo setup pair|status|reset|unpair` and the short `nomo` command.
+//! `nomo setup pair|status|reset|unpair|usage` and the short `nomo` command.
 //!
 //! The commands run the same plugin entries the agents' slash commands run (/nomo-cc:pair, $nomo-reset,
 //! /nomo-status…), for a person in any folder: each finds the INSTALLED copy the way the rest of the plugin
@@ -29,6 +29,7 @@ pub fn command_entry(name: &str, rest: &[String]) -> Option<(&'static str, Vec<S
         "status" => Some(("status-cmd", rest.to_vec())),
         "reset" => Some(("reset", rest.to_vec())),
         "unpair" => Some(("unpair", rest.to_vec())),
+        "usage" => Some(("usage", rest.to_vec())),
         _ => None,
     }
 }
@@ -451,6 +452,10 @@ mod tests {
         assert_eq!(
             command_entry("status", &[]),
             Some(("status-cmd", Vec::new()))
+        );
+        assert_eq!(
+            command_entry("usage", &strings(&["off"])),
+            Some(("usage", strings(&["off"])))
         );
         assert_eq!(command_entry("bogus", &[]), None);
     }

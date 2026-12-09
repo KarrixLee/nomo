@@ -1,4 +1,4 @@
-// AG: Commands: pair / status / reset / unpair (`nomo setup`, engine/src/setup/commands.rs). The installer
+// AG: Commands: pair / status / reset / unpair / usage (`nomo setup`, engine/src/setup/commands.rs). The installer
 // only runs an installed copy's `run.sh <entry>`; every copy here is a fake whose run.sh logs `<entry> <args>`.
 import { expect } from "bun:test";
 import { rmSync } from "node:fs";
@@ -24,6 +24,10 @@ spec("BS-AG-90", "installer: a command runs the installed copy's entry; stdout, 
 
   await cli.run(["unpair", "--check"]);
   expect(copy.calls()).toBe("status-cmd --plain claude\nunpair --check\n");
+
+  // `nomo usage off` (and `npx nomo-ai usage off`): the same `usage` entry /nomo-cc:usage runs.
+  await cli.run(["usage", "off"]);
+  expect(copy.calls()).toBe("status-cmd --plain claude\nunpair --check\nusage off\n");
 });
 
 spec("BS-AG-91", "installer: `pair` is start then wait, `pair code` the typeable form; a failed start, --check and --help never wait", INSTALLER, async (sb) => {
@@ -112,7 +116,7 @@ spec("BS-AG-95", "installer: a superseded (.orphaned_at) cache copy never runs, 
 
 spec("BS-AG-96", "installer: with nothing installed every command says so in one line naming the runner, exit 1", INSTALLER, async (sb) => {
   const cli = installer(sb);
-  for (const command of ["pair", "status", "reset", "unpair"]) {
+  for (const command of ["pair", "status", "reset", "unpair", "usage"]) {
     const r = await cli.run([command]);
     expect([command, r.exitCode, r.stdout, r.stderr]).toEqual([command, 1, "", NOT_INSTALLED("bunx nomo-ai")]);
   }

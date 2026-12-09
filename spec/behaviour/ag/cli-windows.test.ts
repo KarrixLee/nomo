@@ -1,7 +1,7 @@
 // AG: `nomo setup` on Windows (engine/src/setup/windows.rs + flow.rs `windows_flow`, NOM-331), the usage-only
 // 2.5.8 release: one plain line per agent, Nomo and Nomo Desktop copied from beside the running engine into the
 // install folder (each checked there against the hashes the npx bootstrap passes in NOMO_AI_SHA256), then
-// pairing; `uninstall` takes it out again. Windows only. The profile folder has a space and Korean letters, as a real one
+// pairing; `usage off|on` is the usage switch; `uninstall` takes it out again. Windows only. The profile folder has a space and Korean letters, as a real one
 // can (C:\Users\김 철수), and so does the folder the engine runs from (the npx bootstrap's cache is in it).
 //
 // The sandbox sets NOMO_SKIP_WATCHDOG=1, so Nomo Desktop is never started here (no process escapes the case).
@@ -53,6 +53,16 @@ spec("BS-AG-807", "installer on Windows: one plain line per detected agent, Nomo
   const after = await sb.exec([p.engine, "setup", "status"], { env: p.env });
   expect(after.exitCode).toBe(0);
   expect(after.stdout).toContain("NOT PAIRED");
+
+  // `npx nomo-ai usage off|on|status` (no short command on Windows): the installed engine's `usage` entry and
+  // its no-usage file, which the helper reads at its next check.
+  const noUsage = join(p.env.NOMO_CC_DIR, "no-usage");
+  const off = await sb.exec([p.engine, "setup", "usage", "off"], { env: p.env });
+  expect([off.exitCode, off.stdout, existsSync(noUsage)]).toEqual([0, expect.stringContaining("Usage from this computer is OFF"), true]);
+  const status = await sb.exec([p.engine, "setup", "usage"], { env: p.env });
+  expect([status.exitCode, status.stdout]).toEqual([0, expect.stringContaining("Usage from this computer: OFF")]);
+  const on = await sb.exec([p.engine, "setup", "usage", "on"], { env: p.env });
+  expect([on.exitCode, on.stdout, existsSync(noUsage)]).toEqual([0, expect.stringContaining("Usage from this computer is ON"), false]);
 });
 
 spec("BS-AG-808", "installer on Windows: --json gives one `unsupported` result per named agent and exits 0; --dry-run writes nothing; no Nomo Desktop beside the engine fails with exit 1", WINDOWS, async (sb) => {

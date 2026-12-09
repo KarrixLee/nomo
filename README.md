@@ -71,8 +71,9 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and seals the
   result for your phone like the activity summary. agy reads its own sign-in inside its own process: Nomo
   never reads it, nor the Antigravity app's process or token. The child runs locked down: a cleared
-  environment, a private folder, a time limit and a size limit. `/nomo-cc:usage off` (or `nomo usage off`,
-  or Nomo Desktop's menu) turns it off. [Usage limits](#what-leaves-your-computer)
+  environment, a private folder, a time limit and a size limit. `/nomo-cc:usage off`, `nomo usage off`
+  (`npx nomo-ai usage off` on Windows) or Nomo Desktop's menu (macOS) turns it off.
+  [Usage limits](#what-leaves-your-computer)
 - **Local files are owner-only.** Pairing keys and session records live in `~/.config/cc-status/`,
   written `0600` in a `0700` folder. Nomo uses that folder only when it is a real folder (never a link)
   owned by the user it runs as, tightens it to `0700` if other users could enter it, and never follows a
@@ -137,6 +138,7 @@ nomo pair       # pair with your phone (QR page, then waits for the scan); `pair
 nomo status     # is this computer paired, and is each agent set up
 nomo reset      # clear stuck sessions and send your activity summary now
 nomo unpair     # disconnect this computer from your phone (every agent on it)
+nomo usage off  # stop sending usage limits from this computer (`usage on` resumes, `usage` shows which)
 nomo uninstall --cursor   # remove Nomo from an agent you name
 ```
 
@@ -337,7 +339,8 @@ agy does not report them. Your phone's pull-to-refresh can ask for one fresh rea
 `usage-refresh` command. It is checked like every phone command (your phone's seal, under 2 minutes old,
 never replayed), names no session, does nothing else, and is honored at most once a minute.
 Your agent's usage command (`/nomo-cc:usage off`, `$nomo-usage off`, `/nomo-usage off`, `/nomo:usage off`),
-`nomo usage off`, or Nomo Desktop's "Send usage from this computer" turns all of this off; each writes the
+`nomo usage off` (on Windows, which has no short command or menu yet: `npx nomo-ai usage off`), or Nomo
+Desktop's "Send usage from this computer" (macOS menu bar) turns all of this off; each writes the
 same `no-usage` file (`touch ~/.config/cc-status/no-usage` still works). A running watchdog notices the
 change within one loop: one last sealed upload with an empty list then tells your phone this computer no
 longer reports usage, and turning it back on reads and sends at once. `status` shows the last reading, its source,

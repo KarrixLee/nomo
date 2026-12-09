@@ -150,6 +150,12 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     expect(r.out).toContain("ran: setup pair | invoked=nomo ");
   });
 
+  test("`npx nomo-ai usage off` reaches the engine as `setup usage off`: no command list in the bootstrap", async () => {
+    const b = await box();
+    const r = await run(b, ["usage", "off"]);
+    expect([r.code, r.out]).toEqual([0, expect.stringContaining("ran: setup usage off |")]);
+  });
+
   test("`nomo setup <args>` is `nomo <args>`: the engine is not handed `setup` twice", async () => {
     const b = await box();
     const r = await run(b, ["setup", "cursor-install", "--uninstall"]);
