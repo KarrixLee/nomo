@@ -292,7 +292,8 @@ fn helper_program() -> std::io::Result<std::path::PathBuf> {
 /// Windows (NOM-328): `CREATE_NO_WINDOW`, so a console program started from Nomo Desktop (a GUI program with
 /// no console) opens no console window, and one started from a terminal does not die with it; plus
 /// `CREATE_NEW_PROCESS_GROUP`, so a Ctrl+C in that terminal never reaches it. Not `DETACHED_PROCESS`: a
-/// process with no console at all makes every console program IT starts open a window of its own.
+/// process with no console at all makes every console program IT starts open a window of its own. Started
+/// in its own folder, holding none of our pipes.
 ///
 /// # Errors
 ///
@@ -310,6 +311,14 @@ pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<std::pro
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        // It runs for days: it must not keep our caller's pipes open (`base::no_inherit`), nor hold the
+        // folder we were started in (often the user's project, which Windows then cannot delete or rename).
+        // Its own folder instead: the install folder for Nomo Desktop; a helper moves to the state folder
+        // as it starts.
+        crate::base::no_inherit::keep_std_handles_from_children();
+        if let Some(dir) = program.parent().filter(|d| !d.as_os_str().is_empty()) {
+            command.current_dir(dir);
+        }
     }
     command.spawn()
 }
