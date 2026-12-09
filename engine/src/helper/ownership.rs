@@ -304,7 +304,9 @@ pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<std::pro
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::null())
+        // The hashes `nomo setup` was handed are for that install alone; a child running for days never needs them.
+        .env_remove(crate::setup::windows::HASHES_VAR);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;

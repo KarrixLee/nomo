@@ -449,11 +449,12 @@ pub fn build_pair_url(
     )
 }
 
-/// `openInBrowser`: `open` (macOS) / `xdg-open` (Linux), detached and never waited on. `false` on any
-/// other platform or a spawn failure: the caller prints the saved path instead.
+/// `openInBrowser`: `open` (macOS) / `xdg-open` (Linux) / `explorer.exe` (Windows, NOM-331: it opens the
+/// file with the default browser), detached and never waited on. `false` on any other platform or a spawn
+/// failure: the caller prints the saved path instead.
 fn open_in_browser(path: &Path) -> bool {
-    // Never a PATH lookup from the user's project folder (plan D86): macOS's `open` is fixed, `xdg-open`
-    // is resolved on an absolute PATH entry.
+    // Never a PATH lookup from the user's project folder (plan D86): macOS's `open` and Windows' Explorer
+    // are fixed, `xdg-open` is resolved on an absolute PATH entry.
     let program = if cfg!(target_os = "macos") {
         PathBuf::from("/usr/bin/open")
     } else if cfg!(target_os = "linux") {
@@ -461,6 +462,8 @@ fn open_in_browser(path: &Path) -> bool {
             Ok(program) => program,
             Err(_) => return false,
         }
+    } else if cfg!(windows) {
+        windows_folder(&crate::base::paths::process_env).join("explorer.exe")
     } else {
         return false;
     };
@@ -471,6 +474,17 @@ fn open_in_browser(path: &Path) -> bool {
         .stderr(std::process::Stdio::null())
         .spawn()
         .is_ok()
+}
+
+/// The Windows folder: `SystemRoot` when it is a full DRIVE path (`X:\` or `X:/`), else its usual place. Never a
+/// relative path (it would resolve against the folder we run in) nor a network share (`\\host\share`): Windows
+/// itself is always on a local drive, so a share there is not the system's own folder.
+fn windows_folder(env: &impl crate::base::paths::EnvLookup) -> PathBuf {
+    env("SystemRoot")
+        .filter(|v| {
+            matches!(v.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+        })
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
 }
 
 /// What a revoke presents, from EITHER a completed or a still-pending config (`revokeCreds`; unpair's
@@ -755,6 +769,25 @@ fn wire_notify(env: &PairEnv, root: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pairing page opens through `<Windows folder>\explorer.exe` (NOM-331): `SystemRoot` only when it names
+    /// one place whatever the current folder and drive, else `C:\Windows`.
+    #[test]
+    fn the_windows_folder_is_systemroot_only_when_it_is_a_full_path() {
+        let at = |v: Option<&'static str>| {
+            windows_folder(&move |k: &str| v.filter(|_| k == "SystemRoot").map(str::to_owned))
+        };
+        let usual = PathBuf::from(r"C:\Windows");
+        assert_eq!(at(None), usual);
+        assert_eq!(at(Some("Windows")), usual, "a relative SystemRoot");
+        assert_eq!(at(Some(r"\Windows")), usual, "on whatever drive is current");
+        assert_eq!(at(Some("D:Win")), usual, "relative to D:'s current folder");
+        assert_eq!(at(Some(r"\\host\share\Windows")), usual, "a network share");
+        assert_eq!(at(Some("/win")), usual);
+        for full in [r"D:\Win", "d:/Win"] {
+            assert_eq!(at(Some(full)), PathBuf::from(full));
+        }
+    }
 
     #[test]
     fn the_pair_url_omits_u_for_the_production_worker() {

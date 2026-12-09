@@ -16,8 +16,22 @@ pub fn color_wanted(json: bool) -> bool {
     if json || process_env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         return false;
     }
-    std::io::stdout().is_terminal()
+    (std::io::stdout().is_terminal() && escapes_shown())
         || process_env("FORCE_COLOR").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Does this terminal show ANSI escapes as colour? Everywhere but Windows, yes. On Windows the classic console
+/// (a PowerShell or cmd window outside Windows Terminal) prints them as text unless the program switches it
+/// over, which needs a console call the engine makes no `unsafe` for: colour only where a terminal says it
+/// reads them (Windows Terminal's `WT_SESSION`, mintty's or VS Code's `TERM` / `TERM_PROGRAM`, `ConEmu`'s
+/// `ConEmuANSI=ON`).
+fn escapes_shown() -> bool {
+    let set = |v: &str| process_env(v).is_some_and(|x| !x.is_empty());
+    !cfg!(windows)
+        || set("WT_SESSION")
+        || set("TERM")
+        || set("TERM_PROGRAM")
+        || process_env("ConEmuANSI").as_deref() == Some("ON")
 }
 
 /// The width of the terminal on stdout (`process.stdout.columns`), or `None` when stdout is not one.

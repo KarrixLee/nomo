@@ -13,9 +13,6 @@ use crate::base::version::PLUGIN_VERSION;
 
 pub const REPO: &str = "KarrixLee/nomo";
 pub const CLONE_URL: &str = "https://github.com/KarrixLee/nomo.git";
-/// The line the installer and its commands print on Windows instead of running (NOM-305), until NOM-331 turns
-/// on Claude Code and OpenCode there (see [`AgentId::on_windows`]).
-pub const WINDOWS_LINE: &str = "Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install";
 /// The file that marks `~/.nomo` as the Nomo app's copy (filled by `--from`), not a git checkout.
 pub const APP_MARK: &str = ".nomo-app";
 
