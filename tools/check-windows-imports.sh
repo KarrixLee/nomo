@@ -5,7 +5,9 @@
 # strings in the file: packed data can run into a name (webpki's "...issuingdistributionpointntdll.dll" read as
 # a DLL in #93's run). Delay-loaded imports cost nothing at start, but their list is exact too, so a new one
 # shows up here rather than slipping by. Set LLVM_READOBJ to use another llvm-readobj. An empty import list
-# fails too, so a broken parse can never pass.
+# fails too, so a broken parse can never pass. The load config's DependentLoadFlags must be 0x800
+# (LOAD_LIBRARY_SEARCH_SYSTEM32, engine/build.rs): static imports come from System32 only, never from beside
+# the exe.
 # --desktop: nomo-desktop.exe (NOM-331 ships it), the engine's list plus the tray icon's own DLLs.
 set -eu
 desktop=
@@ -15,15 +17,17 @@ f=$1
 readobj=${LLVM_READOBJ:-$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-readobj}
 
 # The tray icon's user32/gdi32/comctl32/uxtheme/dwmapi belong to nomo-desktop.exe, never here (NOM-338/339).
-# shell32, oleaut32, pdh and powrprof are sysinfo's (NOM-321): nomo delay-loads them (engine/build.rs, NOM-349),
-# so a start that reads no other process's command line never maps them, nor the user32, gdi32 and combase
-# they bring. dbghelp.dll is no import (std loads it with LoadLibrary only to print a backtrace).
-allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll kernel32.dll ntdll.dll psapi.dll userenv.dll ws2_32.dll"
-delay_expected="oleaut32.dll pdh.dll powrprof.dll shell32.dll"
+# shell32 and oleaut32 are sysinfo's (NOM-321): nomo delay-loads them (engine/build.rs, NOM-349), so a start
+# that reads no other process's command line never maps them, nor the user32, gdi32 and combase they bring.
+# Only KnownDLLs may be delay-loaded: the delay-load helper searches beside the exe, which the dependent-load
+# flag is not documented to stop, and a KnownDLL always comes from System32. So pdh and powrprof (sysinfo's
+# too) stay static. dbghelp.dll is no import (std loads it with LoadLibrary only to print a backtrace).
+allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll kernel32.dll ntdll.dll pdh.dll powrprof.dll psapi.dll userenv.dll ws2_32.dll"
+delay_expected="oleaut32.dll shell32.dll"
 # Nomo Desktop starts once per sign-in, not per hook: the tray icon's windowing DLLs are fine there, and it
-# links sysinfo's four statically (no delay-load).
+# links shell32 and oleaut32 statically (no delay-load).
 if [ -n "$desktop" ]; then
-  allowed="$allowed comctl32.dll dwmapi.dll gdi32.dll ole32.dll oleaut32.dll pdh.dll powrprof.dll shell32.dll user32.dll uxtheme.dll"
+  allowed="$allowed comctl32.dll dwmapi.dll gdi32.dll ole32.dll oleaut32.dll shell32.dll user32.dll uxtheme.dll"
   delay_expected=
 fi
 
@@ -54,6 +58,12 @@ done
 want=$(printf '%s\n' $delay_expected | sed '/^$/d' | sort -u)
 if [ "$delayed" != "$want" ]; then
   echo "check-windows-imports: $f delay-loads [" $delayed "], expected [" $want "]" >&2
+  status=1
+fi
+flags=$("$readobj" --coff-load-config "$f" | awk '{ sub(/\r$/, "") } $1 == "DependentLoadFlags:" { print $2 }')
+echo "check-windows-imports: $f DependentLoadFlags: ${flags:-none}"
+if [ "$flags" != 0x800 ]; then
+  echo "check-windows-imports: $f DependentLoadFlags is ${flags:-missing}, expected 0x800 (System32 only)" >&2
   status=1
 fi
 exit "$status"

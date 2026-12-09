@@ -72,16 +72,24 @@ fn main() {
         if dev { "1" } else { "0" }
     );
 
-    // Windows (NOM-349): every hook starts `nomo`, and the loader maps each STATIC import at every start, with
-    // what that DLL imports in turn (shell32 brings user32, gdi32 and imm32; oleaut32 brings combase; powrprof
-    // brings umpdc). These four are there only for sysinfo: pdh and powrprof for its CPU counters and oleaut32
-    // for windows-core's rich error text, none of which we call, and shell32 for the `CommandLineToArgvW` that
-    // splits another process's command line. Delay-loaded, each maps on its first call instead, so a start
-    // that reads no command line never maps any of them (NOM-343's runner measurement for shell32 + oleaut32:
-    // 13.1 -> 8.3 ms per start). `delayimp.lib` is MSVC's delay-load helper. The `nomo` binary only: Nomo
-    // Desktop starts once per sign-in. tools/check-windows-imports.sh expects exactly this list.
+    // Windows, both binaries (NOM-349): `/DEPENDENTLOADFLAG:0x800` (LOAD_LIBRARY_SEARCH_SYSTEM32) makes the
+    // loader look for every STATIC import in System32 only, never beside the exe, so a userenv.dll or pdh.dll
+    // planted next to nomo.exe is never loaded (Windows 10 1607+; older systems ignore the field). Linker
+    // only. tools/check-windows-imports.sh reads it back from the load config.
+    //
+    // `nomo` only: every hook starts it, and the loader maps each static import at every start, with what that
+    // DLL imports in turn (shell32 brings user32, gdi32 and imm32; oleaut32 brings combase). Both are there for
+    // sysinfo: shell32 for the `CommandLineToArgvW` that splits another process's command line, oleaut32 for
+    // windows-result's rich error text (`GetErrorInfo`, which an HRESULT error path can still call).
+    // Delay-loaded, each maps on its first call instead (NOM-343's runner measurement: 13.1 -> 8.3 ms per
+    // start). Only these two, because both are KnownDLLs: Windows maps them from System32 whatever the
+    // search path. The delay-load helper loads with `LoadLibraryExA(name, NULL, 0)`, and the dependent-load
+    // flag is not documented to cover it, so a delay-loaded pdh or powrprof could be picked up beside the
+    // exe: those two stay static. `delayimp.lib` is MSVC's delay-load helper. Nomo Desktop starts once per
+    // sign-in and delay-loads nothing. tools/check-windows-imports.sh expects exactly this list.
     if target("CARGO_CFG_TARGET_OS") == "windows" && target("CARGO_CFG_TARGET_ENV") == "msvc" {
-        for dll in ["shell32.dll", "oleaut32.dll", "pdh.dll", "powrprof.dll"] {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+        for dll in ["shell32.dll", "oleaut32.dll"] {
             println!("cargo:rustc-link-arg-bin=nomo=/DELAYLOAD:{dll}");
         }
         println!("cargo:rustc-link-arg-bin=nomo=delayimp.lib");
