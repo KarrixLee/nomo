@@ -71,7 +71,7 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
     let facts = menu::read(&paths, Clock::real().now());
     let view = View { facts, busy: None };
     let mut builder = TrayIconBuilder::new();
-    if let Some(glyph) = glyph(facts.link == Link::Connected) {
+    if let Some(glyph) = glyph(facts.link) {
         builder = builder.with_icon_templated(glyph);
     }
     let icon = match builder
@@ -138,9 +138,8 @@ fn refresh() {
             return;
         }
         tray.icon.set_menu(Some(Box::new(build_menu(view))));
-        let _ = tray
-            .icon
-            .set_icon_templated(glyph(view.facts.link == Link::Connected));
+        // `set_icon_templated` re-sets the template flag with every new image.
+        let _ = tray.icon.set_icon_templated(glyph(view.facts.link));
         let _ = tray.icon.set_tooltip(Some(tooltip(view)));
         tray.shown = Some(view);
     });
@@ -316,53 +315,37 @@ fn tooltip(view: View) -> &'static str {
     }
 }
 
-// ---- the drawn glyph: no image file, no image decoder ---------------------------------------------------------
+// ---- the glyph: the approved template PNGs in engine/assets/tray (README there says how to regenerate) --------
 
-/// The menu bar glyph, 36 px (18 pt at 2x), black on clear (a template: macOS tints it). A bot head: filled
-/// with two eyes cut out when connected, an outline otherwise.
-fn glyph(connected: bool) -> Option<tray_icon::Icon> {
-    const SIZE: u16 = 36;
-    let rgba = paint(SIZE, |x, y| {
-        let head = rounded_rect(x - 18.0, y - 18.5, 13.0, 11.0, 6.0);
-        let eyes = circle(x - 12.5, y - 18.5, 2.6).min(circle(x - 23.5, y - 18.5, 2.6));
-        let d = if connected {
-            head.max(-eyes)
-        } else {
-            (head.abs() - 1.4).min(eyes)
-        };
-        ([0, 0, 0], coverage(d))
-    });
-    tray_icon::Icon::from_rgba(rgba, SIZE.into(), SIZE.into()).ok()
+/// The menu bar glyph for a link state: 32 px drawn at 16 pt (2x), black on clear (a template: macOS tints
+/// it). Decoded only when the state changes, never per frame.
+fn glyph(link: Link) -> Option<tray_icon::Icon> {
+    let (rgba, width, height) = decode(glyph_png(link))?;
+    tray_icon::Icon::from_rgba_with_scale(rgba, width, height, 2.0).ok()
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "coverage is clamped to 0..=1, so the rounded alpha is always in 0..=255"
-)]
-fn paint(size: u16, pixel: impl Fn(f32, f32) -> ([u8; 3], f32)) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(usize::from(size) * usize::from(size) * 4);
-    for y in 0..size {
-        for x in 0..size {
-            let ([r, g, b], a) = pixel(f32::from(x) + 0.5, f32::from(y) + 0.5);
-            rgba.extend_from_slice(&[r, g, b, (a * 255.0).round() as u8]);
+/// Connected: the app icon's three arcs and the blob, eyes open. Otherwise: no arcs, a "zZ", eyes "- -".
+fn glyph_png(link: Link) -> &'static [u8] {
+    match link {
+        Link::Connected => include_bytes!("../../../assets/tray/menubar-connected@2x.png"),
+        Link::Reconnecting | Link::NotPaired => {
+            include_bytes!("../../../assets/tray/menubar-disconnected@2x.png")
         }
     }
-    rgba
 }
 
-/// Antialiased coverage of a signed distance (negative inside).
-fn coverage(d: f32) -> f32 {
-    (0.5 - d).clamp(0.0, 1.0)
-}
-
-fn circle(dx: f32, dy: f32, r: f32) -> f32 {
-    dx.hypot(dy) - r
-}
-
-fn rounded_rect(dx: f32, dy: f32, half_w: f32, half_h: f32, r: f32) -> f32 {
-    let (qx, qy) = (dx.abs() - half_w + r, dy.abs() - half_h + r);
-    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+/// An 8-bit RGBA PNG's pixels and size; `None` for any other PNG (the assets are 8-bit RGBA, tested below).
+fn decode(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut rgba).ok()?;
+    if (frame.color_type, frame.bit_depth) != (png::ColorType::Rgba, png::BitDepth::Eight) {
+        return None;
+    }
+    rgba.truncate(frame.buffer_size());
+    Some((rgba, frame.width, frame.height))
 }
 
 /// `{event:"desktop-menu",result,why}`: an action that did not go through.
@@ -381,4 +364,41 @@ fn note(trace: &TraceFile, result: &str, why: &str) {
             why,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_state_gets_its_glyph() {
+        let connected = include_bytes!("../../../assets/tray/menubar-connected@2x.png");
+        let asleep = include_bytes!("../../../assets/tray/menubar-disconnected@2x.png");
+        assert_eq!(glyph_png(Link::Connected), connected);
+        assert_eq!(glyph_png(Link::Reconnecting), asleep);
+        assert_eq!(glyph_png(Link::NotPaired), asleep);
+        for link in [Link::Connected, Link::Reconnecting, Link::NotPaired] {
+            assert!(glyph(link).is_some(), "{link:?}");
+        }
+    }
+
+    /// 32 px (16 pt at 2x) and a pure template: every pixel black, only alpha varies, and not blank.
+    #[test]
+    fn glyphs_are_32_px_templates() {
+        for link in [Link::Connected, Link::NotPaired] {
+            let (rgba, width, height) = decode(glyph_png(link)).unwrap();
+            assert_eq!(
+                (width, height, rgba.len()),
+                (32, 32, 32 * 32 * 4),
+                "{link:?}"
+            );
+            let (pixels, _) = rgba.as_chunks::<4>();
+            assert!(
+                pixels.iter().all(|&[r, g, b, _]| [r, g, b] == [0, 0, 0]),
+                "{link:?}"
+            );
+            assert!(pixels.iter().any(|&[.., a]| a == 255), "{link:?}");
+            assert!(pixels.iter().any(|&[.., a]| a == 0), "{link:?}");
+        }
+    }
 }

@@ -221,6 +221,10 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 # The doorbell thread's hop back to the main thread (the menu and icon live there): libdispatch's main queue,
 # part of libSystem (no framework). Safe `exec_async`; no blocks or Objective-C features.
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+# The menu bar glyphs are the approved template PNGs in assets/tray (embedded with include_bytes!), and
+# tray-icon wants raw RGBA. tray-icon already links this exact crate on macOS (it re-encodes the RGBA as a
+# PNG for NSImage), so naming it adds no crate and no feature; the PNG stays the one reviewable source.
+png = { version = "0.18", default-features = false }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # The folder doorbell everywhere but macOS (base/watch.rs): inotify on Linux, which is safe to use and reports
