@@ -71,8 +71,10 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
     let facts = menu::read(&paths, Clock::real().now());
     let view = View { facts, busy: None };
     let mut builder = TrayIconBuilder::new();
-    if let Some(glyph) = glyph(facts.link) {
-        builder = builder.with_icon_templated(glyph);
+    // Without a glyph the item still shows (empty) and its menu still works; the trace says why.
+    match glyph(facts.link) {
+        Ok(glyph) => builder = builder.with_icon_templated(glyph),
+        Err(why) => note(&trace, "glyph-failed", &why),
     }
     let icon = match builder
         .with_tooltip(tooltip(view))
@@ -138,8 +140,15 @@ fn refresh() {
             return;
         }
         tray.icon.set_menu(Some(Box::new(build_menu(view))));
-        // `set_icon_templated` re-sets the template flag with every new image.
-        let _ = tray.icon.set_icon_templated(glyph(view.facts.link));
+        // `set_icon_templated` re-sets the template flag with every new image. On a failure the old glyph stays.
+        let set = glyph(view.facts.link).and_then(|icon| {
+            tray.icon
+                .set_icon_templated(Some(icon))
+                .map_err(|e| format!("{:?}: {e}", view.facts.link))
+        });
+        if let Err(why) = set {
+            note(&tray.trace, "glyph-failed", &why);
+        }
         let _ = tray.icon.set_tooltip(Some(tooltip(view)));
         tray.shown = Some(view);
     });
@@ -318,10 +327,11 @@ fn tooltip(view: View) -> &'static str {
 // ---- the glyph: the approved template PNGs in ./glyphs (its README says how to regenerate them) ---------------
 
 /// The menu bar glyph for a link state: 32 px drawn at 16 pt (2x), black on clear (a template: macOS tints
-/// it). Decoded only when the state changes, never per frame.
-fn glyph(link: Link) -> Option<tray_icon::Icon> {
-    let (rgba, width, height) = decode(glyph_png(link))?;
-    tray_icon::Icon::from_rgba_with_scale(rgba, width, height, 2.0).ok()
+/// it). Decoded only when the state changes, never per frame. The error names the glyph and why.
+fn glyph(link: Link) -> Result<tray_icon::Icon, String> {
+    let (rgba, width, height) = decode(glyph_png(link)).map_err(|e| format!("{link:?}: {e}"))?;
+    tray_icon::Icon::from_rgba_with_scale(rgba, width, height, 2.0)
+        .map_err(|e| format!("{link:?}: {e}"))
 }
 
 /// Connected: the app icon's three arcs and the blob, eyes open. Otherwise: no arcs, a "zZ", eyes "- -".
@@ -334,18 +344,22 @@ fn glyph_png(link: Link) -> &'static [u8] {
     }
 }
 
-/// An 8-bit RGBA PNG's pixels and size; `None` for any other PNG (the assets are 8-bit RGBA, tested below).
-fn decode(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+/// An 8-bit RGBA PNG's pixels and size; an error for any other PNG (the assets are 8-bit RGBA, tested below).
+fn decode(png: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(png))
         .read_info()
-        .ok()?;
-    let mut rgba = vec![0; reader.output_buffer_size()?];
-    let frame = reader.next_frame(&mut rgba).ok()?;
+        .map_err(|e| e.to_string())?;
+    let size = reader.output_buffer_size().ok_or("image too large")?;
+    let mut rgba = vec![0; size];
+    let frame = reader.next_frame(&mut rgba).map_err(|e| e.to_string())?;
     if (frame.color_type, frame.bit_depth) != (png::ColorType::Rgba, png::BitDepth::Eight) {
-        return None;
+        return Err(format!(
+            "{:?} {:?}, not 8-bit RGBA",
+            frame.color_type, frame.bit_depth
+        ));
     }
     rgba.truncate(frame.buffer_size());
-    Some((rgba, frame.width, frame.height))
+    Ok((rgba, frame.width, frame.height))
 }
 
 /// `{event:"desktop-menu",result,why}`: an action that did not go through.
@@ -372,13 +386,19 @@ mod tests {
 
     #[test]
     fn each_state_gets_its_glyph() {
-        let connected = include_bytes!("glyphs/menubar-connected@2x.png");
-        let asleep = include_bytes!("glyphs/menubar-disconnected@2x.png");
+        let connected: &[u8] = include_bytes!("glyphs/menubar-connected@2x.png");
+        let asleep: &[u8] = include_bytes!("glyphs/menubar-disconnected@2x.png");
         assert_eq!(glyph_png(Link::Connected), connected);
         assert_eq!(glyph_png(Link::Reconnecting), asleep);
         assert_eq!(glyph_png(Link::NotPaired), asleep);
+        assert_ne!(connected, asleep);
+        assert_ne!(
+            decode(connected).unwrap().0,
+            decode(asleep).unwrap().0,
+            "the two glyphs draw different pixels"
+        );
         for link in [Link::Connected, Link::Reconnecting, Link::NotPaired] {
-            assert!(glyph(link).is_some(), "{link:?}");
+            assert!(glyph(link).is_ok(), "{link:?}");
         }
     }
 
