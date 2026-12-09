@@ -325,7 +325,7 @@ const { bin, want, companion } = await engine();
 // A pre-2.5.8 engine has no `setup` and exits 0 in silence on a name it does not know: ask it first.
 const listed = spawnSync(bin, ["--entries"], { encoding: "utf8" });
 if (!(listed.stdout ?? "").split("\n").some((l) => l.trim() === "setup")) {
-  die(`the Nomo program in this nomo-ai ${VERSION} (${bin}) has no \`nomo setup\`, so it cannot install anything. Nothing was changed. Upgrade nomo-ai (bunx nomo-ai@latest) and try again.`);
+  die(`the Nomo program in this nomo-ai ${VERSION} (${bin}) has no \`nomo setup\`, so it cannot install anything. Nothing was changed. Upgrade nomo-ai (${WINDOWS ? "npx" : "bunx"} nomo-ai@latest) and try again.`);
 }
 // `nomo setup …` (the short command) and `nomo …` are the same thing: the engine adds `setup` itself.
 const args = process.argv.slice(2);

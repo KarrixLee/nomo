@@ -74,7 +74,7 @@ pub struct Ctx {
     pub home: String,
     /// `~/.nomo`.
     pub checkout: String,
-    /// `npx nomo-ai` when this run came through npm, else `bunx nomo-ai`.
+    /// `npx nomo-ai` when this run came through npm, `bunx nomo-ai` through bun, else [`crate::commands::NOMO_AI`].
     pub runner: &'static str,
     /// The name this was run as: `nomo` or `nomo-ai` (the bootstrap says which, `NOMO_AI_INVOKED`).
     pub invoked: &'static str,
@@ -92,12 +92,15 @@ pub struct Ctx {
 impl Ctx {
     pub fn new(out: Out) -> Self {
         let home = home_text(&process_env);
-        let runner =
-            if process_env("npm_config_user_agent").is_some_and(|ua| ua.starts_with("npm/")) {
-                "npx nomo-ai"
-            } else {
-                "bunx nomo-ai"
-            };
+        // The package manager that ran this, when it says; else the one this platform's docs name.
+        let ua = process_env("npm_config_user_agent").unwrap_or_default();
+        let runner = if ua.starts_with("npm/") {
+            "npx nomo-ai"
+        } else if ua.starts_with("bun/") {
+            "bunx nomo-ai"
+        } else {
+            crate::commands::NOMO_AI
+        };
         let invoked = if process_env("NOMO_AI_INVOKED").as_deref() == Some("nomo") {
             "nomo"
         } else {

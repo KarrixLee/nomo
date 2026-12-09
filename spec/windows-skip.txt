@@ -321,11 +321,16 @@ BS-AD-76  Devin activity folder unverified on Windows (NOM-330)
 BS-AD-78  Devin activity folder unverified on Windows (NOM-330)
 BS-AD-57  Claude Desktop agent-mode folder unverified on Windows (NOM-330)
 
-# ── Usage collector: the stand-in agy is a #!/bin/sh script (3)
+# ── Usage collector: the stand-in agy is a #!/bin/sh script (8)
 # The fake agy these cases run is a /bin/sh script, which Windows cannot exec. On Windows the sandbox (no console window, cleared environment, private TEMP, tree kill at the timeout) and the agy.exe lookup are covered by the engine's Windows unit tests (usage::sandbox::windows_tests, base::program::windows_tests, usage::antigravity) and on the owner's PC (NOM-330).
 BS-NEW-3070  stand-in agy is a sh script (NOM-330)
 BS-NEW-3071  stand-in agy is a sh script (NOM-330)
 BS-NEW-3073  stand-in agy is a sh script (NOM-330)
+BS-NEW-3074  stand-in agy is a sh script (NOM-330)
+BS-NEW-3075  stand-in agy is a sh script (NOM-330)
+BS-NEW-3076  stand-in agy is a sh script (NOM-330)
+BS-NEW-3077  stand-in agy is a sh script (NOM-330)
+BS-NEW-3078  stand-in agy is a sh script (NOM-330)
 
 # ── Launcher / forwarding files / shim (6)
 # run.sh, the dist/ forwarding files and the hook shim have no Windows binary pick yet (a later issue; NOM-320 leaves the launcher alone), and the engine removes the shim on Windows (NOM-333).
@@ -643,6 +648,10 @@ BS-NEW-15  freezes the helper with SIGSTOP; Windows has no stop signal
 # ── Windows cannot rename an open folder (1)
 # The case renames the state folder under a running helper, whose working folder it is (D86). Windows refuses (EBUSY); the swap the case guards against cannot happen there.
 BS-NEW-128  renames a folder a running helper has open (EBUSY)
+
+# ── Approvals are not on Windows yet (1)
+# 2.5.8 is usage only: no agent hook holds a prompt on Windows, so `status` says "not on Windows yet" whatever the switch says (BS-TR-59). The PAUSED row and its fix never show there.
+BS-TR-95  the Approvals PAUSED fix; Approvals are not on Windows yet (BS-TR-59)
 
 # ── Developer tooling (1)
 # plugin/build.ts runs on the developer's Mac/Linux machine, never on a user's Windows PC.

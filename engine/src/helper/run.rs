@@ -490,6 +490,17 @@ fn usage_switch_flipped(seen: &mut Option<bool>, off: bool) -> bool {
     seen.replace(off).is_some_and(|was| was != off)
 }
 
+/// Is `now` a pairing the cycle before did not have (unpaired → paired, or a new pairing id)? Remembers
+/// `now`, copying the id only when it changed. A helper that starts paired answers yes once: harmless, the
+/// collector only works out its wait again.
+fn pairing_appeared(seen: &mut Option<PairingId>, now: Option<&PairingId>) -> bool {
+    if seen.as_ref() == now {
+        return false;
+    }
+    *seen = now.cloned();
+    now.is_some()
+}
+
 /// How [`run`]'s loop ended: on its own, or by a signal (the deadline its exit waits for).
 #[derive(Debug, Clone, Copy)]
 enum Ended {
@@ -511,6 +522,8 @@ struct Lane {
     phase: Rc<Cell<Phase>>,
     /// The usage switch (`no-usage`) as the last cycle saw it (step 9b).
     usage_off: Option<bool>,
+    /// The pairing as the last cycle saw it (step 9c).
+    usage_pairing: Option<PairingId>,
 }
 
 impl std::fmt::Debug for Lane {
@@ -541,6 +554,7 @@ impl Lane {
             settle_every,
             phase,
             usage_off: None,
+            usage_pairing: None,
         }
     }
 
@@ -625,6 +639,11 @@ impl Lane {
         // now, not at the collector's next wake (up to 15 min). The collector reads the switch itself.
         if usage_switch_flipped(&mut self.usage_off, fsx::flag_exists(&env.paths.no_usage())) {
             services.usage_refresh();
+        }
+        // 9c. The pairing appeared or changed (Nomo Desktop starts the helper before pairing completes): the
+        // collector, asleep for its whole unpaired wake, works out its wait now (PC test, 9 Dec).
+        if pairing_appeared(&mut self.usage_pairing, pairing.as_ref()) {
+            services.usage_recheck();
         }
         // 10. The presence answer is taken every cycle (`presenceGoneFor = null`), whatever the sweep did.
         // `--sweep-once` has no next cycle to carry presence's first answer to: wait for it here (bounded by
@@ -1079,6 +1098,20 @@ mod tests {
         assert!(usage_switch_flipped(&mut seen, true), "turned off");
         assert!(!usage_switch_flipped(&mut seen, true));
         assert!(usage_switch_flipped(&mut seen, false), "turned on");
+    }
+
+    /// Step 9c: the collector is woken when a pairing appears or changes, not every paired cycle.
+    #[test]
+    fn a_new_pairing_wakes_the_usage_collector_once() {
+        let a = PairingId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let b = PairingId::parse("fedcba9876543210fedcba9876543210").unwrap();
+        let mut seen = None;
+        assert!(!pairing_appeared(&mut seen, None), "unpaired");
+        assert!(pairing_appeared(&mut seen, Some(&a)), "paired");
+        assert!(!pairing_appeared(&mut seen, Some(&a)));
+        assert!(pairing_appeared(&mut seen, Some(&b)), "re-paired");
+        assert!(!pairing_appeared(&mut seen, None), "unpaired again");
+        assert!(pairing_appeared(&mut seen, Some(&b)), "paired again");
     }
 
     #[test]

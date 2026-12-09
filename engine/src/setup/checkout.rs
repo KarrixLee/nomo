@@ -487,7 +487,10 @@ fn lock_timed_out(wait: std::time::Duration) -> Failure {
             "another nomo setup was still running after {} s (it may be waiting at a git or ssh prompt in a terminal)",
             wait.as_secs()
         ),
-        "Finish or stop the other run (a terminal running `nomo setup` or `bunx nomo-ai`), then try again.",
+        format!(
+            "Finish or stop the other run (a terminal running `nomo setup` or `{}`), then try again.",
+            crate::commands::NOMO_AI
+        ),
     )
 }
 

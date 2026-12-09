@@ -106,15 +106,27 @@ pub fn print(line: &str) {
     let _ = writeln!(out, "{line}").and_then(|()| out.flush());
 }
 
+/// The bootstrap as this platform's users are told to run it: `npx nomo-ai` on Windows (what the hook shim's
+/// Windows line and the PC setup say, NOM-331), `bunx nomo-ai` elsewhere. Never `bunx nomo …` / `npx nomo …`:
+/// that npm package is not ours.
+pub const NOMO_AI: &str = if cfg!(windows) {
+    "npx nomo-ai"
+} else {
+    "bunx nomo-ai"
+};
+
 /// A terminal command as the user should type it, from what the installer recorded in `short-command`
-/// (never by probing `PATH`): `nomo <cmd>` for "1", `bunx nomo-ai <cmd>` for "0", both otherwise. Never
-/// `bunx nomo …`: that npm package is not ours.
+/// (never by probing `PATH`): `nomo <cmd>` for "1", [`NOMO_AI`] `<cmd>` for "0", both otherwise. Windows has
+/// no short command (`nomo setup` installs none there): always [`NOMO_AI`].
 pub fn terminal_command(paths: &StatePaths, cmd: &str) -> String {
+    if cfg!(windows) {
+        return format!("{NOMO_AI} {cmd}");
+    }
     let record = fsx::read_limited(&paths.short_command(), 64).unwrap_or_default();
     match js_trim(&record) {
         "1" => format!("nomo {cmd}"),
-        "0" => format!("bunx nomo-ai {cmd}"),
-        _ => format!("nomo {cmd} (or bunx nomo-ai {cmd})"),
+        "0" => format!("{NOMO_AI} {cmd}"),
+        _ => format!("nomo {cmd} (or {NOMO_AI} {cmd})"),
     }
 }
 
@@ -184,13 +196,26 @@ mod tests {
     fn the_recorded_short_command_decides() {
         let dir = TestDir::new("shortcmd");
         let paths = StatePaths::at(dir.path());
+        let expect = |unix: &str, cmd: &str| {
+            if cfg!(windows) {
+                format!("npx nomo-ai {cmd}")
+            } else {
+                unix.to_owned()
+            }
+        };
         assert_eq!(
             terminal_command(&paths, "pair"),
-            "nomo pair (or bunx nomo-ai pair)"
+            expect("nomo pair (or bunx nomo-ai pair)", "pair")
         );
         std::fs::write(paths.short_command(), "1\n").unwrap();
-        assert_eq!(terminal_command(&paths, "pair"), "nomo pair");
+        assert_eq!(
+            terminal_command(&paths, "pair"),
+            expect("nomo pair", "pair")
+        );
         std::fs::write(paths.short_command(), "0").unwrap();
-        assert_eq!(terminal_command(&paths, "reset"), "bunx nomo-ai reset");
+        assert_eq!(
+            terminal_command(&paths, "reset"),
+            expect("bunx nomo-ai reset", "reset")
+        );
     }
 }
