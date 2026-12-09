@@ -3,7 +3,7 @@
 // reading with the pairing key as `{v:1, kind:"usage", …}` and uploads it to /v1/cc/full (`what:"usage"`).
 // The phone's sealed `usage-refresh` asks for one fresh read (at most one a minute), uploaded even unchanged.
 import { expect } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { rebuildPluginCopy, type Sandbox, spec } from "../../harness";
 
@@ -77,6 +77,43 @@ spec("BS-NEW-3071", "a sealed usage-refresh reads again and uploads even an unch
   expect(sb.fakeCalls("agy")).toEqual([["--version"], ["usage", "--json"], ["usage", "--json"]]); // version cached
   await sb.waitFor(() => sb.trace("usage-read").length >= 2, { what: "the refresh's usage-read line" });
   expect(sb.trace("usage-read")[1]).toMatchObject({ forced: true, upload: "sent" });
+});
+
+// PC test (9 Dec): Nomo Desktop starts the helper before pairing completes. Unpaired, the collector sleeps
+// its whole 15-minute wake (NOMO_TIME_SCALE is 1 here); the pairing appearing must wake it at once.
+spec("BS-NEW-3074", "a helper started mid-pairing reads and uploads usage as soon as the pairing completes", { entries: ["pair"], paired: false }, async (sb) => {
+  expect((await sb.run("pair")).exitCode).toBe(0);
+  await sb.helper.start({ env: fakeAgy(sb) });
+  await sb.relay.waitFor("GET /v1/cc/pair/status"); // the helper's self-heal is checking the pending pairing
+  expect(sb.trace("usage-read")).toEqual([]);
+  await sb.phone.claim();
+  await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the first usage upload after pairing", timeoutMs: 10_000 });
+  await sb.waitFor(() => sb.trace("usage-read").length > 0, { what: "the usage-read trace line" });
+  const [read] = sb.trace("usage-read");
+  expect(read).toMatchObject({ provider: "antigravity", state: "ok", upload: "sent", status: 200 });
+  expect(read).not.toHaveProperty("forced"); // a wake, not a forced read
+  expect((await sb.phone.open(usageUploads(sb)[0]!.json.blob)).providers[0].p).toBe("antigravity");
+});
+
+// The phone names a usage-only computer (Windows: no sessions) from the blob's `machine`, and shows "sign in"
+// or "couldn't read" from the state: a signed-out or failed read still goes up. (Not installed sends nothing:
+// the phone must not add a card for a tool the user never set up, BS-NEW-3072.)
+spec("BS-NEW-3075", "a signed-out or failed read still uploads one blob with the computer's machine and mid and the state", async (sb) => {
+  const cases = [
+    { state: "signed-out", run: `echo "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in." >&2; exit 1` },
+    { state: "error", run: "echo boom >&2; exit 3", why: "exit" },
+  ];
+  for (const [i, c] of cases.entries()) {
+    rmSync(sb.path("usage-state.json"), { force: true }); // a fresh collector: due at once
+    const bin = sb.fakeBin("agy", `if [ "$1" = --version ]; then echo 1.5.22; exit 0; fi\n${c.run}`);
+    await sb.helper.start({ env: { ...env, NOMO_AGY_BIN: bin } });
+    await sb.waitFor(() => usageUploads(sb).length > i, { what: `the ${c.state} upload` });
+    await sb.helper.stop();
+    const plain = await sb.phone.open(usageUploads(sb)[i]!.json.blob);
+    expect(Object.keys(plain)).toEqual(["v", "kind", "gen", "mid", "machine", "providers"]);
+    expect(plain).toMatchObject({ v: 1, kind: "usage", mid: sb.file("machine-id").text.trim(), machine: expect.stringMatching(/./) });
+    expect(plain.providers).toEqual([{ p: "antigravity", state: c.state, src: "agy-usage", ver: "1.5.22", checked: expect.any(Number), ...(c.why ? { why: c.why } : {}) }]);
+  }
 });
 
 // Hermetic on a developer's Mac with agy installed: the harness's NOMO_AGY_BIN (a missing file) replaces the

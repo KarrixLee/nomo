@@ -88,4 +88,11 @@ export const PLUGIN_VERSION: string = JSON.parse(readFileSync(join(PLUGIN, ".cla
 /** The `x-cc-os` tag the engine must send (NOM-318): Rust's `std::env::consts` OS-ARCH for this machine. */
 const RUST_OS: Record<string, string> = { darwin: "macos", win32: "windows" };
 const RUST_ARCH: Record<string, string> = { arm64: "aarch64", x64: "x86_64" };
+/** How status and reset name a terminal command (`terminal_command`, engine/src/commands/mod.rs) for an installer
+ *  `record` in `short-command`: "1" `nomo`, "0" `bunx nomo-ai`, else both. Windows has no short command and always
+ *  names `npx nomo-ai`. */
+export function terminalCommand(cmd: string, record?: string): string {
+  if (process.platform === "win32") return `npx nomo-ai ${cmd}`;
+  return record === "1" ? `nomo ${cmd}` : record === "0" ? `bunx nomo-ai ${cmd}` : `nomo ${cmd} (or bunx nomo-ai ${cmd})`;
+}
 export const OS_TAG = `${RUST_OS[process.platform] ?? process.platform}-${RUST_ARCH[process.arch] ?? process.arch}`;

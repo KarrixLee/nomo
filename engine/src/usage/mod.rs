@@ -44,7 +44,8 @@ pub const ABSENT_EVERY_MS: i64 = 24 * HOUR_MS;
 /// The failure back-off: the first wait, doubled per failure, capped.
 pub const BACKOFF_FIRST_MS: i64 = 15 * MINUTE_MS;
 pub const BACKOFF_MAX_MS: i64 = 6 * HOUR_MS;
-/// Signed out, the back-off stops here: signing back in shows within the hour even without a refresh.
+/// Signed out, the back-off stops here: signing back in shows within the hour even without a refresh (and
+/// at the next wake once Antigravity was used after the signed-out read, [`next_read_at`]).
 pub const SIGNED_OUT_BACKOFF_MAX_MS: i64 = HOUR_MS;
 /// Never two scheduled reads closer than this, whatever asks (a reset time, a changed binary).
 pub const MIN_READ_GAP_MS: i64 = 5 * MINUTE_MS;
@@ -402,6 +403,9 @@ pub fn next_read_at(st: &ProviderState, used_at: Option<i64>, now: i64) -> i64 {
     let due = match state {
         ReadState::NotInstalled | ReadState::TooOld => checked + ABSENT_EVERY_MS,
         ReadState::Error => checked + backoff_ms(st.fails),
+        // Used since the signed-out read: signing in runs agy, which stamps its conversations folder (stats
+        // the cadence already takes), so read again as soon as the gap allows instead of at the back-off.
+        ReadState::SignedOut if used_at.is_some_and(|u| u > checked) => checked,
         ReadState::SignedOut => checked + backoff_ms(st.fails).min(SIGNED_OUT_BACKOFF_MAX_MS),
         ReadState::Ok => {
             let used = used_at.is_some_and(|u| now - u <= USED_WINDOW_MS);
@@ -484,9 +488,12 @@ impl Collector {
     }
 
     /// The loop: sleep until something is due (at most [`WAKE_MAX_MS`], scaled by `NOMO_TIME_SCALE`) or the
-    /// phone asks for a fresh read, then one pass. Ends when the helper drops the refresh sender, or when
-    /// it aborts the task (a read in flight is killed with its process group, `sandbox::GroupKill`).
-    pub async fn run(mut self, mut refresh: mpsc::Receiver<()>) {
+    /// phone asks for a fresh read, then one pass. `recheck` only cuts the sleep short so the wait is worked
+    /// out again (the pairing appeared or changed: an unpaired collector sleeps the whole [`WAKE_MAX_MS`]);
+    /// it forces nothing, so [`MIN_READ_GAP_MS`] and every cadence still hold. Ends when the helper drops the
+    /// senders, or when it aborts the task (a read in flight is killed with its process group,
+    /// `sandbox::GroupKill`).
+    pub async fn run(mut self, mut refresh: mpsc::Receiver<()>, mut recheck: mpsc::Receiver<()>) {
         loop {
             let wait = self.wait_ms();
             let forced = if wait > 0 {
@@ -501,6 +508,10 @@ impl Collector {
                     () = tokio::time::sleep(std::time::Duration::from_millis(ms)) => continue,
                     msg = refresh.recv() => match msg {
                         Some(()) => true,
+                        None => return,
+                    },
+                    msg = recheck.recv() => match msg {
+                        Some(()) => continue,
                         None => return,
                     },
                 }
@@ -777,6 +788,18 @@ mod tests {
         // Signed out stops at 1 h, so signing back in shows within the hour; other errors go on to 6 h.
         let st = read_at(ReadState::SignedOut, NOW, 8);
         assert_eq!(next_read_at(&st, None, NOW), NOW + HOUR_MS);
+        // Antigravity used since that read (signing in runs it): due once the minimum gap is up; use from
+        // before the read changes nothing.
+        let later = NOW + 20 * MINUTE_MS;
+        assert_eq!(
+            next_read_at(&st, Some(NOW + 10 * MINUTE_MS), later),
+            NOW + MIN_READ_GAP_MS
+        );
+        assert_eq!(
+            next_read_at(&st, Some(NOW + 1), NOW + 2),
+            NOW + MIN_READ_GAP_MS
+        );
+        assert_eq!(next_read_at(&st, Some(NOW), later), NOW + HOUR_MS);
         let st = read_at(ReadState::Error, NOW, 8);
         assert_eq!(next_read_at(&st, None, NOW), NOW + 6 * HOUR_MS);
 

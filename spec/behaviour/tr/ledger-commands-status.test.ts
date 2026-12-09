@@ -5,7 +5,7 @@
 import { expect } from "bun:test";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, spec, type Sandbox } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, spec, terminalCommand, type Sandbox } from "../../harness";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -204,10 +204,9 @@ spec("BS-TR-77", "no Plan row while the tier is unknown: just paired, an expired
 });
 
 spec("BS-TR-78", "unpaired: no Delivery, Outbox, LAN or Approvals row, and the pair hint follows the recorded short command, in a terminal and in an agent", { entries: ["status-cmd"], paired: false }, async (sb) => {
-  for (const [rec, terminal, inClaude] of [
-    ["1", "→ run nomo pair, or your agent's pair command", "→ run /nomo-cc:pair, or nomo pair in a terminal"],
-    ["0", "→ run bunx nomo-ai pair, or your agent's pair command", "→ run /nomo-cc:pair, or bunx nomo-ai pair in a terminal"],
-  ] as const) {
+  for (const rec of ["1", "0"]) {
+    const pair = terminalCommand("pair", rec); // "nomo pair" / "bunx nomo-ai pair"; Windows: "npx nomo-ai pair"
+    const [terminal, inClaude] = [`→ run ${pair}, or your agent's pair command`, `→ run /nomo-cc:pair, or ${pair} in a terminal`];
     sb.write("short-command", `${rec}\n`);
     for (const [args, hint] of [[[], terminal], [["claude"], inClaude]] as const) {
       const out = await status(sb, [...args]);
@@ -263,9 +262,10 @@ spec("BS-TR-80", "status devin: the Devin block (Hooks firing, sessions, Install
 
   // Unpaired: the fix names the plugin's own skill only when the plugin alone is installed.
   rmSync(sb.path("config.json"));
-  expect((await install(null, lock))[3]).toBe(cont("→ run /nomo:pair, or nomo pair (or bunx nomo-ai pair) in a terminal"));
-  expect((await install(hooks, null))[3]).toBe(cont("→ run /nomo-pair, or nomo pair (or bunx nomo-ai pair) in a terminal"));
-  expect((await install(hooks, lock))[3]).toBe(cont("→ run /nomo-pair, or nomo pair (or bunx nomo-ai pair) in a terminal"));
+  const pair = terminalCommand("pair");
+  expect((await install(null, lock))[3]).toBe(cont(`→ run /nomo:pair, or ${pair} in a terminal`));
+  expect((await install(hooks, null))[3]).toBe(cont(`→ run /nomo-pair, or ${pair} in a terminal`));
+  expect((await install(hooks, lock))[3]).toBe(cont(`→ run /nomo-pair, or ${pair} in a terminal`));
 });
 
 spec("BS-TR-81", "with no argument every agent is rendered in full under its own heading, in the fixed order, and nothing says you are here", { entries: ["status-cmd"] }, async (sb) => {
@@ -312,7 +312,7 @@ spec("BS-TR-82", "OpenCode presence comes from its installed stub: absent, a cal
   expect(i).toBeGreaterThan(0);
   expect(out.slice(i + 1, i + 3)).toEqual([
     cont("→ re-run plugin/scripts/opencode-install.sh from your nomo checkout"),
-    cont("→ full detail: run /nomo-status inside OpenCode, or nomo status (or bunx nomo-ai status)"),
+    cont(`→ full detail: run /nomo-status inside OpenCode, or ${terminalCommand("status")}`),
   ]);
 });
 
@@ -325,7 +325,7 @@ spec("BS-TR-94", "unpaired, the asking agent is the subject and its pair fix is 
     const out = await status(sb, [audience]);
     expect(out[0]).toBe(`Nomo ${PLUGIN_VERSION} · ${name}`);
     expect(out).toContain(`${name} — you are here`);
-    expect(out).toContain(cont(`→ run ${pair}, or nomo pair (or bunx nomo-ai pair) in a terminal`));
+    expect(out).toContain(cont(`→ run ${pair}, or ${terminalCommand("pair")} in a terminal`));
     expect(out).not.toContain("Also on this computer");
     for (const other of ["Claude Code", "Codex", "OpenCode"].filter((n) => n !== name)) {
       expect(out.filter((l) => l.includes(other))).toEqual([]);

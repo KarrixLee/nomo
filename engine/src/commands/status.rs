@@ -1492,6 +1492,13 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
     Some(parts.join(" · "))
 }
 
+/// The LAN row on Windows (2.5.8, usage only), whatever the trace holds.
+const LAN_NOT_ON_WINDOWS: &str =
+    "not on Windows yet — your phone reaches this computer through the cloud";
+/// The Approvals row on Windows (2.5.8, usage only): no agent hook holds a prompt there.
+const APPROVALS_NOT_ON_WINDOWS: &str =
+    "not on Windows yet — agent sessions and their prompts come in a later version";
+
 /// The paired-only machine rows: Delivery, Outbox, LAN, Approvals.
 fn push_paired_rows<E: EnvLookup>(
     i: &Inputs<'_, E>,
@@ -1548,9 +1555,14 @@ fn push_paired_rows<E: EnvLookup>(
         out.push(row("Outbox", &format!("on, {waiting} waiting{oldest}")));
     }
 
-    // LAN, from the trace the listener already writes; silent with no LAN history.
+    // LAN, from the trace the listener already writes; silent with no LAN history. Windows: the listener
+    // binds loopback only (firewall prompt) and no agent runs there to advertise an address (2.5.8 is usage
+    // only), so its rows would only read as alarms: one calm line instead.
     let trace = fsx::read_limited(&paths.session_trace(), TRACE_READ_LIMIT).unwrap_or_default();
-    let lan = render_lan_trace(&parse_lan_trace(&trace), now);
+    let mut lan = render_lan_trace(&parse_lan_trace(&trace), now);
+    if cfg!(windows) && !lan.is_empty() {
+        lan = vec![LAN_NOT_ON_WINDOWS.to_owned()];
+    }
     if let Some((first, rest)) = lan.split_first() {
         out.push(row("LAN", first));
         out.extend(rest.iter().map(|l| cont(l)));
@@ -1566,8 +1578,10 @@ fn push_paired_rows<E: EnvLookup>(
     }
 
     // The whole answer to "why didn't my phone ask me?". A free pairing never holds, so it outranks the
-    // switch ("on" would be false).
-    if tier::is_free_mode(paths, ms_from(now)) {
+    // switch ("on" would be false). Windows outranks both: no agent hooks run there yet, so nothing is held.
+    if cfg!(windows) {
+        out.push(row("Approvals", APPROVALS_NOT_ON_WINDOWS));
+    } else if tier::is_free_mode(paths, ms_from(now)) {
         out.push(row(
             "Approvals",
             "off — free pairing, prompts stay in this terminal",

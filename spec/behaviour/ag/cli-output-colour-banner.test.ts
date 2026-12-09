@@ -40,7 +40,7 @@ const NO_SUGGESTION = /(bunx|npx) nomo (pair|status|reset|unpair|uninstall)/;
 
 spec("BS-AG-57", "installer: help names the runner it came through, and never suggests `bunx nomo` / `npx nomo`", INSTALLER, async (sb) => {
   const cli = installer(sb);
-  const bunx = await cli.run(["--help"]);
+  const bunx = await cli.run(["--help"], { env: { npm_config_user_agent: "bun/1.3.4 npm/? node/v24.3.0 darwin arm64" } });
   expect(bunx.stdout).toContain("\n  bunx nomo-ai pair ");
   expect(bunx.stdout).toContain("\n  npx nomo-ai              same, without bun\n");
   expect(bunx.stdout).toContain("\nShort form:");
@@ -51,6 +51,10 @@ spec("BS-AG-57", "installer: help names the runner it came through, and never su
   expect(npx.stdout).toContain("\n  npx nomo-ai pair ");
   expect(npx.stdout).not.toContain("bunx nomo-ai");
   expect(npx.stdout).not.toMatch(NO_SUGGESTION);
+
+  // No package manager said which (a global `nomo`): this platform's own, `npx nomo-ai` on Windows.
+  const own = await cli.run(["--help"]);
+  expect(own.stdout).toContain(process.platform === "win32" ? "\n  npx nomo-ai pair " : "\n  bunx nomo-ai pair ");
 });
 
 spec("BS-AG-58", "installer: run as `nomo`, the help says `nomo` and drops the short-form paragraph", INSTALLER, async (sb) => {
