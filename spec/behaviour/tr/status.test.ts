@@ -1,6 +1,7 @@
 // TR: `status` (status-cmd) (checklist TR-145…TR-152).
 import { expect } from "bun:test";
-import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
+import { rmSync } from "node:fs";
+import { PLUGIN_VERSION, spec, terminalCommand, TEST_PAIRING, type Sandbox } from "../../harness";
 
 // Ages on this screen are floored to whole seconds/minutes, so every case pins "now" for the status
 // process (NOMO_TEST_NOW_MS) and dates its fixtures from the same T: "30s ago" stays 30s on a busy box.
@@ -8,6 +9,12 @@ const at = (T: number) => ({ NOMO_TEST_NOW_MS: String(T) });
 const PENDING = { url: "http://127.0.0.1:9", pairingId: TEST_PAIRING.pairingId, pcSecret: TEST_PAIRING.pcSecret, qrSecretB64: "AQEBAQEBAQEBAQEBAQEBAQ", createdAt: 1 };
 const pad = (label: string, value: string) => `${label.padEnd(14)}${value}`;
 const cont = (text: string) => `${" ".repeat(14)}${text}`;
+// Windows (2.5.8, usage only): no agent runs there, so no prompt is held and no LAN address is advertised.
+const WINDOWS = process.platform === "win32";
+const APPROVALS_WINDOWS = "not on Windows yet — agent sessions and their prompts come in a later version";
+const LAN_WINDOWS = "not on Windows yet — your phone reaches this computer through the cloud";
+// No hooks or turns on Windows: Nomo Desktop starts the helper at sign-in.
+const HELPER_IDLE_WINDOWS = "helper not running — Nomo Desktop starts it at sign-in";
 
 // Every case runs `status-cmd` through status() below, outside the case bodies the harness scans: the
 // entries are declared.
@@ -19,9 +26,10 @@ async function status(sb: Sandbox, args: string[] = [], env: Record<string, stri
 }
 
 spec("BS-TR-58", "the header names the asking agent and the Phone row says paired / waiting / NOT PAIRED with the right pair hint", { entries: ["status-cmd"], paired: false }, async (sb) => {
-  const anyAgent = "nomo pair (or bunx nomo-ai pair), or your agent's pair command";
-  const claude = "/nomo-cc:pair, or nomo pair (or bunx nomo-ai pair) in a terminal";
-  const codex = "$nomo-pair, or nomo pair (or bunx nomo-ai pair) in a terminal";
+  const pair = terminalCommand("pair"); // Windows: "npx nomo-ai pair" (no short command there)
+  const anyAgent = `${pair}, or your agent's pair command`;
+  const claude = `/nomo-cc:pair, or ${pair} in a terminal`;
+  const codex = `$nomo-pair, or ${pair} in a terminal`;
   const NOT_PAIRED = pad("Phone", "NOT PAIRED — nothing from this computer reaches the app");
   const WAITING = pad("Phone", "waiting for the QR scan — pairing was started but no phone has claimed it");
 
@@ -40,7 +48,7 @@ spec("BS-TR-58", "the header names the asking agent and the Phone row says paire
   // The installer's short-command record picks the terminal form.
   sb.write("config.json", PENDING);
   sb.write("short-command", "0");
-  expect((await status(sb)).at(3)).toBe(cont("→ run bunx nomo-ai pair, or your agent's pair command to finish or retry"));
+  expect((await status(sb)).at(3)).toBe(cont(`→ run ${terminalCommand("pair", "0")}, or your agent's pair command to finish or retry`));
 });
 
 spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's Plan and Approvals rows", { entries: ["status-cmd", "cc-permission"] }, async (sb) => {
@@ -51,7 +59,20 @@ spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's 
   sb.write("no-hold", "");
   let out = await status(sb, ["claude"], at(T));
   expect(out).toContain(pad("Plan", "Nomo Pro"));
-  expect(out).toContain(pad("Delivery", `last event sent 30s ago · watchdog running (pid ${pid})`));
+  expect(out).toContain(pad("Delivery", `last event sent 30s ago · ${WINDOWS ? "helper" : "watchdog"} running (pid ${pid})`));
+  if (WINDOWS) {
+    // No agent hooks on Windows yet (2.5.8 is usage only): nothing is held, whatever the switch or the plan says.
+    for (const prep of [() => {}, () => rmSync(sb.path("no-hold")), () => sb.write("free-mode", String(T - 60_000))]) {
+      prep();
+      out = await status(sb, ["claude"], at(T));
+      expect(out.filter((l) => l.startsWith("Approvals") || l.includes("approvals on"))).toEqual([pad("Approvals", APPROVALS_WINDOWS)]);
+    }
+    // No helper running: Nomo Desktop starts it at sign-in (no turns on Windows).
+    sb.write("watchdog.pid", `${await sb.deadPid()} ${PLUGIN_VERSION}`);
+    sb.write("last-send", "");
+    expect(await status(sb, [], at(T))).toContain(pad("Delivery", `nothing sent yet · ${HELPER_IDLE_WINDOWS}`));
+    return;
+  }
   const paused = out.indexOf(pad("Approvals", "PAUSED — prompts stay in this terminal, your phone is never asked"));
   expect(paused).toBeGreaterThan(0);
   expect(out[paused + 1]).toBe(cont("→ run /nomo-cc:approvals on"));
@@ -95,6 +116,7 @@ spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history 
     const end = out.findIndex((l, j) => j > i && !l.startsWith(" ".repeat(14)));
     return out.slice(i, end);
   };
+  const lan = (rows: string[]) => (WINDOWS ? [pad("LAN", LAN_WINDOWS)] : rows);
 
   expect(lanRows(await status(sb, [], at(T)))).toEqual([]);
 
@@ -105,12 +127,12 @@ spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history 
     line(10_000, { result: "reject", why: "decrypt" }),
     JSON.stringify({ ts: T, pid: 1, event: "post-failed" }),
   ].join("\n") + "\n");
-  expect(lanRows(await status(sb, [], at(T)))).toEqual([
+  expect(lanRows(await status(sb, [], at(T)))).toEqual(lan([
     pad("LAN", "listening on port 51234 (id abcdef12) since 5m ago"),
     cont("phone last reached this Mac 30s ago (ping)"),
     cont("address last advertised 2m ago (2 interfaces)"),
     cont("last request REFUSED 10s ago: decrypt"),
-  ]);
+  ]));
 
   // A refusal older than the last served request is not shown; a bind failure with no bind and no hint.
   sb.write("session-trace.log", [
@@ -118,19 +140,19 @@ spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history 
     line(60_000, { result: "reject", why: "stale" }),
     line(5_000, { result: "ok", op: "frames" }),
   ].join("\n") + "\n");
-  expect(lanRows(await status(sb, [], at(T)))).toEqual([
+  expect(lanRows(await status(sb, [], at(T)))).toEqual(lan([
     pad("LAN", "NOT listening — bind failed 2h ago (EADDRINUSE)"),
     cont("phone last reached this Mac 5s ago (frames)"),
     cont("address NEVER advertised — it rides on watchdog POSTs, so this needs an active session"),
-  ]);
+  ]));
 
   // Advertised but never reached.
   sb.write("session-trace.log", line(60_000, { result: "hint", hosts: 1 }) + "\n");
-  expect(lanRows(await status(sb, [], at(T)))).toEqual([
+  expect(lanRows(await status(sb, [], at(T)))).toEqual(lan([
     pad("LAN", "not listening"),
     cont("phone has NEVER reached this Mac — LAN has not worked yet on this machine"),
     cont("address last advertised 1m ago (1 interface)"),
-  ]);
+  ]));
 });
 
 spec("BS-TR-62", "Claude hooks NOT FIRING after recent transcript activity, and Codex plugin trust read from config.toml", { entries: ["status-cmd"] }, async (sb) => {

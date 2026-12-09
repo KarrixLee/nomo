@@ -263,6 +263,14 @@ impl Services {
         self.usage.refresh()
     }
 
+    /// The pairing appeared or changed: the usage collector works out its wait again at once. An unpaired
+    /// collector sleeps its whole 15-minute wake, so without this the first reading after pairing waited
+    /// up to that long. Forces nothing: the read gap and cadences hold, and a new pairing's upload is due
+    /// on its own (`usage::upload_due`).
+    pub fn usage_recheck(&self) {
+        self.usage.recheck();
+    }
+
     /// `focusTerminalForPid(pid, { context })`: raise the window of a located TUI.
     pub async fn focus_terminal(&mut self, pid: Pid, request: &FocusRequest<'_>) -> FocusResult {
         self.focus.focus(pid, request).await
@@ -668,6 +676,8 @@ impl Drop for GateMarker {
 struct UsageService {
     task: Option<tokio::task::JoinHandle<()>>,
     refresh: Option<mpsc::Sender<()>>,
+    /// The pairing appeared or changed: wake the collector to work out its wait again (never a forced read).
+    recheck: Option<mpsc::Sender<()>>,
 }
 
 impl UsageService {
@@ -675,31 +685,42 @@ impl UsageService {
         let Some(relay) = relay.filter(|_| !disabled) else {
             return UsageService::default();
         };
-        // One slot: a refresh while another waits is the same request.
+        // One slot each: a refresh (or recheck) while another waits is the same request.
         let (refresh, requests) = mpsc::channel(1);
+        let (recheck, rechecks) = mpsc::channel(1);
         // The task owns its copies: it outlives this call (paths and seams are small, the client a handle).
         let collector =
             crate::usage::Collector::new(env.paths.clone(), env.seams.clone(), relay.clone());
         UsageService {
-            task: Some(tokio::task::spawn_local(collector.run(requests))),
+            task: Some(tokio::task::spawn_local(collector.run(requests, rechecks))),
             refresh: Some(refresh),
+            recheck: Some(recheck),
         }
     }
 
     fn refresh(&self) -> bool {
-        self.refresh.as_ref().is_some_and(|tx| {
-            !matches!(tx.try_send(()), Err(mpsc::error::TrySendError::Closed(())))
-        })
+        nudge(self.refresh.as_ref())
+    }
+
+    fn recheck(&self) {
+        nudge(self.recheck.as_ref());
     }
 
     async fn stop(&mut self) {
         self.refresh = None;
+        self.recheck = None;
         if let Some(task) = self.task.take() {
             task.abort();
             // Returns once the task (and the read it held) has been dropped.
             let _ = task.await;
         }
     }
+}
+
+/// Wake the collector through `tx`'s one slot: `false` only when it is off (no sender, or the task ended).
+/// A full slot is a wake already waiting, which this one joins.
+fn nudge(tx: Option<&mpsc::Sender<()>>) -> bool {
+    tx.is_some_and(|tx| !matches!(tx.try_send(()), Err(mpsc::error::TrySendError::Closed(()))))
 }
 
 /// OWNED BY M7: "Open on Mac" (`focusTerminalForPid`, `focus.rs`). Blocking work (`osascript`, `herdr`,

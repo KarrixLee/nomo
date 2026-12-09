@@ -5,7 +5,7 @@
 import { expect } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, type Sandbox, setupArgv, spec } from "../../harness";
+import { NOMO_AI, PLUGIN, PLUGIN_VERSION, type Sandbox, setupArgv, spec } from "../../harness";
 import { INSTALLER, installer, legLine, plain, pluginCopy } from "../ag/cli-kit";
 import { shell } from "../ag/launch-kit";
 
@@ -302,9 +302,10 @@ spec("BS-NEW-2901", "nomo-ai --cursor --approvals off removes only Nomo's approv
 spec("BS-NEW-2902", "nomo-ai --approvals with a bad value, without --cursor, beside another agent, or with uninstall: a clear error, exit 2, nothing pulled, run or written", INSTALLER, async (sb) => {
   const { run } = nomoAiCursor(sb);
   const before = sb.file("~/.cursor/hooks.json").text;
-  const value = "nomo-ai: --approvals takes on or off, e.g. bunx nomo-ai --cursor --approvals on";
-  const cursorOnly = "nomo-ai: --approvals is for Cursor only. Use it with --cursor and no other agent: bunx nomo-ai --cursor --approvals on";
-  const notUninstall = "nomo-ai: --approvals cannot be combined with uninstall. `uninstall --cursor` already removes the approvals entry; to keep Nomo and only turn approvals off: bunx nomo-ai --cursor --approvals off";
+  // The runner this platform's users are told to use (`npx nomo-ai` on Windows).
+  const value = `nomo-ai: --approvals takes on or off, e.g. ${NOMO_AI} --cursor --approvals on`;
+  const cursorOnly = `nomo-ai: --approvals is for Cursor only. Use it with --cursor and no other agent: ${NOMO_AI} --cursor --approvals on`;
+  const notUninstall = `nomo-ai: --approvals cannot be combined with uninstall. \`uninstall --cursor\` already removes the approvals entry; to keep Nomo and only turn approvals off: ${NOMO_AI} --cursor --approvals off`;
   const cases: [string[], string][] = [
     [["--cursor", "--approvals", "maybe"], value],
     [["--cursor", "--approvals"], value],
@@ -333,7 +334,7 @@ const QUESTION = [
   "Turn on? [y/N] ",
 ].join("\n");
 const TURN_ON = "Turn on? [y/N]"; // what a pty step waits for
-const LATER = "Phone approvals stay off. To turn them on later: bunx nomo-ai --cursor --approvals on";
+const LATER = `Phone approvals stay off. To turn them on later: ${NOMO_AI} --cursor --approvals on`;
 const RUN_EVERYTHING = "Phone approvals are on. They need Cursor's Run Everything mode";
 /** Back to a first install: the user's guard alone, no Nomo entry. */
 const firstInstall = (sb: Sandbox, guard: Record<string, unknown>) =>

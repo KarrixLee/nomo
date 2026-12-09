@@ -5,7 +5,7 @@ import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { dirname } from "node:path";
-import { spec, type Sandbox } from "../../harness";
+import { spec, terminalCommand, type Sandbox } from "../../harness";
 
 const C = "c0ffee00-aaaa-4bbb-8ccc-000000000001";
 const base = { cursor_version: "2026.08.11", conversation_id: C, generation_id: "G1", model: "claude-4.5-sonnet", workspace_roots: ["/tmp/x/api"] };
@@ -141,11 +141,12 @@ spec("BS-AG-355", "status and Cursor: its own reader sees it lead, firing and re
 
   // The commands it names are the /nomo-* family Cursor accepts: approvals paused points at Cursor's own
   // /nomo-approvals skill (NOM-289), and unpaired names Cursor's own /nomo-pair.
+  // (Windows: Approvals are "not on Windows yet", with no fix to name.)
   sb.write("no-hold", "");
-  expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-approvals on`);
+  if (process.platform !== "win32") expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-approvals on`);
   rmSync(sb.path("no-hold"));
   rmSync(sb.path("config.json"));
-  expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-pair, or nomo pair (or bunx nomo-ai pair) in a terminal`);
+  expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-pair, or ${terminalCommand("pair")} in a terminal`);
 });
 
 spec("BS-AG-356", "Cursor's chat name longer than 80 is capped on a word (≤ 81 with the ellipsis) before it becomes the title", async (sb) => {

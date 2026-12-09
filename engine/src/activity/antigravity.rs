@@ -381,7 +381,7 @@ pub fn generation<'u, S: std::hash::BuildHasher>(
 pub const AG_APPS: [&str; 3] = ["antigravity", "antigravity-cli", "antigravity-ide"];
 
 /// `^<lowercase uuid>\.db$` → the uuid.
-fn conversation_uuid(name: &str) -> Option<&str> {
+pub(crate) fn conversation_uuid(name: &str) -> Option<&str> {
     let id = name.strip_suffix(".db")?;
     let shape = id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| match i {

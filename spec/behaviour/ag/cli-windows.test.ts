@@ -38,7 +38,7 @@ function profile(sb: Sandbox, opts: { companion?: boolean; cache?: string } = {}
 spec("BS-AG-807", "installer on Windows: one plain line per detected agent, Nomo and Nomo Desktop copied into the install folder (a profile with a space and Korean letters), then `status` runs the installed engine", WINDOWS, async (sb) => {
   const p = profile(sb);
   const before = await sb.exec([p.engine, "setup", "status"], { env: p.env });
-  expect([before.exitCode, before.stderr]).toEqual([1, "nomo-ai: Nomo is not installed on this computer yet — run `bunx nomo-ai` first.\n"]);
+  expect([before.exitCode, before.stderr]).toEqual([1, "nomo-ai: Nomo is not installed on this computer yet — run `npx nomo-ai` first.\n"]);
 
   const r = await sb.exec([p.engine, "setup", "--yes"], { env: p.env });
   expect(r.exitCode).toBe(0);
@@ -46,7 +46,7 @@ spec("BS-AG-807", "installer on Windows: one plain line per detected agent, Nomo
   expect(r.stdout).toContain("Antigravity: usage limits only (through agy); its sessions are not on Windows yet\n");
   expect(r.stdout).toContain("not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)\n");
   expect(r.stdout).toContain("  ok\n");
-  expect(r.stdout).toContain("Pair your phone: run `bunx nomo-ai pair` from any folder");
+  expect(r.stdout).toContain("Pair your phone: run `npx nomo-ai pair` from any folder");
   expect(readFileSync(join(p.installed, "nomo.exe")).equals(readFileSync(p.engine))).toBe(true);
   expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe(DESKTOP);
 

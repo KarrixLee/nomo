@@ -3,9 +3,9 @@
 // reading with the pairing key as `{v:1, kind:"usage", …}` and uploads it to /v1/cc/full (`what:"usage"`).
 // The phone's sealed `usage-refresh` asks for one fresh read (at most one a minute), uploaded even unchanged.
 import { expect } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { rebuildPluginCopy, type Sandbox, spec } from "../../harness";
+import { rebuildPluginCopy, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const RECORDED = readFileSync(join(import.meta.dir, "../../../engine/tests/fixtures/agy-usage-1.5.22.json"), "utf8");
 const env = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100", ANTHROPIC_API_KEY: "sk-must-not-reach-agy" };
@@ -77,6 +77,106 @@ spec("BS-NEW-3071", "a sealed usage-refresh reads again and uploads even an unch
   expect(sb.fakeCalls("agy")).toEqual([["--version"], ["usage", "--json"], ["usage", "--json"]]); // version cached
   await sb.waitFor(() => sb.trace("usage-read").length >= 2, { what: "the refresh's usage-read line" });
   expect(sb.trace("usage-read")[1]).toMatchObject({ forced: true, upload: "sent" });
+});
+
+// PC test (9 Dec): Nomo Desktop starts the helper before pairing completes. Unpaired, the collector sleeps
+// its whole 15-minute wake (NOMO_TIME_SCALE is 1 here); the pairing appearing must wake it at once.
+spec("BS-NEW-3074", "a helper started mid-pairing reads and uploads usage as soon as the pairing completes", { entries: ["pair"], paired: false }, async (sb) => {
+  expect((await sb.run("pair")).exitCode).toBe(0);
+  await sb.helper.start({ env: fakeAgy(sb) });
+  await sb.relay.waitFor("GET /v1/cc/pair/status"); // the helper's self-heal is checking the pending pairing
+  expect(sb.trace("usage-read")).toEqual([]);
+  await sb.phone.claim();
+  await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the first usage upload after pairing", timeoutMs: 10_000 });
+  await sb.waitFor(() => sb.trace("usage-read").length > 0, { what: "the usage-read trace line" });
+  const [read] = sb.trace("usage-read");
+  expect(read).toMatchObject({ provider: "antigravity", state: "ok", upload: "sent", status: 200 });
+  expect(read).not.toHaveProperty("forced"); // a wake, not a forced read
+  expect((await sb.phone.open(usageUploads(sb)[0]!.json.blob)).providers[0].p).toBe("antigravity");
+});
+
+// The phone names a usage-only computer (Windows: no sessions) from the blob's `machine`, and shows "sign in"
+// or "couldn't read" from the state: a signed-out or failed read still goes up. (Not installed sends nothing:
+// the phone must not add a card for a tool the user never set up, BS-NEW-3072.)
+spec("BS-NEW-3075", "a signed-out or failed read still uploads one blob with the computer's machine and mid and the state", async (sb) => {
+  const cases = [
+    { state: "signed-out", run: `echo "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in." >&2; exit 1` },
+    { state: "error", run: "echo boom >&2; exit 3", why: "exit" },
+  ];
+  for (const [i, c] of cases.entries()) {
+    rmSync(sb.path("usage-state.json"), { force: true }); // a fresh collector: due at once
+    const bin = sb.fakeBin("agy", `if [ "$1" = --version ]; then echo 1.5.22; exit 0; fi\n${c.run}`);
+    await sb.helper.start({ env: { ...env, NOMO_AGY_BIN: bin } });
+    await sb.waitFor(() => usageUploads(sb).length > i, { what: `the ${c.state} upload` });
+    await sb.helper.stop();
+    const plain = await sb.phone.open(usageUploads(sb)[i]!.json.blob);
+    expect(Object.keys(plain)).toEqual(["v", "kind", "gen", "mid", "machine", "providers"]);
+    expect(plain).toMatchObject({ v: 1, kind: "usage", mid: sb.file("machine-id").text.trim(), machine: expect.stringMatching(/./) });
+    expect(plain.providers).toEqual([{ p: "antigravity", state: c.state, src: "agy-usage", ver: "1.5.22", checked: expect.any(Number), ...(c.why ? { why: c.why } : {}) }]);
+  }
+});
+
+// PC test (9 Dec): a reading read (and uploaded, or not) under one pairing reached nothing after a re-pair, and a
+// failed upload waited for the next read (up to 3 h idle). The reading already held is owed to the current
+// pairing without a new read: at once to a pairing not yet tried, 15 minutes after a failed attempt for it.
+const GROUPS = [{ name: "Gemini Models", buckets: [{ id: "gemini-weekly", window: "weekly", left: 1, resets: "2026-12-13T19:13:39Z" }] }];
+/** usage-state.json: an ok read a minute ago (not due again for hours), and `upload` as the last upload. */
+const readMinuteAgo = (upload: Record<string, unknown>, t = Date.now() - 60_000) => {
+  return { antigravity: { checked: t, state: "ok", ver: "1.5.22", fails: 0, at: t, groups: GROUPS }, upload };
+};
+const OLD_PAIRING = "ffffffffffffffffffffffffffffffff";
+
+spec("BS-NEW-3076", "re-paired: the reading held for the old pairing goes to the new one at once, with no new read", async (sb) => {
+  const t = Date.now() - 60_000;
+  sb.write("usage-state.json", readMinuteAgo({ at: t, hash: "old", pairing: OLD_PAIRING, tried: t, status: 200, triedPairing: OLD_PAIRING }, t));
+  await sb.helper.start({ env: fakeAgy(sb) });
+  await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the upload to the new pairing" });
+  expect((await sb.phone.open(usageUploads(sb)[0]!.json.blob)).providers).toEqual([
+    { p: "antigravity", state: "ok", src: "agy-usage", ver: "1.5.22", at: t, groups: GROUPS, checked: t },
+  ]);
+  await sb.waitFor(() => sb.trace("usage-upload").length > 0, { what: "the usage-upload trace line" });
+  expect(sb.trace("usage-upload")).toEqual([expect.objectContaining({ upload: "sent", status: 200 })]);
+  expect([sb.trace("usage-read"), sb.fakeCalls("agy")]).toEqual([[], []]);
+  await Bun.sleep(500); // up to date now: nothing more
+  expect(usageUploads(sb)).toHaveLength(1);
+});
+
+// The live PC end to end: a running helper, paired and up to date, is re-paired (`pair`, then the phone claims
+// while the helper's self-heal waits). The new pairing gets the held reading within a cycle, without a read.
+spec("BS-NEW-3078", "a running helper re-paired to a new pairing sends it the held reading within a cycle, with no new read", { entries: ["pair"] }, async (sb) => {
+  const t = Date.now() - 60_000;
+  const A = TEST_PAIRING.pairingId;
+  sb.write("usage-state.json", readMinuteAgo({ at: t, hash: "a", pairing: A, tried: t, status: 200, triedPairing: A }, t));
+  await sb.helper.start({ env: fakeAgy(sb) });
+  await Bun.sleep(500); // up to date with A: nothing goes up
+  expect(usageUploads(sb)).toEqual([]);
+
+  expect((await sb.run("pair")).exitCode).toBe(0); // revokes A, writes B's pending config
+  await sb.phone.claim();
+  await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the upload to the new pairing" });
+  const [up] = usageUploads(sb);
+  expect(up!.headers["x-cc-pairing"]).toBe(sb.phone.pairingId);
+  expect(sb.phone.pairingId).not.toBe(A);
+  expect((await sb.phone.open(up!.json.blob)).providers).toEqual([
+    { p: "antigravity", state: "ok", src: "agy-usage", ver: "1.5.22", at: t, groups: GROUPS, checked: t },
+  ]);
+  expect([sb.trace("usage-read"), sb.fakeCalls("agy")]).toEqual([[], []]);
+});
+
+spec("BS-NEW-3077", "a failed upload is retried 15 minutes after the attempt, not before, and without a new read", async (sb) => {
+  const failedAgo = (ms: number) => readMinuteAgo({ tried: Date.now() - ms, status: 500, triedPairing: TEST_PAIRING.pairingId });
+  sb.write("usage-state.json", failedAgo(60_000));
+  await sb.helper.start({ env: fakeAgy(sb) });
+  await Bun.sleep(1000); // many helper cycles: the retry gap holds
+  expect(usageUploads(sb)).toEqual([]);
+  await sb.helper.stop();
+
+  sb.write("usage-state.json", failedAgo(16 * 60_000));
+  await sb.helper.start({ env: fakeAgy(sb) });
+  await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the retried upload" });
+  await sb.waitFor(() => sb.trace("usage-upload").length > 0, { what: "the usage-upload trace line" });
+  expect(sb.trace("usage-upload")).toEqual([expect.objectContaining({ upload: "sent", status: 200 })]);
+  expect([sb.trace("usage-read"), sb.fakeCalls("agy")]).toEqual([[], []]);
 });
 
 // Hermetic on a developer's Mac with agy installed: the harness's NOMO_AGY_BIN (a missing file) replaces the

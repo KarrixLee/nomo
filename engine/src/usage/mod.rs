@@ -44,7 +44,8 @@ pub const ABSENT_EVERY_MS: i64 = 24 * HOUR_MS;
 /// The failure back-off: the first wait, doubled per failure, capped.
 pub const BACKOFF_FIRST_MS: i64 = 15 * MINUTE_MS;
 pub const BACKOFF_MAX_MS: i64 = 6 * HOUR_MS;
-/// Signed out, the back-off stops here: signing back in shows within the hour even without a refresh.
+/// Signed out, the back-off stops here: signing back in shows within the hour even without a refresh (and
+/// at the next wake once the `agy` CLI was launched after the signed-out read, [`cli_launched_since`]).
 pub const SIGNED_OUT_BACKOFF_MAX_MS: i64 = HOUR_MS;
 /// Never two scheduled reads closer than this, whatever asks (a reset time, a changed binary).
 pub const MIN_READ_GAP_MS: i64 = 5 * MINUTE_MS;
@@ -92,6 +93,13 @@ impl Provider {
     fn last_used(self, paths: &StatePaths, home: &str) -> Option<i64> {
         match self {
             Provider::Antigravity => antigravity::last_used(paths, home),
+        }
+    }
+
+    /// When the provider's own CLI was last launched (epoch ms), the sign-in signal for a signed-out read.
+    fn cli_launched_at(self, home: &str) -> Option<i64> {
+        match self {
+            Provider::Antigravity => antigravity::cli_launched_at(home),
         }
     }
 
@@ -309,9 +317,10 @@ pub struct UploadState {
     pub at: Option<i64>,
     pub hash: Option<String>,
     pub pairing: Option<String>,
-    /// The last attempt and the relay's answer (`None`: no answer came).
+    /// The last attempt, the relay's answer (`None`: no answer came) and the pairing it was for.
     pub tried: Option<i64>,
     pub status: Option<u16>,
+    pub tried_pairing: Option<String>,
     /// The opted-out (empty) blob is up: nothing more until the `no-usage` file goes.
     pub off: bool,
     /// The last blob's `gen`, so the next one is later even when the wall clock stepped back.
@@ -412,6 +421,13 @@ pub fn next_read_at(st: &ProviderState, used_at: Option<i64>, now: i64) -> i64 {
     due.max(earliest_read_at(st, now))
 }
 
+/// Whether the provider's CLI was launched after the read at `checked` (signing in means launching it), so
+/// a signed-out read is worth repeating before its back-off. A launch time in the future is ignored (it
+/// would read every [`MIN_READ_GAP_MS`] until the clock caught up).
+pub fn cli_launched_since(launched: Option<i64>, checked: Option<i64>, now: i64) -> bool {
+    matches!((launched, checked), (Some(l), Some(c)) if l > c && l <= now)
+}
+
 /// Whether a reading with `hash` goes up now: forced (the phone's refresh), a new pairing, a changed
 /// reading, or the heartbeat (also when the clock stepped back behind the last upload).
 pub fn upload_due(u: &UploadState, hash: &str, pairing: &str, now: i64, forced: bool) -> bool {
@@ -427,6 +443,23 @@ pub fn off_upload_due(u: &UploadState, now: i64) -> bool {
     !u.off
         && u.tried
             .is_none_or(|t| now < t || now - t >= ACTIVE_EVERY_MS)
+}
+
+/// When the reading already held must go up without a new read (epoch ms; `None`: nothing owed). Owed
+/// while it has not reached `pairing` (a new or changed pairing) or the last attempt failed. A failure for
+/// this same pairing is retried [`ACTIVE_EVERY_MS`] after it (an attempt in the future, a clock that stepped
+/// back, is owed now, as in [`off_upload_due`]); a pairing not yet tried is owed at once. Reads keep their own cadence and [`MIN_READ_GAP_MS`].
+pub fn upload_owed_at(u: &UploadState, pairing: &str, now: i64) -> Option<i64> {
+    let failed = u.tried.is_some() && !u.status.is_some_and(|s| (200..=299).contains(&s));
+    if !failed && u.pairing.as_deref() == Some(pairing) {
+        return None;
+    }
+    Some(match u.tried {
+        Some(t) if failed && t <= now && u.tried_pairing.as_deref() == Some(pairing) => {
+            t + ACTIVE_EVERY_MS
+        }
+        _ => now,
+    })
 }
 
 // ── the loop ────────────────────────────────────────────────────────────────────────────────────────
@@ -458,6 +491,15 @@ struct ReadLine<'a> {
     status: Option<u16>,
 }
 
+/// An upload with no read in the same pass (an owed reading: re-paired, or a retry after a failure).
+#[derive(Serialize)]
+struct UploadLine {
+    event: &'static str,
+    upload: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+}
+
 /// Something the child did that the trace should know (`sandbox::Note`).
 #[derive(Serialize)]
 struct NoteLine {
@@ -484,9 +526,12 @@ impl Collector {
     }
 
     /// The loop: sleep until something is due (at most [`WAKE_MAX_MS`], scaled by `NOMO_TIME_SCALE`) or the
-    /// phone asks for a fresh read, then one pass. Ends when the helper drops the refresh sender, or when
-    /// it aborts the task (a read in flight is killed with its process group, `sandbox::GroupKill`).
-    pub async fn run(mut self, mut refresh: mpsc::Receiver<()>) {
+    /// phone asks for a fresh read, then one pass. `recheck` only cuts the sleep short so the wait is worked
+    /// out again (the pairing appeared or changed: an unpaired collector sleeps the whole [`WAKE_MAX_MS`]);
+    /// it forces nothing, so [`MIN_READ_GAP_MS`] and every cadence still hold. Ends when the helper drops the
+    /// senders, or when it aborts the task (a read in flight is killed with its process group,
+    /// `sandbox::GroupKill`).
+    pub async fn run(mut self, mut refresh: mpsc::Receiver<()>, mut recheck: mpsc::Receiver<()>) {
         loop {
             let wait = self.wait_ms();
             let forced = if wait > 0 {
@@ -503,6 +548,10 @@ impl Collector {
                         Some(()) => true,
                         None => return,
                     },
+                    msg = recheck.recv() => match msg {
+                        Some(()) => continue,
+                        None => return,
+                    },
                 }
             } else {
                 // Due now; a refresh that arrived meanwhile is served by this pass.
@@ -515,9 +564,9 @@ impl Collector {
     /// How long until the next pass (0 = now), at most [`WAKE_MAX_MS`].
     fn wait_ms(&self) -> i64 {
         let now = self.now();
-        if load_config(&self.paths).is_none() {
+        let Some(config) = load_config(&self.paths) else {
             return WAKE_MAX_MS;
-        }
+        };
         if flag_exists(&self.paths.no_usage()) {
             return if off_upload_due(&self.state.upload, now) {
                 0
@@ -529,8 +578,20 @@ impl Collector {
         Provider::ALL
             .iter()
             .map(|p| self.read_due_at(*p, &home, now))
+            .chain(self.upload_owed_at(config.pairing_id.as_str(), now))
             .min()
             .map_or(WAKE_MAX_MS, |due| (due - now).clamp(0, WAKE_MAX_MS))
+    }
+
+    /// [`upload_owed_at`] when there is a reading to send (a provider with an entry); `None` otherwise, so a
+    /// computer with nothing to report is never woken for it.
+    fn upload_owed_at(&self, pairing: &str, now: i64) -> Option<i64> {
+        let has_reading = Provider::ALL
+            .iter()
+            .any(|p| blob::Entry::of(*p, self.state.provider(*p)).is_some());
+        has_reading
+            .then(|| upload_owed_at(&self.state.upload, pairing, now))
+            .flatten()
     }
 
     /// When `p` is due: its cadence, or as soon as [`MIN_READ_GAP_MS`] allows when a missing or too-old
@@ -540,6 +601,11 @@ impl Collector {
         let st = self.state.provider(p);
         let absent = matches!(st.state, Some(ReadState::NotInstalled | ReadState::TooOld));
         if absent && p.binary(&process_env) != st.cache.bin {
+            return earliest_read_at(st, now);
+        }
+        if st.state == Some(ReadState::SignedOut)
+            && cli_launched_since(p.cli_launched_at(home), st.checked, now)
+        {
             return earliest_read_at(st, now);
         }
         next_read_at(st, p.last_used(&self.paths, home), now)
@@ -582,9 +648,28 @@ impl Collector {
             self.state.provider_mut(p).apply(read, now);
         }
         let _ = std::fs::remove_dir_all(&tmp);
-        let (upload, status) = self.send_reading(&config, forced).await;
+        // A reading the current pairing has not got (re-paired, or the last upload failed) goes up even
+        // when nothing was read: the cached one, never a read out of cadence.
+        let now = self.now();
+        let owed = self
+            .upload_owed_at(config.pairing_id.as_str(), now)
+            .is_some_and(|at| at <= now);
+        let (upload, status) = self.send_reading(&config, forced || owed).await;
         // Best effort: a failed save only means the next start reads once more.
         let _ = self.state.save(&self.paths.usage_state());
+        // Only an attempt is worth a line ("unchanged" did nothing): sent, failed, or the blob not built.
+        if lines.is_empty()
+            && let Some(upload) = upload.filter(|u| *u != "unchanged")
+        {
+            self.trace.write(
+                self.seams.clock.now(),
+                &UploadLine {
+                    event: "usage-upload",
+                    upload,
+                    status,
+                },
+            );
+        }
         for (p, state, why, ms) in lines {
             self.trace.write(
                 self.seams.clock.now(),
@@ -623,6 +708,11 @@ impl Collector {
         let machine = crate::hook::machine(&self.seams, config.machine_name.as_deref());
         let generated = next_gen(self.state.upload.generated, now);
         let Some(built) = blob::build(generated, mid.as_deref(), &machine, &entries) else {
+            // An attempt with no answer: an owed upload waits out the retry gap instead of spinning.
+            let u = &mut self.state.upload;
+            u.tried = Some(now);
+            u.status = None;
+            u.tried_pairing = Some(pairing.to_owned());
             return (Some("build-failed"), None);
         };
         let told = self.state.upload.hash.as_deref() == Some(built.hash.as_str());
@@ -635,6 +725,7 @@ impl Collector {
         let u = &mut self.state.upload;
         u.tried = Some(now);
         u.status = status;
+        u.tried_pairing = Some(pairing.to_owned());
         u.generated = Some(generated);
         if status.is_some_and(|s| (200..=299).contains(&s)) {
             u.at = Some(now);
@@ -657,12 +748,19 @@ impl Collector {
         let machine = crate::hook::machine(&self.seams, config.machine_name.as_deref());
         let generated = next_gen(self.state.upload.generated, now);
         let Some(built) = blob::build(generated, mid.as_deref(), &machine, &[]) else {
+            // An attempt with no answer, as `send_reading`'s: the retry gap holds instead of a spin.
+            let u = &mut self.state.upload;
+            u.tried = Some(now);
+            u.status = None;
+            u.tried_pairing = Some(config.pairing_id.as_str().to_owned());
+            let _ = self.state.save(&self.paths.usage_state());
             return;
         };
         let status = blob::upload(&self.relay, config, &built.text).await;
         let u = &mut self.state.upload;
         u.tried = Some(now);
         u.status = status;
+        u.tried_pairing = Some(config.pairing_id.as_str().to_owned());
         u.generated = Some(generated);
         if status.is_some_and(|s| (200..=299).contains(&s)) {
             u.off = true;
@@ -758,6 +856,41 @@ mod tests {
         );
     }
 
+    /// Signed out, only a CLI launch after the read (signing in launches it) brings the read forward, and a
+    /// launch time in the future never does.
+    #[test]
+    fn a_cli_launch_after_a_signed_out_read_is_a_sign_in_hint() {
+        let checked = Some(NOW);
+        assert!(cli_launched_since(
+            Some(NOW + MINUTE_MS),
+            checked,
+            NOW + 2 * MINUTE_MS
+        ));
+        assert!(
+            !cli_launched_since(Some(NOW), checked, NOW + MINUTE_MS),
+            "the read's own launch"
+        );
+        assert!(!cli_launched_since(Some(NOW - 1), checked, NOW + MINUTE_MS));
+        assert!(
+            !cli_launched_since(None, checked, NOW + MINUTE_MS),
+            "never launched"
+        );
+        assert!(
+            !cli_launched_since(Some(NOW + MINUTE_MS), None, NOW + MINUTE_MS),
+            "never read"
+        );
+        assert!(
+            !cli_launched_since(Some(NOW + HOUR_MS), checked, NOW + MINUTE_MS),
+            "a future mtime"
+        );
+        // When it holds, the read is due as soon as the minimum gap allows.
+        let st = read_at(ReadState::SignedOut, NOW, 8);
+        assert_eq!(
+            earliest_read_at(&st, NOW + MINUTE_MS),
+            NOW + MIN_READ_GAP_MS
+        );
+    }
+
     #[test]
     fn failures_back_off_to_six_hours_and_a_success_resets() {
         let waits: Vec<i64> = (1..=8).map(backoff_ms).collect();
@@ -777,6 +910,11 @@ mod tests {
         // Signed out stops at 1 h, so signing back in shows within the hour; other errors go on to 6 h.
         let st = read_at(ReadState::SignedOut, NOW, 8);
         assert_eq!(next_read_at(&st, None, NOW), NOW + HOUR_MS);
+        assert_eq!(
+            next_read_at(&st, Some(NOW + 10 * MINUTE_MS), NOW + 20 * MINUTE_MS),
+            NOW + HOUR_MS,
+            "IDE or app use does not shorten it"
+        );
         let st = read_at(ReadState::Error, NOW, 8);
         assert_eq!(next_read_at(&st, None, NOW), NOW + 6 * HOUR_MS);
 
@@ -848,6 +986,66 @@ mod tests {
         assert!(
             upload_due(&UploadState::default(), "h", "p", NOW, false),
             "never sent"
+        );
+    }
+
+    /// PC test (9 Dec): a reading accepted by pairing A was never sent to the new pairing B, and a failed
+    /// upload waited for the next read (up to 3 h). Both are owed without a read.
+    #[test]
+    fn a_new_pairing_or_a_failed_upload_is_owed_without_a_read() {
+        let sent = UploadState {
+            at: Some(NOW),
+            hash: Some("h".to_owned()),
+            pairing: Some("a".to_owned()),
+            tried: Some(NOW),
+            status: Some(200),
+            tried_pairing: Some("a".to_owned()),
+            ..UploadState::default()
+        };
+        assert_eq!(upload_owed_at(&sent, "a", NOW), None, "up to date");
+        assert_eq!(upload_owed_at(&sent, "b", NOW), Some(NOW), "re-paired");
+        assert_eq!(
+            upload_owed_at(&UploadState::default(), "a", NOW),
+            Some(NOW),
+            "never sent"
+        );
+
+        // Failed for this pairing: retried after the gap, not before; a pairing not yet tried goes at once.
+        let failed = UploadState {
+            tried: Some(NOW),
+            status: Some(400),
+            ..sent
+        };
+        assert_eq!(
+            upload_owed_at(&failed, "a", NOW),
+            Some(NOW + ACTIVE_EVERY_MS)
+        );
+        let no_answer = UploadState {
+            status: None,
+            ..failed.clone()
+        };
+        assert_eq!(
+            upload_owed_at(&no_answer, "a", NOW),
+            Some(NOW + ACTIVE_EVERY_MS)
+        );
+        assert_eq!(
+            upload_owed_at(&failed, "b", NOW),
+            Some(NOW),
+            "another pairing"
+        );
+        // A state from before `triedPairing`: one attempt at once, then the gap.
+        let legacy = UploadState {
+            tried_pairing: None,
+            ..failed.clone()
+        };
+        assert_eq!(
+            upload_owed_at(&legacy, "a", NOW + MINUTE_MS),
+            Some(NOW + MINUTE_MS)
+        );
+        // A clock that stepped back behind the attempt: owed now (one attempt resets `tried`).
+        assert_eq!(
+            upload_owed_at(&failed, "a", NOW - HOUR_MS),
+            Some(NOW - HOUR_MS)
         );
     }
 
