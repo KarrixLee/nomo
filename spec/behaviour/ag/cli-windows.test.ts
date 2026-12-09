@@ -123,16 +123,18 @@ spec("BS-AG-809", "installer on Windows: each copy is checked in the install fol
   expect(dry.exitCode).toBe(0);
   expect(dry.stdout).toContain("would stop Nomo Desktop and the helper, remove the sign-in entry and Nomo's files in ");
   const dryJson = await sb.exec([p.engine, "setup", "uninstall", "--dry-run", "--json"], { env: p.env });
-  expect(rows(dryJson.stdout)).toEqual([{ agent: "nomo", ok: true, action: "would-remove" }]);
+  expect(rows(dryJson.stdout)).toEqual([{ agent: "nomo", ok: true, action: "would-remove", reason: "sign-in entry left alone: NOMO_SKIP_WATCHDOG=1" }]);
   expect(existsSync(p.installed)).toBe(true);
 
   const gone = await sb.exec([p.engine, "setup", "uninstall", "--json"], { env: p.env });
   expect(gone.exitCode).toBe(0);
-  expect(rows(gone.stdout)).toEqual([{ agent: "nomo", ok: true, action: "removed" }]);
+  expect(rows(gone.stdout)).toEqual([{ agent: "nomo", ok: true, action: "removed", reason: "sign-in entry left alone: NOMO_SKIP_WATCHDOG=1" }]);
   expect(gone.stderr).toContain("left the sign-in entry alone (NOMO_SKIP_WATCHDOG=1, a test run)");
   expect(existsSync(p.installed)).toBe(false);
 
   const again = await sb.exec([p.engine, "setup", "uninstall", "--json"], { env: p.env });
   expect(again.exitCode).toBe(0);
   expect(rows(again.stdout)).toEqual([{ agent: "nomo", ok: true, action: "skipped", reason: "nothing to remove" }]);
+  // A sign-in entry left behind with the folder gone is still removed (here: left alone, a test run).
+  expect(again.stderr).toContain("left the sign-in entry alone (NOMO_SKIP_WATCHDOG=1, a test run)");
 });

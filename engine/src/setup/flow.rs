@@ -12,9 +12,11 @@
 //! unsupported (with `error`) | failed (with `error` and `hint`). `uninstall --json` answers removed |
 //! manual (Claude Code, Codex: `update` is the host's own removal command) | failed. The exit status is 1
 //! when any agent failed or none was found, 2 for a refused command line. Windows (NOM-331) adds one row for
-//! Nomo itself: `{"agent":"nomo","ok":true,"action":"installed"}` (or removed | skipped with `reason`
-//! "nothing to remove" | failed with `error`; would-install | would-remove under --dry-run), after one
-//! `unsupported` row per agent. There, `uninstall --<agent>` answers manual | unsupported and removes nothing.
+//! Nomo itself: `{"agent":"nomo","ok":true,"action":"installed"}` (or removed, with `reason` when a test run
+//! left the sign-in entry alone | skipped with `reason` "nothing to remove" | failed with `error`;
+//! would-install | would-remove under --dry-run), after one `unsupported` row per agent. There,
+//! `uninstall --<agent>` answers manual | unsupported, removes nothing and still exits 0: nothing failed, and
+//! the rows say what to do instead.
 
 use serde::Serialize;
 
@@ -806,8 +808,8 @@ fn windows_flow(ctx: &Ctx, args: &Args, picked: &[AgentId]) -> i32 {
     ctx.say(&ctx.bold("Nomo"));
     let outcome = if args.uninstall {
         ctx.remove_nomo_windows().map(|r| match r {
-            Removal::Removed if ctx.dry => ("would-remove", None),
-            Removal::Removed => ("removed", None),
+            Removal::Removed(reason) if ctx.dry => ("would-remove", reason),
+            Removal::Removed(reason) => ("removed", reason),
             Removal::NothingThere => ("skipped", Some("nothing to remove")),
         })
     } else {

@@ -68,10 +68,20 @@ fn install_dir(then: &str) -> Result<PathBuf, String> {
 /// What `uninstall` found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Removal {
-    Removed,
-    /// No install folder: nothing was touched.
+    /// Taken out; the reason, when the sign-in entry was left alone ([`SIGN_IN_LEFT`]).
+    Removed(Option<&'static str>),
+    /// No install folder (a sign-in entry left behind is still removed).
     NothingThere,
 }
+
+/// Why a test run's `uninstall` left the sign-in entry alone: its `--json` reason.
+pub const SIGN_IN_LEFT: &str = "sign-in entry left alone: NOMO_SKIP_WATCHDOG=1";
+
+/// The refusals when a stop did not take.
+#[cfg(any(windows, test))]
+const COMPANION_RUNNING: &str = "Nomo Desktop is still running; close it and try again.";
+#[cfg(any(windows, test))]
+const HELPER_RUNNING: &str = "the helper is still running; end it in Task Manager and try again.";
 
 /// The installed engine, which runs `nomo setup pair|status|reset|unpair` on Windows; `None` before setup.
 pub fn installed_engine() -> Option<PathBuf> {
@@ -179,28 +189,34 @@ impl Ctx {
     /// What failed, in a line for the user.
     pub fn remove_nomo_windows(&self) -> Result<Removal, String> {
         let dir = install_dir("there is no Nomo folder to remove")?;
+        // The spec sandbox's seam: a test run never touches this computer's real sign-in entry.
+        let test_run =
+            crate::base::seams::Seams::from_env(&crate::base::paths::process_env).skip_helper;
         if !dir.exists() {
             self.say(&format!(
                 "  nothing to remove: {} is not there",
                 dir.display()
             ));
+            // The folder deleted by hand, or a test run's uninstall: its sign-in entry may still be there, and
+            // removing one that is not is fine.
+            if !self.dry {
+                self.say(&format!("  {} {}", self.dim("$"), unregister(test_run)?));
+            }
             return Ok(Removal::NothingThere);
         }
+        let reason = test_run.then_some(SIGN_IN_LEFT);
         if self.dry {
             self.say(&format!(
                 "  {} stop Nomo Desktop and the helper, remove the sign-in entry and Nomo's files in {}",
                 self.dim("would"),
                 dir.display()
             ));
-            return Ok(Removal::Removed);
+            return Ok(Removal::Removed(reason));
         }
-        // The spec sandbox's seam: a test run never touches this computer's real sign-in entry.
-        let test_run =
-            crate::base::seams::Seams::from_env(&crate::base::paths::process_env).skip_helper;
         for line in take_out(&dir, stop_running, || unregister(test_run))? {
             self.say(&format!("  {} {line}", self.dim("$")));
         }
-        Ok(Removal::Removed)
+        Ok(Removal::Removed(reason))
     }
 }
 
@@ -216,8 +232,15 @@ fn take_out(
     stop()?;
     let mut done = vec!["stopped Nomo Desktop and the helper".to_owned()];
     done.push(unregister()?.to_owned());
-    let emptied =
-        remove_our_files(dir).map_err(|e| format!("could not remove {}: {e}", dir.display()))?;
+    let emptied = remove_our_files(dir).map_err(|e| {
+        // ERROR_SHARING_VIOLATION: an Explorer window (or a terminal) has the folder open.
+        let hint = if cfg!(windows) && e.raw_os_error() == Some(32) {
+            " (close any window open in that folder)"
+        } else {
+            ""
+        };
+        format!("could not remove {}: {e}{hint}", dir.display())
+    })?;
     done.push(if emptied {
         format!("removed {}", dir.display())
     } else {
@@ -255,20 +278,48 @@ fn remove_our_files(dir: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Stop Nomo Desktop, then the helper; an error when either still runs.
+/// Stop Nomo Desktop, then the helper; an error when either still runs. Whatever the stops reported (a
+/// pidfile that could not be read, a hard stop still finishing), the answer is [`both_gone`].
 #[cfg(windows)]
 fn stop_running() -> Result<(), String> {
     use crate::commands::reset::{Stopped, stop_helper};
     let paths = crate::base::paths::StatePaths::from_env(&crate::base::paths::process_env);
     if !stop_companion(&paths) {
-        return Err("Nomo Desktop is still running; close it and try again.".to_owned());
+        return Err(COMPANION_RUNNING.to_owned());
     }
     if stop_helper(&paths) == Stopped::StillRunning {
-        return Err(
-            "the helper is still running; end it in Task Manager and try again.".to_owned(),
-        );
+        return Err(HELPER_RUNNING.to_owned());
     }
-    Ok(())
+    both_gone(&paths, SETTLE_TRIES)
+}
+
+/// How many times [`both_gone`] looks, [`SETTLE_POLL`] apart: ~2 s for a stopped process to finish exiting.
+#[cfg(windows)]
+const SETTLE_TRIES: u32 = 40;
+#[cfg(any(windows, test))]
+const SETTLE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The postcondition of the stops: neither Nomo Desktop's lock nor the helper's is held, the one sign that
+/// holds until the process is really gone (a crash included), unlike its pidfile. `Err` with the refusal
+/// when one is still held after `tries` looks.
+// ponytail: a bounded poll (~2 s) while an exiting process lets go of its lock; a blocking lock on a thread
+// is the upgrade if the wait ever matters.
+#[cfg(any(windows, test))]
+fn both_gone(paths: &crate::base::paths::StatePaths, tries: u32) -> Result<(), String> {
+    use crate::desktop::{companion_alive, helper_alive};
+    for _ in 1..tries {
+        if !companion_alive(paths) && !helper_alive(paths) {
+            return Ok(());
+        }
+        std::thread::sleep(SETTLE_POLL);
+    }
+    if companion_alive(paths) {
+        Err(COMPANION_RUNNING.to_owned())
+    } else if helper_alive(paths) {
+        Err(HELPER_RUNNING.to_owned())
+    } else {
+        Ok(())
+    }
 }
 
 /// Never runs off Windows (`windows_flow` is Windows' alone); nothing to stop there.
@@ -329,8 +380,11 @@ fn remove_values(run: &str, approved: &str, value: &str) -> std::io::Result<()> 
 #[cfg(windows)]
 fn stop_companion(paths: &crate::base::paths::StatePaths) -> bool {
     use crate::helper::ownership::{HelperStop, stop_helper_and_wait};
-    let Some(Some(pidfile)) = crate::desktop::running(paths) else {
-        return true;
+    let pidfile = match crate::desktop::running(paths) {
+        None => return true,
+        // Its lock is held but its pidfile cannot be read: nothing to ask, so it still runs.
+        Some(None) => return false,
+        Some(Some(pidfile)) => pidfile,
     };
     let pid = pidfile.pid;
     !crate::desktop::is_live_companion(pid)
@@ -524,6 +578,27 @@ mod tests {
         let done = take_out(&dir, || Ok(()), || Ok("removed the sign-in entry")).unwrap();
         assert_eq!(done[2], format!("removed {}", dir.display()));
         assert!(!dir.exists());
+    }
+
+    /// The stops' postcondition: refused while Nomo Desktop's or the helper's lock is held (whatever their
+    /// pidfiles said), fine once both are free.
+    #[test]
+    fn uninstall_refuses_while_a_lock_is_still_held() {
+        use crate::helper::ownership::{instance_lock_path, open_lock_file};
+        let tmp = TestDir::new("win-both-gone");
+        let paths = crate::base::paths::StatePaths::at(tmp.path());
+        assert_eq!(both_gone(&paths, 2), Ok(()), "no lock files at all");
+        for (lock, refusal) in [
+            (paths.companion_lock(), COMPANION_RUNNING),
+            (instance_lock_path(&paths.watchdog_pid()), HELPER_RUNNING),
+        ] {
+            std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+            let held = open_lock_file(&lock, true).unwrap();
+            held.lock().unwrap();
+            assert_eq!(both_gone(&paths, 2), Err(refusal.to_owned()));
+            drop(held);
+            assert_eq!(both_gone(&paths, 2), Ok(()), "{refusal}: let go");
+        }
     }
 
     /// Every agent gets one plain line; Antigravity's says what does work (its usage limits).

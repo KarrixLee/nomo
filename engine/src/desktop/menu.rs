@@ -2,14 +2,11 @@
 //! here: the menu (`src/bin/nomo-desktop/tray.rs`) turns these facts into items, and every action it offers
 //! is a `nomo` command too (`pair`, `unpair`, `reset`, `usage on|off`, `cc-permission on|off`).
 
-use std::fs::TryLockError;
-
 use super::login_item::{self, Report};
 use crate::base::clock::UnixMillis;
 use crate::base::config;
 use crate::base::paths::StatePaths;
 use crate::base::{fsx, tier};
-use crate::helper::ownership;
 use crate::outbox::frame::parse_outbox_name;
 
 /// A frame older than this in the outbox means the helper is not getting through: "Reconnecting…".
@@ -44,7 +41,7 @@ pub struct Facts {
 pub fn read(paths: &StatePaths, now: UnixMillis) -> Facts {
     let link = if config::load_config(paths).is_none() {
         Link::NotPaired
-    } else if helper_holds_lock(paths) && !outbox_stuck(paths, now) {
+    } else if super::helper_alive(paths) && !outbox_stuck(paths, now) {
         Link::Connected
     } else {
         Link::Reconnecting
@@ -62,12 +59,6 @@ pub fn read(paths: &StatePaths, now: UnixMillis) -> Facts {
         approvals,
         start_at_login: login_item::report(paths) != Report::OptedOut,
     }
-}
-
-fn helper_holds_lock(paths: &StatePaths) -> bool {
-    let path = ownership::instance_lock_path(&paths.watchdog_pid());
-    ownership::open_lock_file(&path, false)
-        .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
 }
 
 fn outbox_stuck(paths: &StatePaths, now: UnixMillis) -> bool {
@@ -127,9 +118,11 @@ mod tests {
         .unwrap();
         let now = UnixMillis(1_800_000_000_000);
         assert_eq!(read(&paths, now).link, Link::Reconnecting, "no helper");
-        let lock =
-            ownership::open_lock_file(&ownership::instance_lock_path(&paths.watchdog_pid()), true)
-                .unwrap();
+        let lock = crate::helper::ownership::open_lock_file(
+            &crate::helper::ownership::instance_lock_path(&paths.watchdog_pid()),
+            true,
+        )
+        .unwrap();
         lock.lock().unwrap();
         assert_eq!(read(&paths, now).link, Link::Connected);
         std::fs::create_dir_all(paths.outbox_dir()).unwrap();
