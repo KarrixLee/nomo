@@ -8,14 +8,18 @@
 //! - an item the OS or the user turned off after Nomo added it is never added again (Ollama and Docker were
 //!   rightly criticised for that); only the user clears that: turning it back on in Nomo, or on Windows
 //!   running `reset` ([`forget_turned_off`]);
+//! - on Windows such an item that is gone from the list (an uninstall or an unpair deleted the Run value) is
+//!   put back switched off ([`Action::RestoreOff`]), so the user still finds it in Task Manager and can switch
+//!   it on there; it is never turned on;
 //! - unpaired, the companion removes the item at its next start;
 //! - Windows' `uninstall` removes the item itself and forgets that Nomo added it ([`forget_added`]), so a
-//!   reinstall adds it again (a `turned-off` record stays).
+//!   reinstall adds it again (a `turned-off` record stays, with Task Manager's switch saved for the restore).
 //!
 //! What Nomo remembers is `login-item`: present = Nomo added the item, and its word is what the OS said at
 //! the companion's last look, which `status` reports (the `nomo` binary never asks the OS itself: that would
 //! link the OS framework into every hook start).
 
+use crate::base::clock::UnixMillis;
 use crate::base::fsx;
 use crate::base::paths::StatePaths;
 
@@ -44,6 +48,18 @@ pub trait LoginItemOs {
     ///
     /// The OS refused.
     fn unregister(&mut self) -> std::io::Result<()>;
+    /// Put back an item the user turned off that is no longer listed at all, still switched off: Windows writes
+    /// the Run value with its `StartupApproved` switch off (`saved_switch` when it reads off, else
+    /// [`off_switch`]). An item still listed is left as it is. Never turns anything on. Default: nothing (the
+    /// Mac cannot register an item switched off).
+    ///
+    /// # Errors
+    ///
+    /// The OS refused.
+    fn restore_off(&mut self, saved_switch: Option<&[u8]>) -> std::io::Result<()> {
+        let _ = saved_switch;
+        Ok(())
+    }
 }
 
 /// No login item in this build: the OS calls arrive with NOM-341 (Mac) and NOM-328 (Windows). Never
@@ -73,11 +89,35 @@ pub fn startup_approved(switch: Option<&[u8]>) -> bool {
         .is_none_or(|first| first & 1 == 0)
 }
 
+/// FILETIME of the Unix epoch: 100 ns ticks since 1601-01-01.
+const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+
+/// The `StartupApproved` bytes that list a restored item switched off: the user's own when they read off
+/// (their first byte and the time they switched it off, as Task Manager shows), else `03`, three zero bytes and
+/// `now` as a FILETIME, what Task Manager itself writes when switching an item off.
+pub fn off_switch(saved: Option<&[u8]>, now: UnixMillis) -> Vec<u8> {
+    match saved {
+        Some(switch) if !startup_approved(Some(switch)) => switch.to_vec(),
+        _ => {
+            let ms = u64::try_from(now.0).unwrap_or(0);
+            let ticks = ms
+                .saturating_mul(10_000)
+                .saturating_add(FILETIME_UNIX_EPOCH);
+            let mut switch = vec![3, 0, 0, 0];
+            switch.extend_from_slice(&ticks.to_le_bytes());
+            switch
+        }
+    }
+}
+
 /// What the companion does about the item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Register,
     Unregister,
+    /// Nomo added it, the user turned it off, and it reads off: [`LoginItemOs::restore_off`] lists it again,
+    /// switched off, when it is gone from the list (a no-op otherwise).
+    RestoreOff,
     Nothing,
 }
 
@@ -90,6 +130,7 @@ pub fn decide(paired: bool, opted_out: bool, added: bool, os: OsState) -> Action
         // (Windows keeps a switched-off Run value; unpair promises it is gone).
         OsState::Off if !wanted && added => Action::Unregister,
         OsState::Off if wanted && !added => Action::Register,
+        OsState::Off if wanted => Action::RestoreOff,
         OsState::On | OsState::NeedsApproval | OsState::Off | OsState::Unsupported => {
             Action::Nothing
         }
@@ -143,6 +184,13 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
             if os.register().is_err() {
                 return;
             }
+        }
+        Action::RestoreOff => {
+            if os.restore_off(saved_switch(paths).as_deref()).is_err() {
+                return;
+            }
+            // The OS holds the switch again (put back, or never gone).
+            fsx::remove_if_present(&paths.login_item_switch());
         }
         Action::Unregister => {
             // Already gone (the user deleted it themselves) counts as done.
@@ -205,10 +253,9 @@ impl SyncOnChange {
 }
 
 /// Windows' way back (NOM-328, from `reset`): forget that the user turned the item off, so the companion's
-/// next [`sync`] adds the Run value again. After an unpair while it was off the value is gone, and Task
-/// Manager lists nothing to switch back on; re-added, it shows again with the user's own switch as they left
-/// it (Windows keeps that switch apart from the value). An item still listed is rewritten unchanged and
-/// recorded off again. Only the turned-off record goes: Nomo's own opt-out and an item that is on stay. True
+/// next [`sync`] adds the Run value again (a gone item is normally put back switched off by
+/// [`Action::RestoreOff`]; this is the way back when that could not be done). An item still listed is
+/// rewritten unchanged and recorded off again. Only the turned-off record goes: Nomo's own opt-out and an item that is on stay. True
 /// when there was one to forget.
 pub fn forget_turned_off(paths: &StatePaths) -> bool {
     // The record itself, not `report` (which says "opted out" first): the opt-out stays either way.
@@ -232,17 +279,37 @@ pub fn forget_added(paths: &StatePaths) -> bool {
 /// Windows' `uninstall`, before it deletes the Run value and its switch: `switch` is Nomo's value under
 /// `StartupApproved\Run`. Switched off there (the user turned it off in Task Manager while Nomo Desktop ran,
 /// and no sync has recorded it since), the user's "off" is recorded as `turned-off`, so a reinstall never turns
-/// it back on; otherwise [`forget_added`].
+/// it back on, and the switch's bytes are saved, so the reinstall lists it switched off exactly as before;
+/// otherwise [`forget_added`].
 pub fn on_uninstall(paths: &StatePaths, switch: Option<&[u8]>) {
-    if startup_approved(switch) {
-        forget_added(paths);
-    } else {
-        let _ = fsx::atomic_write(
-            &paths.login_item(),
-            TURNED_OFF.as_bytes(),
-            Some(fsx::MODE_OWNER_ONLY),
-        );
+    match switch {
+        Some(off) if !startup_approved(switch) => {
+            // Its exact bytes (the user's first byte and the time they switched it off), so the reinstall lists
+            // the item exactly as they left it ([`Action::RestoreOff`]).
+            let _ = fsx::atomic_write(
+                &paths.login_item_switch(),
+                crate::crypto::hex(off).as_bytes(),
+                Some(fsx::MODE_OWNER_ONLY),
+            );
+            let _ = fsx::atomic_write(
+                &paths.login_item(),
+                TURNED_OFF.as_bytes(),
+                Some(fsx::MODE_OWNER_ONLY),
+            );
+        }
+        _ => {
+            fsx::remove_if_present(&paths.login_item_switch());
+            forget_added(paths);
+        }
     }
+}
+
+/// The switch `uninstall` saved, when it parses (hostile until then: a state file). Only one that reads off is
+/// ever written back ([`off_switch`]).
+fn saved_switch(paths: &StatePaths) -> Option<Vec<u8>> {
+    // 64 hex digits: Task Manager's are 12 bytes.
+    let text = fsx::read_limited(&paths.login_item_switch(), 64).ok()?;
+    crate::crypto::from_hex(text.trim())
 }
 
 /// The user's switch (the menu's "Start at login", NOM-337/NOM-341): off writes the opt-out; on clears it and

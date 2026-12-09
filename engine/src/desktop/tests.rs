@@ -160,7 +160,7 @@ fn the_companion_names() {
 
 #[test]
 fn the_login_item_rule() {
-    use Action::{Nothing, Register, Unregister};
+    use Action::{Nothing, Register, RestoreOff, Unregister};
     use OsState::{NeedsApproval, Off, On, Unsupported};
     // (paired, opted_out, added, os) → action
     let cases = [
@@ -169,8 +169,9 @@ fn the_login_item_rule() {
         ((true, false, false, On), Nothing),
         ((true, false, true, On), Nothing),
         ((true, false, true, NeedsApproval), Nothing),
-        // Nomo added it, the OS or the user turned it off: never re-added.
-        ((true, false, true, Off), Nothing),
+        // Nomo added it, the OS or the user turned it off: never turned on; listed again switched off when an
+        // uninstall or an unpair took it off the list (Windows; a no-op elsewhere).
+        ((true, false, true, Off), RestoreOff),
         // Opted out: removed, never added.
         ((true, true, false, On), Unregister),
         ((true, true, true, NeedsApproval), Unregister),
@@ -521,4 +522,113 @@ fn the_startup_approved_switch() {
     assert!(!on(&[7, 0, 0, 0]));
     assert!(on(&[]), "an empty value: allowed");
     assert!(login_item::startup_approved(None), "no value: allowed");
+}
+
+/// The OS side of a restore, faked: what `restore_off` was handed, and what it leaves.
+#[derive(Debug, Default)]
+struct Restoring {
+    on: bool,
+    registered: usize,
+    restored: Vec<Option<Vec<u8>>>,
+}
+
+impl LoginItemOs for Restoring {
+    fn state(&self) -> OsState {
+        if self.on { OsState::On } else { OsState::Off }
+    }
+    fn register(&mut self) -> std::io::Result<()> {
+        self.registered += 1;
+        self.on = true;
+        Ok(())
+    }
+    fn unregister(&mut self) -> std::io::Result<()> {
+        self.on = false;
+        Ok(())
+    }
+    fn restore_off(&mut self, saved_switch: Option<&[u8]>) -> std::io::Result<()> {
+        self.restored.push(saved_switch.map(<[u8]>::to_vec));
+        Ok(())
+    }
+}
+
+/// NOM-332, the owner's PC: switched off in Task Manager, uninstalled, reinstalled. Uninstall saves the switch's
+/// exact bytes; the reinstall's sync hands them to `restore_off` (the Run value back, switched off), never
+/// registers it on, and forgets the saved copy. Turned on in Task Manager afterwards, the record follows.
+#[test]
+fn uninstall_while_off_then_reinstall_restores_the_same_switch() {
+    let dir = TestDir::new("login-item-restore");
+    let paths = StatePaths::at(dir.path());
+    std::fs::write(paths.login_item(), "on").unwrap();
+    let switch = [
+        7_u8, 0, 0, 0, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0x01,
+    ];
+    login_item::on_uninstall(&paths, Some(&switch));
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    assert!(paths.login_item_switch().exists());
+    let mut os = Restoring::default();
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.restored, [Some(switch.to_vec())]);
+    assert_eq!(os.registered, 0, "turned on against the user's switch");
+    assert!(!paths.login_item_switch().exists(), "the OS holds it again");
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    // Already listed: the next start asks again, with nothing saved (the OS keeps its own switch).
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.restored, [Some(switch.to_vec()), None]);
+    // Switched on in Task Manager: on, and Nomo's record follows.
+    os.on = true;
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(login_item::report(&paths), Report::On);
+    assert_eq!(os.registered, 0);
+
+    // An uninstall from before the fix saved nothing: the restore gets nothing and writes `03` + now itself.
+    let dir = TestDir::new("login-item-restore-old");
+    let paths = StatePaths::at(dir.path());
+    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    let mut os = Restoring::default();
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.restored, [None]);
+    // A saved file that does not parse is nothing too.
+    std::fs::write(paths.login_item_switch(), "not hex").unwrap();
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.restored, [None, None]);
+
+    // Enabled, uninstalled, reinstalled: added again, on, nothing saved or restored.
+    let dir = TestDir::new("login-item-restore-on");
+    let paths = StatePaths::at(dir.path());
+    std::fs::write(paths.login_item(), "on").unwrap();
+    std::fs::write(paths.login_item_switch(), "03").unwrap();
+    login_item::on_uninstall(&paths, Some(&[2, 0, 0, 0]));
+    assert!(
+        !paths.login_item_switch().exists(),
+        "a stale saved switch goes"
+    );
+    let mut os = Restoring::default();
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.registered, 1);
+    assert_eq!(os.restored.len(), 0, "restored an item that was on");
+    assert_eq!(login_item::report(&paths), Report::On);
+}
+
+/// The switch a restore writes: the user's own when it reads off, else `03 00 00 00` and now as a FILETIME
+/// (little-endian 100 ns ticks since 1601), what Task Manager writes. Never one that reads on.
+#[test]
+fn the_restored_switch_always_reads_off() {
+    use crate::base::clock::UnixMillis;
+    let mine = [3_u8, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+    assert_eq!(login_item::off_switch(Some(&mine), UnixMillis(0)), mine);
+    // 2026-12-10T00:00:00Z.
+    let now = UnixMillis(1_796_860_800_000);
+    let ticks = 1_796_860_800_000_u64 * 10_000 + 116_444_736_000_000_000;
+    let mut want = vec![3_u8, 0, 0, 0];
+    want.extend_from_slice(&ticks.to_le_bytes());
+    for saved in [
+        None,
+        Some([2_u8, 0, 0, 0].as_slice()),
+        Some(&[6]),
+        Some(&[]),
+    ] {
+        let switch = login_item::off_switch(saved, now);
+        assert_eq!(switch, want, "{saved:?}");
+        assert!(!login_item::startup_approved(Some(&switch)));
+    }
 }

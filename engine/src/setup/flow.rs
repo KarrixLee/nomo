@@ -810,6 +810,9 @@ fn windows_flow(ctx: &Ctx, args: &Args, picked: &[AgentId]) -> i32 {
         }));
     }
     ctx.say(&ctx.bold("Nomo"));
+    if !args.uninstall && said_elevated_refusal(ctx) {
+        return 1;
+    }
     let outcome = if args.uninstall {
         ctx.remove_nomo_windows().map(|r| match r {
             Removal::Removed(reason) if ctx.dry => ("would-remove", reason),
@@ -856,6 +859,26 @@ fn windows_flow(ctx: &Ctx, args: &Args, picked: &[AgentId]) -> i32 {
         ctx.summary(&[], ctx.runner, was_paired);
     }
     0
+}
+
+/// Setup in an Administrator terminal: a deliberate refusal, said calmly (no FAILED), with the exit code still
+/// saying nothing was installed. True when it refused.
+fn said_elevated_refusal(ctx: &Ctx) -> bool {
+    let Some(why) = ctx.refuses_elevated_install() else {
+        return false;
+    };
+    ctx.result(&Report {
+        agent: "nomo",
+        ok: false,
+        action: "failed",
+        update: None,
+        reason: None,
+        error: Some(&why),
+        hint: None,
+    });
+    ctx.say("  not installed");
+    ctx.err(&format!("nomo-ai: Nomo — not installed: {why}"));
+    true
 }
 
 /// An agent's Windows line (`windows::agent_line`) after `lead`, and its `unsupported` row.
