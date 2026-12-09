@@ -53,7 +53,9 @@ use crate::helper::ownership;
 pub(crate) const START_WAIT: Duration = Duration::from_secs(20);
 /// How long a start waits for a running `reset` to let go of `reset.lock`. Far past a real reset (a few 2 s
 /// sends and one activity upload); only a reset that is stuck or suspended keeps it longer, and then the start
-/// goes ahead as it did before 2.5.8, rather than leave the computer without a helper.
+/// goes ahead as it did before 2.5.8, rather than leave the computer without a helper. The trade-off: a reset
+/// that resumes after that runs beside a new helper (the NOM-261 race, at worst one replayed frame or one
+/// extra upload). PowerShell has no Ctrl-Z suspend, so on Windows only a reset that runs very long meets it.
 const RESET_HOLD_WAIT: Duration = Duration::from_secs(120);
 /// How long after a helper ended a successor may take to show up before it counts as gone. A hook's
 /// replacement writes its pidfile within milliseconds of the old one's exit (its lock wait ends there).

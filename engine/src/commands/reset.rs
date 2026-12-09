@@ -16,6 +16,7 @@
 //! The helper restarts on the next hook, or from Nomo Desktop; on Windows, where no hook starts it, `reset`
 //! starts the installed Nomo Desktop when none runs.
 
+use std::fs::TryLockError;
 use std::time::Duration;
 
 use super::{print, terminal_command};
@@ -59,37 +60,63 @@ pub fn main(args: &[String]) -> i32 {
 const RESET_LOCK_WAIT: Duration =
     crate::desktop::keeper::START_WAIT.saturating_add(Duration::from_secs(10));
 
-/// What `reset` says while it waits for `reset.lock`. `desktop`: a Nomo Desktop runs.
-fn waiting_line(desktop: bool) -> String {
-    let secs = RESET_LOCK_WAIT.as_secs();
-    if desktop {
-        format!("Waiting for Nomo Desktop to finish starting the watchdog (up to {secs} s)…")
+/// Who holds `reset.lock` up (NOM-345): another `reset` holds it exclusively, a Nomo Desktop start shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    Desktop,
+    Reset,
+}
+
+/// Asked with a shared try-lock on a fresh handle: refused means an exclusive holder, another reset (a
+/// terminal's, or Nomo Desktop's menu running one). Granted means a shared holder, Nomo Desktop starting the
+/// watchdog; the grant goes with the handle at once. Whatever cannot tell, and a lock free by now, counts as
+/// Nomo Desktop only when one runs.
+fn holder(paths: &StatePaths) -> Holder {
+    let refused = crate::helper::ownership::open_lock_file(&paths.reset_lock(), false)
+        .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)));
+    if !refused && crate::desktop::companion_alive(paths) {
+        Holder::Desktop
     } else {
-        format!("Waiting for another reset to finish (up to {secs} s)…")
+        Holder::Reset
     }
 }
 
-/// What `reset` says when `reset.lock` stayed held past [`RESET_LOCK_WAIT`]; it then changed nothing.
-/// `desktop`: a Nomo Desktop runs, and holds the lock only while it starts the watchdog, so one still
-/// holding it is stuck; without one, another `reset` holds it.
-fn held_up_line(paths: &StatePaths, desktop: bool) -> String {
+/// What `reset` says while it waits for `reset.lock`.
+fn waiting_line(holder: Holder) -> String {
+    let secs = RESET_LOCK_WAIT.as_secs();
+    match holder {
+        Holder::Desktop => {
+            format!("Waiting for Nomo Desktop to finish starting the watchdog (up to {secs} s)…")
+        }
+        Holder::Reset => format!("Waiting for another reset to finish (up to {secs} s)…"),
+    }
+}
+
+/// What `reset` says when `reset.lock` stayed held past [`RESET_LOCK_WAIT`]; it then changed nothing. Nomo
+/// Desktop holds it only while it starts the watchdog, so one still holding it is stuck.
+fn held_up_line(paths: &StatePaths, holder: Holder) -> String {
     let again = terminal_command(paths, "reset");
-    if !desktop {
+    if holder == Holder::Reset {
         return format!(
-            "Nothing was reset: another reset is still running. Let it finish (or close the window it runs in), then run {again} again."
+            "Nothing was reset: another reset is still running (in another window, or from Nomo Desktop's menu). Let it finish, or close the window it runs in, then run {again} again."
         );
     }
-    // Only the Mac app has an icon (`src/bin/nomo-desktop`).
+    // Only the Mac app has an icon (`src/bin/nomo-desktop`). On Windows the reset run next starts Nomo
+    // Desktop again itself (`Comeback::StartDesktop`); elsewhere the user opens it again.
     let quit = if cfg!(target_os = "macos") {
-        "Quit it: click its icon in the menu bar and choose Quit Nomo Desktop (if it does not respond, force quit nomo-desktop in Activity Monitor)"
+        format!(
+            "Quit it: click its icon in the menu bar and choose Quit Nomo Desktop (if it does not respond, force quit nomo-desktop in Activity Monitor). Then run {again} again, and open Nomo Desktop again from Applications."
+        )
     } else if cfg!(windows) {
-        "Close it: open Task Manager, find nomo-desktop.exe under Details and choose End task"
+        format!(
+            "Close it: open Task Manager, find nomo-desktop.exe under Details and choose End task. Then run {again} again (it starts Nomo Desktop again)."
+        )
     } else {
-        "Stop it: end the nomo-desktop process (for example `pkill -x nomo-desktop`)"
+        format!(
+            "Stop it (for example `pkill -x nomo-desktop`), then run {again} again, and start Nomo Desktop again."
+        )
     };
-    format!(
-        "Nothing was reset: Nomo Desktop seems stuck and is holding up the reset. {quit}, then run {again} again."
-    )
+    format!("Nothing was reset: Nomo Desktop seems stuck and is holding up the reset. {quit}")
 }
 
 /// What stopping the helper found.
@@ -363,10 +390,10 @@ fn take_reset_lock(paths: &StatePaths, seams: &Seams) -> Gate {
         &paths.reset_lock(),
         LockMode::Exclusive,
         RESET_LOCK_WAIT.mul_f64(seams.time_scale),
-        || print(&waiting_line(crate::desktop::companion_alive(paths))),
+        || print(&waiting_line(holder(paths))),
     );
     if matches!(gate, Gate::StillHeld) {
-        print(&held_up_line(paths, crate::desktop::companion_alive(paths)));
+        print(&held_up_line(paths, holder(paths)));
     }
     gate
 }
@@ -564,12 +591,18 @@ mod tests {
         let record = paths.sessions_dir().join("dead.json");
         std::fs::write(&record, r#"{"pid":-1}"#).unwrap();
         std::fs::write(paths.watchdog_pid(), "999999999").unwrap();
-        // 0.01: a 300 ms wait instead of 30 s.
-        let seams = Seams::from_env(&|k: &str| match k {
-            "NOMO_TIME_SCALE" => Some("0.01".to_owned()),
-            "NOMO_SKIP_WATCHDOG" => Some("1".to_owned()),
-            _ => None,
-        });
+        // A 300 ms wait instead of 30 s, then 3 s: room for the first reset's lock thread, which takes the lock
+        // and lets go of it once `stuck` goes, on a loaded runner.
+        let scaled = |scale: &'static str| {
+            Seams::from_env(&move |k: &str| match k {
+                "NOMO_TIME_SCALE" => Some(scale.to_owned()),
+                "NOMO_SKIP_WATCHDOG" => Some("1".to_owned()),
+                _ => None,
+            })
+        };
+        let seams = scaled("0.01");
+        // An exclusive holder is another reset, Nomo Desktop or not.
+        assert_eq!(holder(&paths), Holder::Reset);
         let started = std::time::Instant::now();
         assert_eq!(reset(&paths, &seams), 1);
         assert!(
@@ -584,11 +617,20 @@ mod tests {
         );
         // Let go: the same reset now runs to the end.
         drop(stuck);
-        assert_eq!(reset(&paths, &seams), 0);
+        assert_eq!(reset(&paths, &scaled("0.1")), 0);
         assert!(!record.exists());
         // What it says names who holds it up and what to do.
-        assert!(held_up_line(&paths, true).contains("Nomo Desktop seems stuck"));
-        assert!(held_up_line(&paths, false).contains("another reset is still running"));
+        assert!(held_up_line(&paths, Holder::Desktop).contains("Nomo Desktop seems stuck"));
+        assert!(held_up_line(&paths, Holder::Reset).contains("another reset is still running"));
+        // A shared holder, with a Nomo Desktop running, is that Nomo Desktop starting the watchdog.
+        let open = |path: std::path::PathBuf| {
+            crate::helper::ownership::open_lock_file(&path, true).unwrap()
+        };
+        let desktop = open(paths.companion_lock());
+        desktop.lock().unwrap();
+        let start = open(paths.reset_lock());
+        start.lock_shared().unwrap();
+        assert_eq!(holder(&paths), Holder::Desktop);
     }
 
     #[test]

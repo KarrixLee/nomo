@@ -225,13 +225,13 @@ pub(crate) enum LockMode {
 }
 
 /// Block on `lock` in a thread of its own (no polling: the OS wakes it when the holder is gone) and hand the
-/// file back once it is locked. A caller that gave up meanwhile has dropped the receiver: the thread's send
+/// file back once it is locked, or the lock call's error. A caller that gave up meanwhile has dropped the receiver: the thread's send
 /// then fails and the file, and its lock, are let go at once, so a process that goes on (a test, Nomo Desktop)
 /// never keeps a lock it stopped waiting for. Until then the thread stays blocked, one per wait given up.
 fn lock_in_background(
     lock: File,
     mode: LockMode,
-) -> std::io::Result<std::sync::mpsc::Receiver<File>> {
+) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<File>>> {
     let (tell, held) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("nomo-lock-wait".to_owned())
@@ -240,9 +240,8 @@ fn lock_in_background(
                 LockMode::Exclusive => lock.lock(),
                 LockMode::Shared => lock.lock_shared(),
             };
-            if locked.is_ok() {
-                let _ = tell.send(lock);
-            }
+            // A caller that gave up has dropped the receiver: the send fails, the file and its lock go.
+            let _ = tell.send(locked.map(|()| lock));
         })?;
     Ok(held)
 }
@@ -286,24 +285,28 @@ pub(crate) fn lock_within(
         Err(e) => return Gate::Failed(e.kind()),
     };
     match held.recv_timeout(wait) {
-        Ok(lock) => Gate::Held(lock),
+        Ok(Ok(lock)) => Gate::Held(lock),
+        Ok(Err(e)) => Gate::Failed(e.kind()),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Gate::StillHeld,
-        // The thread's lock call failed.
+        // The thread ended without a word, which it never does; the lock is not ours either way.
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            Gate::Failed(std::io::ErrorKind::Other)
+            Gate::Failed(std::io::ErrorKind::BrokenPipe)
         }
     }
 }
 
 /// The lock [`lock_in_background`] took, within `wait`.
 fn taken_within(
-    held: &std::sync::mpsc::Receiver<File>,
+    held: &std::sync::mpsc::Receiver<std::io::Result<File>>,
     wait: std::time::Duration,
 ) -> Result<File, NoClaim> {
-    held.recv_timeout(wait).map_err(|e| match e {
-        std::sync::mpsc::RecvTimeoutError::Timeout => NoClaim::StillHeld,
-        std::sync::mpsc::RecvTimeoutError::Disconnected => NoClaim::LockFailed,
-    })
+    match held.recv_timeout(wait) {
+        Ok(Ok(lock)) => Ok(lock),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(NoClaim::StillHeld),
+        Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(NoClaim::LockFailed)
+        }
+    }
 }
 
 /// Windows (NOM-328): quit this companion as soon as `companion.stop` names it (a newer one taking over),

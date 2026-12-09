@@ -284,9 +284,10 @@ fn the_companion_finds_the_engine_beside_itself() {
     );
 }
 
-/// NOM-345: a Nomo Desktop stuck while it holds `reset.lock` (this test holds it, beside a live companion) no
-/// longer hangs `reset`: it gives up within its wait (3 s at this time scale), says Nomo Desktop is stuck,
-/// exits 1 and changes nothing, so the helper still runs.
+/// NOM-345: a Nomo Desktop stuck while it holds `reset.lock` (this test holds it shared, as a Nomo Desktop
+/// start does, beside a live companion) no longer hangs `reset`: it gives up within its wait (3 s at this time
+/// scale), says Nomo Desktop is stuck, exits 1 and changes nothing, so the helper still runs. Held
+/// exclusively, as a reset holds it, the blame goes to another reset.
 #[test]
 fn reset_gives_up_on_a_stuck_holder_of_the_reset_lock() {
     let mut rig = Rig::new("reset-stuck");
@@ -295,21 +296,33 @@ fn reset_gives_up_on_a_stuck_holder_of_the_reset_lock() {
     assert!(eventually(SOON, || rig.helper().is_some()));
     let helper = rig.helper().unwrap();
 
+    let held_up_reset = || {
+        let started = Instant::now();
+        let out = Rig::command(rig.sandbox.nomo())
+            .arg("reset")
+            .env("NOMO_TIME_SCALE", "0.1")
+            .stdout(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(started.elapsed() < SOON, "{:?}", started.elapsed());
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stdout).unwrap()
+    };
     let held = open_lock_file(&rig.paths.reset_lock(), true).unwrap();
-    held.lock().unwrap();
-    let started = Instant::now();
-    let out = Rig::command(rig.sandbox.nomo())
-        .arg("reset")
-        .env("NOMO_TIME_SCALE", "0.1")
-        .stdout(Stdio::piped())
-        .output()
-        .unwrap();
-    assert!(started.elapsed() < SOON, "{:?}", started.elapsed());
-    assert_eq!(out.status.code(), Some(1));
-    let out = String::from_utf8(out.stdout).unwrap();
+    held.lock_shared().unwrap();
+    let out = held_up_reset();
     assert!(out.starts_with("Waiting for Nomo Desktop"), "{out}");
     assert!(
         out.contains("Nothing was reset: Nomo Desktop seems stuck"),
+        "{out}"
+    );
+    held.unlock().unwrap();
+
+    held.lock().unwrap();
+    let out = held_up_reset();
+    assert!(out.starts_with("Waiting for another reset"), "{out}");
+    assert!(
+        out.contains("Nothing was reset: another reset is still running"),
         "{out}"
     );
     assert_eq!(
@@ -358,7 +371,7 @@ fn reset_and_the_companion_take_turns() {
     let out = reset.wait_with_output().unwrap();
     let out = String::from_utf8(out.stdout).unwrap();
     assert!(
-        out.starts_with("Waiting for Nomo Desktop to finish starting the watchdog"),
+        out.starts_with("Waiting for another reset to finish"),
         "{out}"
     );
     assert!(out.contains("\nNo watchdog running.\n"), "{out}");

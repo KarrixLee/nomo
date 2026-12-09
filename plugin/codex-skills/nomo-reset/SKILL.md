@@ -18,8 +18,10 @@ column starts with `nomo@` and take that row's **PATH** column value as `<ROOT>`
 
 Network calls need sandbox escalation in Codex. **Request escalated/approved permissions up front**
 (clearing a phantom row sends a best-effort "session ended" signal to the Nomo relay over HTTPS),
-then run this exact command — it returns in a few seconds, well inside Codex's shell limits — and
-show its output **verbatim** to the user:
+then run this exact command and show its output **verbatim** to the user. It usually returns in a few
+seconds, but it can wait up to 30 s for Nomo Desktop or another reset to finish first: if your shell
+tool takes a timeout, give it `timeout_ms` of at least 60000 (the default 10 s would kill it), and if
+the tool hands control back while it still runs, wait for it to finish instead of running it again:
 
 ```
 NOMOR="<ROOT>"; NOMOS="$HOME/.config/cc-status/hook-shim.sh"; [ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/reset.mjs"; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" reset; echo "Nomo could not find its installed files - reinstall the nomo plugin."; exit 1
@@ -36,5 +38,8 @@ What it does (relay the printed summary):
 - **Pairing and encryption keys are NOT touched** — the phone stays paired. If the user wants to
   disconnect entirely, that's the **nomo-unpair** skill instead.
 
-It **always exits 0** — "No watchdog running" / "No stale sessions to clear" are normal, successful
-outcomes, not errors.
+It **exits 0** — "No watchdog running" / "No stale sessions to clear" are normal, successful
+outcomes, not errors. The one exception: when Nomo Desktop or another reset holds the reset up for 30 s (it prints
+"Waiting for … (up to 30 s)…" meanwhile), it prints a line starting "Nothing was reset:" and exits 1
+without changing anything. Show that line to the user verbatim and follow it: it says what to quit
+or wait for, and to run reset again.

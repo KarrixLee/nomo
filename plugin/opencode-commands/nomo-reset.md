@@ -23,5 +23,8 @@ One caveat specific to OpenCode: an OpenCode session's liveness is the **OpenCod
 not the terminal. This command will not clear a row for a session whose server is still running —
 quit OpenCode first if a stale-looking row belongs to a live server.
 
-It always exits 0 — "No watchdog running" / "No stale sessions to clear" are normal, successful
-outcomes, not errors.
+It exits 0 — "No watchdog running" / "No stale sessions to clear" are normal, successful
+outcomes, not errors. The one exception: when Nomo Desktop or another reset holds the reset up for 30 s (it prints
+"Waiting for … (up to 30 s)…" meanwhile), it prints a line starting "Nothing was reset:" and exits 1
+without changing anything. Show that line to the user verbatim and follow it: it says what to quit
+or wait for, and to run reset again.
