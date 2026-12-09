@@ -335,7 +335,7 @@ BS-NEW-106  launcher / shim has no Windows pick yet
 BS-NEW-108  launcher / shim has no Windows pick yet
 BS-NEW-287  launcher / shim has no Windows pick yet
 
-# ── nomo-ai installer (59)
+# ── nomo-ai installer (64)
 # Agent installs: not on Windows yet. On Windows 2.5.8 the installer is usage only (NOM-331, BS-AG-807 and BS-AG-808); Claude Code and OpenCode come in their own slices.
 BS-AG-44  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
 BS-AG-47  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
@@ -396,6 +396,12 @@ BS-AG-381  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807
 BS-AG-382  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
 BS-AG-383  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
 BS-AG-384  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
+# Agent uninstalls: on Windows `uninstall` takes Nomo itself out (the install folder, the sign-in entry; BS-AG-809), and agents only get their one line.
+BS-AG-42  on Windows `uninstall` removes Nomo itself, not an agent (2.5.8 is usage only: BS-AG-809)
+BS-AG-83  on Windows `uninstall` removes Nomo itself, not an agent (2.5.8 is usage only: BS-AG-809)
+BS-AG-84  on Windows `uninstall` removes Nomo itself, not an agent (2.5.8 is usage only: BS-AG-809)
+BS-AG-85  on Windows `uninstall` removes Nomo itself, not an agent (2.5.8 is usage only: BS-AG-809)
+BS-AG-87  on Windows `uninstall` removes Nomo itself, not an agent (2.5.8 is usage only: BS-AG-809)
 
 # ── Cursor installer refuses Windows paths (3)
 # cursor-install refuses a plugin path containing a backslash (it cannot be written safely into a hook command). Cursor is deferred in P-NOM-10.
