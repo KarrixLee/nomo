@@ -229,6 +229,22 @@ pub fn forget_added(paths: &StatePaths) -> bool {
     added && fsx::remove_if_present(&paths.login_item())
 }
 
+/// Windows' `uninstall`, before it deletes the Run value and its switch: `switch` is Nomo's value under
+/// `StartupApproved\Run`. Switched off there (the user turned it off in Task Manager while Nomo Desktop ran,
+/// and no sync has recorded it since), the user's "off" is recorded as `turned-off`, so a reinstall never turns
+/// it back on; otherwise [`forget_added`].
+pub fn on_uninstall(paths: &StatePaths, switch: Option<&[u8]>) {
+    if startup_approved(switch) {
+        forget_added(paths);
+    } else {
+        let _ = fsx::atomic_write(
+            &paths.login_item(),
+            TURNED_OFF.as_bytes(),
+            Some(fsx::MODE_OWNER_ONLY),
+        );
+    }
+}
+
 /// The user's switch (the menu's "Start at login", NOM-337/NOM-341): off writes the opt-out; on clears it and
 /// forgets that the OS turned the item off, so the next [`sync`] adds it again. The companion runs [`sync`]
 /// right after.

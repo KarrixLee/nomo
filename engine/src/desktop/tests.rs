@@ -402,6 +402,34 @@ fn uninstall_then_reinstall_adds_the_item_again_and_keeps_the_users_off() {
     assert!(!login_item::forget_added(&paths), "nothing recorded at all");
 }
 
+/// The user switched the item off in Task Manager while Nomo Desktop ran, and no sync recorded it (the record
+/// still says `on`): uninstall reads the switch before deleting it and records `turned-off`, so the reinstall
+/// never turns it back on. A switch that is on (or never touched) is Nomo's `on`, forgotten.
+#[test]
+fn an_off_switch_no_sync_recorded_survives_uninstall_and_reinstall() {
+    let dir = TestDir::new("login-item-uninstall-switch");
+    let paths = StatePaths::at(dir.path());
+    std::fs::write(paths.login_item(), "on").unwrap();
+    login_item::on_uninstall(&paths, Some(&[3, 0, 0, 0]));
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    let mut os = FakeOs {
+        state: OsState::Off,
+        allow: OsState::On,
+        calls: Vec::new(),
+    };
+    login_item::sync(&paths, true, &mut os);
+    assert!(
+        os.calls.is_empty(),
+        "re-added after the user switched it off"
+    );
+
+    for switch in [Some([2_u8, 0, 0, 0].as_slice()), Some(&[]), None] {
+        std::fs::write(paths.login_item(), "on").unwrap();
+        login_item::on_uninstall(&paths, switch);
+        assert_eq!(login_item::report(&paths), Report::Unknown, "{switch:?}");
+    }
+}
+
 /// The companion syncs at start and on a change of pairing or of Nomo's record, never at every helper start:
 /// a refused register (an antivirus, a policy) is not retried by a helper crashing in a loop, and `reset`'s
 /// forgetting the user's "off" still brings a sync.

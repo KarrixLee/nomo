@@ -484,7 +484,7 @@ pub(super) const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs
 fn lock_timed_out(wait: std::time::Duration) -> Failure {
     Failure::new(
         format!(
-            "another nomo setup kept ~/.nomo busy for {} s (it may be waiting at a git or ssh prompt in a terminal)",
+            "another nomo setup was still running after {} s (it may be waiting at a git or ssh prompt in a terminal)",
             wait.as_secs()
         ),
         "Finish or stop the other run (a terminal running `nomo setup` or `bunx nomo-ai`), then try again.",
@@ -637,7 +637,12 @@ mod tests {
             panic!("the first run takes the lock");
         };
         match ctx_at(&state).acquire_lock(&state, Duration::from_millis(300)) {
-            Err(f) => assert!(f.error.contains("kept ~/.nomo busy for 0 s"), "{}", f.error),
+            Err(f) => assert!(
+                f.error
+                    .contains("another nomo setup was still running after 0 s"),
+                "{}",
+                f.error
+            ),
             Ok(_) => panic!("the second run must not get the lock the first holds"),
         }
     }

@@ -1058,8 +1058,10 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   (`NOMO_AI_SHA256`; a file that does not match is refused and the old pair kept), starts Nomo Desktop there
   (it keeps the helper running while paired and adds itself to sign-in, NOM-328), then asks to pair. From
   an Administrator terminal it refuses before changing anything (Nomo Desktop and the helper would run
-  elevated, out of reach of a normal uninstall); over SSH, or with UAC off, there is no other kind, so it goes
-  ahead. `nomo-ai uninstall` stops Nomo Desktop and the helper, removes the sign-in entry (in-process, no
+  elevated, out of reach of a normal uninstall), and `pair` and `reset` start no Nomo Desktop there; over SSH,
+  or with UAC off, there is no other kind, so it goes ahead. An account that always runs as administrator (the
+  built-in Administrator on EC2, Azure or Windows Server; WinRM or PowerShell remoting) sets
+  `NOMO_ALLOW_ELEVATED=1` to go ahead anyway. `nomo-ai uninstall` stops Nomo Desktop and the helper, removes the sign-in entry (in-process, no
   `reg.exe`) and the install folder; the pairing stays (`unpair` ends it). The checked download in
   `%LOCALAPPDATA%\nomo-ai` (about 20 MB, the program uninstall itself runs from) stays; delete that folder by
   hand if you want it gone. `nomo setup pair|status|reset|unpair` run the installed

@@ -259,8 +259,11 @@ async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32
         && let Some(installed) =
             crate::desktop::install::installed(&crate::base::paths::process_env)
     {
-        // Only this build's companion: an older one would start an older helper beside this pairing.
-        if crate::desktop::install::is_this_build(&installed.dir) {
+        // Only this build's companion: an older one would start an older helper beside this pairing. Never
+        // from an elevated terminal: it would run elevated, out of a normal uninstall's reach.
+        if crate::desktop::install::starts_elevated(&crate::base::paths::process_env) {
+            print(crate::desktop::install::NOT_STARTED_ELEVATED);
+        } else if crate::desktop::install::is_this_build(&installed.dir) {
             // Best-effort: without it the helper still runs until it idles out, and nothing else restarts
             // it until the next pairing (or sign-in, once the companion added its Run value).
             let _ = crate::desktop::install::start_companion(&installed.companion);

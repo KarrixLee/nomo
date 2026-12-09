@@ -186,6 +186,60 @@ pub fn start_companion_checked(
     Ok(super::within(START_TRIES, || super::companion_alive(paths)))
 }
 
+/// The override for an account that always runs as administrator: `NOMO_ALLOW_ELEVATED=1`.
+pub const ALLOW_ELEVATED_VAR: &str = "NOMO_ALLOW_ELEVATED";
+
+/// What `reset` and `pair` say when they do not start Nomo Desktop from an elevated terminal.
+pub const NOT_STARTED_ELEVATED: &str = "Nomo Desktop was not started: this terminal runs as Administrator, where \
+     Nomo Desktop and the helper would run elevated. Run reset (or pair) from a normal terminal to start Nomo \
+     Desktop (or, if this account always runs as administrator, set NOMO_ALLOW_ELEVATED=1).";
+
+/// Would this process start Nomo Desktop and the helper elevated, where a normal terminal could have started
+/// them unelevated, with no override? A normal `uninstall` can then neither see nor stop them. `writable`:
+/// HKLM\SOFTWARE opened for writing (only an elevated administrator, or SYSTEM, may; nothing is written).
+/// `enable_lua`: the UAC policy (`Some(0)`: UAC off, every administrator always runs elevated, there is no
+/// normal terminal to ask for). `over_ssh`: an administrator signed in over SSH always gets an elevated token
+/// (the owner's test PC), so there is none there either. `allowed`: [`ALLOW_ELEVATED_VAR`], for the other
+/// sessions that are always elevated: the built-in Administrator (RID 500, Admin Approval Mode off by
+/// default: EC2, Azure, Windows Server) and Windows Remote Management (PowerShell remoting), which this probe cannot tell apart.
+#[cfg(any(windows, test))]
+pub fn refuses_elevated(
+    writable: bool,
+    enable_lua: Option<u32>,
+    over_ssh: bool,
+    allowed: bool,
+) -> bool {
+    writable && enable_lua != Some(0) && !over_ssh && !allowed
+}
+
+/// [`refuses_elevated`] on this computer, with no `unsafe` (RUST-STYLE 4) and no shell: two registry opens
+/// through winreg, which never write. Setup refuses then; `reset` and `pair` start no Nomo Desktop.
+#[cfg(windows)]
+pub fn starts_elevated(env: &impl crate::base::paths::EnvLookup) -> bool {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE};
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let writable = hklm
+        .open_subkey_with_flags("SOFTWARE", KEY_SET_VALUE)
+        .is_ok();
+    let enable_lua = hklm
+        .open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+            KEY_QUERY_VALUE,
+        )
+        .and_then(|k| k.get_value::<u32, _>("EnableLUA"))
+        .ok();
+    let over_ssh = env("SSH_CONNECTION").is_some() || env("SSH_CLIENT").is_some();
+    let allowed = env(ALLOW_ELEVATED_VAR).as_deref() == Some("1");
+    refuses_elevated(writable, enable_lua, over_ssh, allowed)
+}
+
+/// Nothing runs elevated off Windows in this sense (the companion is started there by the app or `launchd`).
+#[cfg(not(windows))]
+pub fn starts_elevated(_env: &impl crate::base::paths::EnvLookup) -> bool {
+    false
+}
+
 /// The rename-aside suffix: `<name>.old-<pid>-<nanos>`, unique across processes and calls.
 const OLD_MARK: &str = ".old-";
 /// The copy being written: `<name>.new`, renamed into place once whole.

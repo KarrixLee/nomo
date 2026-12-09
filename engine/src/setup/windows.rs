@@ -127,12 +127,14 @@ impl Ctx {
     pub fn install_nomo_windows(&self) -> Result<(), String> {
         let seams = crate::base::seams::Seams::from_env(&crate::base::paths::process_env);
         // A test run starts nothing (NOMO_SKIP_WATCHDOG=1), so nothing would run elevated.
-        if !seams.skip_helper && elevated() {
+        if !seams.skip_helper && install::starts_elevated(&crate::base::paths::process_env) {
             return Err(format!(
                 "this terminal runs as Administrator, so Nomo Desktop and the helper would run elevated, where a \
                  normal `{} uninstall` can neither see nor stop them. Run `{}` from a normal (not Administrator) \
-                 terminal.",
-                self.runner, self.runner
+                 terminal or, if this account always runs as administrator, set {}=1.",
+                self.runner,
+                self.runner,
+                install::ALLOW_ELEVATED_VAR
             ));
         }
         let hashes = expected_hashes(crate::base::paths::process_env(HASHES_VAR).as_deref())?;
@@ -214,6 +216,10 @@ impl Ctx {
     /// What failed, in a line for the user.
     pub fn remove_nomo_windows(&self) -> Result<Removal, String> {
         let dir = install_dir("there is no Nomo folder to remove")?;
+        // The same lock as the install: an uninstall never races a `npx nomo-ai` filling the folder.
+        let _lock = self
+            .setup_lock(super::checkout::LOCK_WAIT)
+            .map_err(|f| format!("{} {}", f.error, f.hint))?;
         // The spec sandbox's seam: a test run never touches this computer's real sign-in entry.
         let test_run =
             crate::base::seams::Seams::from_env(&crate::base::paths::process_env).skip_helper;
@@ -378,9 +384,9 @@ fn stop_running() -> Result<(), String> {
 }
 
 /// Remove the sign-in entry, unless this is a test run (`test_run`), which never touches the real one, and
-/// forget that Nomo added it ([`forget_added`](crate::desktop::login_item::forget_added)): with the value gone,
-/// a reinstall would otherwise read Nomo's own `on` as the user's "off" and never add it again. A `turned-off`
-/// record (the user's own "off") stays.
+/// forget that Nomo added it ([`on_uninstall`](crate::desktop::login_item::on_uninstall)): with the value gone,
+/// a reinstall would otherwise read Nomo's own `on` as the user's "off" and never add it again. The user's own
+/// "off" (a `turned-off` record, or Task Manager's switch read before it goes) is kept as `turned-off`.
 #[cfg_attr(
     not(windows),
     expect(
@@ -395,52 +401,16 @@ fn unregister(
     if test_run {
         return Ok("left the sign-in entry alone (NOMO_SKIP_WATCHDOG=1, a test run)");
     }
+    // The user's Task Manager switch, read before it goes with the value: an "off" no sync recorded yet.
+    #[cfg(windows)]
+    let switch = startup_switch(STARTUP_APPROVED_KEY, ids::WINDOWS_RUN_VALUE);
+    #[cfg(not(windows))]
+    let switch: Option<Vec<u8>> = None;
     #[cfg(windows)]
     remove_values(RUN_KEY, STARTUP_APPROVED_KEY, ids::WINDOWS_RUN_VALUE)
         .map_err(|e| format!("could not remove the sign-in entry: {e}"))?;
-    crate::desktop::login_item::forget_added(paths);
+    crate::desktop::login_item::on_uninstall(paths, switch.as_deref());
     Ok("removed the sign-in entry")
-}
-
-/// Would this process start Nomo Desktop and the helper elevated, where a normal terminal could have started
-/// them unelevated? `writable`: HKLM\SOFTWARE opened for writing (only an elevated administrator, or SYSTEM,
-/// may; nothing is written). `enable_lua`: the UAC policy (`Some(0)`: UAC off, every administrator always
-/// runs elevated, there is no normal terminal to ask for). `over_ssh`: an administrator signed in over SSH
-/// always gets an elevated token (the owner's test PC), so there is none there either.
-// ponytail: the built-in Administrator account with Admin Approval Mode off also always runs elevated and is
-// refused here; a token query (`GetTokenInformation(TokenElevationType)`) is the upgrade, through a vetted
-// crate, if anyone runs Nomo that way.
-#[cfg(any(windows, test))]
-fn refuses_elevated(writable: bool, enable_lua: Option<u32>, over_ssh: bool) -> bool {
-    writable && enable_lua != Some(0) && !over_ssh
-}
-
-/// [`refuses_elevated`] on this computer, with no `unsafe` (RUST-STYLE 4) and no shell: two registry opens
-/// through winreg, which never write.
-#[cfg(windows)]
-fn elevated() -> bool {
-    use winreg::RegKey;
-    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE};
-    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let writable = hklm
-        .open_subkey_with_flags("SOFTWARE", KEY_SET_VALUE)
-        .is_ok();
-    let enable_lua = hklm
-        .open_subkey_with_flags(
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
-            KEY_QUERY_VALUE,
-        )
-        .and_then(|k| k.get_value::<u32, _>("EnableLUA"))
-        .ok();
-    let env = crate::base::paths::process_env;
-    let over_ssh = env("SSH_CONNECTION").is_some() || env("SSH_CLIENT").is_some();
-    refuses_elevated(writable, enable_lua, over_ssh)
-}
-
-/// Never asked off Windows (`windows_flow` is Windows' alone).
-#[cfg(not(windows))]
-const fn elevated() -> bool {
-    false
 }
 
 /// The sign-in entry's keys under HKCU, as NOM-328's `bin/nomo-desktop/run_key.rs` writes them.
@@ -449,6 +419,18 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
 const STARTUP_APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+/// The bytes of `value` under HKCU's `approved` key (Task Manager's switch), when there are any.
+#[cfg(windows)]
+fn startup_switch(approved: &str, value: &str) -> Option<Vec<u8>> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(approved)
+        .and_then(|k| k.get_raw_value(value))
+        .ok()
+        .map(|v| v.bytes.into_owned())
+}
 
 /// Remove `value` under HKCU's `run` and `approved` keys (the user's switch for it). One already gone is fine.
 #[cfg(windows)]
@@ -603,6 +585,34 @@ mod tests {
         hkcu.delete_subkey_all(&root).unwrap();
     }
 
+    /// Task Manager's switch is read before uninstall deletes it: off (an odd first byte) is what keeps the
+    /// user's "off" across a reinstall (`login_item::on_uninstall`). Under a test key, never the real one.
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_reads_task_managers_switch_first() {
+        use winreg::enums::{HKEY_CURRENT_USER, RegType};
+        use winreg::{RegKey, RegValue};
+        let approved = format!(r"Software\NomoTest-switch-{}", std::process::id());
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        assert_eq!(startup_switch(&approved, "Nomo Desktop"), None, "no key");
+        let (k, _) = hkcu.create_subkey(&approved).unwrap();
+        let off = [3_u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        k.set_raw_value(
+            "Nomo Desktop",
+            &RegValue {
+                bytes: off.as_slice().into(),
+                vtype: RegType::REG_BINARY,
+            },
+        )
+        .unwrap();
+        let switch = startup_switch(&approved, "Nomo Desktop");
+        assert_eq!(switch.as_deref(), Some(off.as_slice()));
+        assert!(!crate::desktop::login_item::startup_approved(
+            switch.as_deref()
+        ));
+        hkcu.delete_subkey_all(&approved).unwrap();
+    }
+
     fn install_folder(tmp: &TestDir) -> PathBuf {
         let dir = tmp.path().join("Nomo Desktop");
         std::fs::create_dir_all(&dir).unwrap();
@@ -644,25 +654,35 @@ mod tests {
     }
 
     /// Setup refuses an elevated terminal only where a normal one was possible: UAC on (or unset: on by
-    /// default) and not over SSH (an administrator always gets an elevated token there).
+    /// default), not over SSH (an administrator always gets an elevated token there), and no override.
     #[test]
     fn setup_refuses_an_elevated_terminal_only_where_a_normal_one_was_possible() {
-        assert!(refuses_elevated(true, Some(1), false));
+        use install::refuses_elevated;
+        assert!(refuses_elevated(true, Some(1), false, false));
         assert!(
-            refuses_elevated(true, None, false),
+            refuses_elevated(true, None, false, false),
             "EnableLUA unset: UAC on"
         );
         assert!(
-            !refuses_elevated(false, Some(1), false),
+            !refuses_elevated(false, Some(1), false, false),
             "a normal terminal"
         );
         assert!(
-            !refuses_elevated(true, Some(0), false),
+            !refuses_elevated(true, Some(0), false, false),
             "UAC off: always elevated"
         );
         assert!(
-            !refuses_elevated(true, Some(1), true),
+            !refuses_elevated(true, Some(1), true, false),
             "over SSH: always elevated"
+        );
+        assert!(
+            !refuses_elevated(true, Some(1), false, true),
+            "NOMO_ALLOW_ELEVATED=1: the built-in Administrator, WinRM"
+        );
+        // `reset` and `pair` name both ways out when they do not start Nomo Desktop.
+        assert!(install::NOT_STARTED_ELEVATED.contains("set NOMO_ALLOW_ELEVATED=1"));
+        assert!(
+            install::NOT_STARTED_ELEVATED.contains("Run reset (or pair) from a normal terminal")
         );
     }
 

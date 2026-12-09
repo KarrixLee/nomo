@@ -156,9 +156,12 @@ enum Comeback {
     Desktop,
     /// Windows: none runs, so `reset` starts this installed Nomo Desktop (this build's, paired) at its end.
     StartDesktop(std::path::PathBuf),
+    /// Windows: as `StartDesktop`, but this terminal is elevated (`install::starts_elevated`), so `reset`
+    /// starts nothing that would run elevated.
+    Elevated,
     /// macOS and Linux: the next hook.
     NextSession,
-    /// Windows, unpaired: Nomo Desktop starts it once this computer is paired.
+    /// Windows, unpaired, this build's Nomo Desktop installed: it starts the helper once paired.
     WhenPaired,
     /// Windows: no Nomo Desktop of this build is installed (or a test run, which starts none).
     NoDesktop,
@@ -171,6 +174,8 @@ impl Comeback {
             Comeback::Desktop | Comeback::StartDesktop(_) => {
                 "Stopped the watchdog (Nomo Desktop starts it again when this reset is done)."
             }
+            // The line at the end says why nothing is started and what to do.
+            Comeback::Elevated => "Stopped the watchdog.",
             Comeback::NextSession => {
                 "Stopped the watchdog (it restarts automatically on your next session)."
             }
@@ -185,16 +190,25 @@ impl Comeback {
 }
 
 /// [`Comeback`] from what runs and what is installed. `desktop`: a Nomo Desktop holds its lock now; `paired`:
-/// a config is there; `installed`: on Windows, this build's installed Nomo Desktop (`None` off Windows).
-fn comeback(desktop: bool, paired: bool, installed: Option<std::path::PathBuf>) -> Comeback {
+/// a config is there; `installed`: on Windows, this build's installed Nomo Desktop (`None` off Windows);
+/// `elevated`: this terminal would start it elevated.
+fn comeback(
+    desktop: bool,
+    paired: bool,
+    installed: Option<std::path::PathBuf>,
+    elevated: bool,
+) -> Comeback {
     if desktop {
-        Comeback::Desktop
-    } else if !cfg!(windows) {
-        Comeback::NextSession
-    } else if !paired {
-        Comeback::WhenPaired
-    } else {
-        installed.map_or(Comeback::NoDesktop, Comeback::StartDesktop)
+        return Comeback::Desktop;
+    }
+    if !cfg!(windows) {
+        return Comeback::NextSession;
+    }
+    match installed {
+        None => Comeback::NoDesktop,
+        Some(_) if !paired => Comeback::WhenPaired,
+        Some(_) if elevated => Comeback::Elevated,
+        Some(companion) => Comeback::StartDesktop(companion),
     }
 }
 
@@ -213,37 +227,44 @@ fn companion_to_start(seams: &Seams) -> Option<std::path::PathBuf> {
     None
 }
 
+/// The way back's line (Windows, NOM-328): said only once a Nomo Desktop will act on it.
+const STARTUP_AGAIN: &str = "Nomo Desktop adds itself to Startup apps again (it keeps the on/off switch you set in Task Manager).";
+
 /// Windows (NOM-328): the way back to start at sign-in after it was turned off (and, once unpaired, deleted:
 /// Task Manager then lists nothing). Before the helper stops, so Nomo Desktop's next sync, when it starts the
-/// helper again, already sees it. Said only when a Nomo Desktop will act on it.
-#[cfg(windows)]
-fn way_back(paths: &StatePaths, comeback: &Comeback) {
-    if !crate::desktop::login_item::forget_turned_off(paths) {
-        return;
+/// helper again, already sees it. True when the user's "off" was forgotten. Said now only when a Nomo Desktop
+/// runs or waits for a pairing; a Nomo Desktop `reset` starts says it once it came up ([`start_desktop`]).
+fn way_back(paths: &StatePaths, comeback: &Comeback) -> bool {
+    // Windows' alone: on macOS the menu's "Start at login" is the way back.
+    let forgot = cfg!(windows) && crate::desktop::login_item::forget_turned_off(paths);
+    if forgot {
+        match comeback {
+            Comeback::Desktop => print(STARTUP_AGAIN),
+            Comeback::WhenPaired => print(
+                "Nomo Desktop adds itself to Startup apps again once this computer is paired (it keeps the on/off switch you set in Task Manager).",
+            ),
+            Comeback::StartDesktop(_)
+            | Comeback::Elevated
+            | Comeback::NextSession
+            | Comeback::NoDesktop => {}
+        }
     }
-    match comeback {
-        Comeback::Desktop | Comeback::StartDesktop(_) => print(
-            "Nomo Desktop adds itself to Startup apps again (it keeps the on/off switch you set in Task Manager).",
-        ),
-        Comeback::WhenPaired => print(
-            "Nomo Desktop adds itself to Startup apps again once this computer is paired (it keeps the on/off switch you set in Task Manager).",
-        ),
-        Comeback::NextSession | Comeback::NoDesktop => {}
-    }
+    forgot
 }
 
 /// Windows: start the installed Nomo Desktop at the end of `reset` (none runs, and no hook starts the helper
-/// there). It waits for `reset.lock`, held until `reset` returns, before it starts the helper.
-fn start_desktop(paths: &StatePaths, companion: &std::path::Path) {
-    print(
-        &match crate::desktop::install::start_companion_checked(companion, paths) {
-            Ok(true) => {
-                "Started Nomo Desktop: it starts the watchdog again and keeps it running.".to_owned()
-            }
-            Ok(false) => "Nomo Desktop was started but is not running after 5 s (an antivirus may still be checking it); status shows whether it runs now.".to_owned(),
-            Err(e) => format!("Nomo Desktop could not be started ({e}): run reset again."),
-        },
-    );
+/// there). It waits for `reset.lock`, held until `reset` returns, before it starts the helper. True when it
+/// came up.
+fn start_desktop(paths: &StatePaths, companion: &std::path::Path) -> bool {
+    let started = crate::desktop::install::start_companion_checked(companion, paths);
+    print(&match &started {
+        Ok(true) => {
+            "Started Nomo Desktop: it starts the watchdog again and keeps it running.".to_owned()
+        }
+        Ok(false) => "Nomo Desktop was started but is not running after 5 s (an antivirus may still be checking it); status shows whether it runs now.".to_owned(),
+        Err(e) => format!("Nomo Desktop could not be started ({e}): run reset again."),
+    });
+    matches!(started, Ok(true))
 }
 
 /// A blob-less end envelope, in TypeScript's key order.
@@ -307,10 +328,10 @@ fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
         crate::desktop::companion_alive(paths),
         config.is_some(),
         companion_to_start(seams),
+        crate::desktop::install::starts_elevated(&process_env),
     );
     // Windows (NOM-328): the way back to start at sign-in, before the helper stops (`way_back`).
-    #[cfg(windows)]
-    way_back(paths, &comeback);
+    let forgot = way_back(paths, &comeback);
     // 1. The helper.
     print(match stop_helper(paths) {
         Stopped::Killed => comeback.stopped_line(),
@@ -393,9 +414,15 @@ fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
             print(line);
         }
     }
-    // 5. Windows: no hook starts the helper there (`start_desktop`).
-    if let Comeback::StartDesktop(companion) = &comeback {
-        start_desktop(paths, companion);
+    // 5. Windows: no hook starts the helper there (`start_desktop`), and none is started elevated.
+    match &comeback {
+        Comeback::StartDesktop(companion) => {
+            if start_desktop(paths, companion) && forgot {
+                print(STARTUP_AGAIN);
+            }
+        }
+        Comeback::Elevated => print(crate::desktop::install::NOT_STARTED_ELEVATED),
+        Comeback::Desktop | Comeback::NextSession | Comeback::WhenPaired | Comeback::NoDesktop => {}
     }
     print(&format!(
         "Pairing and keys were not touched — to disconnect this computer, run {}, or your agent's unpair command.",
@@ -428,26 +455,32 @@ mod tests {
     #[test]
     fn reset_says_who_starts_the_watchdog_again() {
         let companion = std::path::PathBuf::from("nomo-desktop.exe");
-        assert_eq!(
-            comeback(true, false, Some(companion.clone())),
-            Comeback::Desktop
-        );
+        let some = || Some(companion.clone());
+        assert_eq!(comeback(true, false, some(), true), Comeback::Desktop);
         if cfg!(windows) {
             assert_eq!(
-                comeback(false, true, Some(companion.clone())),
+                comeback(false, true, some(), false),
                 Comeback::StartDesktop(companion.clone())
             );
+            assert_eq!(comeback(false, false, some(), false), Comeback::WhenPaired);
+            assert_eq!(comeback(false, true, None, false), Comeback::NoDesktop);
             assert_eq!(
-                comeback(false, false, Some(companion.clone())),
-                Comeback::WhenPaired
+                comeback(false, false, None, false),
+                Comeback::NoDesktop,
+                "unpaired with nothing installed: no Nomo Desktop to wait for a pairing"
             );
-            assert_eq!(comeback(false, true, None), Comeback::NoDesktop);
+            assert_eq!(
+                comeback(false, true, some(), true),
+                Comeback::Elevated,
+                "an admin terminal starts nothing elevated"
+            );
         } else {
-            assert_eq!(comeback(false, true, None), Comeback::NextSession);
+            assert_eq!(comeback(false, true, None, false), Comeback::NextSession);
         }
         // Only the next hook "restarts automatically on your next session", which no Windows case says.
         for windows in [
-            Comeback::StartDesktop(companion),
+            Comeback::StartDesktop(companion.clone()),
+            Comeback::Elevated,
             Comeback::WhenPaired,
             Comeback::NoDesktop,
         ] {
