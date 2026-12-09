@@ -81,13 +81,14 @@ spec("BS-AG-290", "a retry carries the fixed `retrying` detail, never the provid
   expect(updates).toHaveLength(1);
   const text = await sb.phone.openText(updates[0].blob);
   expect(JSON.parse(text).detail).toBe("retrying");
-  // Every key and string in the blob, never its numbers: a bare "429" also matches an epoch timestamp's
-  // digits (turnStartedAt 1796842999 failed this case on a macOS runner).
+  // The provider's words as words, in every key and string, never its numbers: a bare "429" substring also
+  // matched an epoch timestamp's digits (turnStartedAt 1796842999, macOS) and a hex folderKey (4af429c16027,
+  // Linux). `\b` keeps the status code a token of its own, as the provider's message has it.
   const words: string[] = [];
   JSON.parse(text, (key, value) => {
     words.push(key);
     if (typeof value === "string") words.push(value);
     return value;
   });
-  expect(words.filter((w) => w.includes("429") || w.includes("too many"))).toEqual([]);
+  expect(words.filter((w) => /\b429\b|too many/i.test(w))).toEqual([]);
 });
