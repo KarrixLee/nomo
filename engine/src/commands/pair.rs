@@ -476,12 +476,15 @@ fn open_in_browser(path: &Path) -> bool {
         .is_ok()
 }
 
-/// The Windows folder: `SystemRoot` when it is an absolute path, else its usual place.
+/// The Windows folder: `SystemRoot` when it is a full DRIVE path (`X:\` or `X:/`), else its usual place. Never a
+/// relative path (it would resolve against the folder we run in) nor a network share (`\\host\share`): Windows
+/// itself is always on a local drive, so a share there is not the system's own folder.
 fn windows_folder(env: &impl crate::base::paths::EnvLookup) -> PathBuf {
     env("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .filter(|v| {
+            matches!(v.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+        })
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
 }
 
 /// What a revoke presents, from EITHER a completed or a still-pending config (`revokeCreds`; unpair's
@@ -777,10 +780,12 @@ mod tests {
         let usual = PathBuf::from(r"C:\Windows");
         assert_eq!(at(None), usual);
         assert_eq!(at(Some("Windows")), usual, "a relative SystemRoot");
-        let full = if cfg!(windows) { r"D:\Win" } else { "/win" };
-        assert_eq!(at(Some(full)), PathBuf::from(full));
-        if cfg!(windows) {
-            assert_eq!(at(Some(r"\Windows")), usual, "on whatever drive is current");
+        assert_eq!(at(Some(r"\Windows")), usual, "on whatever drive is current");
+        assert_eq!(at(Some("D:Win")), usual, "relative to D:'s current folder");
+        assert_eq!(at(Some(r"\\host\share\Windows")), usual, "a network share");
+        assert_eq!(at(Some("/win")), usual);
+        for full in [r"D:\Win", "d:/Win"] {
+            assert_eq!(at(Some(full)), PathBuf::from(full));
         }
     }
 

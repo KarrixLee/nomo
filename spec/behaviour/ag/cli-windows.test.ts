@@ -77,7 +77,7 @@ spec("BS-AG-808", "installer on Windows: --json gives one `unsupported` result p
   expect(missing.stderr).toContain("nomo-ai: Nomo — FAILED\n  Nomo Desktop (nomo-desktop-windows-x86_64.exe) is missing beside ");
 });
 
-spec("BS-AG-809", "installer on Windows: each copy is checked in the install folder against the bootstrap's NOMO_AI_SHA256; a second setup with a new Nomo Desktop replaces it; a swapped file is refused and the old pair kept; uninstall stops Nomo and removes the install folder", WINDOWS, async (sb) => {
+spec("BS-AG-809", "installer on Windows: each copy is checked in the install folder against the bootstrap's NOMO_AI_SHA256; a second setup with a new Nomo Desktop replaces it; a swapped file is refused and the old pair kept; `uninstall --<agent>` removes nothing; a bare uninstall stops Nomo, removes its files and the install folder (a test run never touches the real sign-in entry), and a second one finds nothing to remove", WINDOWS, async (sb) => {
   const p = profile(sb);
   const companion = join(p.cache, "nomo-desktop-windows-x86_64.exe");
   const engineSha = sha(readFileSync(p.engine));
@@ -108,13 +108,31 @@ spec("BS-AG-809", "installer on Windows: each copy is checked in the install fol
   expect(odd.exitCode).toBe(1);
   expect(odd.stderr).toContain("nomo-ai: Nomo — FAILED\n  NOMO_AI_SHA256 is not two SHA-256s, so the files cannot be checked. Run the bootstrap again.\n");
 
+  const rows = (out: string) => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+
+  // Naming an agent never removes Nomo itself.
+  const named = await sb.exec([p.engine, "setup", "uninstall", "--opencode", "--claude", "--json"], { env: p.env });
+  expect(named.exitCode).toBe(0);
+  expect(rows(named.stdout)).toEqual([
+    { agent: "claude", ok: true, action: "manual", update: "claude plugin uninstall nomo-cc@nomo" },
+    { agent: "opencode", ok: false, action: "unsupported", error: "not on Windows yet" },
+  ]);
+  expect(readdirSync(p.installed).sort()).toEqual(["build-stamp", "nomo-desktop.exe", "nomo.exe"]);
+
   const dry = await sb.exec([p.engine, "setup", "uninstall", "--dry-run"], { env: p.env });
   expect(dry.exitCode).toBe(0);
-  expect(dry.stdout).toContain("would stop Nomo Desktop and the helper, remove the sign-in entry and ");
+  expect(dry.stdout).toContain("would stop Nomo Desktop and the helper, remove the sign-in entry and Nomo's files in ");
+  const dryJson = await sb.exec([p.engine, "setup", "uninstall", "--dry-run", "--json"], { env: p.env });
+  expect(rows(dryJson.stdout)).toEqual([{ agent: "nomo", ok: true, action: "would-remove" }]);
   expect(existsSync(p.installed)).toBe(true);
 
   const gone = await sb.exec([p.engine, "setup", "uninstall", "--json"], { env: p.env });
   expect(gone.exitCode).toBe(0);
-  expect(gone.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l))).toEqual([{ agent: "nomo", ok: true, action: "removed" }]);
+  expect(rows(gone.stdout)).toEqual([{ agent: "nomo", ok: true, action: "removed" }]);
+  expect(gone.stderr).toContain("left the sign-in entry alone (NOMO_SKIP_WATCHDOG=1, a test run)");
   expect(existsSync(p.installed)).toBe(false);
+
+  const again = await sb.exec([p.engine, "setup", "uninstall", "--json"], { env: p.env });
+  expect(again.exitCode).toBe(0);
+  expect(rows(again.stdout)).toEqual([{ agent: "nomo", ok: true, action: "skipped", reason: "nothing to remove" }]);
 });

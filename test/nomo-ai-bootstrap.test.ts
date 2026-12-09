@@ -26,7 +26,7 @@ const ENGINE = process.platform === "darwin" ? "nomo-darwin"
 const FAKE = `#!/bin/sh\nif [ "$1" = --entries ]; then printf 'cc-status\\nsetup\\n'; exit 0; fi\necho "ran: $* | invoked=$NOMO_AI_INVOKED runtime=$NOMO_AI_RUNTIME"\nexit "\${FAKE_EXIT:-0}"\n`;
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 
-type Box = { tmp: string; pkg: string; cache: string; base: string; hits: () => number; serve: (body: string) => void; stop: () => void };
+type Box = { tmp: string; pkg: string; cache: string; base: string; hits: () => number; serve: (body: string | (() => ReadableStream<Uint8Array>)) => void; stop: () => void };
 let boxes: Box[] = [];
 
 async function box(): Promise<Box> {
@@ -37,13 +37,13 @@ async function box(): Promise<Box> {
   await cp(BOOTSTRAP, join(pkg, "bin", "nomo-ai.mjs"));
   await writeFile(join(pkg, "package.json"), JSON.stringify({ name: "nomo-ai", version: "9.9.9", type: "module" }));
   await writeFile(join(pkg, "plugin", "bin", "SHA256SUMS"), `${"0".repeat(64)}  nomo-other\n${sha(FAKE)}  ${ENGINE}\n`);
-  let body = FAKE;
+  let body: string | (() => ReadableStream<Uint8Array>) = FAKE;
   let hits = 0;
   const server = Bun.serve({
     port: 0,
     fetch(req) {
       hits++;
-      return new URL(req.url).pathname === `/${ENGINE}` ? new Response(body) : new Response("no", { status: 404 });
+      return new URL(req.url).pathname === `/${ENGINE}` ? new Response(typeof body === "string" ? body : body()) : new Response("no", { status: 404 });
     },
   });
   const b: Box = {
@@ -172,6 +172,19 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain(`could not download ${b.base}/missing/${ENGINE}: HTTP 404`);
   });
+
+  test("a body past the size cap with no Content-Length is cut off, never buffered whole", async () => {
+    const b = await box();
+    const mb = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    // Chunked (no Content-Length), 1 MB a pull, for as long as it is read.
+    b.serve(() => new ReadableStream({ pull(c) { sent++; c.enqueue(mb); } }));
+    const r = await run(b, []);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`could not download ${b.base}/${ENGINE}: the file is too large to be Nomo`);
+    expect(sent).toBeLessThan(110); // read up to the cap (100 MB), then cancelled
+    expect(existsSync(join(b.cache, "nomo-ai", sha(FAKE), ENGINE))).toBe(false);
+  }, 30_000);
 
   test("SHA256SUMS with no line for this computer's engine: refused, nothing downloaded", async () => {
     const b = await box();
@@ -326,7 +339,7 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     let r = await run(b, ["-v"], { env: { PATH: curl.PATH, HTTPS_PROXY: "http://proxy.invalid:3128" } });
     expect([r.code, r.out]).toEqual([0, expect.stringContaining("ran: setup -v |")]);
     // Only the base's own scheme (https for users; this test server's http), redirects included; a size cap.
-    expect(await curl.log()).toMatch(new RegExp(`^-fsSL --proto =http --proto-redir =http --max-filesize 104857600 --output ${cached(b).replace(/[.]/g, "\\.")}\\.\\d+\\.tmp ${b.base.replace(/[.]/g, "\\.")}/${ENGINE}\n$`));
+    expect(await curl.log()).toMatch(new RegExp(`^-q -fsSL --proto =http --proto-redir =http --max-filesize 104857600 --output ${cached(b).replace(/[.]/g, "\\.")}\\.\\d+\\.tmp ${b.base.replace(/[.]/g, "\\.")}/${ENGINE}\n$`));
     // Run in our private folder, never the user's current one.
     expect(realpathSync((await curl.cwd()).trim())).toBe(realpathSync(join(b.cache, "nomo-ai", sha(FAKE))));
     expect(b.hits()).toBe(0);
@@ -359,7 +372,7 @@ test("the bootstrap never starts a shell (no powershell, no cmd.exe, no `shell:`
   expect(code).not.toMatch(/powershell|cmd\.exe|["']cmd["']|shell:/i);
   expect([...code.matchAll(/spawnSync\((\w+|"[^"]*")/g)].map((m) => m[1])).toEqual(['"getent"', "CURL", "bin", "bin"]);
   // curl by its full path on Windows (System32), where a bare name is looked up in the current folder first.
-  expect(code).toContain('join(windowsAbsolute(root) ? root : "C:\\\\Windows", "System32", "curl.exe")');
+  expect(code).toContain('join(driveAbsolute(root) ? root : "C:\\\\Windows", "System32", "curl.exe")');
 });
 
 describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", () => {

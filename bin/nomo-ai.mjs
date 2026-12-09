@@ -83,10 +83,13 @@ function expectedHash(name) {
   return die(`SHA256SUMS lists no ${name}. Reinstall nomo-ai.`);
 }
 
-/** A Windows path that names one place whatever the current folder and drive: `C:\…` or `\\server\share\…`
- *  (not `\cache`, which is on the current drive, nor `C:cache`). The engine's rule too (Rust's is_absolute).
+/** A full Windows drive path: `C:\…` or `C:/…` (not `\cache`, which is on the current drive, nor `C:cache`).
  *  @param {string} p */
-const windowsAbsolute = (p) => /^[A-Za-z]:[\\/]/.test(p) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(p);
+const driveAbsolute = (p) => /^[A-Za-z]:[\\/]/.test(p);
+/** A Windows path that names one place whatever the current folder and drive: a drive path or
+ *  `\\server\share\…` (a roaming LOCALAPPDATA). The engine's rule too (Rust's is_absolute).
+ *  @param {string} p */
+const windowsAbsolute = (p) => driveAbsolute(p) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(p);
 
 /** The cache base: XDG_CACHE_HOME when it is absolute (the XDG spec: a relative one is invalid, ignored),
  *  else ~/.cache. Windows: %LOCALAPPDATA% only, where `nomo setup` installs too, so both refuse the same
@@ -190,11 +193,12 @@ const MAX_BYTES = 100 * 1024 * 1024;
 const SCHEME = new URL(BASE).protocol.replace(":", "");
 
 /** curl: Windows' own (System32, since 1803) by its full path, as Windows would otherwise look in the current
- *  folder first; elsewhere the one on PATH. */
+ *  folder first; elsewhere the one on PATH. SystemRoot counts only as a drive path: Windows is never on a
+ *  network share, so `\\host\share` there is not its own folder (the engine's `windows_folder` agrees). */
 function curlProgram() {
   if (!WINDOWS) return "curl";
   const root = process.env.SystemRoot ?? "";
-  return join(windowsAbsolute(root) ? root : "C:\\Windows", "System32", "curl.exe");
+  return join(driveAbsolute(root) ? root : "C:\\Windows", "System32", "curl.exe");
 }
 
 /** Write `url` to `out`: fetch, or curl when a proxy is set or fetch cannot connect. Returns the error, or "".
@@ -207,15 +211,24 @@ async function download(url, out) {
       if (!res.ok) return `HTTP ${res.status}`; // the server answered: curl would get the same
       if (new URL(res.url).protocol !== `${SCHEME}:`) return `redirected to ${res.url}, which is not ${SCHEME}`;
       if (Number(res.headers.get("content-length")) > MAX_BYTES) return "the file is too large to be Nomo";
-      const body = Buffer.from(await res.arrayBuffer());
-      if (body.length > MAX_BYTES) return "the file is too large to be Nomo";
-      writeFileSync(out, body, { mode: 0o700 });
+      // Read in chunks and stop past the cap: a server that sends no Content-Length is never buffered whole.
+      /** @type {Uint8Array[]} */
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of res.body ?? []) {
+        size += chunk.length;
+        if (size > MAX_BYTES) return "the file is too large to be Nomo"; // leaving the loop cancels the stream
+        chunks.push(chunk);
+      }
+      writeFileSync(out, Buffer.concat(chunks), { mode: 0o700 });
       return "";
     } catch (e) {
       failed = `${why(e)}; `;
     }
   }
-  const r = spawnSync(CURL, ["-fsSL", "--proto", `=${SCHEME}`, "--proto-redir", `=${SCHEME}`, "--max-filesize", String(MAX_BYTES), "--output", out, url], {
+  // -q first: the user's .curlrc (a `-k`, say) never applies. --max-filesize is checked against Content-Length
+  // alone by older curl, so a body with none can run past it there: the SHA-256 check after is the real guard.
+  const r = spawnSync(CURL, ["-q", "-fsSL", "--proto", `=${SCHEME}`, "--proto-redir", `=${SCHEME}`, "--max-filesize", String(MAX_BYTES), "--output", out, url], {
     cwd: dirname(out), // our private folder, never wherever the user ran this from
     stdio: ["ignore", "ignore", "pipe"],
     encoding: "utf8",

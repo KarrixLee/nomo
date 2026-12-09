@@ -120,6 +120,29 @@ pub fn install_checked(
 /// `build-stamp` in the install folder: `<version> <build stamp>` of the build installed there.
 const STAMP_FILE: &str = "build-stamp";
 
+/// Is `name` a file an install puts in the folder: the two programs and the stamp, or what they leave behind
+/// (a renamed-aside `.old-…` copy, a cut-off `.new` copy, an `atomic_write` temp `.<pid>.<seq>.tmp`)?
+/// `uninstall` removes these and nothing else (NOM-331).
+pub fn is_ours(name: &str) -> bool {
+    let exe = std::env::consts::EXE_SUFFIX;
+    let own = [
+        format!("{}{exe}", ids::ENGINE_BINARY),
+        format!("{}{exe}", ids::BINARY_NAME),
+        STAMP_FILE.to_owned(),
+    ];
+    own.iter().any(|own| {
+        name.strip_prefix(own.as_str()).is_some_and(|rest| {
+            rest.is_empty()
+                || rest == NEW_MARK
+                || rest.starts_with(OLD_MARK)
+                || (rest.starts_with('.')
+                    && Path::new(rest)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp")))
+        })
+    })
+}
+
 /// This build: `<version> <build stamp>` (`base::version`).
 fn this_build() -> String {
     use crate::base::version::{BUILD_STAMP, PLUGIN_VERSION};

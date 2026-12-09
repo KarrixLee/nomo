@@ -63,6 +63,13 @@ pub(crate) enum Stopped {
     Killed,
     StalePidfile,
     None,
+    /// Windows: asked and then stopped hard, and it still runs as the helper: the pidfile is kept, so the
+    /// next start still sees it (removing it would leave a helper nothing can find).
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "a hard stop that fails is Windows' alone")
+    )]
+    StillRunning,
 }
 
 /// `pidAlive(pid)` on a JavaScript number: `process.kill(pid, 0)` succeeds or fails with EPERM. Node
@@ -114,6 +121,11 @@ pub(crate) fn stop_helper(paths: &StatePaths) -> Stopped {
         {
             use crate::helper::ownership::{HelperStop, stop_helper_and_wait};
             killed = stop_helper_and_wait(&pidfile, pid) != HelperStop::NotStopped;
+            // NotStopped is also a recycled pid (then gone, and the pidfile stale): only the helper still
+            // running keeps it.
+            if !killed && procs::command_line(pid).is_some_and(|cmd| is_helper_command(&cmd)) {
+                return Stopped::StillRunning;
+            }
         }
         #[cfg(unix)]
         {
@@ -200,6 +212,9 @@ fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
         Stopped::Killed => "Stopped the watchdog (it restarts automatically on your next session).",
         Stopped::StalePidfile => "Removed a stale watchdog pidfile (no watchdog was running).",
         Stopped::None => "No watchdog running.",
+        Stopped::StillRunning => {
+            "The watchdog is still running: it could not be stopped (close it in Task Manager)."
+        }
     });
 
     // 2. The session sweep: the pairing is needed only for the phone-side end; local cleanup works unpaired.

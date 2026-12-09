@@ -50,13 +50,27 @@ pub fn companion_beside(engine: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The install folder (NOM-328's `desktop::install`): `%LOCALAPPDATA%\Programs\Nomo Desktop`. Never asked off
-/// Windows, where `windows_flow` does not run.
-fn install_dir() -> Option<PathBuf> {
+/// The install folder (NOM-328's `desktop::install`): `%LOCALAPPDATA%\Programs\Nomo Desktop`, or why there is
+/// none (`then`: what that means for this step). Never asked off Windows, where `windows_flow` does not run.
+fn install_dir(then: &str) -> Result<PathBuf, String> {
     #[cfg(windows)]
-    return crate::desktop::install::windows_install_dir(&crate::base::paths::process_env);
+    let dir = crate::desktop::install::windows_install_dir(&crate::base::paths::process_env);
     #[cfg(not(windows))]
-    None
+    let dir = None;
+    dir.ok_or_else(|| {
+        match crate::base::paths::process_env("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            None => format!("LOCALAPPDATA is not set, so {then}."),
+            Some(v) => format!("LOCALAPPDATA is not a full path ({v}), so {then}."),
+        }
+    })
+}
+
+/// What `uninstall` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    Removed,
+    /// No install folder: nothing was touched.
+    NothingThere,
 }
 
 /// The installed engine, which runs `nomo setup pair|status|reset|unpair` on Windows; `None` before setup.
@@ -115,8 +129,7 @@ impl Ctx {
                 self.runner
             )
         })?;
-        let dir = install_dir()
-            .ok_or("LOCALAPPDATA is not set, so there is no folder to install Nomo into.")?;
+        let dir = install_dir("there is no folder to install Nomo into")?;
         let shown = format!(
             "{} and {} into {}",
             engine.display(),
@@ -156,46 +169,134 @@ impl Ctx {
         Ok(())
     }
 
-    /// `uninstall` on Windows: Nomo Desktop stopped first (it would start the helper again), then the helper,
-    /// both asked to stop before a hard stop (NOM-328's stop requests); the sign-in entry removed in-process (no
-    /// `reg.exe`), then the install folder. The pairing stays (`unpair` ends it).
+    /// `uninstall` on Windows ([`take_out`]): Nomo Desktop stopped first (it would start the helper again), then
+    /// the helper, both asked to stop before a hard stop (NOM-328's stop requests); the sign-in entry removed
+    /// in-process (no `reg.exe`), then Nomo's own files and, when nothing else is in it, the install folder. The
+    /// pairing stays (`unpair` ends it).
     ///
     /// # Errors
     ///
     /// What failed, in a line for the user.
-    pub fn remove_nomo_windows(&self) -> Result<(), String> {
-        let dir = install_dir()
-            .ok_or("LOCALAPPDATA is not set, so there is no Nomo folder to remove.")?;
+    pub fn remove_nomo_windows(&self) -> Result<Removal, String> {
+        let dir = install_dir("there is no Nomo folder to remove")?;
+        if !dir.exists() {
+            self.say(&format!(
+                "  nothing to remove: {} is not there",
+                dir.display()
+            ));
+            return Ok(Removal::NothingThere);
+        }
         if self.dry {
             self.say(&format!(
-                "  {} stop Nomo Desktop and the helper, remove the sign-in entry and {}",
+                "  {} stop Nomo Desktop and the helper, remove the sign-in entry and Nomo's files in {}",
                 self.dim("would"),
                 dir.display()
             ));
-            return Ok(());
+            return Ok(Removal::Removed);
         }
-        #[cfg(windows)]
-        {
-            let paths = crate::base::paths::StatePaths::from_env(&crate::base::paths::process_env);
-            stop_companion(&paths);
-            crate::commands::reset::stop_helper(&paths);
-            self.say(&format!(
-                "  {} stopped Nomo Desktop and the helper",
-                self.dim("$")
-            ));
-            remove_values(RUN_KEY, STARTUP_APPROVED_KEY, ids::WINDOWS_RUN_VALUE)
-                .map_err(|e| format!("could not remove the sign-in entry: {e}"))?;
-            self.say(&format!("  {} removed the sign-in entry", self.dim("$")));
+        // The spec sandbox's seam: a test run never touches this computer's real sign-in entry.
+        let test_run =
+            crate::base::seams::Seams::from_env(&crate::base::paths::process_env).skip_helper;
+        for line in take_out(&dir, stop_running, || unregister(test_run))? {
+            self.say(&format!("  {} {line}", self.dim("$")));
         }
-        match std::fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("could not remove {}: {e}", dir.display()));
-            }
-            _ => {}
-        }
-        self.say(&format!("  {} removed {}", self.dim("$"), dir.display()));
-        Ok(())
+        Ok(Removal::Removed)
     }
+}
+
+/// Take Nomo out of `dir`, in an order that never strands a running program: stop what runs (`stop`), and
+/// refuse right there when that failed, before the sign-in entry or a file is touched (a Nomo Desktop or helper
+/// left running with its files half gone could neither be stopped by the next `uninstall` nor be found), then
+/// the sign-in entry (`unregister`), then the files. The lines say what was done.
+fn take_out(
+    dir: &Path,
+    stop: impl FnOnce() -> Result<(), String>,
+    unregister: impl FnOnce() -> Result<&'static str, String>,
+) -> Result<Vec<String>, String> {
+    stop()?;
+    let mut done = vec!["stopped Nomo Desktop and the helper".to_owned()];
+    done.push(unregister()?.to_owned());
+    let emptied =
+        remove_our_files(dir).map_err(|e| format!("could not remove {}: {e}", dir.display()))?;
+    done.push(if emptied {
+        format!("removed {}", dir.display())
+    } else {
+        format!(
+            "removed Nomo's files; {} stays, it holds files that are not Nomo's",
+            dir.display()
+        )
+    });
+    Ok(done)
+}
+
+/// Delete Nomo's own files in `dir` (`install::is_ours`; the stamp first, so a folder left half way reads as
+/// another build), then `dir` itself. `Ok(false)`: other files are in it, so it stays. Never a recursive delete:
+/// the folder is the user's to put things in, and nothing of ours is in a subfolder.
+fn remove_our_files(dir: &Path) -> std::io::Result<bool> {
+    let stamp = dir.join("build-stamp");
+    match std::fs::remove_file(&stamp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut foreign = false;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(install::is_ours) && entry.file_type()?.is_file()
+        {
+            std::fs::remove_file(entry.path())?;
+        } else {
+            foreign = true;
+        }
+    }
+    if foreign {
+        return Ok(false);
+    }
+    std::fs::remove_dir(dir)?;
+    Ok(true)
+}
+
+/// Stop Nomo Desktop, then the helper; an error when either still runs.
+#[cfg(windows)]
+fn stop_running() -> Result<(), String> {
+    use crate::commands::reset::{Stopped, stop_helper};
+    let paths = crate::base::paths::StatePaths::from_env(&crate::base::paths::process_env);
+    if !stop_companion(&paths) {
+        return Err("Nomo Desktop is still running; close it and try again.".to_owned());
+    }
+    if stop_helper(&paths) == Stopped::StillRunning {
+        return Err(
+            "the helper is still running; end it in Task Manager and try again.".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// Never runs off Windows (`windows_flow` is Windows' alone); nothing to stop there.
+#[cfg(not(windows))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Windows twin's signature, so `remove_nomo_windows` builds everywhere"
+)]
+fn stop_running() -> Result<(), String> {
+    Ok(())
+}
+
+/// Remove the sign-in entry, unless this is a test run (`test_run`), which never touches the real one.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "the registry step is Windows' alone"
+    )
+)]
+fn unregister(test_run: bool) -> Result<&'static str, String> {
+    if test_run {
+        return Ok("left the sign-in entry alone (NOMO_SKIP_WATCHDOG=1, a test run)");
+    }
+    #[cfg(windows)]
+    remove_values(RUN_KEY, STARTUP_APPROVED_KEY, ids::WINDOWS_RUN_VALUE)
+        .map_err(|e| format!("could not remove the sign-in entry: {e}"))?;
+    Ok("removed the sign-in entry")
 }
 
 /// The sign-in entry's keys under HKCU, as NOM-328's `bin/nomo-desktop/run_key.rs` writes them.
@@ -224,14 +325,18 @@ fn remove_values(run: &str, approved: &str, value: &str) -> std::io::Result<()> 
 
 /// Ask the running Nomo Desktop to quit and wait for it (a hard stop after the grace, only of that very
 /// process). Its pidfile, stop request and lock follow the helper's naming (`companion.pid`, `.stop`, `.lock`),
-/// so the helper's stop does it.
+/// so the helper's stop does it. `false`: it still runs.
 #[cfg(windows)]
-fn stop_companion(paths: &crate::base::paths::StatePaths) {
-    if let Some(Some(pidfile)) = crate::desktop::running(paths)
-        && crate::desktop::is_live_companion(pidfile.pid)
-    {
-        let _ = crate::helper::ownership::stop_helper_and_wait(&paths.companion_pid(), pidfile.pid);
-    }
+fn stop_companion(paths: &crate::base::paths::StatePaths) -> bool {
+    use crate::helper::ownership::{HelperStop, stop_helper_and_wait};
+    let Some(Some(pidfile)) = crate::desktop::running(paths) else {
+        return true;
+    };
+    let pid = pidfile.pid;
+    !crate::desktop::is_live_companion(pid)
+        || stop_helper_and_wait(&paths.companion_pid(), pid) != HelperStop::NotStopped
+        // NotStopped is also a pid that went away or was reused meanwhile: only Nomo Desktop still there counts.
+        || !crate::desktop::is_live_companion(pid)
 }
 
 #[cfg(test)]
@@ -349,6 +454,76 @@ mod tests {
             assert_eq!(k.get_value::<String, _>("Other").unwrap(), "kept");
         }
         hkcu.delete_subkey_all(&root).unwrap();
+    }
+
+    fn install_folder(tmp: &TestDir) -> PathBuf {
+        let dir = tmp.path().join("Nomo Desktop");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = std::env::consts::EXE_SUFFIX;
+        for name in [
+            format!("nomo{exe}"),
+            format!("nomo-desktop{exe}"),
+            "build-stamp".to_owned(),
+            format!("nomo{exe}.old-12-345"),
+            format!("nomo-desktop{exe}.new"),
+            "build-stamp.77.0.tmp".to_owned(),
+        ] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        dir
+    }
+
+    /// A stop that failed refuses `uninstall` before anything is removed: the sign-in entry is not asked for,
+    /// every file stays.
+    #[test]
+    fn uninstall_refuses_before_touching_anything_when_a_stop_failed() {
+        let tmp = TestDir::new("win-takeout-refused");
+        let dir = install_folder(&tmp);
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        let mut unregistered = false;
+        let out = take_out(
+            &dir,
+            || Err("Nomo Desktop is still running; close it and try again.".to_owned()),
+            || {
+                unregistered = true;
+                Ok("removed the sign-in entry")
+            },
+        );
+        assert_eq!(
+            out,
+            Err("Nomo Desktop is still running; close it and try again.".to_owned())
+        );
+        assert!(!unregistered);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
+    }
+
+    /// Only Nomo's files go (the programs, the stamp, old, cut-off and temp copies); a folder that then holds
+    /// the user's own files stays, with them, and an empty one goes.
+    #[test]
+    fn uninstall_removes_only_nomos_files() {
+        let tmp = TestDir::new("win-takeout");
+        let dir = install_folder(&tmp);
+        for theirs in ["notes.txt", "nomo.exe.bak", "nomo-other.exe"] {
+            std::fs::write(dir.join(theirs), "mine").unwrap();
+        }
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        let done = take_out(&dir, || Ok(()), || Ok("removed the sign-in entry")).unwrap();
+        assert!(
+            done[2].contains("holds files that are not Nomo's"),
+            "{done:?}"
+        );
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["nomo-other.exe", "nomo.exe.bak", "notes.txt", "sub"]);
+
+        let tmp = TestDir::new("win-takeout-empty");
+        let dir = install_folder(&tmp);
+        let done = take_out(&dir, || Ok(()), || Ok("removed the sign-in entry")).unwrap();
+        assert_eq!(done[2], format!("removed {}", dir.display()));
+        assert!(!dir.exists());
     }
 
     /// Every agent gets one plain line; Antigravity's says what does work (its usage limits).
