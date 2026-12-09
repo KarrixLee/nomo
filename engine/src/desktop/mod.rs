@@ -192,7 +192,7 @@ fn take_over(_paths: &StatePaths, lock: File, older: Option<Pid>) -> Result<File
     let Some(pid) = older else {
         return wait_for_lock(&lock, TAKEOVER_WAIT).map(|()| lock);
     };
-    let held = lock_in_background(lock)?;
+    let held = lock_in_background(lock, LockMode::Exclusive).map_err(|_| NoClaim::LockFailed)?;
     // A process that already exited cannot be signalled; the lock wait decides either way.
     let _ = crate::base::procs::terminate(pid);
     taken_within(&held, TAKEOVER_WAIT)
@@ -206,7 +206,7 @@ fn take_over(paths: &StatePaths, lock: File, older: Option<Pid>) -> Result<File,
     let Some(pid) = older else {
         return wait_for_lock(&lock, TAKEOVER_WAIT).map(|()| lock);
     };
-    let held = lock_in_background(lock)?;
+    let held = lock_in_background(lock, LockMode::Exclusive).map_err(|_| NoClaim::LockFailed)?;
     let request = ownership::StopRequest::send(paths.companion_stop(), pid);
     let mut taken = taken_within(&held, ownership::STOP_GRACE);
     // Only the very companion asked (pid and start time, checked right before the kill).
@@ -217,21 +217,82 @@ fn take_over(paths: &StatePaths, lock: File, older: Option<Pid>) -> Result<File,
     taken
 }
 
-/// Block on `lock` in a thread of its own (no polling: the OS wakes it when the older companion is gone) and
-/// hand the file back once it is locked. A claim that gave up meanwhile has dropped the receiver: the thread's
-/// send then fails and the file, and its lock, are let go at once, so a process that goes on (a test) never
-/// keeps a lock it stopped waiting for.
-fn lock_in_background(lock: File) -> Result<std::sync::mpsc::Receiver<File>, NoClaim> {
+/// Which lock [`lock_in_background`] and [`lock_within`] take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockMode {
+    Exclusive,
+    Shared,
+}
+
+/// Block on `lock` in a thread of its own (no polling: the OS wakes it when the holder is gone) and hand the
+/// file back once it is locked. A caller that gave up meanwhile has dropped the receiver: the thread's send
+/// then fails and the file, and its lock, are let go at once, so a process that goes on (a test, Nomo Desktop)
+/// never keeps a lock it stopped waiting for. Until then the thread stays blocked, one per wait given up.
+fn lock_in_background(
+    lock: File,
+    mode: LockMode,
+) -> std::io::Result<std::sync::mpsc::Receiver<File>> {
     let (tell, held) = std::sync::mpsc::channel();
     std::thread::Builder::new()
-        .name("nomo-companion-lock".to_owned())
+        .name("nomo-lock-wait".to_owned())
         .spawn(move || {
-            if lock.lock().is_ok() {
+            let locked = match mode {
+                LockMode::Exclusive => lock.lock(),
+                LockMode::Shared => lock.lock_shared(),
+            };
+            if locked.is_ok() {
                 let _ = tell.send(lock);
             }
-        })
-        .map_err(|_| NoClaim::LockFailed)?;
+        })?;
     Ok(held)
+}
+
+/// What [`lock_within`] got.
+#[derive(Debug)]
+pub(crate) enum Gate {
+    Held(File),
+    /// Another process still held it when the wait ran out.
+    StillHeld,
+    /// It could not be opened or locked here (no `flock` on this filesystem, a thread that would not start).
+    Failed(std::io::ErrorKind),
+}
+
+/// `path`'s lock (made if missing), for the two sides of `reset.lock` (NOM-345): at once when it is free,
+/// else within `wait`, blocked in the OS ([`lock_in_background`]), never polled. `waiting` runs once, only
+/// when there is a wait. Bounded because the holder may be alive but stuck: a lock is let go only when its
+/// process ends, never when it hangs.
+pub(crate) fn lock_within(
+    path: &Path,
+    mode: LockMode,
+    wait: std::time::Duration,
+    waiting: impl FnOnce(),
+) -> Gate {
+    let lock = match ownership::open_lock_file(path, true) {
+        Ok(lock) => lock,
+        Err(e) => return Gate::Failed(e.kind()),
+    };
+    let tried = match mode {
+        LockMode::Exclusive => lock.try_lock(),
+        LockMode::Shared => lock.try_lock_shared(),
+    };
+    match tried {
+        Ok(()) => return Gate::Held(lock),
+        Err(TryLockError::Error(e)) => return Gate::Failed(e.kind()),
+        Err(TryLockError::WouldBlock) => {}
+    }
+    waiting();
+    let held = match lock_in_background(lock, mode) {
+        Ok(held) => held,
+        Err(e) => return Gate::Failed(e.kind()),
+    };
+    match held.recv_timeout(wait) {
+        Ok(lock) => Gate::Held(lock),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Gate::StillHeld,
+        // The thread's lock call failed.
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Gate::Failed(std::io::ErrorKind::Other)
+        }
+    }
 }
 
 /// The lock [`lock_in_background`] took, within `wait`.

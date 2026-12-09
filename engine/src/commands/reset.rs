@@ -11,8 +11,10 @@
 //!    deduped by id and files are written atomically, so the worst case is one extra upload.
 //! 5. Pairing, keys and `config.json` are NOT touched (that is `unpair`).
 //!
-//! Always exit 0: "nothing to reset" is a normal outcome. The helper restarts on the next hook, or from Nomo
-//! Desktop; on Windows, where no hook starts it, `reset` starts the installed Nomo Desktop when none runs.
+//! Exit 0: "nothing to reset" is a normal outcome. Exit 1 only when `reset.lock` stays held past its wait (a
+//! stuck Nomo Desktop or another reset, NOM-345): then nothing is changed and the user is told what to quit.
+//! The helper restarts on the next hook, or from Nomo Desktop; on Windows, where no hook starts it, `reset`
+//! starts the installed Nomo Desktop when none runs.
 
 use std::time::Duration;
 
@@ -27,6 +29,7 @@ use crate::base::procs::{self, Pid};
 use crate::base::seams::Seams;
 use crate::base::tier;
 use crate::base::version::PluginVersion;
+use crate::desktop::{Gate, LockMode};
 use crate::helper::ownership::is_helper_command;
 use crate::outbox::route::session_frame_files;
 use crate::session::marker::forget_all_devin_grants;
@@ -51,11 +54,42 @@ pub fn main(args: &[String]) -> i32 {
     )
 }
 
-/// `reset.lock`, held exclusively until dropped; `None` when it cannot be opened or locked.
-fn take_reset_lock(paths: &StatePaths) -> Option<std::fs::File> {
-    let lock = crate::helper::ownership::open_lock_file(&paths.reset_lock(), true).ok()?;
-    lock.lock().ok()?;
-    Some(lock)
+/// How long `reset` waits for `reset.lock` (NOM-345): past the longest a Nomo Desktop start holds it
+/// (`keeper::START_WAIT`), so only a stuck holder runs it out. Scaled by `NOMO_TIME_SCALE` in tests.
+const RESET_LOCK_WAIT: Duration =
+    crate::desktop::keeper::START_WAIT.saturating_add(Duration::from_secs(10));
+
+/// What `reset` says while it waits for `reset.lock`. `desktop`: a Nomo Desktop runs.
+fn waiting_line(desktop: bool) -> String {
+    let secs = RESET_LOCK_WAIT.as_secs();
+    if desktop {
+        format!("Waiting for Nomo Desktop to finish starting the watchdog (up to {secs} s)…")
+    } else {
+        format!("Waiting for another reset to finish (up to {secs} s)…")
+    }
+}
+
+/// What `reset` says when `reset.lock` stayed held past [`RESET_LOCK_WAIT`]; it then changed nothing.
+/// `desktop`: a Nomo Desktop runs, and holds the lock only while it starts the watchdog, so one still
+/// holding it is stuck; without one, another `reset` holds it.
+fn held_up_line(paths: &StatePaths, desktop: bool) -> String {
+    let again = terminal_command(paths, "reset");
+    if !desktop {
+        return format!(
+            "Nothing was reset: another reset is still running. Let it finish (or close the window it runs in), then run {again} again."
+        );
+    }
+    // Only the Mac app has an icon (`src/bin/nomo-desktop`).
+    let quit = if cfg!(target_os = "macos") {
+        "Quit it: click its icon in the menu bar and choose Quit Nomo Desktop (if it does not respond, force quit nomo-desktop in Activity Monitor)"
+    } else if cfg!(windows) {
+        "Close it: open Task Manager, find nomo-desktop.exe under Details and choose End task"
+    } else {
+        "Stop it: end the nomo-desktop process (for example `pkill -x nomo-desktop`)"
+    };
+    format!(
+        "Nothing was reset: Nomo Desktop seems stuck and is holding up the reset. {quit}, then run {again} again."
+    )
 }
 
 /// What stopping the helper found.
@@ -315,14 +349,35 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// `reset()`. Always 0.
+/// Step 0 of [`reset`]: `reset.lock`, exclusively, held while the returned gate lives (NOM-338). Nomo Desktop
+/// starts the helper again as soon as it stops, so it waits for this lock first; without it a new helper's
+/// courier would replay the frames being cleared and two activity scans would write the same files
+/// (NOM-261). Waits while Nomo Desktop is starting a helper (`keeper::START_WAIT`) or another reset runs, at
+/// most [`RESET_LOCK_WAIT`] (NOM-345). Held past that, the holder is stuck: [`Gate::StillHeld`], said here,
+/// and reset stops before it changes anything, because going on would bring back the very race the lock
+/// prevents, and the stuck holder is not this process's to stop. A lock that cannot be taken
+/// ([`Gate::Failed`]) changes nothing but that wait: reset then runs as it did before 2.5.8 (a hook could
+/// always start a helper meanwhile).
+fn take_reset_lock(paths: &StatePaths, seams: &Seams) -> Gate {
+    let gate = crate::desktop::lock_within(
+        &paths.reset_lock(),
+        LockMode::Exclusive,
+        RESET_LOCK_WAIT.mul_f64(seams.time_scale),
+        || print(&waiting_line(crate::desktop::companion_alive(paths))),
+    );
+    if matches!(gate, Gate::StillHeld) {
+        print(&held_up_line(paths, crate::desktop::companion_alive(paths)));
+    }
+    gate
+}
+
+/// `reset()`. 0, or 1 when `reset.lock` stayed held and nothing was changed.
 fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
-    // 0. `reset.lock`, held to the end (NOM-338): Nomo Desktop starts the helper again as soon as it stops, so
-    // it waits for this lock first; without it a new helper's courier would replay the frames being cleared
-    // below and two activity scans would write the same files (NOM-261). Blocks at most while Nomo Desktop
-    // is starting a helper (`desktop::keeper`'s START_WAIT). A lock that cannot be taken changes nothing but
-    // that wait: reset then runs as it did before 2.5.8 (a hook could always start a helper meanwhile).
-    let _gate = take_reset_lock(paths);
+    // 0. `reset.lock`, held to the end.
+    let _gate = match take_reset_lock(paths, seams) {
+        Gate::StillHeld => return 1,
+        gate => gate,
+    };
     // The pairing is needed for the phone-side ends and the activity summary; local cleanup works unpaired.
     let config = config::load_config(paths);
     let comeback = comeback(
@@ -494,6 +549,46 @@ mod tests {
         let test_run =
             Seams::from_env(&|k: &str| (k == "NOMO_SKIP_WATCHDOG").then(|| "1".to_owned()));
         assert_eq!(companion_to_start(&test_run), None);
+    }
+
+    /// NOM-345: a holder of `reset.lock` that never lets go (a stuck Nomo Desktop: alive, so the OS keeps its
+    /// lock) no longer hangs `reset`. It gives up within its wait, exits 1 and changes nothing. A second handle
+    /// of the same file contends like another process (`flock` per open file, `LockFileEx` per handle).
+    #[test]
+    fn reset_stops_without_changes_when_the_reset_lock_stays_held() {
+        let dir = crate::base::fsx::testdir::TestDir::new("reset-held-up");
+        let paths = StatePaths::at(dir.path());
+        let stuck = crate::helper::ownership::open_lock_file(&paths.reset_lock(), true).unwrap();
+        stuck.lock().unwrap();
+        std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+        let record = paths.sessions_dir().join("dead.json");
+        std::fs::write(&record, r#"{"pid":-1}"#).unwrap();
+        std::fs::write(paths.watchdog_pid(), "999999999").unwrap();
+        // 0.01: a 300 ms wait instead of 30 s.
+        let seams = Seams::from_env(&|k: &str| match k {
+            "NOMO_TIME_SCALE" => Some("0.01".to_owned()),
+            "NOMO_SKIP_WATCHDOG" => Some("1".to_owned()),
+            _ => None,
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(reset(&paths, &seams), 1);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(record.exists(), "a held-up reset cleared a session");
+        assert!(
+            paths.watchdog_pid().exists(),
+            "a held-up reset removed the pidfile"
+        );
+        // Let go: the same reset now runs to the end.
+        drop(stuck);
+        assert_eq!(reset(&paths, &seams), 0);
+        assert!(!record.exists());
+        // What it says names who holds it up and what to do.
+        assert!(held_up_line(&paths, true).contains("Nomo Desktop seems stuck"));
+        assert!(held_up_line(&paths, false).contains("another reset is still running"));
     }
 
     #[test]
