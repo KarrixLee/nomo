@@ -81,6 +81,13 @@ spec("BS-AG-290", "a retry carries the fixed `retrying` detail, never the provid
   expect(updates).toHaveLength(1);
   const text = await sb.phone.openText(updates[0].blob);
   expect(JSON.parse(text).detail).toBe("retrying");
-  expect(text).not.toContain("429");
-  expect(text).not.toContain("too many");
+  // Every key and string in the blob, never its numbers: a bare "429" also matches an epoch timestamp's
+  // digits (turnStartedAt 1796842999 failed this case on a macOS runner).
+  const words: string[] = [];
+  JSON.parse(text, (key, value) => {
+    words.push(key);
+    if (typeof value === "string") words.push(value);
+    return value;
+  });
+  expect(words.filter((w) => w.includes("429") || w.includes("too many"))).toEqual([]);
 });

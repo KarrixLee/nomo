@@ -122,6 +122,11 @@ struct PendingDoneTrace<'a> {
     /// The back-off this slow attempt armed (D79): only past the fast attempts, never on a revoke.
     #[serde(rename = "backoffMs", skip_serializing_if = "Option::is_none")]
     backoff_ms: Option<f64>,
+    /// When the next slow try may go (epoch ms): the sweep's own time plus `backoffMs`, only when a failed
+    /// slow try armed it. The line itself is written after the POST, so its `ts` says nothing about when
+    /// the wait started.
+    #[serde(rename = "retryAt", skip_serializing_if = "Option::is_none")]
+    retry_at: Option<i64>,
 }
 
 impl<'a> PendingDoneTrace<'a> {
@@ -138,6 +143,7 @@ impl<'a> PendingDoneTrace<'a> {
             error: None,
             ms: None,
             backoff_ms: None,
+            retry_at: None,
         }
     }
 
@@ -253,8 +259,16 @@ pub async fn correct(
     } else {
         None
     };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a back-off of at most 60 s in ms fits i64 exactly"
+    )]
+    let retry_at = backoff_ms
+        .filter(|_| outcome == PostOutcome::Failed)
+        .map(|wait| UnixMillis(now.0 + wait as i64));
     cx.env.trace(&PendingDoneTrace {
         backoff_ms,
+        retry_at: retry_at.map(|t| t.0),
         ..PendingDoneTrace::attempt(id, outcome, attempts, at, &detail)
     });
     match outcome {
@@ -274,13 +288,8 @@ pub async fn correct(
             let retry = pending_done_retry_write(record, read_record_at(path), next);
             // Memory first: the count holds even if the counter write below fails.
             cx.state.note_done_attempt(id, record, next);
-            if let Some(wait) = backoff_ms {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "a back-off of at most 60 s in ms fits i64 exactly"
-                )]
-                cx.state
-                    .delay_done_retry(id, UnixMillis(now.0 + wait as i64));
+            if let Some(at) = retry_at {
+                cx.state.delay_done_retry(id, at);
             }
             if let Some(retry) = retry {
                 let _ = write_record_at(path, &retry);
@@ -409,11 +418,12 @@ mod tests {
         );
         let slow = PendingDoneTrace {
             backoff_ms: Some(10_000.0),
+            retry_at: Some(1_700_000_010_000),
             ..PendingDoneTrace::attempt(&id, PostOutcome::Failed, 6, Some(1_700_000_000.0), &detail)
         };
         assert_eq!(
             to_js_json(&slow).unwrap(),
-            r#"{"event":"pending-done","sessionId":"s1","outcome":"failed","attempts":6,"delivered":false,"at":1700000000,"status":503,"ms":12,"backoffMs":10000}"#
+            r#"{"event":"pending-done","sessionId":"s1","outcome":"failed","attempts":6,"delivered":false,"at":1700000000,"status":503,"ms":12,"backoffMs":10000,"retryAt":1700000010000}"#
         );
     }
 }

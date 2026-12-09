@@ -6,6 +6,21 @@ import { type Sandbox, spec } from "../../harness";
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const debt = (ts: number) => ({ lastEvent: "done", op: "done", sentDone: true, donePending: true, ts, title: "T" });
 
+/** A done debt's slow tries keep their back-off, on the helper's own clock and with no slack: each failed try
+ *  says when the next may go (`retryAt`: its sweep's time plus `backoffMs`), armed in the sweep that sent it
+ *  (after the try before it was written, and no later than its own POST began, `ts - ms`), and the next POST
+ *  never begins earlier. The gap between trace lines undercounted the wait by what ran before the earlier
+ *  POST in its sweep, and by that POST's own duration (160 ms read after a 200 ms back-off, NOM-363). */
+function expectPacedByRetryAt(tries: Record<string, any>[]): void {
+  const began = (t: Record<string, any>) => t.ts - t.ms;
+  for (let i = 1; i < tries.length; i++) {
+    const [prev, next] = [tries[i - 1]!, tries[i]!];
+    const armedFrom = prev.retryAt - prev.backoffMs;
+    expect({ i, armedFrom: armedFrom <= began(prev) && (i < 2 || armedFrom >= tries[i - 2]!.ts) }).toEqual({ i, armedFrom: true });
+    expect({ i, paced: began(next) >= prev.retryAt }).toEqual({ i, paced: true });
+  }
+}
+
 spec("BS-WDB-08", "a done debt is re-posted once with its at frozen at the Stop; a debt younger than 4 s waits for the hook", async (sb) => {
   const ts = Date.now() - 10_000;
   sb.record("s1", debt(ts));
@@ -54,7 +69,7 @@ spec("BS-WDB-09", "a failing re-post is retried every sweep 5 times, then on the
   expect(lines.slice(0, 5).map((l) => [l.attempts, l.status, l.backoffMs])).toEqual([0, 1, 2, 3, 4].map((n) => [n, 503, undefined]));
   const slow = lines.slice(5, 11);
   expect(slow.map((l) => l.backoffMs)).toEqual([1, 2, 4, 8, 12, 12].map((k) => k * POLL)); // 5, 10, 20, 40, 60, 60 s
-  for (let i = 1; i < slow.length; i++) expect(slow[i]!.ts - slow[i - 1]!.ts).toBeGreaterThanOrEqual(slow[i - 1]!.backoffMs - 50);
+  expectPacedByRetryAt(slow);
   expect(lines.filter((l) => l.outcome === "capped")).toEqual([]);
   expect(sb.file("sessions/s1.json").json()).toMatchObject({ donePending: true, lastEvent: "done", op: "done" });
   expect(sb.relay.find("POST /v1/cc/event").every((r) => r.headers["x-cc-role"] === "watchdog")).toBe(true);

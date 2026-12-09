@@ -12,6 +12,21 @@ const MIN = 60_000;
 const POLL = 50;
 const postsFor = (sb: Sandbox, id: string) => sb.relay.find("POST /v1/cc/event").filter((r) => r.json?.sessionId === id);
 
+/** A done debt's slow tries keep their back-off, on the helper's own clock and with no slack: each failed try
+ *  says when the next may go (`retryAt`: its sweep's time plus `backoffMs`), armed in the sweep that sent it
+ *  (after the try before it was written, and no later than its own POST began, `ts - ms`), and the next POST
+ *  never begins earlier. The gap between trace lines undercounted the wait by what ran before the earlier
+ *  POST in its sweep, and by that POST's own duration (160 ms read after a 200 ms back-off, NOM-363). */
+function expectPacedByRetryAt(tries: Record<string, any>[]): void {
+  const began = (t: Record<string, any>) => t.ts - t.ms;
+  for (let i = 1; i < tries.length; i++) {
+    const [prev, next] = [tries[i - 1]!, tries[i]!];
+    const armedFrom = prev.retryAt - prev.backoffMs;
+    expect({ i, armedFrom: armedFrom <= began(prev) && (i < 2 || armedFrom >= tries[i - 2]!.ts) }).toEqual({ i, armedFrom: true });
+    expect({ i, paced: began(next) >= prev.retryAt }).toEqual({ i, paced: true });
+  }
+}
+
 spec("BS-NEW-2643", "a done debt whose frame the relay refuses (400) never starves the other sessions' stale heartbeats, and retries on its own doubling back-off", { timeoutMs: 30_000 }, async (sb) => {
   sb.relay.on("POST /v1/cc/event", (req) => (req.json?.sessionId === "a1" ? { status: 400, json: { error: "bad event" } } : undefined));
   // Past its five fast tries already (doneAttempts on disk), so every try is a slow one.
@@ -32,5 +47,5 @@ spec("BS-NEW-2643", "a done debt whose frame the relay refuses (400) never starv
   const tries = sb.trace("pending-done").filter((t) => t.sessionId === "a1").slice(0, 5);
   expect(tries.map((t) => [t.outcome, t.status, t.attempts])).toEqual([5, 6, 7, 8, 9].map((n) => ["failed", 400, n]));
   expect(tries.map((t) => t.backoffMs)).toEqual([1, 2, 4, 8, 12].map((k) => k * POLL));
-  for (let i = 1; i < tries.length; i++) expect(tries[i]!.ts - tries[i - 1]!.ts).toBeGreaterThanOrEqual(tries[i - 1]!.backoffMs - 20);
+  expectPacedByRetryAt(tries);
 });

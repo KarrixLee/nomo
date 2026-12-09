@@ -35,6 +35,8 @@ fn main() {
     // A long-lived process never keeps the folder it was started in (RUST-STYLE 6): the state folder, as the
     // helper does, so the helper it starts inherits that too.
     let _ = nomo::base::fsx::create_private_dir_all(paths.root());
+    // From here on, a state folder removed under us (an uninstall) is never made again (D88).
+    nomo::base::fsx::keep_state_root(paths.root());
     let _ = std::env::set_current_dir(paths.root());
     let trace = TraceFile::new(paths.session_trace());
     let _claim = match desktop::claim_companion(&paths) {
