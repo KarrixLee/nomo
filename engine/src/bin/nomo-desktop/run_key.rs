@@ -7,15 +7,17 @@
 //! program writing a Run key is what behaviour engines score as persistence (Bitdefender blocked a
 //! shell → cmd → nomo.exe chain on the owner's PC). The user's own switch (Task Manager's Startup tab,
 //! Settings > Apps > Startup) lives in `…\Explorer\StartupApproved\Run`; an item switched off there reads as
-//! off, so it is never added again.
+//! off, so it is never turned on again. One that an uninstall or an unpair took off the list is listed again,
+//! still switched off (`restore_off`), so the user can switch it on there.
 
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use winreg::RegKey;
-use winreg::enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE};
+use winreg::enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, RegType};
+use winreg::{RegKey, RegValue};
 
+use nomo::base::clock::Clock;
 use nomo::base::paths::process_env;
 use nomo::desktop::login_item::{self, LoginItemOs, OsState};
 use nomo::desktop::{ids, install};
@@ -126,10 +128,33 @@ impl LoginItemOs for RunKey {
         run.set_value(&self.value, &data)
     }
 
-    fn unregister(&mut self) -> io::Result<()> {
-        // Already gone: done, without opening `Run` for writing.
-        if matches!(self.read(self.run), Ok(None)) {
+    /// Gone from `Run` (an uninstall or an unpair deleted it): the switch first, so the value never lands
+    /// switched on, then the value. A `Run` value already there, ours or not, keeps the switch it has.
+    fn restore_off(&mut self, saved_switch: Option<&[u8]>) -> io::Result<()> {
+        if self.read(self.run)?.is_some() {
             return Ok(());
+        }
+        // An unpair leaves the user's switch (only `Run` goes): kept exactly as it is.
+        let switch = self.read(self.approved)?;
+        if login_item::startup_approved(switch.as_deref()) {
+            let bytes = login_item::off_switch(saved_switch, Clock::real().now());
+            let (approved, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(self.approved)?;
+            approved.set_raw_value(
+                &self.value,
+                &RegValue {
+                    bytes: bytes.into(),
+                    vtype: RegType::REG_BINARY,
+                },
+            )?;
+        }
+        self.register()
+    }
+
+    fn unregister(&mut self) -> io::Result<()> {
+        // Already gone: `NotFound`, without opening `Run` for writing. The rule counts it as done, and as
+        // nothing Nomo deleted (no restore at the next pairing).
+        if matches!(self.read(self.run), Ok(None)) {
+            return Err(io::ErrorKind::NotFound.into());
         }
         RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey_with_flags(self.run, KEY_SET_VALUE)?
@@ -149,22 +174,23 @@ fn same_path(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winreg::RegValue;
-    use winreg::enums::RegType;
 
-    /// The tests' keys: never the real `Run` (a write there is what behaviour engines watch for), removed
-    /// with everything under them when the test ends, panic or not.
+    /// The tests' keys, one root per test (they run in parallel): never the real `Run` (a write there is what
+    /// behaviour engines watch for), removed with everything under them when the test ends, panic or not.
     const TEST_PARENT: &str = r"Software\Nomo";
     const TEST_ROOT: &str = r"Software\Nomo\test";
     const TEST_RUN: &str = r"Software\Nomo\test\Run";
     const TEST_APPROVED: &str = r"Software\Nomo\test\StartupApproved\Run";
+    const RESTORE_ROOT: &str = r"Software\Nomo\test-restore";
+    const RESTORE_RUN: &str = r"Software\Nomo\test-restore\Run";
+    const RESTORE_APPROVED: &str = r"Software\Nomo\test-restore\StartupApproved\Run";
 
-    struct RemoveTestKeys;
+    struct RemoveTestKeys(&'static str);
 
     impl Drop for RemoveTestKeys {
         fn drop(&mut self) {
             let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-            let _ = hkcu.delete_subkey_all(TEST_ROOT);
+            let _ = hkcu.delete_subkey_all(self.0);
             // `Software\Nomo` too, when the test made it (nothing else of ours lives there).
             let empty = hkcu.open_subkey(TEST_PARENT).is_ok_and(|nomo| {
                 nomo.enum_keys().next().is_none() && nomo.enum_values().next().is_none()
@@ -177,7 +203,7 @@ mod tests {
 
     #[test]
     fn the_run_key_round_trip_and_the_users_switch() {
-        let _cleanup = RemoveTestKeys;
+        let _cleanup = RemoveTestKeys(TEST_ROOT);
         // A real file, so "names this companion" can be checked on disk; a Korean name with spaces.
         let dir = std::env::temp_dir().join(format!("nomo-runkey 테스트 {}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -237,7 +263,125 @@ mod tests {
 
         key.unregister().unwrap();
         assert_eq!(key.state(), OsState::Off);
-        assert!(key.unregister().is_ok(), "nothing left to delete: done");
+        assert!(
+            matches!(key.unregister(), Err(e) if e.kind() == io::ErrorKind::NotFound),
+            "nothing left to delete"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// NOM-332, the owner's PC: switched off in Task Manager, `uninstall`, reinstall. The reinstall lists the item
+    /// again, switched off with the user's exact bytes (Task Manager shows it Disabled, and Enabling it there is
+    /// respected); an old uninstall that saved nothing gets `03` + now; an unpair's leftover switch is kept as it
+    /// is; a value already listed keeps its own switch; it never lands switched on; and a value an antivirus
+    /// deleted is never put back.
+    #[test]
+    fn a_turned_off_item_is_listed_again_switched_off() {
+        let _cleanup = RemoveTestKeys(RESTORE_ROOT);
+        let dir = std::env::temp_dir().join(format!("nomo-runkey-restore {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("nomo-desktop.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let paths = nomo::base::paths::StatePaths::at(&state);
+        let name = "Nomo Desktop";
+        let mut key = RunKey::new(exe, name, RESTORE_RUN, RESTORE_APPROVED);
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (approved, _) = hkcu.create_subkey(RESTORE_APPROVED).unwrap();
+        let set = |bytes: &[u8]| {
+            let value = RegValue {
+                bytes: bytes.into(),
+                vtype: RegType::REG_BINARY,
+            };
+            approved.set_raw_value(name, &value).unwrap();
+        };
+        let switch = |key: &RunKey| key.read(RESTORE_APPROVED).unwrap();
+        let users = [
+            3_u8, 0, 0, 0, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0x01,
+        ];
+
+        // Installed, paired, on; the user switches it off in Task Manager.
+        login_item::sync(&paths, true, &mut key);
+        assert_eq!(key.state(), OsState::On);
+        set(&users);
+        // `uninstall` (setup/windows.rs): the switch read first, both values deleted, the "off" recorded.
+        let read = key.read(RESTORE_APPROVED).unwrap();
+        key.unregister().unwrap();
+        approved.delete_value(name).unwrap();
+        login_item::on_uninstall(&paths, read.as_deref());
+        // Reinstalled: listed again, switched off, with the same bytes.
+        login_item::sync(&paths, true, &mut key);
+        assert!(key.names_this_exe());
+        assert_eq!(switch(&key).as_deref(), Some(users.as_slice()));
+        assert_eq!(key.state(), OsState::Off);
+        assert_eq!(
+            login_item::report(&paths),
+            login_item::Report::TurnedOffInOs
+        );
+        // An upgrade over it touches nothing.
+        login_item::sync(&paths, true, &mut key);
+        assert_eq!(switch(&key).as_deref(), Some(users.as_slice()));
+        // Enabled in Task Manager: on, and the record follows.
+        set(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        login_item::sync(&paths, true, &mut key);
+        assert_eq!(key.state(), OsState::On);
+        assert_eq!(login_item::report(&paths), login_item::Report::On);
+
+        // An uninstall from before the fix saved nothing: `03` + now (a FILETIME within a minute).
+        key.unregister().unwrap();
+        approved.delete_value(name).unwrap();
+        key.restore_off(None).unwrap();
+        let written = switch(&key).unwrap();
+        assert_eq!(written.len(), 12);
+        assert_eq!(written.get(..4), Some([3_u8, 0, 0, 0].as_slice()));
+        let ticks = u64::from_le_bytes(written.get(4..).unwrap().try_into().unwrap());
+        let now = login_item::off_switch(None, Clock::real().now());
+        let now = u64::from_le_bytes(now.get(4..).unwrap().try_into().unwrap());
+        assert!(now.abs_diff(ticks) < 600_000_000, "{ticks} vs {now}");
+        assert_eq!(key.state(), OsState::Off);
+
+        // An unpair deletes only `Run`: the user's switch is kept exactly, whatever was saved.
+        key.unregister().unwrap();
+        set(&users);
+        key.restore_off(Some(&[7, 0, 0, 0])).unwrap();
+        assert_eq!(switch(&key).as_deref(), Some(users.as_slice()));
+        // `restore_off` itself never leaves a gone item switched on, whatever it is handed (the rule calls it
+        // only after Nomo removed the value).
+        key.unregister().unwrap();
+        set(&[2, 0, 0, 0]);
+        key.restore_off(Some(&[2, 0, 0, 0])).unwrap();
+        assert!(!login_item::startup_approved(switch(&key).as_deref()));
+        assert_eq!(key.state(), OsState::Off);
+        // An antivirus (or the user) deletes the value of an item recorded on: the next start records it off and
+        // writes nothing back, again and again.
+        std::fs::write(paths.login_item(), "on").unwrap();
+        key.unregister().unwrap();
+        approved.delete_value(name).unwrap();
+        for _ in 0..3 {
+            login_item::sync(&paths, true, &mut key);
+        }
+        assert_eq!(key.read(RESTORE_RUN).unwrap(), None);
+        assert_eq!(switch(&key), None);
+        assert_eq!(
+            login_item::report(&paths),
+            login_item::Report::TurnedOffInOs
+        );
+        // Setup after an older uninstall (turned off, nothing saved): one restore, `03` + now.
+        login_item::on_setup(&paths);
+        login_item::sync(&paths, true, &mut key);
+        assert!(key.names_this_exe());
+        assert_eq!(switch(&key).and_then(|s| s.first().copied()), Some(3));
+        assert!(!paths.login_item_switch().exists());
+        // Listed already, even naming another path: left as it is.
+        let elsewhere = r#""C:\Nowhere\nomo-desktop.exe""#;
+        hkcu.open_subkey_with_flags(RESTORE_RUN, KEY_SET_VALUE)
+            .unwrap()
+            .set_value(name, &elsewhere)
+            .unwrap();
+        approved.delete_value(name).unwrap();
+        key.restore_off(Some(&users)).unwrap();
+        assert_eq!(switch(&key), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

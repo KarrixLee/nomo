@@ -85,6 +85,37 @@ const COMPANION_RUNNING: &str =
 #[cfg(any(windows, test))]
 const HELPER_RUNNING: &str = "the helper is still running; end it in Task Manager and try again.";
 
+/// The install's line once Nomo Desktop runs. "Starts again when you sign in" only while that is true. Off after
+/// Nomo added it (the user's Task Manager switch, a value something else deleted, a write that was refused): it
+/// never says who turned it off, only where to switch it on.
+fn started_message(start_at_sign_in: crate::desktop::login_item::Report) -> &'static str {
+    use crate::desktop::login_item::Report;
+    match start_at_sign_in {
+        Report::TurnedOffInOs => {
+            "  Nomo Desktop started: it keeps Nomo running while this computer is paired. Starting at sign-in is\n  \
+             off. To turn it on, switch Nomo Desktop on in Task Manager > Startup apps."
+        }
+        Report::OptedOut => {
+            "  Nomo Desktop started: it keeps Nomo running while this computer is paired. Starting at sign-in is\n  \
+             off, because you turned it off in Nomo Desktop."
+        }
+        Report::On | Report::NeedsApproval | Report::Unknown => {
+            "  Nomo Desktop started: it keeps Nomo running while this computer is paired, and starts\n  \
+             again when you sign in to Windows."
+        }
+    }
+}
+
+/// What follows "Nomo — not installed: " in an Administrator terminal: the way out first, the override for an
+/// account that is always elevated on its own line.
+pub fn elevated_refusal(runner: &str) -> String {
+    format!(
+        "this terminal runs as Administrator. Open a terminal the normal way (not \"Run as administrator\") and run \
+         `{runner}` again.\n  If this account always runs as administrator, set {}=1 and run it again.",
+        crate::desktop::install::ALLOW_ELEVATED_VAR
+    )
+}
+
 /// The installed engine, which runs `nomo setup pair|status|reset|unpair` on Windows; `None` before setup.
 pub fn installed_engine() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -118,25 +149,25 @@ pub fn expected_hashes(value: Option<&str>) -> Result<Option<[String; 2]>, Strin
 }
 
 impl Ctx {
+    /// Setup's refusal in an Administrator terminal, when it applies: Nomo Desktop and the helper would run
+    /// elevated, where a normal `uninstall` can neither see nor stop them. A choice, not a failure, so it is said
+    /// calmly ([`elevated_refusal`]). A test run starts nothing (`NOMO_SKIP_WATCHDOG=1`), so nothing would run
+    /// elevated.
+    pub fn refuses_elevated_install(&self) -> Option<String> {
+        let seams = crate::base::seams::Seams::from_env(&crate::base::paths::process_env);
+        (!seams.skip_helper && install::starts_elevated(&crate::base::paths::process_env))
+            .then(|| elevated_refusal(self.runner))
+    }
+
     /// This engine and Nomo Desktop beside it into the install folder, each checked there against the hash the
-    /// bootstrap verified, then Nomo Desktop started from there.
+    /// bootstrap verified, then Nomo Desktop started from there. The caller has asked
+    /// [`refuses_elevated_install`](Self::refuses_elevated_install) first.
     ///
     /// # Errors
     ///
     /// What failed, in a line for the user.
     pub fn install_nomo_windows(&self) -> Result<(), String> {
         let seams = crate::base::seams::Seams::from_env(&crate::base::paths::process_env);
-        // A test run starts nothing (NOMO_SKIP_WATCHDOG=1), so nothing would run elevated.
-        if !seams.skip_helper && install::starts_elevated(&crate::base::paths::process_env) {
-            return Err(format!(
-                "this terminal runs as Administrator, so Nomo Desktop and the helper would run elevated, where a \
-                 normal `{} uninstall` can neither see nor stop them. Run `{}` from a normal (not Administrator) \
-                 terminal or, if this account always runs as administrator, set {}=1.",
-                self.runner,
-                self.runner,
-                install::ALLOW_ELEVATED_VAR
-            ));
-        }
         let hashes = expected_hashes(crate::base::paths::process_env(HASHES_VAR).as_deref())?;
         if hashes.is_none() && !crate::hook::shim_upkeep::DEV_BUILD {
             return Err(format!(
@@ -191,11 +222,12 @@ impl Ctx {
         }
         // By its absolute path, no shell; a running older one hands over to it (`claim_companion`).
         let paths = crate::base::paths::StatePaths::from_env(&crate::base::paths::process_env);
+        // An item an older `uninstall` took off Startup apps while switched off is listed there again, off.
+        crate::desktop::login_item::on_setup(&paths);
         let up = install::start_companion_checked(&installed.companion, &paths)
             .map_err(|e| format!("could not start {}: {e}", installed.companion.display()))?;
         if up {
-            self.say("  Nomo Desktop started: it keeps Nomo running while this computer is paired, and starts");
-            self.say("  again when you sign in to Windows.");
+            self.say(started_message(crate::desktop::login_item::report(&paths)));
         } else {
             self.say("  Nomo Desktop was started but is not running after 5 s (an antivirus may still be");
             self.say(&format!(
@@ -684,6 +716,40 @@ mod tests {
         assert!(
             install::NOT_STARTED_ELEVATED.contains("Run reset (or pair) from a normal terminal")
         );
+    }
+
+    /// The Administrator refusal is calm and short: the way out first, the override on its own line (NOM-332).
+    /// The install's line says "starts again when you sign in" only while that is true.
+    #[test]
+    fn the_refusal_and_the_started_line_say_what_is_true() {
+        use crate::desktop::login_item::Report;
+        let why = elevated_refusal("npx nomo-ai");
+        let mut lines = why.lines();
+        assert_eq!(
+            lines.next(),
+            Some(
+                "this terminal runs as Administrator. Open a terminal the normal way (not \"Run as administrator\") \
+                 and run `npx nomo-ai` again."
+            )
+        );
+        assert_eq!(
+            lines.next(),
+            Some(
+                "  If this account always runs as administrator, set NOMO_ALLOW_ELEVATED=1 and run it again."
+            )
+        );
+        assert!(!why.contains("FAILED"));
+        let off = started_message(Report::TurnedOffInOs);
+        assert!(off.contains("switch Nomo Desktop on in Task Manager > Startup apps."));
+        assert!(
+            !off.contains("you turned"),
+            "it may not be the user who turned it off"
+        );
+        assert!(!off.contains("sign in to Windows"));
+        assert!(!started_message(Report::OptedOut).contains("sign in to Windows"));
+        for on in [Report::On, Report::Unknown, Report::NeedsApproval] {
+            assert!(started_message(on).contains("again when you sign in to Windows."));
+        }
     }
 
     /// The installed engine refuses to uninstall itself (it cannot delete its own running file); a copy
