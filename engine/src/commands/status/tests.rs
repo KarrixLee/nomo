@@ -457,11 +457,14 @@ fn the_desktop_row() {
     std::fs::write(paths.login_item(), "turned-off").unwrap();
     let (off, at) = if cfg!(windows) {
         (
-            "turned off — switch it on in Task Manager > Startup apps, or run reset if Nomo Desktop is not listed",
+            format!(
+                "turned off — switch it on in Task Manager > Startup apps (Startup on Windows 10), or run {} if Nomo Desktop is not listed",
+                terminal_command(&paths, "reset")
+            ),
             "sign-in",
         )
     } else {
-        ("turned off in System Settings", "login")
+        ("turned off in System Settings".to_owned(), "login")
     };
     assert_eq!(
         desktop_row(&paths).as_deref(),

@@ -1479,7 +1479,8 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
         // Windows: after an unpair the value is gone, and Settings lists nothing to switch on; `reset` adds it
         // back (`login_item::forget_turned_off`).
         Report::TurnedOffInOs if cfg!(windows) => parts.push(format!(
-            "start at {at} turned off — switch it on in Task Manager > Startup apps, or run reset if Nomo Desktop is not listed"
+            "start at {at} turned off — switch it on in Task Manager > Startup apps (Startup on Windows 10), or run {} if Nomo Desktop is not listed",
+            terminal_command(paths, "reset")
         )),
         Report::TurnedOffInOs => parts.push(format!("start at {at} turned off in {settings}")),
         Report::Unknown => {}

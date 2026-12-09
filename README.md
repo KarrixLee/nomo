@@ -892,9 +892,11 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, written by Nomo Desktop itself (no `reg.exe`, no
   script): its data is the quoted path of `nomo-desktop.exe` and nothing else, and Nomo Desktop starts
   `nomo.exe` directly, never through `cmd.exe` or PowerShell. If you turn it off in Task Manager or in
-  Settings > Apps > Startup (or delete it), it is never added again, not even after you pair again. Once
-  unpaired, Nomo Desktop removes the value, so after you turned it off and unpaired, Startup apps no longer
-  lists it: run `reset` and Nomo Desktop adds it back, with the on/off switch you left in Task Manager.
+  Settings > Apps > Startup (or delete it), it is never added again, not even after you pair again, unless
+  you run `reset`. Once unpaired, Nomo Desktop removes the value, so after you turned it off and unpaired,
+  Startup apps no longer lists it: run `reset` and Nomo Desktop adds it back, with the on/off switch you left
+  in Task Manager (Windows keeps that switch apart from the value; if another tool deleted the switch too,
+  the item comes back on).
   Both programs start with no console window. A watchdog is asked to stop through `watchdog.stop`, an older
   Nomo Desktop through `companion.stop`, and either is stopped hard only if it is still running 5 s later.
   On macOS, Nomo Desktop shows a menu bar icon (no Dock icon, no window, no web view): the link status,

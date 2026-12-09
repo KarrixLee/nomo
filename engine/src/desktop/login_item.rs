@@ -6,7 +6,8 @@
 //! - while paired and not opted out, the item is on: Nomo adds it once;
 //! - the opt-out (`no-login-item`) is the user's choice, kept in the state folder, so it survives updates;
 //! - an item the OS or the user turned off after Nomo added it is never added again (Ollama and Docker were
-//!   rightly criticised for that); only the user turning it back on in Nomo clears that;
+//!   rightly criticised for that); only the user clears that: turning it back on in Nomo, or on Windows
+//!   running `reset` ([`forget_turned_off`]);
 //! - unpaired, the companion removes the item at its next start.
 //!
 //! What Nomo remembers is `login-item`: present = Nomo added the item, and its word is what the OS said at
@@ -127,9 +128,8 @@ pub fn report(paths: &StatePaths) -> Report {
     }
 }
 
-/// Apply the rule once: ask the OS, act, and record what the OS says now. Called by the companion before each
-/// helper it starts (so at start, at each pairing change, and after a `reset`). Best-effort: a refused OS call
-/// changes nothing Nomo remembers.
+/// Apply the rule once: ask the OS, act, and record what the OS says now. The companion calls it through
+/// [`SyncOnChange`]. Best-effort: a refused OS call changes nothing Nomo remembers.
 pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
     let opted_out = fsx::flag_exists(&paths.no_login_item());
     let added = paths.login_item().exists();
@@ -156,7 +156,8 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
             }
             // An item the user had turned off (or deleted) stays the user's "off": the record is kept, so a
             // new pairing never adds it again. Only an item that was on is forgotten. (While unpaired this
-            // Unregister comes back at each sync; harmless: NotFound counts as done, and nothing is written.)
+            // Unregister comes back at each sync; harmless: an item already gone counts as done, no OS key is
+            // written, and only the `login-item` file is rewritten with the same word.)
             if before != OsState::Off {
                 fsx::remove_if_present(&paths.login_item());
                 return;
@@ -178,6 +179,29 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
     );
 }
 
+/// When the companion syncs: at its start, and whenever pairing or Nomo's record (`login-item`) changed since
+/// the last sync (a pairing, an unpair, a `reset` that forgot the user's "off"). Not at every helper start: a
+/// helper crashing in a loop would then retry an OS call that was refused (an antivirus, a policy) many
+/// times a day.
+#[derive(Debug, Default)]
+pub struct SyncOnChange {
+    last: Option<(bool, bool)>,
+}
+
+impl SyncOnChange {
+    /// [`sync`] when pairing or the record changed since the last call. True when it ran.
+    pub fn sync(&mut self, paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) -> bool {
+        let now = (paired, paths.login_item().exists());
+        if self.last == Some(now) {
+            return false;
+        }
+        sync(paths, paired, os);
+        // What the sync left, so its own write is not a change.
+        self.last = Some((paired, paths.login_item().exists()));
+        true
+    }
+}
+
 /// Windows' way back (NOM-328, from `reset`): forget that the user turned the item off, so the companion's
 /// next [`sync`] adds the Run value again. After an unpair while it was off the value is gone, and Task
 /// Manager lists nothing to switch back on; re-added, it shows again with the user's own switch as they left
@@ -185,7 +209,8 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
 /// recorded off again. Only the turned-off record goes: Nomo's own opt-out and an item that is on stay. True
 /// when there was one to forget.
 pub fn forget_turned_off(paths: &StatePaths) -> bool {
-    let off = report(paths) == Report::TurnedOffInOs;
+    // The record itself, not `report` (which says "opted out" first): the opt-out stays either way.
+    let off = fsx::read_limited(&paths.login_item(), 64).is_ok_and(|w| w.trim() == TURNED_OFF);
     if off {
         fsx::remove_if_present(&paths.login_item());
     }

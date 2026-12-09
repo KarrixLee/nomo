@@ -285,9 +285,11 @@ fn sync_follows_the_rule_and_survives_what_the_user_did() {
         before,
         "re-added after the user turned it off"
     );
-    // Turned back ON in Task Manager / System Settings: on again, and an unpair then forgets it.
+    // Turned back ON in Task Manager / System Settings: on again (nothing registered), and an unpair then
+    // forgets it.
     os.state = OsState::On;
     login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls.len(), before);
     assert_eq!(login_item::report(&paths), Report::On);
     login_item::sync(&paths, false, &mut os);
     assert_eq!(login_item::report(&paths), Report::Unknown);
@@ -349,11 +351,66 @@ fn the_way_back_forgets_only_the_turned_off_record() {
     login_item::sync(&paths, true, &mut os);
     login_item::sync(&paths, true, &mut os);
     assert_eq!(os.calls, ["register"]);
+    assert!(paths.login_item().exists());
     assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
-    // Nomo's own opt-out is not the OS's "off": kept.
+    // Nomo's own opt-out is not the OS's "off": it stays, while the record still goes.
     std::fs::write(paths.no_login_item(), "").unwrap();
-    assert!(!login_item::forget_turned_off(&paths));
+    assert!(login_item::forget_turned_off(&paths));
+    assert!(!paths.login_item().exists());
     assert_eq!(login_item::report(&paths), Report::OptedOut);
+}
+
+/// The companion syncs at start and on a change of pairing or of Nomo's record, never at every helper start:
+/// a refused register (an antivirus, a policy) is not retried by a helper crashing in a loop, and `reset`'s
+/// forgetting the user's "off" still brings a sync.
+#[test]
+fn the_companion_syncs_only_on_a_change() {
+    #[derive(Debug, Default)]
+    struct Refusing {
+        registers: usize,
+    }
+    impl LoginItemOs for Refusing {
+        fn state(&self) -> OsState {
+            OsState::Off
+        }
+        fn register(&mut self) -> std::io::Result<()> {
+            self.registers += 1;
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+        fn unregister(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let dir = TestDir::new("login-item-gate");
+    let paths = StatePaths::at(dir.path());
+    let mut os = Refusing::default();
+    let mut gate = login_item::SyncOnChange::default();
+    assert!(
+        gate.sync(&paths, true, &mut os),
+        "the first look always syncs"
+    );
+    for _ in 0..5 {
+        assert!(!gate.sync(&paths, true, &mut os), "nothing changed");
+    }
+    assert_eq!(os.registers, 1, "a refused register was retried");
+    // A change of pairing syncs again.
+    assert!(gate.sync(&paths, false, &mut os));
+    assert!(gate.sync(&paths, true, &mut os));
+    assert_eq!(os.registers, 2);
+    // `reset` forgetting the user's "off" syncs again (and its own write is not a change).
+    let mut fake = FakeOs {
+        state: OsState::Off,
+        allow: OsState::Off,
+        calls: Vec::new(),
+    };
+    assert!(gate.sync(&paths, false, &mut fake));
+    assert!(gate.sync(&paths, true, &mut fake));
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    assert!(!gate.sync(&paths, true, &mut fake));
+    assert!(login_item::forget_turned_off(&paths));
+    assert!(gate.sync(&paths, true, &mut fake));
+    assert!(!gate.sync(&paths, true, &mut fake));
+    assert_eq!(fake.calls, ["register", "register"]);
 }
 
 /// An OS that leaves a just-added item off (Windows with the user's `StartupApproved` switch still off) is

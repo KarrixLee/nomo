@@ -60,7 +60,8 @@ const MAX_PAUSE: Duration = Duration::from_secs(300);
 const NO_WATCH_RECHECK: Duration = Duration::from_secs(5);
 
 /// Run forever: keep the helper running while paired, and keep the login item in line with the rule
-/// ([`login_item::sync`]) whenever pairing changes. `engine` is the `nomo` beside the companion.
+/// ([`login_item::SyncOnChange`]): at start, and whenever pairing or Nomo's record of the item changed (a
+/// `reset` that forgot the user's "off" stops the helper, which brings the loop back to that check). `engine` is the `nomo` beside the companion.
 pub fn keep_helper_running(paths: &StatePaths, engine: &Path, login: &mut dyn LoginItemOs) -> ! {
     let keeper = Keeper {
         paths,
@@ -71,12 +72,10 @@ pub fn keep_helper_running(paths: &StatePaths, engine: &Path, login: &mut dyn Lo
     };
     let mut bell = Doorbell::new(paths);
     let mut pause = Pause::default();
+    let mut login_sync = login_item::SyncOnChange::default();
     loop {
         let paired = keeper.is_paired();
-        // Before each helper start, not only when pairing changes: a `reset` that forgot the user's "off"
-        // (Windows' way back, `login_item::forget_turned_off`) stops the helper, which brings the loop here.
-        // Cheap: two file checks and the OS's state; it writes only when the rule says so.
-        login_item::sync(paths, paired, login);
+        login_sync.sync(paths, paired, login);
         if !paired {
             bell.wait_until(None, || keeper.is_paired());
             continue;
