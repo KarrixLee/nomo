@@ -95,7 +95,19 @@ spec("BS-AG-809", "installer on Windows: each copy is checked in the install fol
   expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe(v2);
   expect(readdirSync(p.installed).sort()).toEqual(["build-stamp", "nomo-desktop.exe", "nomo.exe"]);
 
-  // The file beside the engine is not the one the bootstrap checked: refused, the installed pair kept.
+  const rows = (out: string) => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+
+  // Naming an agent never removes Nomo itself.
+  const named = await sb.exec([p.engine, "setup", "uninstall", "--opencode", "--claude", "--json"], { env: p.env });
+  expect(named.exitCode).toBe(0);
+  expect(rows(named.stdout)).toEqual([
+    { agent: "claude", ok: true, action: "manual", update: "claude plugin uninstall nomo-cc@nomo" },
+    { agent: "opencode", ok: false, action: "unsupported", error: "not on Windows yet" },
+  ]);
+  expect(readdirSync(p.installed).sort()).toEqual(["build-stamp", "nomo-desktop.exe", "nomo.exe"]);
+
+  // The file beside the engine is not the one the bootstrap checked: refused, the installed pair kept (its
+  // build-stamp is not: an install that did not finish reads as another build, desktop/install.rs).
   writeFileSync(companion, "something put there after the check");
   const swapped = await setup("the release the bootstrap checked");
   expect(swapped.exitCode).toBe(1);
@@ -107,17 +119,6 @@ spec("BS-AG-809", "installer on Windows: each copy is checked in the install fol
   const odd = await sb.exec([p.engine, "setup", "--yes"], { env: { ...p.env, NOMO_AI_SHA256: "not-a-hash" } });
   expect(odd.exitCode).toBe(1);
   expect(odd.stderr).toContain("nomo-ai: Nomo — FAILED\n  NOMO_AI_SHA256 is not two SHA-256s, so the files cannot be checked. Run the bootstrap again.\n");
-
-  const rows = (out: string) => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-
-  // Naming an agent never removes Nomo itself.
-  const named = await sb.exec([p.engine, "setup", "uninstall", "--opencode", "--claude", "--json"], { env: p.env });
-  expect(named.exitCode).toBe(0);
-  expect(rows(named.stdout)).toEqual([
-    { agent: "claude", ok: true, action: "manual", update: "claude plugin uninstall nomo-cc@nomo" },
-    { agent: "opencode", ok: false, action: "unsupported", error: "not on Windows yet" },
-  ]);
-  expect(readdirSync(p.installed).sort()).toEqual(["build-stamp", "nomo-desktop.exe", "nomo.exe"]);
 
   const dry = await sb.exec([p.engine, "setup", "uninstall", "--dry-run"], { env: p.env });
   expect(dry.exitCode).toBe(0);
