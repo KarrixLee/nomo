@@ -1202,20 +1202,22 @@ and `build.ts` checks only the JSON):
 
 OpenCode has no manifest; its checkout is its version. `bun build.ts` refuses to build when the seven
 disagree. `package.json` carries the version only so `bunx nomo-ai --version` is quotable in a bug
-report. The npm publish is manual — `npm pack --dry-run` first: the tarball is `bin/` plus
-`package.json`, `README.md` and `LICENSE`, nothing else.
+report. The npm publish is manual — `npm pack --dry-run` first: the tarball is `bin/nomo-ai.mjs`,
+`plugin/bin/SHA256SUMS`, `package.json`, `README.md` and `LICENSE`, nothing else. Publish only after
+`main` has the release and tag `v<version>` has its binaries; `prepublishOnly` (`tools/check-publish.ts`)
+refuses otherwise ([`RELEASE.md`](RELEASE.md#publish-order-enforced)).
 
 #### Engine binaries
 
-The three engine files are built, checked, signed and committed by `.github/workflows/release.yml`.
+The five release files (four engines and Nomo Desktop for Windows) are built, checked, signed and committed by `.github/workflows/release.yml`.
 Nobody builds a release binary on a laptop. The steps are in [`RELEASE.md`](RELEASE.md#engine-binaries);
 in short:
 
 1. Push the release commit to `release/<version>`.
 2. Run the workflow by hand on that branch.
-3. It commits `plugin/bin/nomo-darwin`, `nomo-linux-x86_64`, `nomo-linux-aarch64` and `SHA256SUMS` back
-   to the branch.
-4. Tag after that commit.
+3. It commits `plugin/bin/nomo-darwin`, `nomo-linux-x86_64`, `nomo-linux-aarch64`, `nomo-windows-x86_64.exe`,
+   `nomo-desktop-windows-x86_64.exe` and `SHA256SUMS` back to the branch.
+4. Merge to `main`, tag `v<version>` after that commit, then publish npm.
 
 The workflow cannot run from a pull request. [`RELEASE.md`](RELEASE.md#one-time-setup-owner) puts its
 signing secrets in the `release` environment, which only `release/*` can use and only after the owner

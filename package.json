@@ -34,6 +34,7 @@
   ],
   "scripts": {
     "build": "bun build.ts",
+    "prepublishOnly": "bun tools/check-publish.ts",
     "test": "bun test",
     "typecheck": "tsc",
     "typecheck:bin": "tsc -p tsconfig.bin.json"
