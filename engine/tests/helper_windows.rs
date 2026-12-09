@@ -124,6 +124,46 @@ fn eventually(within: Duration, mut cond: impl FnMut() -> bool) -> bool {
     cond()
 }
 
+/// A helper holds none of its starter's handles. Windows hands a child EVERY inheritable handle of its parent,
+/// and the pipes a caller reads our output through (node, Claude Code's hook runner, `$o = npx nomo-ai`) are
+/// inheritable inside our process: a long-lived child that kept them would keep the caller's read open after
+/// we exit, and the caller would hang. Here: Nomo Desktop with piped output starts a helper, then ends; the
+/// reader must see end-of-output at once while the helper runs on.
+#[test]
+fn a_started_helper_keeps_none_of_its_starters_pipes() {
+    use std::io::Read as _;
+    let rig = Rig::new("pipes");
+    rig.pair();
+    let mut companion = Rig::command(rig.sandbox.nomo_desktop(), 100)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(
+        eventually(SOON, || rig.helper().is_some()),
+        "no helper started"
+    );
+    let helper = rig.helper().unwrap();
+    let (mut out, mut err) = (
+        companion.stdout.take().unwrap(),
+        companion.stderr.take().unwrap(),
+    );
+    companion.kill().unwrap();
+    companion.wait().unwrap();
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut sink = Vec::new();
+        let _ = out.read_to_end(&mut sink);
+        let _ = err.read_to_end(&mut sink);
+        let _ = done.send(());
+    });
+    assert!(
+        ended.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the helper kept its starter's pipe open: a caller reading our output would hang"
+    );
+    assert!(procs::alive(Pid(helper)), "the helper did not run on");
+}
+
 /// Paired: Nomo Desktop starts a helper (no console: `CREATE_NO_WINDOW`), starts a new one when it is stopped
 /// hard, and once unpaired the helper leaves and nothing starts another.
 #[test]
