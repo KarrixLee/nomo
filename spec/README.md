@@ -22,8 +22,8 @@ bun tools/pressure/run.ts         # the pressure test (tools/pressure/README.md)
 
 **Which run decides what:**
 
-- **CI runs the whole suite on every push and pull request,** on macOS arm64, macOS x86_64 and Linux x86_64
-  (`ci.yml` `spec-gate`), in parallel through `bun tools/spec-run.ts -j 4`. The sequential run,
+- **CI runs the whole suite on every pull request and manual run (`gh workflow run ci.yml --ref <branch>`),**
+  on macOS arm64, macOS x86_64 and Linux x86_64 (`ci.yml` `spec-gate`), in parallel through `bun tools/spec-run.ts -j 4`. The sequential run,
   `bun test spec/`, runs once when a commit message says `[spec-gate]`: on the release's `[release-build]`
   commit, and to chase a suspected flake (or use the `spec-pick` workflow to repeat one case).
 - **Windows (NOM-320)** runs the suite under Git Bash on four `windows-latest` machines (`ci.yml`

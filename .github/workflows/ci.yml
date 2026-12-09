@@ -1,13 +1,17 @@
-# CI for every push and pull request (plan 4.4, RUST-STYLE 6). No secrets, a read-only token, and nothing
-# that runs code from a pull request with any privilege: pull_request (never pull_request_target), so a
-# fork's PR runs here with an empty secret store. The release build lives in release.yml.
+# CI for every pull request and every push to main and dev (plan 4.4, RUST-STYLE 6). No secrets, a read-only
+# token, and nothing that runs code from a pull request with any privilege: pull_request (never
+# pull_request_target), so a fork's PR runs here with an empty secret store. The release build lives in release.yml.
 name: ci
 on:
-  # A release/* branch always has its pull request into main, whose run covers every push to it: a push trigger
-  # there too ran the same jobs twice (2 Dec 2026).
+  # A push runs CI only on main and dev, the two branches pushed to directly (a release PR's merge; RELEASE.md's
+  # merge-main-into-dev step). Every other branch has a pull request, whose run covers each push to it: a push
+  # run there too ran the whole CI twice in two concurrency groups that never cancel each other (release/**
+  # from 2 Dec 2026, every branch from 9 Dec 2026). A branch with no pull request (a mutation proof, a
+  # throwaway measurement) gets a run on demand: `gh workflow run ci.yml --ref <branch>`.
   push:
-    branches-ignore: ['release/**']
+    branches: [main, dev]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -240,12 +244,12 @@ jobs:
       - run: bun test test/ src/
 
   # The behaviour suite against the Rust engine on macOS arm64, macOS x86_64 and Linux x86_64 (spec/README
-  # "Which run decides what"). Every pull request and feat/* push runs it in parallel through tools/spec-run.ts
+  # "Which run decides what"). Every pull request and manual run runs it in parallel through tools/spec-run.ts
   # (4 groups balanced by measured duration; a few minutes, and the busier machine exposes timing races sooner).
   # The slow sequential `bun test spec/` runs once when a commit message says [spec-gate]: put it on the
   # release's [release-build] commit, and use it to chase a suspected flake (owner's call, 2 Dec 2026).
   spec-gate:
-    if: ${{ github.event_name == 'pull_request' || startsWith(github.ref_name, 'feat/') || contains(github.event.head_commit.message, '[spec-gate]') }}
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[spec-gate]') }}
     strategy:
       fail-fast: false
       matrix:
