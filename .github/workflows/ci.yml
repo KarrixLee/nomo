@@ -19,6 +19,12 @@ concurrency:
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: never
+# Build caches (Swatinem/rust-cache: ~/.cargo and the DEPENDENCIES' build output in engine/target, never our own
+# crate's, which every run compiles fresh): on the jobs that compile the engine before testing it, where a cold
+# build is 2-6 min of each job. The checks are the same commands either way; only the dependency compile is
+# skipped when the lockfile, toolchain and runner match. A pull request's run reads its own caches, its base
+# branch's and main's, and writes only its own (GitHub scopes caches by ref), so it can never feed another
+# branch. release-build.yml and release.yml use NO cache: the shipped files are always built from scratch.
 
 jobs:
   # A 5 MB binary never slips into a feature commit: plugin/bin/ is committed only on release/* by
@@ -127,6 +133,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain # installs the toolchain rust-toolchain.toml pins
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
       # tests/cross_engine.rs runs its JavaScript (WebCrypto) half, spec/m2-cross-engine.ts, under Bun: the
       # same pinned action and version as the linux-launch job.
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
@@ -158,6 +167,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain # installs the toolchain rust-toolchain.toml pins
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       # tests/cross_engine.rs checks the crypto against WebCrypto under Bun; the crypto is the same code on
@@ -183,6 +195,12 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
+      # ~/.cargo/bin is cached: `cargo install` of the same pinned versions then finds them installed (3.5 min
+      # saved). A version bump here changes nothing in the key, so cargo builds the new one, as before.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          cache-targets: false
       - run: cargo install --locked cargo-deny@0.22.2 cargo-audit@0.23.0
       - run: cargo deny --locked check
       - run: cargo audit
@@ -265,6 +283,9 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
       # The installer cases drive a pty through expect(1) (spec/README, sb.pty); macOS ships it.
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q expect
@@ -340,6 +361,11 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: rustup show active-toolchain
+      # One cache for the four shards (the same build); shard 0 alone saves it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          save-if: ${{ matrix.shard == 0 }}
       - run: bun install --frozen-lockfile
       - run: tools/dev-bin.sh
       - name: behaviour suite (Windows subset, spec/windows-skip.txt)
