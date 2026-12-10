@@ -802,7 +802,8 @@ fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
     } else if picked.is_empty() {
         ALL.into_iter().filter(|a| ctx.detect(*a)).collect()
     } else {
-        picked.to_vec()
+        // The usual order, not the command line's (as `install` does).
+        ALL.into_iter().filter(|a| picked.contains(a)).collect()
     };
     let legs: Vec<AgentId> = agents.iter().copied().filter(|a| a.on_windows()).collect();
     ctx.preflight(&legs, !picked.is_empty());
