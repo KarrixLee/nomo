@@ -205,7 +205,7 @@ impl Staged {
         Ok(self.installed)
     }
 
-    /// Put the old pair and its stamp back. Each new file is renamed aside (one may be running: Windows allows
+    /// Put the old pair and its stamp back (the stamp is removed instead when a file could not be put back). Each new file is renamed aside (one may be running: Windows allows
     /// the rename) to an `.old-…` name, which a later install prunes, then its old copy renamed back in; when
     /// that fails the new file goes back in its place, so the folder is never left without it (as [`place`]).
     ///
@@ -236,13 +236,18 @@ impl Staged {
                 });
             }
         }
-        if let Some(old) = &self.old_stamp
-            && let Err(e) = crate::base::fsx::atomic_write(
-                &self.installed.dir.join(STAMP_FILE),
-                old.as_bytes(),
-                None,
-            )
-        {
+        let stamp = self.installed.dir.join(STAMP_FILE);
+        // A file not put back: the folder holds a mixed pair, which no stamp may name. Without one it waits for
+        // `nomo setup` or a retry of the build that tried (`update::decide`).
+        let restored = match (&self.old_stamp, failed.is_empty()) {
+            (Some(old), true) => crate::base::fsx::atomic_write(&stamp, old.as_bytes(), None),
+            (None, true) => Ok(()),
+            (_, false) => match std::fs::remove_file(&stamp) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        };
+        if let Err(e) = restored {
             failed.push(format!("{STAMP_FILE}: {e}"));
         }
         if failed.is_empty() {
@@ -760,6 +765,37 @@ mod tests {
         staged.commit("2.5.10 two").unwrap();
         assert_eq!(installed_build(&dir).as_deref(), Some("2.5.10 two"));
         assert_eq!(names(&dir).len(), 3, "{:?}", names(&dir));
+
+        // A roll-back that cannot put the old engine back (its copy aside is gone): the new one stays, and the
+        // folder's mixed pair is labelled with no build at all.
+        write(&engine, "engine v3");
+        write(&companion, "companion v3");
+        let mut staged =
+            install_staged(&dir, src(&engine), src(&companion), "2.5.11 three").unwrap();
+        let aside = format!(
+            "{}{OLD_MARK}",
+            staged
+                .installed
+                .engine
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        );
+        for name in names(&dir) {
+            if name.starts_with(&aside) {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+        }
+        let why = staged.roll_back().unwrap_err().to_string();
+        assert!(why.contains("the new copy stays"), "{why}");
+        assert_eq!(installed_build(&dir), None, "no stamp names a mixed pair");
+        let got = Installed::at(&dir);
+        assert_eq!(std::fs::read_to_string(&got.engine).unwrap(), "engine v3");
+        assert_eq!(
+            std::fs::read_to_string(&got.companion).unwrap(),
+            "companion v2"
+        );
     }
 
     /// The point of it all: an engine that RUNS is replaced anyway (Windows cannot overwrite it, only rename

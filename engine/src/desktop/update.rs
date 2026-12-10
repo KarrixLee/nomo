@@ -18,11 +18,13 @@
 //!
 //! What is copied is what the plugin ships: both files are checked against the `SHA256SUMS` beside them
 //! before anything is copied (a half-updated `~/.nomo` never pairs a new engine with an old Nomo Desktop), and
-//! each copy again inside the install folder (`install::install_staged`).
+//! each copy again inside the install folder (`install::install_staged`). An engine the release did not ship
+//! (a developer's, which `tools/dev-bin.sh` writes over the release's file) installs nothing and counts no try.
 //!
 //! Fails quietly: a failed install puts the old pair and its stamp back (a new Nomo Desktop that does not come
-//! up included: [`apply`]'s health check), is traced (`desktop-update`), and this build tries at most
-//! [`MAX_ATTEMPTS`] times in all (`update-tried`, beside the stamp), never in a loop.
+//! up included: [`apply`]'s health check; a roll-back that cannot put a file back removes the stamp instead), is
+//! traced (`desktop-update`), and this build tries at most [`MAX_ATTEMPTS`] times in all (`update-tried`, beside
+//! the stamp), never in a loop.
 //!
 //! macOS and Linux need none of this: there is no install folder. A helper runs from the plugin's own file,
 //! which Unix can replace while it runs, and a hook of a newer build replaces an older helper; the Mac's Nomo
@@ -56,6 +58,12 @@ pub const MAX_ATTEMPTS: u32 = 2;
 /// The checksums the release ships beside the binaries (`plugin/bin/SHA256SUMS`).
 const SUMS_FILE: &str = "SHA256SUMS";
 
+/// In the state folder: touched when a busy run writes its trace line. Hooks that want a helper while an
+/// install holds the lock (the health wait, a long `nomo setup`) each start a `desktop-update` that finds it
+/// busy; at most one line per [`BUSY_TRACE_EVERY`] keeps them from filling the trace.
+const BUSY_MARK: &str = "desktop-update-busy";
+const BUSY_TRACE_EVERY: Duration = Duration::from_secs(60);
+
 /// What a build does about the install folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -73,9 +81,10 @@ pub enum Decision {
 ///
 /// - the same stamp: [`Decision::Current`];
 /// - this build tried [`MAX_ATTEMPTS`] times: keep;
-/// - no stamp: an install that was cut off (a running one keeps the old stamp until its commit, and a failed
-///   one puts it back): replace, within the tries, so the folder recovers (a second updater that finds one
-///   running finds `setup.lock` held and does nothing). The version is never ordered against an unknown one;
+/// - no stamp: replace only when THIS build already tried (its own install cut off, or a roll-back that could
+///   not put the old pair back and so removed the stamp), within the tries, so the folder recovers. Otherwise
+///   keep: an `uninstall` that stopped half way (it removes the stamp first) is never undone by a hook. The
+///   version is never ordered against an unknown one;
 /// - a stamp: replace only a strictly older version ([`version_outranks`], fail-safe on what it cannot read). The
 ///   same version with another build stamp is kept (several builds of one release would swap the folder back and
 ///   forth), except by a developer's build ([`build_differs`]). An older build never replaces a newer one.
@@ -87,7 +96,11 @@ pub fn decide(mine: &str, installed: Option<&str>, attempts: u32, dev_build: boo
         return Decision::Keep;
     }
     let Some(installed) = installed else {
-        return Decision::Replace;
+        return if attempts > 0 {
+            Decision::Replace
+        } else {
+            Decision::Keep
+        };
     };
     let (my_version, my_build) = split(mine);
     let (version, build) = split(installed);
@@ -360,6 +373,10 @@ pub enum Outcome {
     /// The folder does not need this build (another install finished first, a newer or the same version, or
     /// this build is done trying).
     Kept,
+    /// This engine is not the file the plugin's `SHA256SUMS` lists (why): a build the release did not ship (a
+    /// developer's) or a plugin folder caught half way through an update. Nothing installed, no try counted, the
+    /// helper started from this build's own file. Traced as `kept`.
+    NotShipped(String),
     /// Not installed (why, for the trace): the old pair stays, and the helper was started from this build's
     /// own file, as before this feature.
     Failed(String),
@@ -384,40 +401,44 @@ fn listed<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// The plugin's pair, each file's SHA-256 checked against the `SHA256SUMS` beside it, before anything is copied.
+/// The `SHA256SUMS` beside the plugin's engine.
 ///
 /// # Errors
 ///
-/// Why the pair is not the one the release ships: no `SHA256SUMS`, a file it does not list, another hash.
-fn shipped_pair(engine: &Path, companion: &Path) -> Result<[String; 2], String> {
+/// Why there is none to read.
+fn sums_beside(engine: &Path) -> Result<String, String> {
     let sums_file = engine
         .parent()
         .map(|bin| bin.join(SUMS_FILE))
         .ok_or("no plugin folder")?;
-    let sums =
-        fsx::read_limited(&sums_file, 4096).map_err(|_| format!("no readable {SUMS_FILE}"))?;
-    let check = |file: &Path| {
-        let name = file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("an unnamed file")?;
-        let want =
-            listed(&sums, name).ok_or_else(|| format!("{SUMS_FILE} does not list {name}"))?;
-        let got = sha256_of(file).map_err(|e| format!("{name}: {e}"))?;
-        if got.eq_ignore_ascii_case(want) {
-            Ok(got)
-        } else {
-            Err(format!("{name} is not the file {SUMS_FILE} lists"))
-        }
-    };
-    Ok([check(engine)?, check(companion)?])
+    fsx::read_limited(&sums_file, 4096).map_err(|_| format!("no readable {SUMS_FILE}"))
+}
+
+/// `file`'s SHA-256, checked against what `sums` lists for its name, before anything is copied.
+///
+/// # Errors
+///
+/// Why it is not the file the release ships: a name `sums` does not list, another hash, unreadable.
+fn shipped(sums: &str, file: &Path) -> Result<String, String> {
+    let name = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("an unnamed file")?;
+    let want = listed(sums, name).ok_or_else(|| format!("{SUMS_FILE} does not list {name}"))?;
+    let got = sha256_of(file).map_err(|e| format!("{name}: {e}"))?;
+    if got.eq_ignore_ascii_case(want) {
+        Ok(got)
+    } else {
+        Err(format!("{name} is not the file {SUMS_FILE} lists"))
+    }
 }
 
 /// `nomo desktop-update` with its facts passed in: `engine` is this build's own file (the plugin's), whose
 /// Nomo Desktop is beside it; `mine` its `<version> <build stamp>`. Skipped when this process runs elevated.
-/// Re-decides under [`install_lock`] (a missing stamp there is an install that was cut off), counts the try in
-/// [`TRIED_FILE`] BEFORE the copy (a try cut off half way counts too), checks the pair against the plugin's
-/// `SHA256SUMS`, [`apply`]s with `mine`, and traces one `desktop-update` line with the builds, whatever the end.
+/// Re-decides under [`install_lock`], checks this engine against the plugin's `SHA256SUMS` (not listed: a build
+/// the release did not ship, [`Outcome::NotShipped`], no try), counts the try in [`TRIED_FILE`] BEFORE the copy
+/// (a try cut off half way counts too), checks Nomo Desktop against `SHA256SUMS` as well, [`apply`]s with `mine`,
+/// and traces one `desktop-update` line with the builds, whatever the end (a busy one at most once a minute).
 pub fn run(dir: &Path, engine: &Path, mine: &str, paths: &StatePaths, skip_start: bool) -> Outcome {
     let dev = crate::hook::shim_upkeep::DEV_BUILD;
     let installed_build = install::installed_build(dir);
@@ -459,6 +480,18 @@ pub fn run(dir: &Path, engine: &Path, mine: &str, paths: &StatePaths, skip_start
     if decide(mine, from.as_deref(), tried, dev) != Decision::Replace {
         return trace_end(Outcome::Kept, from.as_deref(), None);
     }
+    // Not the engine the release ships: nothing failed, so no try is counted (a developer's build would burn
+    // both on a check it can never pass). Bounded all the same: this runs only when a hook wants a helper and
+    // none runs, and it starts one.
+    let sums =
+        match sums_beside(engine).and_then(|sums| shipped(&sums, engine).map(|sha| (sums, sha))) {
+            Ok(found) => found,
+            Err(why) => {
+                drop(lock);
+                start_own_helper(engine, paths, skip_start);
+                return trace_end(Outcome::NotShipped(why), from.as_deref(), None);
+            }
+        };
     let tried_file = dir.join(TRIED_FILE);
     // Unwritable: then nothing can be installed there either, and the install fails the same way.
     let _ = fsx::atomic_write(
@@ -474,13 +507,14 @@ pub fn run(dir: &Path, engine: &Path, mine: &str, paths: &StatePaths, skip_start
             )
         })
         .and_then(|companion| {
-            let [engine_sha, companion_sha] = shipped_pair(engine, &companion)?;
+            let (sums, engine_sha) = &sums;
+            let companion_sha = shipped(sums, &companion)?;
             apply(
                 &lock,
                 dir,
                 Checked {
                     path: engine,
-                    sha256: &engine_sha,
+                    sha256: engine_sha,
                 },
                 Checked {
                     path: &companion,
@@ -539,8 +573,10 @@ fn trace(
     let (result, desktop, why) = match outcome {
         Outcome::Updated(desktop) => ("updated", Some(desktop.as_str()), None),
         Outcome::Failed(why) => ("failed", None, Some(why.as_str())),
+        Outcome::Busy if !busy_trace_due(paths) => return,
         Outcome::Busy => ("busy", None, None),
         Outcome::Kept => ("kept", None, None),
+        Outcome::NotShipped(why) => ("kept", None, Some(why.as_str())),
     };
     TraceFile::new(paths.session_trace()).write(
         Clock::real().now(),
@@ -554,6 +590,20 @@ fn trace(
             why,
         },
     );
+}
+
+/// Is a busy line due ([`BUSY_MARK`] untouched for [`BUSY_TRACE_EVERY`])? If so, touches it. Racing runs may
+/// each write one at the turn of the minute; still a handful, never one per hook.
+fn busy_trace_due(paths: &StatePaths) -> bool {
+    let mark = paths.root().join(BUSY_MARK);
+    let recent = std::fs::metadata(&mark)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < BUSY_TRACE_EVERY));
+    if recent {
+        return false;
+    }
+    let _ = fsx::atomic_write(&mark, b"", Some(fsx::MODE_OWNER_ONLY));
+    true
 }
 
 /// The `desktop-update` entry: Windows' install folder, this process's own file, the state folder. Elsewhere
@@ -685,8 +735,16 @@ mod tests {
             None,
             0,
             false,
-            Decision::Replace,
-            "no stamp: a cut-off install recovers",
+            Decision::Keep,
+            "no stamp, never tried: a half-done uninstall is not undone",
+        ),
+        (
+            NEW,
+            None,
+            0,
+            true,
+            Decision::Keep,
+            "no stamp, never tried: not by a developer's build either",
         ),
         (
             NEW,
@@ -891,9 +949,10 @@ mod tests {
     }
 
     /// A newer version, or the same version, in the folder is never touched; a pair that is not what the
-    /// plugin's `SHA256SUMS` lists is never copied; an install that fails keeps the old pair and stamp, is
-    /// retried once, and then never again for this build; another install holding the lock means this one does
-    /// nothing; an install cut off (no stamp) recovers.
+    /// plugin's `SHA256SUMS` lists is never copied; an engine it does not list (a developer's build) counts no
+    /// try; an install that fails keeps the old pair and stamp, is retried once, and then never again for this
+    /// build; another install holding the lock means this one does nothing (traced once a minute); a folder with
+    /// no stamp is left alone (a half-done uninstall) unless this build's own install was cut off there.
     #[test]
     fn what_is_kept_refused_and_retried() {
         let tmp = TestDir::new("update-fail");
@@ -912,8 +971,8 @@ mod tests {
             );
         }
 
-        // An older stamp, but the plugin's pair is not what its SHA256SUMS lists (or there is none): never
-        // copied, the old pair and stamp stay; two tries at most.
+        // An older stamp, but the plugin's Nomo Desktop is not what its SHA256SUMS lists: never copied, the old
+        // pair and stamp stay; two tries at most.
         write(&dir.join("build-stamp"), OLD);
         let engine = plugin(&tmp, "engine mine", Some("desktop mine"), true);
         write(
@@ -924,11 +983,28 @@ mod tests {
             panic!("a pair SHA256SUMS does not list was installed");
         };
         assert!(why.contains("is not the file SHA256SUMS lists"), "{why}");
-        let engine = plugin(&tmp, "engine mine", Some("desktop mine"), false);
-        let Outcome::Failed(why) = run_settled(&dir, &engine, NEW, &paths) else {
-            panic!("a pair without SHA256SUMS was installed");
+        // An engine SHA256SUMS does not list, or no SHA256SUMS: not a build the release shipped. Nothing
+        // copied, and no try counted.
+        for sums in [false, true] {
+            let engine = plugin(&tmp, "engine mine", Some("desktop mine"), sums);
+            if sums {
+                write(&engine, "engine from tools/dev-bin.sh");
+            }
+            let Outcome::NotShipped(why) = run_settled(&dir, &engine, NEW, &paths) else {
+                panic!("an engine SHA256SUMS does not list was installed");
+            };
+            let want = if sums {
+                "nomo-windows-x86_64.exe is not the file"
+            } else {
+                "no readable SHA256SUMS"
+            };
+            assert!(why.contains(want), "{why}");
+            assert_eq!(attempts(&dir, NEW), 1, "no try counted");
+        }
+        let engine = plugin(&tmp, "engine mine", None, true);
+        let Outcome::Failed(_) = run_settled(&dir, &engine, NEW, &paths) else {
+            panic!("an install without Nomo Desktop beside the engine");
         };
-        assert!(why.contains("no readable SHA256SUMS"), "{why}");
         assert_eq!(attempts(&dir, NEW), MAX_ATTEMPTS);
         assert_eq!(
             std::fs::read_to_string(Installed::at(&dir).engine).unwrap(),
@@ -945,19 +1021,36 @@ mod tests {
         let failed: Vec<_> = lines.iter().filter(|l| l["result"] == "failed").collect();
         assert_eq!(failed.len(), 2, "{lines:?}");
         assert_eq!(failed[1]["attempt"], 2);
+        let not_shipped = lines
+            .iter()
+            .filter(|l| l["result"] == "kept" && l["why"].is_string());
+        assert_eq!(not_shipped.count(), 2, "{lines:?}");
 
-        // Another build of the plugin gets its own tries; setup holding the lock means it does nothing.
+        // Another build of the plugin gets its own tries; setup holding the lock means it does nothing, and
+        // many hooks finding it busy write one line, not one each.
         let other = "2.5.11 cccc";
         let held = install_lock(&paths).unwrap();
-        assert_eq!(
-            run(&dir, &engine, other, &paths, true),
-            Outcome::Busy,
-            "setup holds the lock"
-        );
+        for _ in 0..3 {
+            assert_eq!(
+                run(&dir, &engine, other, &paths, true),
+                Outcome::Busy,
+                "setup holds the lock"
+            );
+        }
         drop(held);
+        let busy = std::fs::read_to_string(paths.session_trace()).unwrap();
+        assert_eq!(busy.matches(r#""result":"busy""#).count(), 1, "{busy}");
 
-        // An install cut off half way (no stamp) is taken up again and finished.
+        // No stamp and no try of this build: an uninstall that stopped half way. Never undone.
         std::fs::remove_file(dir.join("build-stamp")).unwrap();
+        assert_eq!(run_settled(&dir, &engine, other, &paths), Outcome::Kept);
+        assert_eq!(
+            std::fs::read_to_string(Installed::at(&dir).engine).unwrap(),
+            "engine old"
+        );
+
+        // This build's own install cut off half way (no stamp, its try recorded): taken up again and finished.
+        write(&dir.join(TRIED_FILE), &format!("{other} 1"));
         assert_eq!(
             run_settled(&dir, &engine, other, &paths),
             Outcome::Updated(DesktopStart::Skipped)

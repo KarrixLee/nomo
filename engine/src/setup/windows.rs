@@ -330,16 +330,18 @@ fn take_out(
     Ok(done)
 }
 
-/// Delete Nomo's own files in `dir` (`install::is_ours`; the stamp first, so a folder left half way reads as
-/// another build), then `dir` itself. `Ok(false)`: other files are in it, so it stays. Never a recursive delete:
-/// the folder is the user's to put things in, and nothing of ours is in a subfolder.
+/// Delete Nomo's own files in `dir` (`install::is_ours`; the stamp and `update-tried` first, so a folder left
+/// half way reads as another build that no hook installs over: `desktop::update::decide`), then `dir` itself.
+/// `Ok(false)`: other files are in it, so it stays. Never a recursive delete: the folder is the user's to put
+/// things in, and nothing of ours is in a subfolder.
 fn remove_our_files(dir: &Path) -> std::io::Result<bool> {
     // Each delete tried again while a scanner (or an Explorer window) holds it for a moment.
     let remove = |file: &Path| retry_while_in_use(|| std::fs::remove_file(file));
-    let stamp = dir.join("build-stamp");
-    match remove(&stamp) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+    for first in ["build-stamp", crate::desktop::update::TRIED_FILE] {
+        match remove(&dir.join(first)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
     }
     let mut foreign = false;
     for entry in std::fs::read_dir(dir)? {
