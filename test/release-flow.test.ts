@@ -20,6 +20,7 @@ const NAMES = ["nomo-darwin", "nomo-desktop-windows-x86_64.exe", "nomo-linux-aar
 const LAUNCHERS = ["nomo-hook", "nomo-hook.exe"];
 /** The signed Mac app's downloads (NOM-341): too big for git, so only their sums are committed. */
 const APP_SUMS = "nomo-desktop-macos.sha256";
+const sum256 = (b: Buffer) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
 const appSums = (dmg = "a".repeat(64), zip = "b".repeat(64)) => `${dmg}  nomo-desktop-macos.dmg\n${zip}  nomo-desktop-macos.zip\n`;
 const VERSION = (JSON.parse(await readFile(join(REPO, "plugin", ".claude-plugin", "plugin.json"), "utf8")) as { version: string }).version;
 
@@ -86,7 +87,7 @@ const sourceStamp = (d: string) => sh(d, ["perl", join(d, "tools", "source-stamp
 /** What release.yml's commit job does on the checked-out release branch: five binaries, mode 755, the sums,
  *  BUILD_STAMP (NOM-368: the stamp, or `buildStamp`), the hook launcher pair copied from its sources, `git add -f`. `tag` makes each release's bytes differ. Each binary reports the stamp of the source it was
  *  built from (`stamp` stands in for another source). `alsoCommit` slips a file into the same commit. */
-async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; winStamp?: string; buildStamp?: string; noSetup?: boolean; appSums?: string; alsoCommit?: [string, string] } = {}): Promise<void> {
+async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; winStamp?: string; buildStamp?: string; noSetup?: boolean; appSums?: string | null; alsoCommit?: [string, string] } = {}): Promise<void> {
   await mkdir(join(d, "plugin", "bin"), { recursive: true });
   const stamp = opts.stamp ?? sourceStamp(d);
   for (const n of NAMES) {
@@ -100,8 +101,9 @@ async function releaseCommit(d: string, opts: { version?: string; mode?: number;
   await copyFile(join(d, "engine", "nomo-hook.sh"), join(d, "plugin", "bin", "nomo-hook"));
   await copyFile(join(d, "plugin", "bin", "nomo-windows-x86_64.exe"), join(d, "plugin", "bin", "nomo-hook.exe"));
   for (const n of LAUNCHERS) await chmod(join(d, "plugin", "bin", n), 0o755);
-  await writeFile(join(d, "plugin", "bin", APP_SUMS), opts.appSums ?? appSums());
-  git(d, "add", "-f", ...[...NAMES, ...LAUNCHERS].map((n) => `plugin/bin/${n}`), "plugin/bin/SHA256SUMS", "plugin/bin/BUILD_STAMP", `plugin/bin/${APP_SUMS}`);
+  const withApp = opts.appSums !== null;
+  if (withApp) await writeFile(join(d, "plugin", "bin", APP_SUMS), opts.appSums ?? appSums());
+  git(d, "add", "-f", ...[...NAMES, ...LAUNCHERS].map((n) => `plugin/bin/${n}`), "plugin/bin/SHA256SUMS", "plugin/bin/BUILD_STAMP", ...(withApp ? [`plugin/bin/${APP_SUMS}`] : []));
   if (opts.alsoCommit) {
     await writeFile(join(d, opts.alsoCommit[0]), opts.alsoCommit[1]);
     git(d, "add", opts.alsoCommit[0]);
@@ -134,7 +136,7 @@ describe("NOM-249: main never ships without the engine binaries (tools/check-shi
     const d = await repo();
     const r = check(d);
     expect(r.code).toBe(1);
-    for (const n of [...NAMES, ...LAUNCHERS, "SHA256SUMS", "BUILD_STAMP", APP_SUMS]) expect(r.out).toContain(`plugin/bin/${n} is not committed`);
+    for (const n of [...NAMES, ...LAUNCHERS, "SHA256SUMS", "BUILD_STAMP"]) expect(r.out).toContain(`plugin/bin/${n} is not committed`);
   });
 
   test("the release commit passes", async () => {
@@ -285,6 +287,16 @@ describe("NOM-266: the binaries belong to the source beside them, and nothing el
     expect(check(d).code).toBe(0);
   });
 
+  test("NOM-341: a release without the Mac app (its signing failed) still passes, with a notice", async () => {
+    const d = await repo();
+    await releaseCommit(d, { appSums: null });
+    const r = check(d);
+    expect([r.code, r.out.includes("NOTICE: no plugin/bin/nomo-desktop-macos.sha256")]).toEqual([0, true]);
+    const withApp = await repo();
+    await releaseCommit(withApp);
+    expect(check(withApp).out).not.toContain("NOTICE");
+  });
+
   test("any file in plugin/bin beyond the five binaries, the hook launcher pair, SHA256SUMS, BUILD_STAMP and the app's sums fails", async () => {
     const d = await repo();
     await releaseCommit(d);
@@ -375,9 +387,16 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     const names = commit.steps.map((s) => s.name ?? s.uses ?? "");
     const at = commit.steps.findIndex((s) => s.uses?.startsWith("actions/attest-build-provenance@"));
     expect(commit.steps[at]!.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
-    // NOM-341: and the Mac app's zip and dmg, from the sign leg the job took (not committed: too big for git).
-    const app = ["artifacts/nomo-darwin/nomo-desktop-macos.dmg", "artifacts/nomo-darwin/nomo-desktop-macos.zip"];
-    expect(commit.steps[at]!.with!["subject-path"]!.trim().split("\n").sort()).toEqual([...NAMES.map((n) => `plugin/bin/${n}`), ...app].sort());
+    expect(commit.steps[at]!.with!["subject-path"]!.trim().split("\n").sort()).toEqual(NAMES.map((n) => `plugin/bin/${n}`).sort());
+    // NOM-341: the Mac app's zip and dmg in a step of their own, only when the committed leg made the app, so a
+    // failed app never stops the engines' attestation; also before the commit.
+    const appAt = commit.steps.findIndex((s) => s.name === "build provenance attestation (Mac app)");
+    const app = commit.steps[appAt] as { if?: string; uses?: string; with?: Record<string, string> };
+    expect(app.uses).toBe(commit.steps[at]!.uses);
+    expect(app.if).toBe("${{ steps.sums.outputs.app == 'true' }}");
+    expect(app.with!["subject-path"]!.trim().split("\n").sort()).toEqual(["artifacts/nomo-desktop-macos/nomo-desktop-macos.dmg", "artifacts/nomo-desktop-macos/nomo-desktop-macos.zip"]);
+    expect(appAt).toBeGreaterThan(names.indexOf("SHA256SUMS and BUILD_STAMP"));
+    expect(appAt).toBeLessThan(names.indexOf("commit"));
     expect(at).toBeGreaterThan(names.indexOf("SHA256SUMS and BUILD_STAMP"));
     expect(at).toBeLessThan(names.indexOf("commit"));
   });
@@ -404,17 +423,24 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
   });
 });
 
-describe("NOM-341: release.yml's commit job takes the Mac app from the sign leg that finished, with that leg's nomo-darwin inside", () => {
+describe("NOM-341: release.yml's commit job takes the Mac app only from the leg whose nomo-darwin it commits, and ships the engines without it", () => {
   const wf = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release.yml"), "utf8")) as {
     jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
   };
   const step = wf.jobs.commit!.steps.find((s) => s.name === "SHA256SUMS and BUILD_STAMP")!;
 
-  /** The step as the commit job runs it (`bash -e`), on stand-in artifacts: only `legs` signed, and the app zip's
-   *  inner nomo is `inner` (default: that leg's nomo-darwin). `tamper` changes the dmg after its sum was taken. */
-  async function run(legs: string[], opts: { inner?: string; tamper?: boolean } = {}): Promise<{ code: number; out: string; d: string }> {
+  /** The step as the commit job runs it (`bash -e`), on stand-in artifacts: `legs` signed nomo-darwin, `appLegs` also
+   *  made the app. The app zip's inner nomo is `inner` (default: that leg's nomo-darwin); `tamper` changes the dmg
+   *  after its sum was taken; `stale` commits an earlier release's app sums first. */
+  async function run(legs: string[], appLegs: string[], opts: { inner?: string; tamper?: boolean; stale?: boolean } = {}) {
     const d = await repo();
     await copyFile(join(REPO, "tools", "check-release-binary.sh"), join(d, "tools", "check-release-binary.sh"));
+    if (opts.stale) {
+      await mkdir(join(d, "plugin", "bin"), { recursive: true });
+      await writeFile(join(d, "plugin", "bin", APP_SUMS), appSums());
+      git(d, "add", "-f", `plugin/bin/${APP_SUMS}`);
+      git(d, "commit", "-qm", "an earlier release");
+    }
     await mkdir(join(d, "artifacts"));
     const stamp = sourceStamp(d);
     const sum = (dir: string, files: string[]) =>
@@ -426,10 +452,14 @@ describe("NOM-341: release.yml's commit job takes the Mac app from the sign leg 
     }
     for (const leg of legs) {
       const a = join(d, "artifacts", `nomo-darwin-signed-on-${leg}`);
-      const macos = join(a, "app", "Nomo Desktop.app", "Contents", "MacOS");
-      await mkdir(macos, { recursive: true });
+      await mkdir(a);
       await writeFile(join(a, "nomo-darwin"), engine(VERSION, false, `nomo-darwin ${leg}`, stamp));
       await writeFile(join(a, "nomo-darwin.sha256"), sum(a, ["nomo-darwin"]));
+    }
+    for (const leg of appLegs) {
+      const a = join(d, "artifacts", `nomo-desktop-macos-signed-on-${leg}`);
+      const macos = join(a, "app", "Nomo Desktop.app", "Contents", "MacOS");
+      await mkdir(macos, { recursive: true });
       await writeFile(join(macos, "nomo"), opts.inner ?? engine(VERSION, false, `nomo-darwin ${leg}`, stamp));
       expect(sh(join(a, "app"), ["zip", "-q", "-r", "../nomo-desktop-macos.zip", "Nomo Desktop.app"]).code).toBe(0);
       await rm(join(a, "app"), { recursive: true });
@@ -437,29 +467,58 @@ describe("NOM-341: release.yml's commit job takes the Mac app from the sign leg 
       await writeFile(join(a, APP_SUMS), sum(a, ["nomo-desktop-macos.zip", "nomo-desktop-macos.dmg"]));
       if (opts.tamper) await writeFile(join(a, "nomo-desktop-macos.dmg"), "other bytes");
     }
-    const r = sh(d, ["bash", "--noprofile", "--norc", "-e", "-c", step.run!]);
-    return { ...r, d };
+    const output = join(d, "github-output");
+    const summary = join(d, "github-summary");
+    await writeFile(output, "");
+    await writeFile(summary, "");
+    const r = sh(d, ["bash", "--noprofile", "--norc", "-e", "-c", step.run!], { GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary });
+    const sums = await readFile(join(d, "plugin", "bin", APP_SUMS), "utf8").catch(() => null);
+    return { ...r, d, app: (await readFile(output, "utf8")).includes("app=true"), summary: await readFile(summary, "utf8"), sums };
   }
 
+  test("the sign job uploads nomo-darwin before any app step, and no app step can fail the leg", () => {
+    const sign = (wf.jobs.sign as unknown as { steps: { name?: string; id?: string; run?: string; uses?: string; with?: Record<string, string>; "continue-on-error"?: boolean }[] }).steps;
+    const core = sign.findIndex((s) => s.with?.name === "nomo-darwin-signed-on-${{ matrix.leg }}");
+    const app = sign.findIndex((s) => s.id === "app");
+    expect(core).toBeGreaterThan(-1);
+    expect(app).toBeGreaterThan(core);
+    for (const s of sign.slice(0, core + 1)) expect(s.run ?? "").not.toContain("sign-macos.sh app");
+    const appSteps = sign.slice(app).filter((s) => s.id === "app" || s.id === "app-check" || s.with?.name === "nomo-desktop-macos-signed-on-${{ matrix.leg }}");
+    expect(appSteps.length).toBe(3);
+    for (const s of appSteps) expect([s.id ?? s.with?.name, s["continue-on-error"]]).toEqual([s.id ?? s.with?.name, true]);
+  });
   test("only the Intel leg signed: its nomo-darwin and its app's sums are taken", async () => {
     expect(step.run).toBeDefined();
-    const r = await run(["x86_64"]);
-    expect([r.code, r.out]).toEqual([0, expect.stringContaining("signed on the x86_64 runner")]);
-    expect(await readFile(join(r.d, "plugin", "bin", APP_SUMS), "utf8")).toBe(await readFile(join(r.d, "artifacts", "nomo-darwin", APP_SUMS), "utf8"));
+    const r = await run(["x86_64"], ["x86_64"]);
+    expect([r.code, r.out.includes("signed on the x86_64 runner"), r.app]).toEqual([0, true, true]);
+    expect(r.sums).toBe(await readFile(join(r.d, "artifacts", "nomo-desktop-macos", APP_SUMS), "utf8"));
     expect(await readFile(join(r.d, "plugin", "bin", "nomo-darwin"), "utf8")).toContain("nomo-darwin x86_64");
   });
-  test("both legs signed: the arm64 leg's", async () => {
-    const r = await run(["arm64", "x86_64"]);
-    expect([r.code, r.out.includes("signed on the arm64 runner")]).toEqual([0, true]);
+  test("both legs made everything: the arm64 leg's engine and app", async () => {
+    const r = await run(["arm64", "x86_64"], ["arm64", "x86_64"]);
+    expect([r.code, r.out.includes("signed on the arm64 runner"), r.app]).toEqual([0, true, true]);
+    expect(r.sums).toContain(sum256(await readFile(join(r.d, "artifacts", "nomo-desktop-macos", "nomo-desktop-macos.dmg"))));
+    expect(await readFile(join(r.d, "artifacts", "nomo-desktop-macos", "nomo-desktop-macos.dmg"), "utf8")).toBe("dmg arm64");
+  });
+  test("the app failed on the committed leg: the engines are still committed, with a warning and no app sums, and the other leg's app is never used", async () => {
+    const r = await run(["arm64", "x86_64"], ["x86_64"]);
+    expect([r.code, r.out.includes("signed on the arm64 runner"), r.app, r.sums]).toEqual([0, true, false, null]);
+    expect(r.out).toContain("::warning title=No Mac app in this release::No signed Nomo Desktop.app from the arm64 sign leg");
+    expect(r.summary).toContain("> [!WARNING]");
+    for (const n of NAMES) expect((await readFile(join(r.d, "plugin", "bin", n), "utf8")).length).toBeGreaterThan(0);
+  });
+  test("no app: an earlier release's app sums are removed, never shipped beside new engines", async () => {
+    const r = await run(["arm64"], [], { stale: true });
+    expect([r.code, r.app, r.sums]).toEqual([0, false, null]);
+    expect(git(r.d, "diff", "--cached", "--name-status")).toBe(`D\tplugin/bin/${APP_SUMS}`);
   });
   test("an app whose nomo is not the committed nomo-darwin fails", async () => {
-    expect((await run(["arm64"], { inner: "#!/bin/sh\n# another build\n" })).code).not.toBe(0);
+    expect((await run(["arm64"], ["arm64"], { inner: "#!/bin/sh\n# another build\n" })).code).not.toBe(0);
   });
   test("a dmg or zip that does not match the leg's sums fails", async () => {
-    expect((await run(["arm64"], { tamper: true })).code).not.toBe(0);
+    expect((await run(["arm64"], ["arm64"], { tamper: true })).code).not.toBe(0);
   });
 });
-
 describe("NOM-368: release-build.yml's `update keys` step refuses the placeholder key only when NOMO_UPDATE_KEYS is `required`", () => {
   const wf = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as {
     env: Record<string, string>; jobs: Record<string, { steps: { id?: string; run?: string }[] }>;

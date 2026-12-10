@@ -12,6 +12,12 @@
 name: release-build
 on:
   workflow_call:
+    inputs:
+      # NOM-341: run the sign job's Mac app steps here with ad-hoc signatures (ci.yml's dry run). release.yml passes
+      # false: its sign job signs the real app, and hdiutil need not run twice.
+      app-dry-run:
+        type: boolean
+        default: true
 permissions:
   contents: read
 env:
@@ -267,6 +273,7 @@ jobs:
       # verify), the zip, the dmg (hdiutil) and its signature. Only the Developer ID, notarisation and stapling
       # are left for the real run. Sizes go to the run summary.
       - name: Nomo Desktop.app, ad-hoc
+        if: ${{ inputs.app-dry-run }}
         run: |
           tools/sign-macos.sh app out/nomo-desktop-macos-unsigned.zip - out-adhoc --unsigned
           for f in out/nomo-desktop-macos-unsigned.zip out-adhoc/nomo-desktop-macos.zip out-adhoc/nomo-desktop-macos.dmg; do
@@ -283,7 +290,8 @@ jobs:
             out/nomo-darwin-unsigned.sha256
           if-no-files-found: error
       # To look at, never shipped: the dry run's ad-hoc app (open the zip's app, or the dmg) and its sums.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - if: ${{ inputs.app-dry-run }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nomo-desktop-macos-adhoc
           path: out-adhoc/

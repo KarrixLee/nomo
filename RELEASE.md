@@ -332,9 +332,10 @@ aarch64 and macOS. It fails unless:
   `SHA256SUMS` and Claude Code's hook launcher pair (NOM-333, since 2.5.8): `nomo-hook`, a byte copy of
   `engine/nomo-hook.sh`, and `nomo-hook.exe`, a byte copy of `nomo-windows-x86_64.exe`, both mode 755, and
   `BUILD_STAMP` (NOM-368, since 2.5.8): the build stamp, which must equal the checked-out `engine/`'s
-  (`tools/source-stamp.pl`), for `tools/sign-update.sh`, and `nomo-desktop-macos.sha256` (NOM-341, since
-  2.5.8): one SHA-256 each for the Mac app's `nomo-desktop-macos.dmg` and `nomo-desktop-macos.zip`, which
-  are not in git (Each release, step 5);
+  (`tools/source-stamp.pl`), for `tools/sign-update.sh`, and, when the release made the Mac app,
+  `nomo-desktop-macos.sha256` (NOM-341, since 2.5.8): one SHA-256 each for `nomo-desktop-macos.dmg` and
+  `nomo-desktop-macos.zip`, which are not in git (Each release, step 5). Without it the check passes with a
+  notice: the Mac app never holds back the engines;
 - `SHA256SUMS` lists exactly them and matches;
 - `engine/`, `rust-toolchain.toml` and `plugin.json` are unchanged since the commit that last touched
   `SHA256SUMS`, so the binaries are the build of the source beside them (any change there needs the release
@@ -450,11 +451,23 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    checks, `shipped-binaries` included, run on the signed files.
 5. Then tag. **Tag after the binary commit**, so the tag holds the files.
    Nomo Desktop for macOS (NOM-341, from 2.5.8) is not in git: the run's `nomo-desktop-macos` artifact holds
-   the signed, notarised `nomo-desktop-macos.dmg` and `nomo-desktop-macos.zip` (kept 90 days). Download it
-   (`gh run download <run-id> -n nomo-desktop-macos`), check it against the committed sums
-   (`shasum -a 256 -c plugin/bin/nomo-desktop-macos.sha256`, run beside the two files) and the attestation
-   (`gh attestation verify nomo-desktop-macos.dmg --repo KarrixLee/nomo`, and the zip), and attach both to
-   the GitHub release for the tag when you publish it.
+   the signed, notarised `nomo-desktop-macos.dmg` and `nomo-desktop-macos.zip` (kept 90 days). If the run
+   warned "No Mac app in this release" (an Apple rejection or an `hdiutil` failure on the leg whose
+   `nomo-darwin` was committed), the engines shipped without it: read that leg's Nomo Desktop.app step, fix,
+   and run the release workflow again. Otherwise download it (`gh run download <run-id> -n nomo-desktop-macos`),
+   check it against the committed sums (`shasum -a 256 -c plugin/bin/nomo-desktop-macos.sha256`, run beside
+   the two files) and against the attestation, with the same strict identity `tools/sign-update.sh` uses
+   (`<built>` is the commit the run built, the parent of its binary commit):
+
+   ```
+   for f in nomo-desktop-macos.dmg nomo-desktop-macos.zip; do
+     gh attestation verify "$f" --repo KarrixLee/nomo \
+       --cert-identity "https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/<version>" \
+       --source-ref refs/heads/release/<version> --source-digest <built> --deny-self-hosted-runners
+   done
+   ```
+
+   Then attach both to the GitHub release for the tag when you publish it.
 6. Merge release → main. The pull request's `shipped-binaries` checks are red until step 2's commit is on
    the branch: never merge it red.
 7. Merge main → dev with the script, never a plain `git merge main` (NOM-251):
@@ -498,10 +511,11 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
     each (the x86_64 file runs under Rosetta). It builds Nomo Desktop too, and `tools/sign-macos.sh assemble`
     makes the unsigned `Nomo Desktop.app` (NOM-341: `nomo-desktop` and `nomo` universal in `Contents/MacOS`,
     `LSUIElement`, the plugin's version, the programs' minimum macOS, the icon from `engine/macos`, the plugin
-    without `bin/` in `Contents/Resources/plugin`). The sign job's app steps then run on it with ad-hoc
-    signatures (`app --unsigned`): the seal, the zip and the dmg are proven on every dry run; only the
-    Developer ID, notarisation and stapling wait for the real one. The ad-hoc app is uploaded as
-    `nomo-desktop-macos-adhoc` to look at (never shipped).
+    without `bin/` in `Contents/Resources/plugin`). On ci.yml's dry run (input `app-dry-run`, off when
+    release.yml calls it) the sign job's app steps then run on it with ad-hoc signatures (`app --unsigned`):
+    the seal, the zip and the dmg are proven on every dry run; only the Developer ID, notarisation and
+    stapling wait for the real one. The ad-hoc app is uploaded as `nomo-desktop-macos-adhoc` to look at
+    (never shipped).
   - **windows** (NOM-320): `engine/build-release.sh --target x86_64-pc-windows-msvc` on `windows-latest`
     (Git Bash; the C runtime linked in, so no Visual C++ Redistributable), the same checks, and no
     `vcruntime`/`msvcp` DLL named in the file. **Unsigned** until NOM-324 (Authenticode, OV certificate):
@@ -516,10 +530,12 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
     branch learns about a broken build or budget before its `[release-build]` commit.
 - **sign:** checks the macOS files' SHA-256, then `tools/sign-macos.sh sign` joins them with `lipo`, runs
   the path check, signs with hardened runtime and notarises. Then `codesign --verify`, `--version` and
-  `--dev-build` on the signed file. `tools/sign-macos.sh app` (NOM-341) puts that signed `nomo-darwin`, byte
-  for byte, into the app, signs the app (hardened runtime; this signs `nomo-desktop`), notarises and staples
-  it, zips it, builds the dmg with `hdiutil`, signs, notarises and staples that. The check step re-verifies
-  both (`codesign --verify --deep --strict`, `stapler validate`, the inner `nomo` equal to `nomo-darwin`).
+  `--dev-build` on the signed file, and its upload. Only then, in steps that cannot fail the leg
+  (`continue-on-error`), `tools/sign-macos.sh app` (NOM-341) puts that signed `nomo-darwin`, byte for byte,
+  into the app, signs the app (hardened runtime; this signs `nomo-desktop`), notarises and staples it, zips
+  it, builds the dmg with `hdiutil` (one retry), signs, notarises and staples that. Its own check step
+  re-verifies both (`codesign --verify --deep --strict`, `stapler validate`, the inner `nomo` equal to
+  `nomo-darwin`) before the separate `nomo-desktop-macos-signed-on-<leg>` upload.
 - **commit:** checks every file's SHA-256, writes `plugin/bin/SHA256SUMS` and `plugin/bin/BUILD_STAMP` (the
   Linux x86_64 engine's `--build-stamp`, which must equal the source's), copies the hook launcher pair
   (`engine/nomo-hook.sh` to `nomo-hook`, the Windows engine to `nomo-hook.exe`), then `git add -f` the five
@@ -527,10 +543,12 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
   made with the workflow's token starts no other workflow. Before the commit it makes a build provenance
   attestation for the five binaries (`actions/attest-build-provenance`, NOM-368): Sigstore-signed, it names
   this workflow file, the `release/<version>` ref and the commit built. `tools/sign-update.sh` checks it.
-  Nomo Desktop for macOS (NOM-341) comes from the same sign leg as `nomo-darwin`: the job checks its sums and
-  that the app's `nomo` is the committed `nomo-darwin`, commits only `plugin/bin/nomo-desktop-macos.sha256`
-  (the dmg and the zip are about 11 MB each, the zip a second copy of `nomo-darwin`: too big for every plugin
-  update), attests both files and uploads them as the `nomo-desktop-macos` artifact (step 5).
+  Nomo Desktop for macOS (NOM-341) comes only from the same sign leg as `nomo-darwin`, never the other one:
+  the job checks its sums and that the app's `nomo` is the committed `nomo-darwin`, commits only
+  `plugin/bin/nomo-desktop-macos.sha256` (the dmg and the zip are about 11 MB each, the zip a second copy of
+  `nomo-darwin`: too big for every plugin update), attests both files and uploads them as the
+  `nomo-desktop-macos` artifact (step 5). When that leg made no app, the engines are committed anyway, with a
+  warning on the run and no app sums (an earlier release's are removed).
 
 What each job can reach:
 

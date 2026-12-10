@@ -8,11 +8,12 @@
 #   - nomo-darwin, nomo-linux-x86_64, nomo-linux-aarch64, nomo-windows-x86_64.exe (NOM-320) and Nomo Desktop for
 #     Windows, nomo-desktop-windows-x86_64.exe (NOM-331), are committed under plugin/bin/, mode 100755, and
 #     nothing else is (NOM-266: plugin/bin is exactly those five, SHA256SUMS, BUILD_STAMP, Claude Code's hook
-#     launcher pair and nomo-desktop-macos.sha256);
-#   - plugin/bin/nomo-desktop-macos.sha256 (NOM-341) lists exactly the signed Mac app's two downloads,
-#     nomo-desktop-macos.dmg and nomo-desktop-macos.zip, each with a SHA-256. The files themselves are too big for
-#     git: the release workflow attests them and the owner attaches them to the GitHub release, so only the
-#     sums' shape can be checked here;
+#     launcher pair, and nomo-desktop-macos.sha256 when the release made the Mac app);
+#   - plugin/bin/nomo-desktop-macos.sha256 (NOM-341), when committed, lists exactly the signed Mac app's two
+#     downloads, nomo-desktop-macos.dmg and nomo-desktop-macos.zip, each with a SHA-256. The files themselves are
+#     too big for git: the release workflow attests them and the owner attaches them to the GitHub release, so
+#     only the sums' shape can be checked here. It is optional: the Mac app never holds back the engines (an
+#     Apple rejection leaves a release without it, and the release workflow warns), so its absence is a notice;
 #   - the launcher pair (NOM-333) is committed, mode 100755: plugin/bin/nomo-hook is byte for byte
 #     engine/nomo-hook.sh and plugin/bin/nomo-hook.exe byte for byte nomo-windows-x86_64.exe (hooks.json runs
 #     bin/nomo-hook, which Windows completes with .exe), so neither is listed in SHA256SUMS;
@@ -47,17 +48,20 @@ fail() { echo "check-shipped-binaries: $*" >&2; status=1; }
 names="nomo-darwin nomo-desktop-windows-x86_64.exe nomo-linux-aarch64 nomo-linux-x86_64 nomo-windows-x86_64.exe"
 os=${NOMO_CHECK_OS:-$(uname -s)}
 
-for n in $names nomo-hook nomo-hook.exe SHA256SUMS BUILD_STAMP nomo-desktop-macos.sha256; do
+for n in $names nomo-hook nomo-hook.exe SHA256SUMS BUILD_STAMP; do
   mode=$(git ls-files -s -- "plugin/bin/$n" | cut -d' ' -f1)
   if [ -z "$mode" ]; then fail "plugin/bin/$n is not committed (run the release workflow on release/<version> first)"
-  elif [ "$n" != SHA256SUMS ] && [ "$n" != BUILD_STAMP ] && [ "$n" != nomo-desktop-macos.sha256 ] && [ "$mode" != 100755 ]; then fail "plugin/bin/$n is committed as mode $mode, not 100755"
+  elif [ "$n" != SHA256SUMS ] && [ "$n" != BUILD_STAMP ] && [ "$mode" != 100755 ]; then fail "plugin/bin/$n is committed as mode $mode, not 100755"
   fi
 done
+app=
+[ -z "$(git ls-files -- plugin/bin/nomo-desktop-macos.sha256)" ] || app="plugin/bin/nomo-desktop-macos.sha256 "
 files=$(git ls-files plugin/bin | LC_ALL=C sort | tr '\n' ' ')
-want="plugin/bin/BUILD_STAMP plugin/bin/SHA256SUMS plugin/bin/nomo-darwin plugin/bin/nomo-desktop-macos.sha256 plugin/bin/nomo-desktop-windows-x86_64.exe plugin/bin/nomo-hook plugin/bin/nomo-hook.exe plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-windows-x86_64.exe "
+want="plugin/bin/BUILD_STAMP plugin/bin/SHA256SUMS plugin/bin/nomo-darwin ${app}plugin/bin/nomo-desktop-windows-x86_64.exe plugin/bin/nomo-hook plugin/bin/nomo-hook.exe plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-windows-x86_64.exe "
 [ "$files" = "$want" ] || fail "plugin/bin holds '$files', not exactly '$want'"
 [ "$status" = 0 ] || exit 1
-echo "check-shipped-binaries: the five binaries, the hook launcher pair, SHA256SUMS, BUILD_STAMP and the Mac app's sums are committed, the programs 100755, nothing else"
+echo "check-shipped-binaries: the five binaries, the hook launcher pair, SHA256SUMS and BUILD_STAMP are committed, the programs 100755, nothing else"
+[ -n "$app" ] || echo "check-shipped-binaries: NOTICE: no plugin/bin/nomo-desktop-macos.sha256, so this release has no Mac app (NOM-341: see the release run's warning)"
 
 if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
   fail "the checkout is shallow, so the binary commit cannot be found (check out with fetch-depth: 0)"
@@ -86,9 +90,11 @@ listed=$(awk '{ sub(/^\*/, "", $2); print $2 }' plugin/bin/SHA256SUMS | sort | t
 [ "$listed" = "$names " ] || fail "plugin/bin/SHA256SUMS lists '$listed', not exactly '$names'"
 if command -v sha256sum >/dev/null 2>&1; then sum="sha256sum"; else sum="shasum -a 256"; fi
 (cd plugin/bin && $sum -c SHA256SUMS) || fail "a binary does not match plugin/bin/SHA256SUMS"
-app_sums=$(LC_ALL=C sort -k2 plugin/bin/nomo-desktop-macos.sha256 | tr '\n' ';')
-printf '%s\n' "$app_sums" | grep -Eqx '[0-9a-f]{64}  nomo-desktop-macos\.dmg;[0-9a-f]{64}  nomo-desktop-macos\.zip;' ||
-  fail "plugin/bin/nomo-desktop-macos.sha256 is not one SHA-256 each for nomo-desktop-macos.dmg and nomo-desktop-macos.zip"
+if [ -n "$app" ]; then
+  app_sums=$(LC_ALL=C sort -k2 plugin/bin/nomo-desktop-macos.sha256 | tr '\n' ';')
+  printf '%s\n' "$app_sums" | grep -Eqx '[0-9a-f]{64}  nomo-desktop-macos\.dmg;[0-9a-f]{64}  nomo-desktop-macos\.zip;' ||
+    fail "plugin/bin/nomo-desktop-macos.sha256 is not one SHA-256 each for nomo-desktop-macos.dmg and nomo-desktop-macos.zip"
+fi
 cmp -s plugin/bin/nomo-hook engine/nomo-hook.sh || fail "plugin/bin/nomo-hook is not engine/nomo-hook.sh byte for byte: run the release workflow on this commit again"
 cmp -s plugin/bin/nomo-hook.exe plugin/bin/nomo-windows-x86_64.exe || fail "plugin/bin/nomo-hook.exe is not nomo-windows-x86_64.exe byte for byte: run the release workflow on this commit again"
 [ "$status" = 0 ] || exit 1

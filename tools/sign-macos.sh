@@ -191,6 +191,10 @@ check_app() {
     [ -s "$c/Resources/$f" ] || { echo "$c/Resources/$f is missing" >&2; exit 1; }
   done
   [ ! -e "$c/Resources/plugin/bin" ] || { echo "$c/Resources/plugin/bin exists: the programs belong in Contents/MacOS" >&2; exit 1; }
+  # Code lives in Contents/MacOS only (TN2206): no Mach-O file anywhere in Resources.
+  while IFS= read -r -d '' f; do
+    case "$(file -b "$f")" in *Mach-O*) echo "$f is a Mach-O file in Resources: code belongs in Contents/MacOS" >&2; exit 1 ;; esac
+  done < <(find "$c/Resources" -type f -print0)
   echo "check_app: $APP_ID $(version), menu bar only, macOS $(key LSMinimumSystemVersion) or later, both programs universal"
 }
 
@@ -294,12 +298,15 @@ app() {
   need_keys
   mkdir -p "$WORK/app" "$WORK/dmg"
   ditto -x -k "$zip" "$WORK/app"
+  # Exactly the app, and no symlink anywhere in it: nothing the copies below could be steered through.
+  [ "$(ls -A "$WORK/app")" = "$APP_NAME.app" ] || { echo "$zip holds more than $APP_NAME.app" >&2; exit 1; }
+  if [ -n "$(find "$WORK/app" -type l)" ]; then echo "$zip holds a symlink: $(find "$WORK/app" -type l | head -n 3)" >&2; exit 1; fi
   check_app "$app"
 
   # 1. The inner nomo. With an identity it is the file `sign` made, already signed (Developer ID, hardened
   #    runtime, gg.nomo.engine) and NEVER re-signed: the app must carry the plugin's nomo byte for byte.
   #    Ad-hoc (--unsigned), the app's own unsigned file gets the same signature shape without an identity.
-  if [ "$nomo" != - ]; then cp "$nomo" "$app/Contents/MacOS/nomo"; fi
+  if [ "$nomo" != - ]; then rm -f "$app/Contents/MacOS/nomo" && cp "$nomo" "$app/Contents/MacOS/nomo"; fi
   if [ "$SIGN" = 1 ]; then
     codesign --verify --strict "$app/Contents/MacOS/nomo"
   else
@@ -337,7 +344,12 @@ app() {
   #    notarised and stapled, so a browser download opens offline with only the usual question.
   ditto "$app" "$WORK/dmg/$APP_NAME.app"
   ln -s /Applications "$WORK/dmg/Applications"
-  hdiutil create -volname "$APP_NAME" -srcfolder "$WORK/dmg" -format ULFO -ov "$dmg"
+  # One retry: hdiutil create fails now and then on hosted runners ("Resource busy"), a flake, not our input.
+  hdiutil create -volname "$APP_NAME" -srcfolder "$WORK/dmg" -format ULFO -ov "$dmg" || {
+    echo "hdiutil create failed (exit $?); retrying once in 15 s" >&2
+    sleep 15
+    hdiutil create -volname "$APP_NAME" -srcfolder "$WORK/dmg" -format ULFO -ov "$dmg"
+  }
   codesign_one "$dmg"
   codesign --verify --strict --verbose=2 "$dmg"
   if [ "$NOTARIZE" = 1 ]; then

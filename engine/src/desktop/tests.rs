@@ -155,7 +155,10 @@ fn the_companion_names() {
     // The release's Nomo Desktop.app (NOM-341) carries these same names.
     assert!(signing.contains(&format!("APP_NAME=\"{}\"", ids::APP_NAME)));
     assert!(signing.contains(&format!("APP_ID=\"{}\"", ids::BUNDLE_ID)));
-    assert!(signing.contains(&format!("<string>{}</string>", ids::BINARY_NAME)));
+    assert!(signing.contains(&format!(
+        "<key>CFBundleExecutable</key>\n\t<string>{}</string>",
+        ids::BINARY_NAME
+    )));
     assert_ne!(ids::BUNDLE_ID, "gg.nomo.engine");
     assert_ne!(ids::BUNDLE_ID, "karrix.api-status");
 }
