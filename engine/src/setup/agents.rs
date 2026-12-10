@@ -259,6 +259,17 @@ fn npm_native_claude(path: &str) -> Result<String, bool> {
     Err(shim)
 }
 
+/// OpenCode loads Nomo: the first readable global stub (`opencode_stub_paths`) re-exports a checkout's bundle
+/// (`opencode_update::accepted_target`), exactly what `opencode-update --global` looks for before it updates.
+fn has_global_opencode_stub() -> bool {
+    /// A stub is a two-line file; past this it is not one of ours (as the updater's read limit).
+    const LIMIT: usize = 1024 * 1024;
+    crate::base::paths::opencode_stub_paths(&process_env)
+        .iter()
+        .find_map(|p| crate::base::fsx::read_limited_following(Path::new(p), LIMIT).ok())
+        .is_some_and(|text| crate::commands::opencode_update::accepted_target(&text).is_some())
+}
+
 fn file_contains(path: &str, needle: &str) -> bool {
     super::read_text(path).is_some_and(|t| t.contains(needle))
 }
@@ -303,9 +314,11 @@ impl Ctx {
             .map_or(Installed::No, Installed::Marketplace),
             AgentId::Codex => host_has_nomo(&format!("{home}/.codex/plugins/cache"), "nomo")
                 .map_or(Installed::No, Installed::Marketplace),
-            // Updatable: the checkout has its engine, whose `opencode-update` knows how. An older ~/.nomo takes
-            // the install path, which pulls and thereby brings one.
-            AgentId::OpenCode => yes(Self::exists(&self.engine())),
+            // Updatable: the checkout has its engine, whose `opencode-update` knows how, AND OpenCode loads it
+            // through Nomo's global stub, which is what that updater follows (no stub: it refuses, so
+            // `uninstall --opencode`, which keeps the checkout, then setup again would fail). Otherwise the
+            // install path: it pulls an older ~/.nomo (bringing an engine) and writes the stub.
+            AgentId::OpenCode => yes(Self::exists(&self.engine()) && has_global_opencode_stub()),
             // Our own bundle name in the agent's own file: one only Nomo ships.
             AgentId::Cursor => yes(file_contains(
                 &format!("{}/hooks.json", cursor_home(&process_env)),

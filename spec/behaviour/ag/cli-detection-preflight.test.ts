@@ -118,7 +118,8 @@ spec("BS-AG-66", "installer: an installed OpenCode is checked read-only for upda
   const updater = (says: string) => fakeEngine(sb, sb.path("~/.nomo/plugin"), says);
   const { calls } = updater(`echo "behind: 2.5.3 → 2.5.4"`);
   sb.write("~/.nomo/.git/HEAD", "ref: refs/heads/main\n");
-  sb.write("~/.config/opencode/.keep", "");
+  // Installed = OpenCode loads it: Nomo's global stub, re-exporting the checkout's bundle (what the updater follows).
+  sb.write("~/.config/opencode/plugins/nomo.js", `// nomo-opencode-install\nexport { default } from "${sb.home}/.nomo/plugin/dist/opencode.js";\n`);
   const home = realpathSync(sb.home);
 
   const plan = await cli.run(["--dry-run", "--opencode"], { cwd: sb.root });
