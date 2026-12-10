@@ -53,6 +53,10 @@
 #                       local folder, instead of GitHub.
 #   NOMO_NPM_TARBALL    with NOMO_SIGN_TEST_KEY only: a local tarball in place of the registry download.
 set -euo pipefail
+# No GIT_* setting of the calling shell reaches any git below (GIT_CONFIG_COUNT/KEY/VALUE, GIT_CONFIG_PARAMETERS,
+# GIT_EXEC_PATH, GIT_ALLOW_PROTOCOL, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES, ...): each can run a
+# command or swap objects. The script sets its own (G below).
+unset "${!GIT_@}"
 
 die() { echo "sign-update: $*" >&2; exit 1; }
 say() { echo "sign-update: $*"; }
