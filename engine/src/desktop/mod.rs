@@ -14,6 +14,7 @@ pub mod install;
 pub mod keeper;
 pub mod login_item;
 pub mod menu;
+pub mod update;
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};

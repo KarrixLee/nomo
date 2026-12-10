@@ -522,6 +522,7 @@ mod tests {
             ("setup/commands.rs", include_str!("commands.rs")),
             ("commands/pair.rs", include_str!("../commands/pair.rs")),
             ("desktop/install.rs", include_str!("../desktop/install.rs")),
+            ("desktop/update.rs", include_str!("../desktop/update.rs")),
             (
                 "helper/ownership.rs",
                 include_str!("../helper/ownership.rs"),

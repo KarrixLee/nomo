@@ -259,28 +259,39 @@ fn spawn_helper() {
 ///
 /// The spawn's I/O error, or `current_exe`'s.
 pub fn spawn_helper_child() -> std::io::Result<std::process::Child> {
-    spawn_detached(&helper_program()?, &["cc-watchdog"])
+    let (program, entry) = helper_program()?;
+    spawn_detached(&program, &[entry])
 }
 
-/// The program a helper is started from: this binary. On Windows the installed copy when there is one
-/// (NOM-328): a helper runs for days, and Windows cannot replace a running `.exe`, so a helper started from
-/// the plugin's own file would make the next plugin update fail (`desktop::install`).
+/// The program a helper is started from, and its entry: `<this binary> cc-watchdog`. On Windows the
+/// installed copy when there is one (NOM-328): a helper runs for days, and Windows cannot replace a running
+/// `.exe`, so a helper started from the plugin's own file would make the next plugin update fail
+/// (`desktop::install`).
 ///
-/// Only a copy of this very build: the installed copy lags a plugin update until `nomo setup` runs again, and
-/// an older one started by a newer caller would find no reason to run (the slot is the newer build's), exit
-/// at once, and the newer build would never run. Otherwise this binary, as on Unix.
+/// Only a copy of this very build: an older one started by a newer caller would find no reason to run (the
+/// slot is the newer build's), exit at once, and the newer build would never run. When this build is NEWER
+/// than the installed copy (a plugin update, `desktop::update::decide`), `<this binary> desktop-update`
+/// instead: it brings the installed copy up to this build and then starts the helper from it, so the copy
+/// follows the plugin with no `nomo setup`. Otherwise this binary, as on Unix. (A caller that reaps what it
+/// started, the OpenCode bridge, then reaps the short-lived update.)
 ///
 /// Read on every hook that starts a helper, so it costs two file checks and one tiny read: the install
-/// folder's build stamp ([`crate::desktop::install::is_this_build`]), never the executables.
-fn helper_program() -> std::io::Result<std::path::PathBuf> {
+/// folder's build stamp ([`crate::desktop::install::installed_build`]), never the executables; and one more
+/// tiny read only when that stamp is another build's ([`crate::desktop::update::due`]).
+fn helper_program() -> std::io::Result<(std::path::PathBuf, &'static str)> {
     let me = std::env::current_exe()?;
     #[cfg(windows)]
-    if let Some(installed) = crate::desktop::install::installed(&crate::base::paths::process_env)
-        && (me == installed.engine || crate::desktop::install::is_this_build(&installed.dir))
-    {
-        return Ok(installed.engine);
+    if let Some(installed) = crate::desktop::install::installed(&crate::base::paths::process_env) {
+        use crate::desktop::{install, update};
+        let stamp = install::installed_build(&installed.dir);
+        if me == installed.engine || stamp.as_deref() == Some(install::this_build().as_str()) {
+            return Ok((installed.engine, "cc-watchdog"));
+        }
+        if update::due(&installed.dir, stamp.as_deref()) {
+            return Ok((me, update::ENTRY));
+        }
     }
-    Ok(me)
+    Ok((me, "cc-watchdog"))
 }
 
 /// Spawn `program args…` with stdio closed and in THIS process's group: `setsid()` refuses a process-group

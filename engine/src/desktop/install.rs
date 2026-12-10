@@ -121,7 +121,8 @@ pub fn install_checked(
 /// `build-stamp` in the install folder: `<version> <build stamp>` of the build installed there.
 const STAMP_FILE: &str = "build-stamp";
 
-/// Is `name` a file an install puts in the folder: the two programs and the stamp, or what they leave behind
+/// Is `name` a file an install puts in the folder: the two programs, the stamp and an update's count of its
+/// tries (`desktop::update`), or what they leave behind
 /// (a renamed-aside `.old-…` copy, a cut-off `.new` copy, an `atomic_write` temp `.<pid>.<seq>.tmp`)?
 /// `uninstall` removes these and nothing else (NOM-331).
 pub fn is_ours(name: &str) -> bool {
@@ -130,6 +131,7 @@ pub fn is_ours(name: &str) -> bool {
         format!("{}{exe}", ids::ENGINE_BINARY),
         format!("{}{exe}", ids::BINARY_NAME),
         STAMP_FILE.to_owned(),
+        super::update::TRIED_FILE.to_owned(),
     ];
     own.iter().any(|own| {
         name.strip_prefix(own.as_str()).is_some_and(|rest| {
@@ -145,7 +147,7 @@ pub fn is_ours(name: &str) -> bool {
 }
 
 /// This build: `<version> <build stamp>` (`base::version`).
-fn this_build() -> String {
+pub(crate) fn this_build() -> String {
     use crate::base::version::{BUILD_STAMP, PLUGIN_VERSION};
     format!("{PLUGIN_VERSION} {BUILD_STAMP}")
 }
@@ -154,8 +156,15 @@ fn this_build() -> String {
 /// hook path asks it before it starts a helper (`ownership::helper_program`), and `pair` before it starts the
 /// companion. A missing or unreadable stamp is another build.
 pub fn is_this_build(dir: &Path) -> bool {
+    installed_build(dir).is_some_and(|t| t == this_build())
+}
+
+/// The build `dir` holds, by its stamp (`<version> <build stamp>`, trimmed): `None` when missing or
+/// unreadable. One read of a few bytes.
+pub fn installed_build(dir: &Path) -> Option<String> {
     crate::base::fsx::read_limited(&dir.join(STAMP_FILE), 128)
-        .is_ok_and(|t| t.trim() == this_build())
+        .ok()
+        .map(|t| t.trim().to_owned())
 }
 
 /// Start the companion (a GUI program: no window, no console), detached. A second companion exits at once, and
