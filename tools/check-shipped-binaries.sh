@@ -7,7 +7,10 @@
 # It passes only when:
 #   - nomo-darwin, nomo-linux-x86_64, nomo-linux-aarch64, nomo-windows-x86_64.exe (NOM-320) and Nomo Desktop for
 #     Windows, nomo-desktop-windows-x86_64.exe (NOM-331), are committed under plugin/bin/, mode 100755, and
-#     nothing else is (NOM-266: plugin/bin is exactly those five and SHA256SUMS);
+#     nothing else is (NOM-266: plugin/bin is exactly those five, SHA256SUMS and Claude Code's hook launcher pair);
+#   - the launcher pair (NOM-333) is committed, mode 100755: plugin/bin/nomo-hook is byte for byte
+#     engine/nomo-hook.sh and plugin/bin/nomo-hook.exe byte for byte nomo-windows-x86_64.exe (hooks.json runs
+#     bin/nomo-hook, which Windows completes with .exe), so neither is listed in SHA256SUMS;
 #   - plugin/bin/SHA256SUMS is committed, lists exactly those five, and every sum matches;
 #   - engine/, rust-toolchain.toml and plugin/.claude-plugin/plugin.json are unchanged since the commit that
 #     last touched SHA256SUMS (NOM-266): this catches a stale build (binaries made from a source that changed
@@ -20,7 +23,8 @@
 #   - this machine's binary prints the version in plugin/.claude-plugin/plugin.json, is no developer's
 #     build (`--dev-build` exits 1), lists `setup` in `--entries` (NOM-340: `bunx nomo-ai` and the old
 #     installer paths run `<engine> setup`, and an engine without it exits 0 in silence), and its `--build-stamp` (the source hash engine/build.rs baked in) equals
-#     the stamp tools/source-stamp.pl computes from the checked-out engine/ (NOM-266, needs perl);
+#     the stamp tools/source-stamp.pl computes from the checked-out engine/ (NOM-266, needs perl), and both
+#     Windows files carry that same stamp in their bytes (NOM-369: they cannot run here);
 #   - on macOS (NOM-266), it passes `codesign --verify --strict`, is signed by the expected team and has the
 #     hardened runtime (both read from `codesign -dv --verbose=4`): a laptop build, ad-hoc or signed by anyone
 #     else, fails. The team is H79Y35YW74 (`Developer ID Application: Pok Man Li (H79Y35YW74)`, RELEASE.md);
@@ -37,17 +41,17 @@ fail() { echo "check-shipped-binaries: $*" >&2; status=1; }
 names="nomo-darwin nomo-desktop-windows-x86_64.exe nomo-linux-aarch64 nomo-linux-x86_64 nomo-windows-x86_64.exe"
 os=${NOMO_CHECK_OS:-$(uname -s)}
 
-for n in $names SHA256SUMS; do
+for n in $names nomo-hook nomo-hook.exe SHA256SUMS; do
   mode=$(git ls-files -s -- "plugin/bin/$n" | cut -d' ' -f1)
   if [ -z "$mode" ]; then fail "plugin/bin/$n is not committed (run the release workflow on release/<version> first)"
   elif [ "$n" != SHA256SUMS ] && [ "$mode" != 100755 ]; then fail "plugin/bin/$n is committed as mode $mode, not 100755"
   fi
 done
 files=$(git ls-files plugin/bin | LC_ALL=C sort | tr '\n' ' ')
-want="plugin/bin/SHA256SUMS plugin/bin/nomo-darwin plugin/bin/nomo-desktop-windows-x86_64.exe plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-windows-x86_64.exe "
+want="plugin/bin/SHA256SUMS plugin/bin/nomo-darwin plugin/bin/nomo-desktop-windows-x86_64.exe plugin/bin/nomo-hook plugin/bin/nomo-hook.exe plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-windows-x86_64.exe "
 [ "$files" = "$want" ] || fail "plugin/bin holds '$files', not exactly '$want'"
 [ "$status" = 0 ] || exit 1
-echo "check-shipped-binaries: the five binaries and SHA256SUMS are committed, the binaries 100755, nothing else"
+echo "check-shipped-binaries: the five binaries, the hook launcher pair and SHA256SUMS are committed, the programs 100755, nothing else"
 
 if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
   fail "the checkout is shallow, so the binary commit cannot be found (check out with fetch-depth: 0)"
@@ -76,6 +80,8 @@ listed=$(awk '{ sub(/^\*/, "", $2); print $2 }' plugin/bin/SHA256SUMS | sort | t
 [ "$listed" = "$names " ] || fail "plugin/bin/SHA256SUMS lists '$listed', not exactly '$names'"
 if command -v sha256sum >/dev/null 2>&1; then sum="sha256sum"; else sum="shasum -a 256"; fi
 (cd plugin/bin && $sum -c SHA256SUMS) || fail "a binary does not match plugin/bin/SHA256SUMS"
+cmp -s plugin/bin/nomo-hook engine/nomo-hook.sh || fail "plugin/bin/nomo-hook is not engine/nomo-hook.sh byte for byte: run the release workflow on this commit again"
+cmp -s plugin/bin/nomo-hook.exe plugin/bin/nomo-windows-x86_64.exe || fail "plugin/bin/nomo-hook.exe is not nomo-windows-x86_64.exe byte for byte: run the release workflow on this commit again"
 [ "$status" = 0 ] || exit 1
 
 want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
@@ -87,6 +93,11 @@ if "$bin" --dev-build >/dev/null 2>&1; then fail "$bin is a developer's build"; 
 stamp=$("$bin" --build-stamp 2>&1) || stamp="(exit $?) $stamp"
 source=$(perl tools/source-stamp.pl engine 2>&1) || source="(tools/source-stamp.pl failed) $source"
 [ "$stamp" = "$source" ] || fail "$bin was built from source stamped '$stamp', the checked-out engine/ stamps '$source'"
+# NOM-369: the two Windows files cannot run here, so look for the stamp in their bytes (env! stores it as a
+# plain string). A CRLF checkout once stamped them from other bytes than the tree CI tests.
+for w in nomo-windows-x86_64.exe nomo-desktop-windows-x86_64.exe; do
+  LC_ALL=C grep -a -F -q -- "$source" "plugin/bin/$w" || fail "plugin/bin/$w does not carry the checked-out engine/'s stamp '$source': built from other source bytes"
+done
 [ "$status" = 0 ] || exit 1
 echo "check-shipped-binaries: $bin reports $want, is a release build, lists setup, and was built from this engine/ ($stamp)"
 

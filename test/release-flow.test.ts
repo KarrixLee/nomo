@@ -16,6 +16,8 @@ import { spawnSync } from "node:child_process";
 
 const REPO = join(import.meta.dir, "..");
 const NAMES = ["nomo-darwin", "nomo-desktop-windows-x86_64.exe", "nomo-linux-aarch64", "nomo-linux-x86_64", "nomo-windows-x86_64.exe"];
+/** Claude Code's hook launcher pair (NOM-333): byte copies of engine/nomo-hook.sh and the Windows engine. */
+const LAUNCHERS = ["nomo-hook", "nomo-hook.exe"];
 const VERSION = (JSON.parse(await readFile(join(REPO, "plugin", ".claude-plugin", "plugin.json"), "utf8")) as { version: string }).version;
 
 const dirs: string[] = [];
@@ -63,6 +65,7 @@ async function repo(): Promise<string> {
   // The source the binaries are built from (NOM-266 ties them together).
   await mkdir(join(d, "engine", "src"), { recursive: true });
   await writeFile(join(d, "engine", "src", "main.rs"), "fn main() {}\n");
+  await writeFile(join(d, "engine", "nomo-hook.sh"), "#!/bin/sh\nexit 0\n");
   await writeFile(join(d, "rust-toolchain.toml"), "[toolchain]\nchannel = \"1.92.0\"\n");
   for (const t of ["check-no-binaries.sh", "check-shipped-binaries.sh", "merge-main-into-dev.sh", "source-stamp.pl"]) {
     await copyFile(join(REPO, "tools", t), join(d, "tools", t));
@@ -78,18 +81,22 @@ async function repo(): Promise<string> {
 const sourceStamp = (d: string) => sh(d, ["perl", join(d, "tools", "source-stamp.pl"), join(d, "engine")]).out.trim();
 
 /** What release.yml's commit job does on the checked-out release branch: five binaries, mode 755, the sums,
- *  `git add -f`. `tag` makes each release's bytes differ. Each binary reports the stamp of the source it was
+ *  the hook launcher pair copied from its sources, `git add -f`. `tag` makes each release's bytes differ. Each binary reports the stamp of the source it was
  *  built from (`stamp` stands in for another source). `alsoCommit` slips a file into the same commit. */
-async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; noSetup?: boolean; alsoCommit?: [string, string] } = {}): Promise<void> {
+async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; winStamp?: string; noSetup?: boolean; alsoCommit?: [string, string] } = {}): Promise<void> {
   await mkdir(join(d, "plugin", "bin"), { recursive: true });
   const stamp = opts.stamp ?? sourceStamp(d);
   for (const n of NAMES) {
-    await writeFile(join(d, "plugin", "bin", n), engine(opts.version ?? VERSION, opts.dev, `${n} ${opts.tag ?? ""}`, stamp, opts.noSetup));
+    const s = n.includes("windows") ? (opts.winStamp ?? stamp) : stamp;
+    await writeFile(join(d, "plugin", "bin", n), engine(opts.version ?? VERSION, opts.dev, `${n} ${opts.tag ?? ""}`, s, opts.noSetup));
     await chmod(join(d, "plugin", "bin", n), opts.mode ?? 0o755);
   }
   const sums = sh(join(d, "plugin", "bin"), ["/bin/sh", "-c", `(command -v sha256sum >/dev/null && sha256sum ${NAMES.join(" ")}) || shasum -a 256 ${NAMES.join(" ")}`]).out;
   await writeFile(join(d, "plugin", "bin", "SHA256SUMS"), opts.badSum ? sums.replace(/^[0-9a-f]/, (c) => (c === "0" ? "1" : "0")) : sums);
-  git(d, "add", "-f", ...NAMES.map((n) => `plugin/bin/${n}`), "plugin/bin/SHA256SUMS");
+  await copyFile(join(d, "engine", "nomo-hook.sh"), join(d, "plugin", "bin", "nomo-hook"));
+  await copyFile(join(d, "plugin", "bin", "nomo-windows-x86_64.exe"), join(d, "plugin", "bin", "nomo-hook.exe"));
+  for (const n of LAUNCHERS) await chmod(join(d, "plugin", "bin", n), 0o755);
+  git(d, "add", "-f", ...[...NAMES, ...LAUNCHERS].map((n) => `plugin/bin/${n}`), "plugin/bin/SHA256SUMS");
   if (opts.alsoCommit) {
     await writeFile(join(d, opts.alsoCommit[0]), opts.alsoCommit[1]);
     git(d, "add", opts.alsoCommit[0]);
@@ -122,7 +129,7 @@ describe("NOM-249: main never ships without the engine binaries (tools/check-shi
     const d = await repo();
     const r = check(d);
     expect(r.code).toBe(1);
-    for (const n of [...NAMES, "SHA256SUMS"]) expect(r.out).toContain(`plugin/bin/${n} is not committed`);
+    for (const n of [...NAMES, ...LAUNCHERS, "SHA256SUMS"]) expect(r.out).toContain(`plugin/bin/${n} is not committed`);
   });
 
   test("the release commit passes", async () => {
@@ -216,7 +223,31 @@ describe("NOM-266: the binaries belong to the source beside them, and nothing el
     expect(check(old).out).toContain("was built from source stamped ''");
   });
 
-  test("any file in plugin/bin beyond the five binaries and SHA256SUMS fails", async () => {
+  test("NOM-333: a hook launcher that is not a byte copy of its source fails, naming it", async () => {
+    for (const [file, text, says] of [
+      ["nomo-hook", "#!/bin/sh\nexec evil\n", "plugin/bin/nomo-hook is not engine/nomo-hook.sh byte for byte"],
+      ["nomo-hook.exe", "MZ other build", "plugin/bin/nomo-hook.exe is not nomo-windows-x86_64.exe byte for byte"],
+    ] as const) {
+      const d = await repo();
+      await releaseCommit(d);
+      await writeFile(join(d, "plugin", "bin", file), text);
+      git(d, "commit", "-qam", `change ${file}`);
+      const r = check(d);
+      expect([file, r.code, r.out.includes(says)]).toEqual([file, 1, true]);
+    }
+  });
+
+  test("NOM-369: a Windows file stamped from other source bytes (a CRLF checkout) fails, naming it", async () => {
+    const d = await repo();
+    await releaseCommit(d, { winStamp: "1ud3xyl" });
+    const r = check(d);
+    expect(r.code).toBe(1);
+    for (const n of ["nomo-windows-x86_64.exe", "nomo-desktop-windows-x86_64.exe"]) {
+      expect(r.out).toContain(`plugin/bin/${n} does not carry the checked-out engine/'s stamp '${sourceStamp(d)}'`);
+    }
+  });
+
+  test("any file in plugin/bin beyond the five binaries, the hook launcher pair and SHA256SUMS fails", async () => {
     const d = await repo();
     await releaseCommit(d);
     await writeFile(join(d, "plugin", "bin", "helper.dylib"), "x");

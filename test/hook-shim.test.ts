@@ -28,6 +28,8 @@ const RUN_SH = join(PLUGIN_DIR, "scripts/run.sh");
 const SHIM_SH = join(PLUGIN_DIR, "scripts/hook-shim.sh");
 const CODEX_HOOKS = join(PLUGIN_DIR, "hooks/codex-hooks.json");
 const CLAUDE_HOOKS = join(PLUGIN_DIR, "hooks/hooks.json");
+/** Claude Code's hook launcher on macOS and Linux (NOM-333), shipped as bin/nomo-hook. */
+const LAUNCHER = join(PLUGIN_DIR, "../engine/nomo-hook.sh");
 /** run.sh of the released TypeScript line (2.5.3): the launcher a 2.5.4-or-older root carries. */
 const OLD_RUN_SH = join(PLUGIN_DIR, "../spec/fixtures/2.5.3/scripts/run.sh");
 
@@ -83,7 +85,11 @@ async function engineRunningStubs(dir: string, root = "${0%/bin/*}"): Promise<vo
 async function installRoot(root: string, opts: { old?: boolean } = {}): Promise<string> {
   await mkdir(join(root, "scripts"), { recursive: true });
   await mkdir(join(root, "dist"), { recursive: true });
-  if (!opts.old) await engineRunningStubs(join(root, "bin"));
+  if (!opts.old) {
+    await engineRunningStubs(join(root, "bin"));
+    await writeFile(join(root, "bin", "nomo-hook"), await readFile(LAUNCHER, "utf8"));
+    await chmod(join(root, "bin", "nomo-hook"), 0o755);
+  }
   for (const [name, src] of [["run.sh", opts.old ? OLD_RUN_SH : RUN_SH], ["hook-shim.sh", SHIM_SH]] as const) {
     await writeFile(join(root, "scripts", name), await readFile(src, "utf8"));
     await chmod(join(root, "scripts", name), 0o755);
@@ -165,7 +171,7 @@ async function readStamp(home: string): Promise<string> {
   return (await readFile(join(home, ".config/cc-status/hook-shim.stamp"), "utf8")).trim();
 }
 
-interface HookEntry { type?: string; command?: string; timeout?: number }
+interface HookEntry { type?: string; command?: string; args?: string[]; timeout?: number }
 interface HookManifest { hooks: Record<string, Array<{ hooks?: HookEntry[] }>> }
 
 async function hookCommands(path: string): Promise<Array<{ event: string; command: string }>> {
@@ -179,14 +185,41 @@ async function hookCommands(path: string): Promise<Array<{ event: string; comman
   return out;
 }
 
+/** Claude Code's hooks (exec form, NOM-333) as Claude Code spawns them under `root`: [event, argv]. */
+async function claudeHooks(root: string): Promise<Array<{ event: string; argv: string[] }>> {
+  const manifest = JSON.parse(await readFile(CLAUDE_HOOKS, "utf8")) as HookManifest;
+  return Object.entries(manifest.hooks).flatMap(([event, groups]) => groups.flatMap((g) => (g.hooks ?? []).map((h) => ({
+    event, argv: [h.command ?? "", ...(h.args ?? [])].map((a) => a.replaceAll("${CLAUDE_PLUGIN_ROOT}", root)),
+  }))));
+}
+
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 describe("hook manifests carry the shim fallback", () => {
   // A LINT, not a behavior test: the whole fix is worthless on any hook that forgets the fallback, and
   // an eighth event added a year from now must not be able to reintroduce the outage quietly.
+  // Claude Code's hooks.json is exec form since NOM-333: every hook starts bin/nomo-hook with its entry, and
+  // the launcher (engine/nomo-hook.sh) carries the same three clauses the Codex line does.
+  test("hooks.json: every hook is the launcher with one whitelisted entry; the launcher keeps the engine, run.sh, shim order", async () => {
+    const manifest = JSON.parse(await readFile(CLAUDE_HOOKS, "utf8")) as HookManifest;
+    for (const [event, groups] of Object.entries(manifest.hooks)) {
+      for (const g of groups) {
+        for (const h of g.hooks ?? []) {
+          expect([event, h.type, h.command, h.args?.length]).toEqual([event, "command", "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", 1]);
+          expect(ENTRIES).toContain(h.args![0]!);
+        }
+      }
+    }
+    const launcher = await readFile(LAUNCHER, "utf8");
+    const at = (needle: string) => launcher.indexOf(needle);
+    const direct = '[ -x "$NOMOR/bin/$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB" -nt "$NOMOR/bin/$NOMOB" ] && exec "$NOMOR/bin/$NOMOB" "$@"';
+    const order = [PICK.replace(/; $/, ""), direct, 'exec "$NOMOR/scripts/run.sh" "$@"', '[ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" "$@"'];
+    for (const n of order) expect([n, at(n) >= 0]).toEqual([n, true]);
+    expect(order.map(at)).toEqual([...order.map(at)].sort((a, b) => a - b));
+  });
+
   for (const [label, path, rootVar] of [
     ["codex-hooks.json", CODEX_HOOKS, "PLUGIN_ROOT"],
-    ["hooks.json", CLAUDE_HOOKS, "CLAUDE_PLUGIN_ROOT"],
   ] as const) {
     test(`${label}: every command prefers the live root, then falls back to the shim`, async () => {
       const commands = await hookCommands(path);
@@ -682,12 +715,12 @@ describe("both layouts: the engine binary (2.5.5) and run.sh + dist (2.5.4), rev
     // The root's run.sh is the TypeScript line's here, so the stub bundle it starts proves the line's run.sh
     // clause ran (the current run.sh would look for the same missing binary).
     const home = await newHome();
-    const root = await installRoot(cachedRoot(home, ".claude", "nomo", "nomo-cc", "2.5.5"), { old: true });
+    const root = await installRoot(cachedRoot(home, ".codex", "nomo", "nomo", "2.5.5"), { old: true });
     await mkdir(join(root, "bin"), { recursive: true });
     await writeFile(join(root, "bin", "nomo-some-other-system"), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
-    const [{ command }] = await hookCommands(CLAUDE_HOOKS);
-    const r = await runHookCommand(home, command!, { CLAUDE_PLUGIN_ROOT: root });
-    expect([r.code, r.stdout.trim(), r.stderr]).toEqual([0, `ran cc-status @ ${root}`, ""]);
+    const [{ command }] = await hookCommands(CODEX_HOOKS);
+    const r = await runHookCommand(home, command!, { PLUGIN_ROOT: root });
+    expect([r.code, r.stdout.trim(), r.stderr]).toEqual([0, `ran codex-status @ ${root}`, ""]);
   });
 
   test("STALE ROOT, NEW LINE: a deleted root falls to the shim, which starts the newest copy's binary directly", async () => {
@@ -765,7 +798,7 @@ describe("both layouts: the engine binary (2.5.5) and run.sh + dist (2.5.4), rev
 });
 
 describe("Windows (Git Bash, MSYS2, Cygwin): hooks stay silent, commands point to npx nomo-ai (NOM-305, NOM-331)", () => {
-  const WINDOWS_LINE = "Nomo's agent sessions aren't on Windows yet. To pair this computer for usage limits, run npx nomo-ai in PowerShell. Details: https://docs.nomo.gg/setup/install\n";
+  const WINDOWS_LINE = "Nomo's commands don't run in Git Bash yet. To pair this computer or check it, run npx nomo-ai in PowerShell. Details: https://docs.nomo.gg/setup/install\n";
 
   /** A home whose PATH answers `uname` as Git Bash does, and a 2.5.5 root whose engine cannot start there:
    *  "unrunnable" is the Linux build MSYS sees as not executable, "absent" is no build at all. */
@@ -777,7 +810,8 @@ describe("Windows (Git Bash, MSYS2, Cygwin): hooks stay silent, commands point t
       '#!/bin/sh\ncase "$*" in -m) echo x86_64 ;; -sr) echo "MINGW64_NT-10.0-19045 3.4.10-87d57229.x86_64" ;; *) echo MINGW64_NT-10.0-19045 ;; esac\n');
     await chmod(join(fake, "uname"), 0o755);
     const root = await installRoot(join(home, ".claude/plugins/cache/nomo/nomo-cc/2.5.5"));
-    if (engine === "absent") await rm(join(root, "bin"), { recursive: true, force: true });
+    // Only the engine goes: bin/nomo-hook, Claude Code's launcher, ships beside it in every 2.5.8 root.
+    if (engine === "absent") await rm(join(root, "bin", ENGINE));
     else await chmod(join(root, "bin", ENGINE), 0o644);
     const env = { PATH: `${fake}:${process.env.PATH}`, NOMO_FORWARDED: undefined, NOMO_DEV_BUILD: undefined, NOMO_DEV_UPKEEP: undefined };
     return { home, root, env };
@@ -786,8 +820,9 @@ describe("Windows (Git Bash, MSYS2, Cygwin): hooks stay silent, commands point t
   for (const engine of ["unrunnable", "absent"] as const) {
     test(`engine ${engine}: every hooks.json line and run.sh's hook entries exit 0 with no output`, async () => {
       const { home, root, env } = await windows(engine);
-      for (const { event, command } of await hookCommands(CLAUDE_HOOKS)) {
-        const r = await runShell(["/bin/sh", "-c", command], home, { ...env, CLAUDE_PLUGIN_ROOT: root });
+      // Claude Code on Windows starts bin/nomo-hook.exe (NOM-333); this is the sh launcher run there anyway.
+      for (const { event, argv } of await claudeHooks(root)) {
+        const r = await runShell(argv, home, { ...env, CLAUDE_PLUGIN_ROOT: root });
         expect([event, r]).toEqual([event, { code: 0, stdout: "", stderr: "" }]);
       }
       for (const argv of [["cc-status"], ["cc-permission"], ["codex-status"], [join(root, "dist/cc-status.mjs")]]) {

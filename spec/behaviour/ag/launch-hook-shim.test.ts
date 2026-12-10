@@ -3,8 +3,8 @@
 import { expect } from "bun:test";
 import { readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, type Sandbox, spec } from "../../harness";
-import { ran, SHIM_REV, shell, standinRoot } from "./launch-kit";
+import { claudeHookArgv, PLUGIN, type Sandbox, spec } from "../../harness";
+import { launcherOnly, ran, SHIM_REV, shell, standinRoot } from "./launch-kit";
 
 const CODEX = "~/.codex/plugins/cache";
 const CLAUDE = "~/.claude/plugins/cache";
@@ -86,15 +86,17 @@ spec("BS-AG-24", "an added-but-not-installed marketplace checkout is never launc
   expect(ran(sb)).toEqual([]);
 });
 
-spec("BS-AG-25", "nothing resolvable: the shim is silent, and a stale-root manifest command without a shim runs nothing", async (sb) => {
+spec("BS-AG-25", "nothing resolvable: the shim is silent, and a stale-root Claude hook without a shim runs nothing", async (sb) => {
   noStamp(sb);
   const r = await shim(sb, ["cc-status"], { stdin: prompt });
   expect([r.exitCode, r.stdout, r.stderr]).toEqual([0, "", ""]);
 
   rmSync(sb.path("hook-shim.sh"));
   standinRoot(sb, `${CLAUDE}/nomo/nomo-cc/2.5.4`);
-  const stale = await shell(sb, manifestCommand("hooks.json", "UserPromptSubmit"), { env: { CLAUDE_PLUGIN_ROOT: join(sb.root, "deleted") }, stdin: prompt });
-  expect([stale.exitCode, stale.stdout, stale.stderr]).toEqual([0, "", ""]);
+  // Claude Code's launcher (exec form, NOM-333) in a root whose engine and run.sh are gone.
+  const stale = launcherOnly(sb, join(sb.root, "emptied"));
+  const r2 = await sb.exec(claudeHookArgv("UserPromptSubmit", stale), { env: { CLAUDE_PLUGIN_ROOT: stale }, stdin: prompt });
+  expect([r2.exitCode, r2.stdout, r2.stderr]).toEqual([0, "", ""]);
   expect(ran(sb)).toEqual([]);
 });
 

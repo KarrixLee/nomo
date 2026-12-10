@@ -98,3 +98,20 @@ export function terminalCommand(cmd: string, record?: string): string {
   return record === "1" ? `nomo ${cmd}` : record === "0" ? `bunx nomo-ai ${cmd}` : `nomo ${cmd} (or bunx nomo-ai ${cmd})`;
 }
 export const OS_TAG = `${RUST_OS[process.platform] ?? process.platform}-${RUST_ARCH[process.arch] ?? process.arch}`;
+
+/** One hook of Claude Code's plugin/hooks/hooks.json: exec form since NOM-333, `command` + `args`. */
+export interface ClaudeHook { type: string; command: string; args: string[]; timeout?: number }
+/** The hook Claude Code runs for `event`. */
+export function claudeHook(event: string): ClaudeHook {
+  const doc = JSON.parse(readFileSync(join(PLUGIN, "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, { hooks: ClaudeHook[] }[]> };
+  return doc.hooks[event]![0]!.hooks[0]!;
+}
+/** The argv Claude Code spawns for `event` under the plugin root `root` (verified on Claude Code 2.1.341): exec
+ *  form, `${CLAUDE_PLUGIN_ROOT}` substituted into `command` and every `args` element as plain text, no shell.
+ *  `<root>/bin/nomo-hook` is the sh launcher on macOS and Linux; Windows completes the name with .exe, the engine
+ *  (bin/nomo-hook.exe, which tools/dev-bin.sh copies there). Pass CLAUDE_PLUGIN_ROOT in the env too, as Claude
+ *  Code exports it. */
+export function claudeHookArgv(event: string, root: string): string[] {
+  const { command, args } = claudeHook(event);
+  return [command, ...args].map((a) => a.replaceAll("${CLAUDE_PLUGIN_ROOT}", root));
+}
