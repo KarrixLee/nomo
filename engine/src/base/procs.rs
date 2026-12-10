@@ -183,7 +183,7 @@ impl ParentAtStart {
     }
 
     /// The parent has gone away since [`ParentAtStart::read`]: its pid no longer runs a process that
-    /// started when it did. A failed snapshot is "unknown", never gone.
+    /// started when it did. A pid that refuses to be read is "unknown", never gone.
     #[cfg(windows)]
     pub fn gone(&self) -> bool {
         self.started_at

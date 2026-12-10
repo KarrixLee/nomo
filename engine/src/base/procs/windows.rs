@@ -12,7 +12,8 @@
 //! rather than one per hop. Command lines are always ours, so every matcher reads the same text from every path.
 //!
 //! "Unknown" is never "dead": a process another user owns, or one running elevated or protected, is alive like
-//! any other; its unreadable facts come back as `None` (start time, command line) and its owner as not ours.
+//! any other; its unreadable facts come back as `None` (start time), its owner as not ours, and another user's
+//! command line is never read ([`command_of`]).
 //!
 //! Windows leaves a dead parent's pid on its children and hands that pid to the next process, so a parent
 //! pid alone proves nothing. A parent counts only when it started no later than its child ([`walk`],
@@ -90,8 +91,7 @@ fn facts(pid: Pid, p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> Proc {
         started_at: started_at(p),
         uid,
         euid: uid,
-        // sysinfo does not say whether a process has exited (an exited process stays in the table while someone
-        // holds a handle to it); the one-pid read ([`proc_of`]) does.
+        // An exited process is not in the table, whoever still holds a handle to it.
         zombie: false,
     }
 }
@@ -106,11 +106,14 @@ fn read(pid: Pid, with_command: bool) -> Opened {
 }
 
 /// This process's owner (its token's user SID), for "same user as us?" ([`proc_of`]).
-fn my_owner() -> Option<Vec<u8>> {
-    match read(Pid::current(), false) {
+/// Read once per process: a token's user never changes.
+fn my_owner() -> Option<&'static [u8]> {
+    static MINE: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    MINE.get_or_init(|| match read(Pid::current(), false) {
         Opened::Read(facts) => facts.owner,
         Opened::Gone | Opened::Refused => None,
-    }
+    })
+    .as_deref()
 }
 
 /// A `FILETIME` start as whole seconds since the epoch, computed exactly as sysinfo's (a record written from one
@@ -149,25 +152,29 @@ fn proc_of(pid: Pid, opened: &Opened, mine: Option<&[u8]>) -> Option<Proc> {
                 started_at: facts.created.and_then(started_at_ticks),
                 uid,
                 euid: uid,
-                // Exited, kept in the table by a handle someone holds: alive to [`alive`] as a Unix zombie is to
-                // `kill(pid, 0)`, but it has no command line and never hands a pidfile back.
-                zombie: facts.exited,
+                // An exited process reads as gone (`windows_direct::read`), so never a zombie.
+                zombie: false,
                 ..unknown
             })
         }
     }
 }
 
-/// The command line of a pid read directly, joined like `ps -o args=` ([`joined_args`]).
+/// The command line of a pid read directly, joined like `ps -o args=` ([`joined_args`]); only for a process of
+/// our own user. The kernel would hand over another user's too (it needs only the limited access right), but
+/// sysinfo's read of the other process's memory never could, and macOS answers only for our own uid: no matcher
+/// ever sees another user's agents.
 fn command_of(opened: &Opened) -> Option<String> {
     match opened {
-        Opened::Read(facts) => joined_args(facts.command.as_deref()?),
-        Opened::Gone | Opened::Refused => None,
+        Opened::Read(facts) if my_owner().is_some() && facts.owner.as_deref() == my_owner() => {
+            joined_args(facts.command.as_deref()?)
+        }
+        Opened::Read(_) | Opened::Gone | Opened::Refused => None,
     }
 }
 
 pub(super) fn process(pid: Pid) -> Option<Proc> {
-    proc_of(pid, &read(pid, false), my_owner().as_deref())
+    proc_of(pid, &read(pid, false), my_owner())
 }
 
 /// It opens, whoever owns it (Unix: `EPERM` counts as alive), or it refused even the least access right: alive
@@ -177,7 +184,7 @@ pub(super) fn alive(pid: Pid) -> bool {
 }
 
 /// The command line, joined like `ps -o args=` ([`joined_args`]). `None` when gone or unreadable (a protected
-/// process, or an exited one).
+/// process).
 pub(super) fn command_line(pid: Pid) -> Option<String> {
     command_of(&read(pid, true))
 }
@@ -185,7 +192,7 @@ pub(super) fn command_line(pid: Pid) -> Option<String> {
 /// [`process`] and [`command_line`] from ONE direct read: the helper check every hook makes.
 pub(super) fn process_and_command_line(pid: Pid) -> Option<(Proc, Option<String>)> {
     let opened = read(pid, true);
-    let facts = proc_of(pid, &opened, my_owner().as_deref())?;
+    let facts = proc_of(pid, &opened, my_owner())?;
     Some((facts, command_of(&opened)))
 }
 
@@ -295,10 +302,14 @@ pub(super) fn verified_parent(pid: Pid) -> Option<(Pid, UnixSeconds)> {
     (started.0 <= child_started.0).then_some((parent, started))
 }
 
-/// `pid` still runs the process that started at `started`. A pid that refuses even the least access right, or
-/// whose start time cannot be read, is not the process we pinned (ours always opens and says).
+/// `pid` still runs the process that started at `started`. A pid that refuses even the least access right is
+/// "unknown", so true, as a failed snapshot was: an approval hold is never abandoned on a guess.
 pub(super) fn still_running(pid: Pid, started: UnixSeconds) -> bool {
-    start_and_parent(pid).is_some_and(|(at, _)| at == started)
+    match read(pid, false) {
+        Opened::Read(facts) => facts.created.and_then(started_at_ticks) == Some(started),
+        Opened::Refused => true,
+        Opened::Gone => false,
+    }
 }
 
 /// Every process with its facts (owner included), from one full refresh. A parent pid is kept only when
@@ -503,7 +514,8 @@ mod tests {
 
         assert!(terminate(pid), "taskkill /F on our own child");
         child.wait().unwrap();
-        // Our `Child` holds a handle, and an exited process stays in the table until every handle closes.
+        // An exited process reads as gone even while our `Child` holds a handle to it; the loop allows for the
+        // exit itself taking a moment after `wait`.
         drop(child);
         let mut gone = false;
         for _ in 0..100 {
@@ -635,7 +647,7 @@ mod tests {
 
         child.kill().unwrap();
         child.wait().unwrap();
-        drop(child); // our handle keeps an exited process in the table
+        drop(child);
         eventually(|| (!still_running(parent, parent_started)).then_some(()))
             .expect("a killed parent reads as gone");
         // Windows keeps the dead parent's pid on the child; none of the checks follow it.
@@ -683,16 +695,17 @@ mod tests {
             assert_eq!(process(odd), None);
             assert_eq!(command_line(odd), None);
         }
-        // Exited while our `Child` still holds its handle: in the table (alive, as `kill(pid, 0)` sees a Unix
-        // zombie), but a zombie with no command line.
+        // Exited while our `Child` still holds its handle: gone, to the snapshot and to the direct read alike.
+        let started = process(pid).unwrap().started_at.unwrap();
+        assert!(still_running(pid, started));
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(alive(pid));
-        let zombie = process(pid).unwrap();
-        assert!(zombie.zombie, "{zombie:?}");
+        assert_eq!(sysinfo_facts(pid), None, "the snapshot's answer");
+        assert!(!alive(pid));
+        assert_eq!(process(pid), None);
         assert_eq!(command_line(pid), None);
+        assert!(!still_running(pid, started));
         drop(child);
-        assert!(eventually(|| (!alive(pid)).then_some(())).is_some());
     }
 
     /// Our split against shell32's own `CommandLineToArgvW` (through sysinfo) on real command lines: `cmd /c`

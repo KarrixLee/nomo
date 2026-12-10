@@ -57,8 +57,6 @@ pub(super) enum Opened {
 pub(super) struct Facts {
     /// The parent pid the kernel names, unchecked: Windows leaves a dead parent's pid on its children.
     pub(super) parent: u32,
-    /// It has exited, and a handle someone still holds keeps it in the table (a Unix zombie's twin).
-    pub(super) exited: bool,
     /// Its start, in 100 ns ticks since 1601 (a `FILETIME`); `None` when the kernel did not say.
     pub(super) created: Option<u64>,
     /// Its owner: the bytes of its token's user SID; `None` when the token cannot be opened (another user's).
@@ -116,7 +114,11 @@ pub(super) fn read(pid: u32, with_command: bool) -> Opened {
     if status < 0 {
         return Opened::Refused;
     }
-    if usize::try_from(pid).ok() != Some(basic.UniqueProcessId) {
+    // An exited process that a handle someone holds keeps in existence is gone, as it is to the process-table
+    // snapshot this read replaces (a hard stop's "is it still running?" depends on that).
+    if usize::try_from(pid).ok() != Some(basic.UniqueProcessId)
+        || basic.ExitStatus != STATUS_PENDING
+    {
         return Opened::Gone;
     }
 
@@ -195,7 +197,6 @@ pub(super) fn read(pid: u32, with_command: bool) -> Opened {
 
     Opened::Read(Facts {
         parent: u32::try_from(basic.InheritedFromUniqueProcessId).unwrap_or(0),
-        exited: basic.ExitStatus != STATUS_PENDING,
         created: timed
             .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)),
         owner,
@@ -212,9 +213,9 @@ fn larger_buffer(status: NTSTATUS, needed: u32, words: usize) -> Option<Vec<u64>
         STATUS_BUFFER_OVERFLOW,
     ]
     .contains(&status);
-    let needed = usize::try_from(needed).ok()?.div_ceil(size_of::<u64>());
-    (short && needed > words && needed * size_of::<u64>() <= COMMAND_MAX_BYTES)
-        .then(|| vec![0u64; needed])
+    let bytes = usize::try_from(needed).ok()?;
+    let needed = bytes.div_ceil(size_of::<u64>());
+    (short && needed > words && bytes <= COMMAND_MAX_BYTES).then(|| vec![0u64; needed])
 }
 
 /// The bytes the kernel wrote into a word buffer: at most `written`, never past the buffer.
