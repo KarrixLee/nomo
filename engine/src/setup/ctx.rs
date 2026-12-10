@@ -220,7 +220,7 @@ impl Ctx {
             return None;
         }
         self.say(&format!("  {} {line}", self.dim("$")));
-        let program = if cmd.contains('/') {
+        let program = if cmd.contains(['/', '\\']) {
             Ok(std::path::PathBuf::from(cmd))
         } else {
             find_on_path(cmd, &process_env)

@@ -97,11 +97,12 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 ## Install
 
 **Works on** macOS 12 or newer (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
-arm64 (static builds, no glibc version to match). On Windows 10 and 11 (x86_64), 2.5.8 is usage only:
-`npx nomo-ai` (PowerShell or cmd, no Git for Windows needed) installs Nomo, pairs your phone and starts Nomo
-Desktop at sign-in, so the app shows usage limits (Antigravity's through `agy`) and the activity summary; no
-agent's sessions are on Windows yet, and the installer says so per agent. Under Git Bash an agent's hooks stay
-silent and its commands point to `npx nomo-ai`. On macOS 11 or older the hooks
+arm64 (static builds, no glibc version to match). On Windows 10 and 11 (x86_64), `npx nomo-ai` (PowerShell
+or cmd) installs Nomo, pairs your phone and starts Nomo Desktop at sign-in, so the app shows usage limits
+(Antigravity's through `agy`) and the activity summary. It also sets up Claude Code (2.1.139 or newer: its
+hooks start the engine with no shell) and OpenCode (its `~/.nomo` checkout needs Git for Windows); the other
+agents' sessions are not on Windows yet, and the installer says so per agent. Under Git Bash, commands that go
+through `scripts/run.sh` point to `npx nomo-ai`. On macOS 11 or older the hooks
 stay silent and every command says `Nomo needs macOS 12 or newer.` The installer is the engine's own
 `nomo setup`; `bunx nomo-ai` needs bun or node ≥ 18 only to fetch and check it, and the hooks it sets up
 need neither ([Runtime and launch](#runtime-and-launch), [Installer](#installer-nomo-setup)).
@@ -253,6 +254,7 @@ valid. The page is deleted when pairing completes.
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
 | `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update`; never when `~/.nomo` is the Nomo app's copy | clone / fetch / pull of this repo |
 | `raw.githubusercontent.com/KarrixLee/nomo` | `bunx nomo-ai`, when the installer program for this computer is not cached yet | `GET /v<version>/plugin/bin/<engine>` of the release the npm package came from; run only if its SHA-256 matches the package's `SHA256SUMS` |
+| `nomo.gg`, then `raw.githubusercontent.com/KarrixLee/nomo` | `nomo update` on Windows (plugin 2.5.8), beside any agent plugin (none updates itself by default there), and only once the owner's release signing key is built in (until then it refuses without a network call) | `GET /update/v1/windows-x86_64.signed`, a file signed by the owner's key; when it offers a newer version, the two programs of that version from the signed host, installed only after their size and SHA-256 match the signed ones. No Nomo header, id or pairing data; no redirect followed |
 | The npm registry, via your package manager | `bunx nomo-ai`, for the short `nomo` command (skip with `--no-global`) | `bun add -g nomo-ai` or `npm install -g nomo-ai` |
 
 Nothing else: no analytics, no crash reporting, no reads of agent credentials.
@@ -393,6 +395,8 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/reset.lock` (`0600`) | held while `reset` runs; Nomo Desktop starts no watchdog until it is let go | reset, Nomo Desktop |
 | `~/.config/cc-status/no-login-item` | opt-out: while it exists, Nomo Desktop never adds itself to start at login | you, Nomo Desktop |
 | `~/.config/cc-status/login-item` (`0600`) | Nomo Desktop added its login item, and what the OS said about it last (`on`, `needs-approval`, `turned-off`); an item you turned off in the OS is never added again | Nomo Desktop |
+| `~/.config/cc-status/update-state.json` (`0600`, Windows) | `nomo update`'s memory: the highest version installed, the newest signed update file verified (an older one is refused as a replay), the install tries for the latest version (two at most, recorded before each try), a version whose new engine or Nomo Desktop failed to come up twice in a row, when it last checked and what happened. Never the file's bytes or signature; a damaged file stops updates until it is deleted, rather than starting over | `nomo update` |
+| `~/.config/cc-status/update/` (`0700`, Windows) | `nomo update`'s two downloads, in a folder of each run's own (`<pid>-<time>/<name>.download`, a name Windows will not run); deleted at the end of each run, and a killed run's folder after an hour | `nomo update` |
 | `~/.config/cc-status/no-usage` | opt-out: while it exists, no usage is read or sent (`usage off` / `usage on`, or `touch` / delete it) | you, `usage`, Nomo Desktop |
 | `~/.config/cc-status/outbox/*.json` (`0600`, folder `0700`) | one sealed event per file, waiting for the watchdog to upload it (the same envelope the hook used to send; no keys or secrets); deleted once sent, tried, or older than 10 minutes, a malformed one at once, and all of them when the pairing ends; unpair deletes the folder | hooks (written), watchdog (sent) |
 | `~/.config/cc-status/outbox-locks/*.lock` (`0600`) | which watchdog is uploading a session's events right now (pid + random token), so two never send the same one while one hands over to the next; removed after each upload, and swept up if a crashed watchdog left one behind (or a run under `sudo` left one this user cannot open); unpair deletes the folder | watchdog |
@@ -1059,12 +1063,22 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   package, which carries the script and the sums: as with any npm CLI, the npm package is what you trust.
   An engine without `nomo setup` is refused. It then runs `<engine> setup <your arguments>`; nothing else in
   JavaScript.
-- **Windows (2.5.8, usage only).** The bootstrap downloads `nomo-windows-x86_64.exe` and Nomo Desktop
+- **Windows (2.5.8).** The bootstrap downloads `nomo-windows-x86_64.exe` and Nomo Desktop
   (`nomo-desktop-windows-x86_64.exe`), each checked against `SHA256SUMS`, into `%LOCALAPPDATA%\nomo-ai`, and
   runs only that `.exe` (no shell, no `.cmd`, no git; behind a proxy, `%SystemRoot%\System32\curl.exe` by its
   full path). A `LOCALAPPDATA` that is missing or not a full path (`C:\…` or `\\server\share\…`) is refused
-  before anything is downloaded, and `XDG_CACHE_HOME` is ignored there. `nomo setup` prints one line per
-  agent ("not on Windows yet"; Antigravity: usage limits only), copies both programs into the install folder
+  before anything is downloaded, and `XDG_CACHE_HOME` is ignored there. `nomo setup` sets up Claude Code
+  through `claude.exe`'s own `plugin marketplace add`, `marketplace update` and `plugin install` (only a
+  `.exe` is ever started: npm's `claude.cmd` never is, the native `claude.exe` npm puts behind it in
+  `node_modules\@anthropic-ai\claude-code\bin` is; Claude Code older than 2.1.139 gets a warning, because it
+  drops the hooks' exec-form `args` and Nomo stays silent there) and OpenCode (the `~/.nomo` checkout through
+  `git.exe`, then a stub in `%USERPROFILE%\.config\opencode\plugins`, or `%XDG_CONFIG_HOME%\opencode\plugins`,
+  that re-exports the checkout's bundle by a `file:///C:/…` URL, the only absolute form Node's ESM loader takes
+  on Windows, with `%` and `#` encoded; no `/nomo-*` commands there, `npx nomo-ai pair|status|…` stand in).
+  OpenCode's bridge runs the engine in the install folder, as the helper does, so nothing runs `~/.nomo`'s
+  file; an update of that checkout first moves each `.exe` it changes into the git folder (Windows can rename
+  a running file but not replace it), so a bridge started from it before Nomo was installed never blocks one. It prints one line for every other agent
+  ("not on Windows yet"; Antigravity: usage limits only), copies both programs into the install folder
   under `%LOCALAPPDATA%\Programs`, checking each copy there against the hash the bootstrap verified
   (`NOMO_AI_SHA256`; a file that does not match is refused and the old pair kept), starts Nomo Desktop there
   (it keeps the helper running while paired and adds itself to sign-in, NOM-328), then asks to pair. From
@@ -1072,8 +1086,11 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   elevated, out of reach of a normal uninstall), and `pair` and `reset` start no Nomo Desktop there; over SSH,
   or with UAC off, there is no other kind, so it goes ahead. An account that always runs as administrator (the
   built-in Administrator on EC2, Azure or Windows Server; WinRM or PowerShell remoting) sets
-  `NOMO_ALLOW_ELEVATED=1` to go ahead anyway. `nomo-ai uninstall` stops Nomo Desktop and the helper, removes the sign-in entry (in-process, no
-  `reg.exe`) and the install folder; the pairing stays (`unpair` ends it). The checked download in
+  `NOMO_ALLOW_ELEVATED=1` to go ahead anyway. `nomo-ai uninstall` removes OpenCode's stub, prints Claude
+  Code's own `claude plugin uninstall nomo-cc@nomo` when Claude Code lists Nomo, stops Nomo Desktop and the
+  helper, removes the sign-in entry (in-process, no `reg.exe`) and the install folder; the pairing stays
+  (`unpair` ends it). `nomo-ai uninstall --opencode`
+  removes OpenCode's stub, and `--claude` prints Claude Code's own `claude plugin uninstall nomo-cc@nomo`. The checked download in
   `%LOCALAPPDATA%\nomo-ai` (about 20 MB, the program uninstall itself runs from) stays; delete that folder by
   hand if you want it gone. `nomo setup pair|status|reset|unpair` run the installed
   engine. The pairing page opens in your default browser through `explorer.exe` (fixed path under

@@ -545,6 +545,76 @@ impl RelayClient {
             .await
             .map_err(|_| RelayError::Timeout)?
     }
+
+    /// GET `url` into `out`, streaming: at most `max` bytes (a `Content-Length` over it is refused before any
+    /// body is read), `total` for the whole exchange, and `stall` for the answer and between any two chunks.
+    /// Only a 200 counts. A redirect is never followed (the client has redirects off), so a 3xx is just
+    /// another status: a download never leaves the host it was built for. No header of ours goes out (no
+    /// `x-cc-*`, no ids): the self-updater's requests say nothing about the computer (NOM-368 L6).
+    ///
+    /// # Errors
+    ///
+    /// [`DownloadError`]; what was already written to `out` is the caller's to throw away.
+    pub async fn download_to(
+        &self,
+        url: &str,
+        out: &mut impl std::io::Write,
+        max: u64,
+        total: Duration,
+        stall: Duration,
+    ) -> Result<u64, DownloadError> {
+        let client = self.client_for(url).map_err(|_| DownloadError::Setup)?;
+        let stalled = |_| DownloadError::Stalled(stall);
+        let exchange = async {
+            let mut response = tokio::time::timeout(stall, client.get(url).send())
+                .await
+                .map_err(stalled)?
+                .map_err(|_| DownloadError::Transport)?;
+            let status = response.status().as_u16();
+            if status != 200 {
+                return Err(DownloadError::Status(status));
+            }
+            if response.content_length().is_some_and(|n| n > max) {
+                return Err(DownloadError::TooLarge(max));
+            }
+            let mut written: u64 = 0;
+            while let Some(chunk) = tokio::time::timeout(stall, response.chunk())
+                .await
+                .map_err(stalled)?
+                .map_err(|_| DownloadError::Transport)?
+            {
+                written = u64::try_from(chunk.len())
+                    .ok()
+                    .and_then(|n| written.checked_add(n))
+                    .filter(|&n| n <= max)
+                    .ok_or(DownloadError::TooLarge(max))?;
+                out.write_all(&chunk).map_err(DownloadError::Write)?;
+            }
+            Ok(written)
+        };
+        tokio::time::timeout(total, exchange)
+            .await
+            .map_err(|_| DownloadError::Timeout)?
+    }
+}
+
+/// Why [`RelayClient::download_to`] produced no file.
+#[derive(Debug, thiserror::Error)]
+pub enum DownloadError {
+    #[error("client setup failed")]
+    Setup,
+    #[error("timed out")]
+    Timeout,
+    #[error("no bytes for {} ms", .0.as_millis())]
+    Stalled(Duration),
+    #[error("transport error")]
+    Transport,
+    #[error("HTTP {0}")]
+    Status(u16),
+    #[error("over {0} bytes")]
+    TooLarge(u64),
+    #[error("write: {0}")]
+    Write(std::io::Error),
 }
 
 impl RelayClient {

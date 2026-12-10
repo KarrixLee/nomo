@@ -1,5 +1,5 @@
-//! `nomo setup` on Windows (NOM-331), the usage-only 2.5.8 release: no agent's hooks are installed there yet
-//! (Claude Code and OpenCode come in their own slices). Setup puts Nomo (the engine and Nomo Desktop) into the
+//! `nomo setup` on Windows (NOM-331). Claude Code's and OpenCode's legs run as on macOS and Linux (NOM-333,
+//! NOM-334: `flow.rs`'s `windows_flow`); the other agents get one line here ([`agent_line`]). Setup puts Nomo (the engine and Nomo Desktop) into the
 //! install folder, starts Nomo Desktop, which keeps the helper running while paired and adds the sign-in entry
 //! (NOM-328), and pairs. The helper then sends usage limits (Antigravity's through `agy`) and the activity
 //! summary. `uninstall` takes Nomo out again: Nomo Desktop and the helper stopped (asked first, as everywhere on
@@ -29,7 +29,7 @@ use crate::desktop::{ids, install};
 /// beside the engine.
 pub const COMPANION_PUBLISHED: &str = "nomo-desktop-windows-x86_64.exe";
 
-/// What an agent's row says on Windows.
+/// What the row of an agent that is not set up on Windows ([`AgentId::on_windows`]) says there.
 pub const fn agent_line(agent: AgentId) -> &'static str {
     match agent {
         // The usage collector runs `agy usage --json` (usage/antigravity.rs): nothing to install for it.
@@ -522,9 +522,23 @@ mod tests {
             ("setup/windows.rs", include_str!("windows.rs")),
             ("setup/flow.rs", include_str!("flow.rs")),
             ("setup/commands.rs", include_str!("commands.rs")),
+            // Claude Code's and OpenCode's legs (NOM-333, NOM-334) and what they run through.
+            ("setup/agents.rs", include_str!("agents.rs")),
+            ("setup/opencode.rs", include_str!("opencode.rs")),
+            ("setup/checkout.rs", include_str!("checkout.rs")),
+            ("setup/ctx.rs", include_str!("ctx.rs")),
+            (
+                "commands/opencode_update.rs",
+                include_str!("../commands/opencode_update.rs"),
+            ),
+            ("setup/installed.rs", include_str!("installed.rs")),
             ("commands/pair.rs", include_str!("../commands/pair.rs")),
             ("desktop/install.rs", include_str!("../desktop/install.rs")),
             ("desktop/update.rs", include_str!("../desktop/update.rs")),
+            (
+                "desktop/self_update.rs",
+                include_str!("../desktop/self_update.rs"),
+            ),
             (
                 "helper/ownership.rs",
                 include_str!("../helper/ownership.rs"),
@@ -851,15 +865,19 @@ mod tests {
         }
     }
 
-    /// Every agent gets one plain line; Antigravity's says what does work (its usage limits).
+    /// Claude Code and OpenCode are set up on Windows; every other agent gets one plain line, and
+    /// Antigravity's says what does work (its usage limits).
     #[test]
-    fn every_agent_gets_one_windows_line() {
-        for agent in super::super::agents::ALL {
+    fn every_agent_not_on_windows_gets_one_windows_line() {
+        use super::super::agents::ALL;
+        let set_up: Vec<AgentId> = ALL.into_iter().filter(|a| a.on_windows()).collect();
+        assert_eq!(set_up, [AgentId::Claude, AgentId::OpenCode]);
+        for agent in ALL.into_iter().filter(|a| !a.on_windows()) {
             let line = agent_line(agent);
             assert!(line.contains("not on Windows yet"), "{agent:?}: {line}");
         }
         assert!(agent_line(AgentId::Antigravity).starts_with("usage limits only"));
-        assert_eq!(agent_line(AgentId::Claude), "not on Windows yet");
+        assert_eq!(agent_line(AgentId::Codex), "not on Windows yet");
     }
 
     /// The published name wins over the build's own; neither beside the engine is `None`. In a folder whose

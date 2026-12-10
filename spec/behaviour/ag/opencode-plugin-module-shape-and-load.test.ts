@@ -70,8 +70,10 @@ spec("BS-AG-299", "event POSTs carry the pairing, auth, plugin version and appro
   const sent = sb.relay.find("POST /v1/cc/event").filter((q) => q.json.sessionId === slow);
   expect(sent.map((q) => q.json.op)).toEqual(["start", "update", "end"]); // the identical busy is sent again
   expect((await sb.phone.open(sent[1]!.json.blob)).status).toBe("working");
-  expect(sent[0]!.abortedAt! - sent[0]!.at).toBeGreaterThanOrEqual(1900);
-  expect(sent[0]!.abortedAt! - sent[0]!.at).toBeLessThan(2900);
+  // From the frame's own `ts`, stamped before it was sealed and sent: the relay's `at` is read once the body has
+  // arrived, after the 2 s timeout already started, so a late read shrank the gap (NOM-366).
+  expect(sent[0]!.abortedAt! - sent[0]!.json.ts).toBeGreaterThanOrEqual(1900);
+  expect(sent[0]!.abortedAt! - sent[0]!.json.ts).toBeLessThan(2900);
 });
 
 spec("BS-AG-312", "a full answered hold adds no process listener, and the host keeps its own SIGINT", { env: { NOMO_HOLD_POLL_MS: "100" } }, async (sb) => {

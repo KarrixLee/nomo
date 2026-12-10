@@ -1,10 +1,11 @@
 // AG: Uninstall (`nomo setup uninstall`, engine/src/setup/flow.rs). Cursor, Antigravity and Devin run their
 // leg's --uninstall in-process, so removal works with no ~/.nomo checkout.
 import { expect } from "bun:test";
-import { chmodSync, existsSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
-import { type Sandbox, spec } from "../../harness";
-import { INSTALLER, installer, npmPackage } from "./cli-kit";
+import { spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { rustBinary, type Sandbox, spec } from "../../harness";
+import { ENGINE, INSTALLER, installer, npmPackage, pluginCopy } from "./cli-kit";
 
 spec("BS-AG-83", "installer: --uninstall without an agent is a usage error, even with -y", INSTALLER, async (sb) => {
   const cli = installer(sb);
@@ -125,4 +126,66 @@ spec("BS-AG-89", "installer: uninstall leaves the short `nomo` command and says 
   expect(r.exitCode).toBe(0);
   expect(r.stdout).toContain("The short `nomo` command stays. To remove it too: npm uninstall -g nomo-ai\n");
   expect(sb.fakeCalls("npm")).toEqual([]);
+});
+
+spec("BS-AG-816", "installer: an OpenCode round trip through a git checkout: setup, `uninstall --opencode` (which keeps ~/.nomo), then setup again installs it again (no Nomo stub is not installed, so the install path pulls the checkout and writes the stub, not the updater, which would refuse with no stub); with the stub back, setup updates through the checkout's updater", { ...INSTALLER, timeoutMs: 90_000 }, async (sb) => {
+  installer(sb); // the bare bin; this case runs real git, on a remote that is a local folder
+  const windows = process.platform === "win32";
+  const gitExe = windows ? Bun.which("git") : "/usr/bin/git";
+  if (!gitExe) throw new Error("this case needs git on the runner's PATH");
+  let path: string;
+  let engine = rustBinary();
+  if (windows) {
+    const sys = process.env.SystemRoot ?? "C:\\Windows";
+    path = [dirname(gitExe), sb.binDir, join(sys, "System32"), sys].join(";");
+    // Windows' setup also installs Nomo from beside the engine: a copy with a stand-in Nomo Desktop (never
+    // started: NOMO_SKIP_WATCHDOG=1), as the bootstrap leaves them.
+    const boot = join(sb.root, "boot");
+    mkdirSync(boot, { recursive: true });
+    engine = join(boot, ENGINE);
+    copyFileSync(rustBinary(), engine);
+    writeFileSync(join(boot, "nomo-desktop-windows-x86_64.exe"), "a stand-in Nomo Desktop");
+  } else {
+    sb.fakeBin("git", `exec ${gitExe} "$@"`);
+    path = `${sb.binDir}:/usr/bin:/bin`;
+  }
+  const git = (cwd: string, ...args: string[]) => {
+    const r = spawnSync(gitExe, ["-c", "user.name=spec", "-c", "user.email=spec@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, env: { ...process.env, HOME: sb.home, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  // Nomo's plugin in a repository of its own. ~/.nomo's origin is Nomo's GitHub URL (setup and the updater
+  // accept no other) but never fetched: its branch tracks a second remote, that folder.
+  const up = join(sb.root, "up");
+  pluginCopy(join(up, "plugin"));
+  writeFileSync(join(up, ".gitattributes"), "* -text\n");
+  git(up, "init", "-q", "-b", "main");
+  git(up, "add", "-A");
+  git(up, "commit", "-q", "-m", "this build");
+  const nomo = join(sb.home, ".nomo");
+  git(sb.root, "clone", "-q", up, nomo);
+  git(nomo, "remote", "rename", "origin", "up");
+  git(nomo, "remote", "add", "origin", "https://github.com/KarrixLee/nomo.git");
+
+  const setup = (args: string[]) => sb.exec([engine, "setup", ...args], { env: { NO_COLOR: "1", PATH: path }, timeoutMs: 60_000 });
+  const opencodeRow = (out: string) => out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.agent === "opencode");
+  const stub = join(sb.home, ".config", "opencode", "plugins", "nomo.js");
+
+  const first = await setup(["--opencode", "--yes", "--no-global", "--json"]);
+  expect([first.exitCode, opencodeRow(first.stdout)]).toEqual([0, { agent: "opencode", ok: true, action: "installed" }]);
+  expect(readFileSync(stub, "utf8")).toContain("dist/opencode.js");
+
+  const gone = await setup(["uninstall", "--opencode", "--json"]);
+  expect([gone.exitCode, opencodeRow(gone.stdout)]).toEqual([0, { agent: "opencode", ok: true, action: "removed" }]);
+  expect([existsSync(stub), existsSync(join(nomo, "plugin", "bin", ENGINE))]).toEqual([false, true]);
+
+  const again = await setup(["--opencode", "--yes", "--no-global", "--json"]);
+  expect([again.exitCode, opencodeRow(again.stdout)]).toEqual([0, { agent: "opencode", ok: true, action: "installed" }]);
+  expect(again.stderr).not.toContain("no global Nomo plugin stub");
+  expect(existsSync(stub)).toBe(true);
+
+  const current = await setup(["--opencode", "--yes", "--no-global", "--json"]);
+  expect([current.exitCode, opencodeRow(current.stdout)]).toEqual([0, { agent: "opencode", ok: true, action: "updated" }]);
+  expect(current.stderr).toContain("nothing to do.");
+  expect(git(nomo, "status", "--porcelain")).toBe("");
 });
