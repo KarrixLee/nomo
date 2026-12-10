@@ -204,6 +204,13 @@ pub enum ApplyError {
         why: String,
         roll_back: Option<String>,
     },
+    /// The new `nomo.exe` did not answer `--version` with the version being installed (it does not run, or it
+    /// is another version than the stamp says): the old pair was put back before anything was started from
+    /// it. `roll_back`: as for [`ApplyError::DesktopNotUp`].
+    NotRunnable {
+        why: String,
+        roll_back: Option<String>,
+    },
 }
 
 impl std::fmt::Display for ApplyError {
@@ -219,6 +226,14 @@ impl std::fmt::Display for ApplyError {
                 why,
                 roll_back: Some(back),
             } => write!(f, "desktop-not-up: {why}; {back}"),
+            ApplyError::NotRunnable {
+                why,
+                roll_back: None,
+            } => write!(f, "engine-not-runnable: {why}"),
+            ApplyError::NotRunnable {
+                why,
+                roll_back: Some(back),
+            } => write!(f, "engine-not-runnable: {why}; {back}"),
         }
     }
 }
@@ -246,7 +261,9 @@ const TAKEOVER_GRACE: Duration = Duration::ZERO;
 /// `engine` and `companion` into `dir`, each copy checked against its SHA-256 inside the folder
 /// (`install::install_staged`; a running file is renamed aside), and move what runs onto the new copy:
 /// - Nomo Desktop, only when one ran as the update began (one the user quit is never started): started from
-///   the new copy, where the running older one hands over to it (`claim_companion`). THE HEALTH CHECK: unless the
+///   the new copy, where the running older one hands over to it (`claim_companion`). Before anything is started,
+///   the new `nomo.exe --version` must print the stamp's version, or the old pair goes back
+///   ([`ApplyError::NotRunnable`]). THE HEALTH CHECK: unless the
 ///   new one holds the slot within [`HEALTH_WAIT`] (it exits, or never claims), it is stopped and the old pair
 ///   goes back ([`ApplyError::DesktopNotUp`]), and the old one is started again if it already quit. Its path
 ///   never changes, so the sign-in entry and the user's Task Manager switch stay as they are, and its first
@@ -283,15 +300,32 @@ pub fn apply(
         let installed = staged.commit(stamp).map_err(ApplyError::Install)?;
         return Ok((installed, DesktopStart::Skipped));
     }
+    // THE FIRST HEALTH CHECK, before anything is started from the new pair: the new engine runs and is the
+    // version the stamp names (a pair signed or listed by mistake is caught here, not by a user).
+    let version = stamp.split_once(' ').map_or(stamp, |(version, _)| version);
+    let check = paths.root().join(VERSION_CHECK_DIR);
+    if let Err(why) = engine_reports(&staged.installed.engine, version, VERSION_WAIT, &check) {
+        let roll_back = staged.roll_back().err().map(|e| e.to_string());
+        // A swapped pair's Nomo Desktop, run as `nomo.exe --version`, takes the slot over before it is killed.
+        restart_old_desktop(
+            desktop_ran,
+            roll_back.as_deref(),
+            &staged.installed.companion,
+            paths,
+        );
+        return Err(ApplyError::NotRunnable { why, roll_back });
+    }
     if desktop_ran
         && let Err(why) = start_desktop_checked(&staged.installed.companion, stamp, paths)
     {
         let roll_back = staged.roll_back().err().map(|e| e.to_string());
-        // The old one may have quit already, asked by the new one before it was stopped: start it again on
-        // the old pair, so the computer is not left without a Nomo Desktop.
-        if roll_back.is_none() && !super::companion_alive(paths) {
-            let _ = install::start_companion(&staged.installed.companion);
-        }
+        // The old one may have quit already, asked by the new one before it was stopped.
+        restart_old_desktop(
+            desktop_ran,
+            roll_back.as_deref(),
+            &staged.installed.companion,
+            paths,
+        );
         return Err(ApplyError::DesktopNotUp { why, roll_back });
     }
     let installed = staged.commit(stamp).map_err(ApplyError::Install)?;
@@ -303,6 +337,74 @@ pub fn apply(
         let _ = ownership::spawn_detached(&installed.engine, &["cc-watchdog"]);
     });
     Ok((installed, DesktopStart::NotRunning))
+}
+
+/// After a roll-back: Nomo Desktop ran before the install and none runs now (the new pair's quit it, or took
+/// its slot and was stopped), so the old one starts again on the old pair. Not when the roll-back failed:
+/// then the folder holds no pair to start.
+fn restart_old_desktop(
+    desktop_ran: bool,
+    roll_back: Option<&str>,
+    companion: &Path,
+    paths: &StatePaths,
+) {
+    if desktop_ran && roll_back.is_none() && !super::companion_alive(paths) {
+        let _ = install::start_companion(companion);
+    }
+}
+
+/// How long a new engine may take to answer `--version` and exit: its first start, which an antivirus may scan
+/// first (the ~5 s `install::start_companion_checked` allows), with room to spare.
+const VERSION_WAIT: Duration = Duration::from_secs(15);
+/// In the state folder: the `--version` check's private working and temp folder, deleted after it.
+const VERSION_CHECK_DIR: &str = "version-check";
+
+/// Does `engine --version` print exactly `want` and exit 0, all within `limit`? Run by the usage collector's
+/// locked-down runner (`usage::sandbox::run_sandboxed`): full path, no shell, a cleared environment, no
+/// window, output capped, and the whole run (output AND exit) under the one deadline, after which everything
+/// it started is killed (Windows: its job object). `tmp` is its private folder, deleted after.
+///
+/// # Errors
+///
+/// Why it is not that version, for the trace.
+fn engine_reports(engine: &Path, want: &str, limit: Duration, tmp: &Path) -> Result<(), String> {
+    use crate::usage::sandbox::{ChildSpec, RunError, run_sandboxed};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("--version: no runtime: {e}"))?;
+    let spec = ChildSpec {
+        program: engine,
+        args: &["--version"],
+        env: &[],
+        timeout: limit,
+    };
+    let ran = runtime.block_on(run_sandboxed(
+        &spec,
+        tmp,
+        &crate::base::paths::process_env,
+        &|_| {},
+    ));
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(tmp);
+    let out = match ran {
+        Ok(out) => out,
+        Err(RunError::Spawn(kind)) => return Err(format!("--version could not start: {kind}")),
+        Err(RunError::Timeout) => {
+            return Err(format!(
+                "--version did not finish within {} ms",
+                limit.as_millis()
+            ));
+        }
+        Err(e) => return Err(format!("--version: {e}")),
+    };
+    let printed = String::from_utf8_lossy(&out.stdout);
+    let printed = printed.trim();
+    match out.code {
+        Some(0) if printed == want => Ok(()),
+        Some(0) => Err(format!("--version says {printed:?}, not {want}")),
+        code => Err(format!("--version exited ({code:?})")),
+    }
 }
 
 /// Start the companion and wait (up to [`HEALTH_WAIT`]) until a live Nomo Desktop of `stamp` holds the slot:
@@ -827,6 +929,105 @@ mod tests {
             }
             assert_eq!((installed, changed), (want, changes), "{pair:?}");
         }
+    }
+
+    /// The first health check: the new engine must print exactly the version being installed. Another version,
+    /// a failing one, one that never answers, and one that answers, closes its output and then hangs (each
+    /// killed at the limit) fail it. Unix only: the stand-in engine is a shell script.
+    #[cfg(unix)]
+    #[test]
+    fn the_new_engine_must_answer_version_with_the_stamped_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = TestDir::new("update-version");
+        let engine = |name: &str, body: &str| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        // A script just written can be "busy" for a moment while another test's fork still holds its write
+        // handle (Linux ETXTBSY): asked again then.
+        let ask = |path: &Path, want: &str, wait: Duration| {
+            for _ in 0..50 {
+                match engine_reports(path, want, wait, &tmp.path().join("check")) {
+                    Err(why) if why.contains("busy") => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    answer => return answer,
+                }
+            }
+            Err("busy".to_owned())
+        };
+        let good = engine("good", "echo 2.5.10");
+        assert_eq!(ask(&good, "2.5.10", Duration::from_secs(10)), Ok(()));
+        let why = ask(&good, "2.5.11", Duration::from_secs(10)).unwrap_err();
+        assert!(why.contains("not 2.5.11"), "{why}");
+        let failing = engine("failing", "echo 2.5.10; exit 3");
+        let why = ask(&failing, "2.5.10", Duration::from_secs(10)).unwrap_err();
+        assert!(why.contains("exited"), "{why}");
+        for (name, body) in [
+            ("hung", "exec sleep 30"),
+            ("closes-then-hangs", "echo 2.5.10; exec >&-; exec sleep 30"),
+            (
+                "too-long-then-hangs",
+                "head -c 300000 /dev/zero | tr '\\0' x; exec >&-; exec sleep 30",
+            ),
+        ] {
+            let hung = engine(name, body);
+            let started = Instant::now();
+            let why = ask(&hung, "2.5.10", Duration::from_millis(500)).unwrap_err();
+            assert!(why.contains("did not finish"), "{name}: {why}");
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{name}: killed at the limit"
+            );
+        }
+        assert!(!tmp.path().join("check").exists(), "its folder is deleted");
+        let why = ask(
+            &tmp.path().join("missing"),
+            "2.5.10",
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(why.contains("could not start"), "{why}");
+    }
+
+    /// After a roll-back, the old Nomo Desktop starts again when it ran before and none runs now; never when
+    /// it did not run, nor when the roll-back failed. Unix only: the stand-in Nomo Desktop is a shell script
+    /// that leaves a mark.
+    #[cfg(unix)]
+    #[test]
+    fn a_roll_back_restarts_the_old_desktop_that_ran() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = TestDir::new("update-restart");
+        let paths = StatePaths::at(tmp.path().join("state"));
+        std::fs::create_dir_all(paths.root()).unwrap();
+        let mark = tmp.path().join("started");
+        let companion = tmp.path().join("desktop");
+        std::fs::write(
+            &companion,
+            format!("#!/bin/sh\necho x >> '{}'\n", mark.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&companion, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = |desktop_ran: bool, roll_back: Option<&str>| {
+            let _ = std::fs::remove_file(&mark);
+            restart_old_desktop(desktop_ran, roll_back, &companion, &paths);
+            // The start is detached: its mark lands within moments.
+            for _ in 0..100 {
+                if mark.exists() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        assert!(started(true, None));
+        assert!(!started(false, None), "it did not run before");
+        assert!(
+            !started(true, Some("could not put back")),
+            "no pair to start"
+        );
     }
 
     #[test]

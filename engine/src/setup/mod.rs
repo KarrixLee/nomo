@@ -16,6 +16,7 @@ pub mod checkout;
 pub mod commands;
 pub mod ctx;
 pub mod flow;
+pub mod installed;
 pub mod jsonfile;
 pub mod out;
 pub mod picker;

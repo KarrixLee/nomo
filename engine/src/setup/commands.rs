@@ -30,6 +30,8 @@ pub fn command_entry(name: &str, rest: &[String]) -> Option<(&'static str, Vec<S
         "reset" => Some(("reset", rest.to_vec())),
         "unpair" => Some(("unpair", rest.to_vec())),
         "usage" => Some(("usage", rest.to_vec())),
+        // Nomo Desktop's self-update: Windows only, where the install folder is (NOM-368).
+        "update" if cfg!(windows) => Some(("update", rest.to_vec())),
         _ => None,
     }
 }

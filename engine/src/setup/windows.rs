@@ -531,9 +531,14 @@ mod tests {
                 "commands/opencode_update.rs",
                 include_str!("../commands/opencode_update.rs"),
             ),
+            ("setup/installed.rs", include_str!("installed.rs")),
             ("commands/pair.rs", include_str!("../commands/pair.rs")),
             ("desktop/install.rs", include_str!("../desktop/install.rs")),
             ("desktop/update.rs", include_str!("../desktop/update.rs")),
+            (
+                "desktop/self_update.rs",
+                include_str!("../desktop/self_update.rs"),
+            ),
             (
                 "helper/ownership.rs",
                 include_str!("../helper/ownership.rs"),
