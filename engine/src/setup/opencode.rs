@@ -35,7 +35,7 @@ use crate::base::paths::{home_text, node, opencode_stub_target, opencode_stub_ur
 /// Never change it without a migration.
 pub const MARK: &str = "nomo-opencode-install";
 /// What proves a stub is ours (also adopts the hand-written stub from the old README instructions).
-pub const STUB_PROOF: &str = "dist/opencode.js";
+const STUB_PROOF: &str = "dist/opencode.js";
 
 struct Leg {
     out: Out,

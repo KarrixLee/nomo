@@ -1,27 +1,29 @@
-//! Is an agent's Nomo plugin really installed? Evidence only, never a guess from a folder: the same signal
-//! setup's uninstall acts on. For setup's own "installed" check and uninstall (#131). Claude Code's check is
-//! `agents::claude::nomo_plugin` (#131).
+//! Is an agent's Nomo plugin really installed? Evidence only, never a guess from a folder. Claude Code's check
+//! is `agents::claude::nomo_plugin` (#131); OpenCode's is [`opencode_stub`], the one check setup uses.
 
 use std::path::Path;
 
-use super::opencode::{MARK, STUB_PROOF};
 use crate::base::fsx;
 use crate::base::paths::{EnvLookup, opencode_stub_paths};
+use crate::commands::opencode_update::accepted_target;
 
-/// Far above any real stub.
-const LIMIT: usize = 4 * 1024 * 1024;
+/// A stub is a two-line file; past this it is not one of ours (as the updater's read limit).
+const LIMIT: usize = 1024 * 1024;
 
-/// OpenCode's global Nomo stub: `<config>/opencode/plugins/nomo.js` (or the pre-2026-08-19 `plugin/nomo.js`,
-/// which OpenCode still loads), carrying Nomo's proof: the installer's mark or a re-export of a Nomo
-/// `dist/opencode.js`. Exactly what `nomo-ai uninstall --opencode` would remove. A project's own
-/// `.opencode/` stub is not looked at: it runs only inside that project.
+/// OpenCode loads Nomo: the first readable global stub (`opencode_stub_paths`: `<config>/opencode/plugins/nomo.js`,
+/// then the pre-2026-08-19 `plugin/nomo.js`) re-exports a checkout's bundle (`opencode_update::accepted_target`),
+/// exactly what `opencode-update --global` looks for before it updates. A project's own `.opencode/` stub is not
+/// looked at: it runs only inside that project.
 ///
 /// Returns the stub's path.
 pub fn opencode_stub(env: &impl EnvLookup) -> Option<String> {
-    opencode_stub_paths(env).into_iter().find(|stub| {
-        fsx::read_limited_following(Path::new(stub), LIMIT)
-            .is_ok_and(|text| text.contains(MARK) || text.contains(STUB_PROOF))
-    })
+    opencode_stub_paths(env)
+        .into_iter()
+        .find_map(|stub| {
+            let text = fsx::read_limited_following(Path::new(&stub), LIMIT).ok()?;
+            Some((stub, text))
+        })
+        .and_then(|(stub, text)| accepted_target(&text).is_some().then_some(stub))
 }
 
 #[cfg(test)]
@@ -34,28 +36,37 @@ mod tests {
         move |name: &str| matches!(name, "HOME" | "USERPROFILE").then(|| home.clone())
     }
 
-    /// Only a stub with Nomo's proof counts, under either name; someone else's `nomo.js` does not.
+    /// Only the first readable stub counts, under either name, and only when it re-exports a checkout's bundle;
+    /// someone else's `nomo.js` does not, and hides an older-named stub behind it (as the updater sees it).
     #[test]
-    fn only_a_stub_with_nomos_proof_is_opencodes_plugin() {
+    fn only_the_first_readable_stub_with_a_checkout_bundle_counts() {
         let tmp = TestDir::new("installed-opencode");
         let home = tmp.path().join("home");
         let env = env_of(&home);
         let dir = home.join(".config/opencode");
+        let ours =
+            "// nomo-opencode-install\nexport { default } from \"/p/plugin/dist/opencode.js\";\n";
         assert_eq!(opencode_stub(&env), None);
         std::fs::create_dir_all(dir.join("plugins")).unwrap();
         std::fs::create_dir_all(dir.join("plugin")).unwrap();
-        std::fs::write(dir.join("plugins/nomo.js"), "export default {};\n").unwrap();
-        assert_eq!(opencode_stub(&env), None, "someone else's nomo.js");
-        std::fs::write(
-            dir.join("plugin/nomo.js"),
-            "export { default } from \"/p/dist/opencode.js\";\n",
-        )
-        .unwrap();
+        std::fs::write(dir.join("plugin/nomo.js"), ours).unwrap();
         assert!(
             opencode_stub(&env).unwrap().ends_with("plugin/nomo.js"),
             "the old name"
         );
-        std::fs::write(dir.join("plugins/nomo.js"), format!("// {MARK}\n")).unwrap();
+        std::fs::write(dir.join("plugins/nomo.js"), "export default {};\n").unwrap();
+        assert_eq!(
+            opencode_stub(&env),
+            None,
+            "someone else's nomo.js comes first"
+        );
+        std::fs::write(
+            dir.join("plugins/nomo.js"),
+            "export { default } from \"relative/plugin/dist/opencode.js\";\n",
+        )
+        .unwrap();
+        assert_eq!(opencode_stub(&env), None, "a relative target is not ours");
+        std::fs::write(dir.join("plugins/nomo.js"), ours).unwrap();
         assert!(opencode_stub(&env).unwrap().ends_with("plugins/nomo.js"));
     }
 }

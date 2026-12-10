@@ -259,17 +259,6 @@ fn npm_native_claude(path: &str) -> Result<String, bool> {
     Err(shim)
 }
 
-/// OpenCode loads Nomo: the first readable global stub (`opencode_stub_paths`) re-exports a checkout's bundle
-/// (`opencode_update::accepted_target`), exactly what `opencode-update --global` looks for before it updates.
-fn has_global_opencode_stub() -> bool {
-    /// A stub is a two-line file; past this it is not one of ours (as the updater's read limit).
-    const LIMIT: usize = 1024 * 1024;
-    crate::base::paths::opencode_stub_paths(&process_env)
-        .iter()
-        .find_map(|p| crate::base::fsx::read_limited_following(Path::new(p), LIMIT).ok())
-        .is_some_and(|text| crate::commands::opencode_update::accepted_target(&text).is_some())
-}
-
 fn file_contains(path: &str, needle: &str) -> bool {
     super::read_text(path).is_some_and(|t| t.contains(needle))
 }
@@ -318,7 +307,8 @@ impl Ctx {
             // through Nomo's global stub, which is what that updater follows (no stub: it refuses, so
             // `uninstall --opencode`, which keeps the checkout, then setup again would fail). Otherwise the
             // install path: it pulls an older ~/.nomo (bringing an engine) and writes the stub.
-            AgentId::OpenCode => yes(Self::exists(&self.engine()) && has_global_opencode_stub()),
+            AgentId::OpenCode => yes(Self::exists(&self.engine())
+                && super::installed::opencode_stub(&process_env).is_some()),
             // Our own bundle name in the agent's own file: one only Nomo ships.
             AgentId::Cursor => yes(file_contains(
                 &format!("{}/hooks.json", cursor_home(&process_env)),
