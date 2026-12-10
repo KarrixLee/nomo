@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # sign-update.sh <version> — the owner signs Nomo Desktop's self-update file for a PUBLISHED release
-# (NOM-368 H2). Run it on the owner's Mac at go-live, from a clean checkout AT the tag (`git checkout v<version>`),
+# (NOM-368 H2). Run it on the owner's Mac at go-live, from a checkout AT the tag (`git checkout v<version>`),
 # after the release is merged into main (a merge commit), tag v<version> is signed and pushed, and
 # nomo-ai@<version> is on npm (RELEASE.md, "Self-update file").
 #
+# Every git object it reads comes from a fresh, empty repository in a temp folder, fetched straight from
+# https://github.com/KarrixLee/nomo.git with a config this script writes: no hook, filter, fsmonitor, URL rewrite
+# or attribute of the checkout (or of ~/.gitconfig) ever applies. The checkout is used only to check that HEAD is
+# the tag's commit and that this script is the tag's own copy (hashed with --no-filters).
+#
 # Before anything is signed it checks, and stops at the first failure:
-#   1. tag v<version> is the remote's, an annotated tag object named v<version> whose signature is an SSH one
-#      that verifies against the owner's allowed_signers (kept in ~/.nomo-release-keys, not in this repo, so a
-#      repo write cannot change it; gpg and gpgsm are switched off, so an OpenPGP or X.509 signature never counts);
-#   2. this checkout is clean and its HEAD is the tag's commit (so this script, and everything below it, is the
-#      code the owner's tag vouches for), and package.json, plugin.json and engine/Cargo.toml say <version>;
-#   3. the tag's commit is on the remote's main;
+#   1. tag v<version> is GitHub's, an annotated tag object named v<version> whose signature is an SSH one that
+#      verifies against the owner's allowed_signers (kept in ~/.nomo-release-keys, not in this repo, so a repo
+#      write cannot change it; gpg and gpgsm are switched off, so an OpenPGP or X.509 signature never counts);
+#   2. the checkout's HEAD is the tag's commit and this script is byte-for-byte the tag's tools/sign-update.sh
+#      (so the code running now is what the owner's tag vouches for), and package.json, plugin.json and
+#      engine/Cargo.toml at the tag say <version>;
+#   3. the tag's commit is on GitHub's main;
 #   4. the tag's plugin/bin/ is the tree of the newest commit in the tag's history whose author is the text
 #      "github-actions[bot]" with subject "release: engine binaries for <version> (", a single-parent commit.
 #      That text is free: anyone with push access can write it. This proves only that no LATER commit changed
@@ -18,16 +24,17 @@
 #   5. both Windows files carry a build provenance attestation (release.yml, Sigstore-signed) whose certificate
 #      identity is exactly KarrixLee/nomo's .github/workflows/release.yml@refs/heads/release/<version>, building
 #      the binary commit's parent, on a GitHub-hosted runner (`gh attestation verify`), and the release
-#      workflows at the tag are the ones that built them;
+#      workflows and their tools at the tag are the ones that built them;
 #   6. the tag's SHA256SUMS equals the one inside the published npm tarball (fetched from the registry), and each
 #      Windows file's SHA-256 is its SHA256SUMS line;
-#   7. plugin/bin/BUILD_STAMP is the stamp of the tag's engine/ source (tools/source-stamp.pl on a `git archive`
-#      of the tag) and both Windows files carry it.
+#   7. plugin/bin/BUILD_STAMP is the stamp of the tag's engine/ source (the tag's tools/source-stamp.pl on a
+#      `git archive` of the tag) and both Windows files carry it.
 # Then it prints the hashes, sizes and stamp, writes the JSON from those checked values only, and signs it with
 # `update-key sign` (Touch ID). The signed file's SHA-256 is kept in memory. ONLY THEN does any code from the
 # tag's engine/ run: a developer's build of it (build scripts, proc macros, its cargo config), inside
-# sandbox-exec. That sandbox may write only its own build folder and temp folders, may not read the keys or
-# reach the network or any agent socket. The build opens the signed file with the ENGINE'S OWN parser
+# sandbox-exec. That sandbox may write only its own build folder and temp folders, may not read the keys, may
+# not reach the network, any agent socket or any macOS service (LaunchServices, cfprefsd, Apple Events), and may
+# not run open, osascript or launchctl. The build opens the signed file with the ENGINE'S OWN parser
 # (`nomo update --verify-file`, what installed copies run) and every field is compared. The file's SHA-256 is
 # checked again, and only then is it written to <nomo-site>/website/update/v1/windows-x86_64.signed. Last, it
 # prints what follows (deploy, the PR into main, re-fetch and verify).
@@ -39,25 +46,28 @@
 #   NOMO_RELEASE_KEYS   the owner's folder (default ~/.nomo-release-keys): update-key, update-key.sha256 (written
 #                       right after building it), update-main.se, allowed_signers
 #   NOMO_SITE_DIR       the nomo-site checkout (default ~/nomo-site)
-#   NOMO_REMOTE         the remote (default origin)
 #   NOMO_SIGN_TEST_KEY  this script's own test only: sign with that PEM key (`update-key sign-backup`) and expect
 #                       the engine to name the developer test key; needs NOMO_SITE_DIR set to a folder that is
-#                       not a git checkout (never the real site). Release builds never trust that key.
+#                       not a git checkout (never the real site). Release builds never trust that key. It also
+#                       fetches from the checkout's own remote (NOMO_REMOTE, default origin), which must be a
+#                       local folder, instead of GitHub.
 #   NOMO_NPM_TARBALL    with NOMO_SIGN_TEST_KEY only: a local tarball in place of the registry download.
 set -euo pipefail
 
 die() { echo "sign-update: $*" >&2; exit 1; }
 say() { echo "sign-update: $*"; }
 
-[ "$#" -eq 1 ] || die "usage: tools/sign-update.sh <version>   (e.g. 2.5.9), from a clean checkout at tag v<version>"
+[ "$#" -eq 1 ] || die "usage: tools/sign-update.sh <version>   (e.g. 2.5.9), from a checkout at tag v<version>"
 ver=$1
 [[ $ver =~ ^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]] || die "'$ver' is not a plain x.y.z version"
 tag="v$ver"
 
-# Tools. gh and cargo come from the caller's PATH, resolved once; gh only from a folder nobody else can write
-# (Homebrew's bin folder is group-writable, so its symlink is followed to the Cellar file). cargo only ever runs
-# inside the sandbox. Everything else runs from the system folders, by this fixed PATH.
-owned_by_me_only() { # the file and its folder: owned by me or root, not group- or world-writable
+# Tools. gh and cargo come from the caller's PATH, resolved once. gh only if no OTHER account can change it: the
+# file and its folder owned by this account or root and not group- or world-writable (Homebrew's bin folder is
+# group-writable, so its symlink is followed to the Cellar file). That does not guard against a process running
+# as this account, which could change gh, cargo or this script alike. cargo only ever runs inside the sandbox.
+# Everything else runs from the system folders, by this fixed PATH.
+owned_by_me_only() {
   local p
   for p in "$1" "$(dirname "$1")"; do
     read -r uid mode < <(/usr/bin/stat -f '%u %Lp' "$p")
@@ -70,28 +80,30 @@ owned_by_me_only "$gh" || die "$gh, or its folder, can be written by other users
 cargo=$(command -v cargo) || die "cargo is not installed"
 caller_path=$PATH
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
-for program in git perl shasum curl tar ssh-keygen sandbox-exec; do
+for program in git perl shasum curl tar ssh-keygen sandbox-exec lsappinfo; do
   [ -x "/usr/bin/$program" ] || die "/usr/bin/$program is missing"
 done
-# git never runs a hook or an fsmonitor from the checkout's config (a planted one would run unsandboxed).
-git() { /usr/bin/git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
 
-repo=$(cd "$(dirname "$0")/.." && pwd -P)
-cd "$repo"
-[ -z "$(git status --porcelain)" ] || die "the checkout has changes or untracked files; run it from a clean checkout at $tag"
-common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+repo=$(cd "$(dirname "$self")/.." && pwd -P)
+# The checkout: read only through plumbing that runs no filter, hook or fsmonitor.
+checkout() { /usr/bin/git -C "$repo" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+common=$(cd "$repo" && cd "$(checkout rev-parse --git-common-dir)" && pwd -P)
 
 keys=${NOMO_RELEASE_KEYS:-$HOME/.nomo-release-keys}
 signers="$keys/allowed_signers"
 tool="$keys/update-key"
-remote=${NOMO_REMOTE:-origin}
 tarball=
 if [ -n "${NOMO_SIGN_TEST_KEY:-}" ]; then
   [ -n "${NOMO_SITE_DIR:-}" ] || die "NOMO_SIGN_TEST_KEY needs NOMO_SITE_DIR (a scratch folder, never the real site)"
   [ ! -e "$NOMO_SITE_DIR/.git" ] || die "NOMO_SIGN_TEST_KEY with NOMO_SITE_DIR at a git checkout: test files never go into a real site"
   key=$NOMO_SIGN_TEST_KEY signer=dev-test tarball=${NOMO_NPM_TARBALL:-}
+  url=$(checkout config --get "remote.${NOMO_REMOTE:-origin}.url") || die "no remote ${NOMO_REMOTE:-origin}"
+  [[ $url == /* ]] && [ -d "$url" ] || die "with NOMO_SIGN_TEST_KEY the remote must be a local folder, not '$url'"
+  protocol="file"
 else
-  key="$keys/update-main.se" signer=main
+  [ -z "${NOMO_NPM_TARBALL:-}" ] || die "NOMO_NPM_TARBALL is for NOMO_SIGN_TEST_KEY runs only"
+  key="$keys/update-main.se" signer=main url=https://github.com/KarrixLee/nomo.git protocol=https
 fi
 site=${NOMO_SITE_DIR:-$HOME/nomo-site}
 [ -s "$signers" ] || die "no $signers (the tag-signing key's public line; RELEASE.md, Self-update keys)"
@@ -117,74 +129,87 @@ for path in "$keys" "$site" "$repo" "$common" "$work" "$cargo_home" "$onepasswor
   case "$path" in *[\"\\]*) die "a path with a quote or backslash cannot go into the sandbox profile: $path" ;; esac
 done
 
-# 1. The tag: the remote's, an annotated tag object named $tag, signed with SSH by the owner. One object id,
-#    pinned here and used for every later read. Only ssh-keygen may verify: gpg and gpgsm are `false`, so git
-#    cannot accept an OpenPGP or X.509 signature that ignores allowed_signers. The LAST signature header in the
-#    object is the one git uses, so that is the one that must be SSH.
-git fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/$remote/main" "refs/tags/$tag:refs/tags/$tag" ||
-  die "could not fetch main and $tag from $remote (is the tag pushed? a local $tag that differs from the remote's also stops here)"
-tag_oid=$(git rev-parse --verify --quiet "refs/tags/$tag") || die "no tag $tag"
-remote_oid=$(git ls-remote "$remote" "refs/tags/$tag" | awk -v r="refs/tags/$tag" '$2 == r { print $1 }')
-[ "$remote_oid" = "$tag_oid" ] || die "$tag here is not $remote's $tag"
-[ "$(git cat-file -t "$tag_oid")" = tag ] || die "$tag is not an annotated tag"
-git cat-file tag "$tag_oid" >"$work/tag-object"
-commit=$(git rev-parse --verify --quiet "$tag_oid^{commit}") || die "$tag does not point at a commit"
+# Every object read: a fresh repository, no system or global config, only $protocol allowed.
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git init --quiet --bare "$work/git"
+G() {
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git --git-dir="$work/git" -c core.fsmonitor=false \
+    -c core.hooksPath=/dev/null -c protocol.allow=never -c "protocol.$protocol.allow=always" "$@"
+}
+
+# 1. The tag: GitHub's, an annotated tag object named $tag, signed with SSH by the owner. One object id, pinned
+#    here and used for every later read. Only ssh-keygen may verify: gpg and gpgsm are `false`, so git cannot
+#    accept an OpenPGP or X.509 signature that ignores allowed_signers. The LAST signature header in the object
+#    is the one git uses, so that is the one that must be SSH.
+G fetch --quiet --no-tags "$url" "+refs/heads/main:refs/remotes/origin/main" "refs/tags/$tag:refs/tags/$tag" ||
+  die "could not fetch main and $tag from $url (is the tag pushed?)"
+tag_oid=$(G rev-parse --verify --quiet "refs/tags/$tag") || die "no tag $tag"
+remote_oid=$(G ls-remote "$url" "refs/tags/$tag" | awk -v r="refs/tags/$tag" '$2 == r { print $1 }')
+[ "$remote_oid" = "$tag_oid" ] || die "$tag fetched is not $url's $tag"
+[ "$(G cat-file -t "$tag_oid")" = tag ] || die "$tag is not an annotated tag"
+G cat-file tag "$tag_oid" >"$work/tag-object"
+commit=$(G rev-parse --verify --quiet "$tag_oid^{commit}") || die "$tag does not point at a commit"
 header() { sed -n "/^\$/q; s/^$1 //p" "$work/tag-object"; }
 [ "$(header object)" = "$commit" ] && [ "$(header type)" = commit ] || die "$tag's object is not a commit"
 [ "$(header tag)" = "$tag" ] || die "the tag object pushed as $tag is named '$(header tag)'"
 [ "$(awk '/^-----BEGIN / { last = $0 } END { print last }' "$work/tag-object")" = "-----BEGIN SSH SIGNATURE-----" ] ||
   die "$tag is not signed with an SSH key"
-git -c gpg.ssh.allowedSignersFile="$signers" -c gpg.ssh.program=/usr/bin/ssh-keygen \
+G -c gpg.ssh.allowedSignersFile="$signers" -c gpg.ssh.program=/usr/bin/ssh-keygen \
   -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false verify-tag "$tag_oid" ||
   die "$tag's signature does not verify against $signers"
-say "1. $tag ($(printf %.12s "$commit")) is $remote's, and its SSH signature verifies against $signers"
+say "1. $tag ($(printf %.12s "$commit")) is $url's, and its SSH signature verifies against $signers"
 
-# 2. This checkout is the tag: the script running now and the source below are what the owner's tag vouches
-#    for. The version is the tag's everywhere.
-[ "$(git rev-parse HEAD)" = "$commit" ] || die "HEAD is not $tag: run it from a clean checkout at the tag (git checkout $tag)"
+# 2. The checkout is the tag, and the script running now is the tag's own copy (hashed with --no-filters: no
+#    clean filter runs). The tag's tree, from the fresh repository, is the source for everything below.
+[ "$(checkout rev-parse --verify --quiet HEAD)" = "$commit" ] || die "HEAD is not $tag: run it from a checkout at the tag (git checkout $tag)"
+[ "$(G hash-object --no-filters "$self")" = "$(G rev-parse "$commit:tools/sign-update.sh")" ] ||
+  die "$self is not $tag's tools/sign-update.sh: run the tag's own copy"
+mkdir "$work/src"
+G archive "$commit" -- . ':(exclude)plugin/bin' | tar -x -C "$work/src"
 json_version() { sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n 1; }
-[ "$(json_version package.json)" = "$ver" ] || die "package.json says version '$(json_version package.json)', not $ver"
-[ "$(json_version plugin/.claude-plugin/plugin.json)" = "$ver" ] || die "plugin.json says version '$(json_version plugin/.claude-plugin/plugin.json)', not $ver"
-cargo_version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' engine/Cargo.toml | head -n 1)
+for file in package.json plugin/.claude-plugin/plugin.json; do
+  [ "$(json_version "$work/src/$file")" = "$ver" ] || die "$file says version '$(json_version "$work/src/$file")', not $ver"
+done
+cargo_version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$work/src/engine/Cargo.toml" | head -n 1)
 [ "$cargo_version" = "$ver" ] || die "engine/Cargo.toml says version '$cargo_version', not $ver"
-say "2. HEAD is $tag, the checkout is clean, and package.json, plugin.json and engine/Cargo.toml say $ver"
+say "2. HEAD is $tag, this script is $tag's, and package.json, plugin.json and engine/Cargo.toml say $ver"
 
 # 3. On main: only a published release is signed.
-git merge-base --is-ancestor "$commit" "refs/remotes/$remote/main" || die "$tag is not on $remote/main"
-say "3. $tag is on $remote/main"
+G merge-base --is-ancestor "$commit" refs/remotes/origin/main || die "$tag is not on $url's main"
+say "3. $tag is on $url's main"
 
 # 4. No commit after the binary commit changed plugin/bin (the author and subject are free text; step 5 is the
 #    tie to the release workflow). The release workflow's commit has one parent: the commit it built.
-ci=$(git log -1 -F --format=%H --author='github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>' \
+ci=$(G log -1 -F --format=%H --author='github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>' \
   --grep="release: engine binaries for $ver (" "$commit")
 [ -n "$ci" ] || die "no \"release: engine binaries for $ver\" commit by github-actions[bot] in $tag's history"
-[ "$(git rev-list --parents -n 1 "$ci" | wc -w | tr -d ' ')" = 2 ] || die "the binary commit $(printf %.12s "$ci") does not have exactly one parent"
-[ "$(git rev-parse "$commit:plugin/bin")" = "$(git rev-parse "$ci:plugin/bin")" ] ||
+[ "$(G rev-list --parents -n 1 "$ci" | wc -w | tr -d ' ')" = 2 ] || die "the binary commit $(printf %.12s "$ci") does not have exactly one parent"
+[ "$(G rev-parse "$commit:plugin/bin")" = "$(G rev-parse "$ci:plugin/bin")" ] ||
   die "$tag's plugin/bin is not the tree of the binary commit $(printf %.12s "$ci"): a binary changed after it"
-built=$(git rev-parse "$ci^")
+built=$(G rev-parse "$ci^")
 say "4. $tag's plugin/bin is the binary commit $(printf %.12s "$ci")'s (built from $(printf %.12s "$built"))"
 
 engine_name=nomo-windows-x86_64.exe
 desktop_name=nomo-desktop-windows-x86_64.exe
 for name in "$engine_name" "$desktop_name"; do
-  git cat-file blob "$commit:plugin/bin/$name" >"$work/$name"
+  G cat-file blob "$commit:plugin/bin/$name" >"$work/$name"
 done
 
 # 5. Made by the release workflow: the build provenance attestation release.yml's commit job signs. The exact
-#    certificate identity (gh's --signer-workflow only matches a prefix), and the workflows that ran are the
-#    ones at the tag.
+#    certificate identity (gh's --signer-workflow only matches a prefix), and the workflows that ran, and the
+#    tools they ran, are the ones at the tag.
 for name in "$engine_name" "$desktop_name"; do
   "$gh" attestation verify "$work/$name" --repo KarrixLee/nomo \
     --cert-identity "https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/$ver" \
     --source-ref "refs/heads/release/$ver" --source-digest "$built" --deny-self-hosted-runners >"$work/attestation" 2>&1 ||
     die "$name has no build provenance attestation from release.yml on release/$ver at $(printf %.12s "$built"): $(cat "$work/attestation")"
 done
-git diff --quiet "$built" "$commit" -- .github/workflows/release.yml .github/workflows/release-build.yml tools/check-release-binary.sh ||
-  die "the release workflows at $tag differ from the ones that built the binaries ($(printf %.12s "$built"))"
+G diff --quiet "$built" "$commit" -- .github/workflows/release.yml .github/workflows/release-build.yml \
+  tools/check-release-binary.sh tools/source-stamp.pl tools/check-windows-imports.sh ||
+  die "the release workflows or their tools at $tag differ from the ones that built the binaries ($(printf %.12s "$built"))"
 say "5. both Windows files carry release.yml's build provenance attestation (release/$ver, $(printf %.12s "$built")), and the workflows are unchanged since"
 
 # 6. The npm package's SHA256SUMS (bin/nomo-ai.mjs checks downloads against it) is the tag's.
-git show "$commit:plugin/bin/SHA256SUMS" >"$work/SHA256SUMS"
+G show "$commit:plugin/bin/SHA256SUMS" >"$work/SHA256SUMS"
 if [ -z "$tarball" ]; then
   tarball="$work/npm.tgz"
   curl -fsSL --proto '=https' --tlsv1.2 --max-time 120 --max-filesize 20971520 -o "$tarball" \
@@ -201,17 +226,14 @@ for name in "$engine_name" "$desktop_name"; do
 done
 say "6. the npm package's SHA256SUMS is $tag's, and both Windows files match it"
 
-# 7. The build stamp of the tag's own tree (a `git archive`, so no ignored file in the checkout counts), by this
-#    checkout's source-stamp.pl. The stamp covers engine/src, Cargo.toml, Cargo.lock, build.rs and
-#    rust-toolchain.toml only. Files the engine also compiles in from plugin/ and the repo root (skill texts,
-#    hooks.json) and engine/.cargo/config.toml are NOT in it; for those the tie is step 5 (the attestation names
-#    the commit the binaries were built from) and main's shipped-binaries check (engine/, the toolchain and
-#    plugin.json unchanged since the binary commit).
-mkdir "$work/src"
-git archive "$commit" -- . ':(exclude)plugin/bin' | tar -x -C "$work/src"
-stamp=$(git show "$commit:plugin/bin/BUILD_STAMP")
+# 7. The build stamp of the tag's own tree (the archive above), by the tag's source-stamp.pl. The stamp covers
+#    engine/src, Cargo.toml, Cargo.lock, build.rs and rust-toolchain.toml only. Files the engine also compiles in
+#    from plugin/ and the repo root (skill texts, hooks.json) and engine/.cargo/config.toml are NOT in it; for
+#    those the tie is step 5 (the attestation names the commit the binaries were built from) and main's
+#    shipped-binaries check (engine/, the toolchain and plugin.json unchanged since the binary commit).
+stamp=$(G show "$commit:plugin/bin/BUILD_STAMP")
 [[ $stamp =~ ^[0-9a-z]{1,16}$ ]] || die "plugin/bin/BUILD_STAMP at $tag is not a build stamp: '$stamp'"
-source_stamp=$(perl tools/source-stamp.pl "$work/src/engine")
+source_stamp=$(perl "$work/src/tools/source-stamp.pl" "$work/src/engine")
 [ "$stamp" = "$source_stamp" ] || die "BUILD_STAMP says '$stamp', $tag's engine/ stamps '$source_stamp'"
 for name in "$engine_name" "$desktop_name"; do
   LC_ALL=C grep -a -F -q -- "$stamp" "$work/$name" || die "$name does not carry the stamp '$stamp'"
@@ -246,7 +268,10 @@ signed_sha=$(shasum -a 256 "$signed" | cut -d' ' -f1)
 say "8. signed ($signed_sha). From here on, any Touch ID or 1Password prompt is NOT this script: cancel it"
 
 # 9. The engine's own reading, in three sandboxed steps. Each sandbox denies every write except its own
-#    folders, every read of the keys, and every agent socket; the denies at the end of the profile win.
+#    folders, every read of the keys, every agent socket, every macOS service lookup (LaunchServices could
+#    start an app outside the sandbox, cfprefsd write preferences), Apple Events, and running open, osascript
+#    or launchctl. None of the three steps needs a service (`(deny mach-lookup)` with no exception: checked by
+#    running them). The denies at the end of the profile win.
 #      fetch:  `cargo fetch` of the locked crates, from $work so the tag's cargo config and toolchain file are
 #              not read: no code of the tag runs. Network on (crates.io), Unix sockets off but name lookups.
 #      build:  the tag's engine/, build scripts, proc macros and its cargo config: offline, no network at all,
@@ -268,6 +293,9 @@ sandboxed() { # sandboxed <fetch|build|verify> <command...>
   esac
   sandbox-exec -p "(version 1)
 (allow default)
+(deny mach-lookup)
+(deny appleevent-send)
+(deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\") (literal \"/bin/launchctl\"))
 (deny file-write*)
 (allow file-write* (subpath \"/dev\") (subpath \"$work/tmp\") $allow)
 $network
@@ -276,11 +304,24 @@ $network
 (deny file-write* (subpath \"$keys\") (subpath \"$site\") (subpath \"$repo\") (subpath \"$common\") (subpath \"$work/signed\"))" \
     env -u SSH_AUTH_SOCK -u CARGO_TARGET_DIR PATH="$caller_path" TMPDIR="$work/tmp" "$@"
 }
+# The probes: each must be refused, or the tag's code does not run. A refused Unix socket or TCP connect fails
+# with EPERM (anything else means it was let through); LaunchServices, when reachable, answers with an ASN.
+perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die "$!\n"' "$work/probe.sock"
+eperm='exit($!{EPERM} ? 0 : 1)'
 for phase in fetch build verify; do
-  if sandboxed "$phase" /usr/bin/touch "$work/signed/.probe" "$work/.probe" 2>/dev/null ||
-    [ -e "$work/signed/.probe" ] || [ -e "$work/.probe" ] || sandboxed "$phase" /bin/cat "$signers" >/dev/null 2>&1; then
-    die "sandbox-exec did not stop a denied write or read ($phase); not running $tag's code without it"
+  failed=
+  sandboxed "$phase" /usr/bin/touch "$work/signed/.probe" "$work/.probe" 2>/dev/null && failed="a denied write"
+  { [ -e "$work/signed/.probe" ] || [ -e "$work/.probe" ]; } && failed="a denied write"
+  sandboxed "$phase" /bin/cat "$signers" >/dev/null 2>&1 && failed="a read of the keys"
+  sandboxed "$phase" /usr/bin/perl -MIO::Socket::UNIX -MErrno -e "IO::Socket::UNIX->new(Peer => \$ARGV[0]) and exit 2; $eperm" \
+    "$work/probe.sock" || failed="a Unix socket"
+  if [ "$phase" != fetch ]; then
+    sandboxed "$phase" /usr/bin/perl -MIO::Socket::INET -MErrno \
+      -e "IO::Socket::INET->new(PeerAddr => '127.0.0.1:9', Timeout => 2) and exit 2; $eperm" || failed="a network connect"
   fi
+  case "$(sandboxed "$phase" /usr/bin/lsappinfo front 2>&1 || true)" in *ASN:*) failed="LaunchServices" ;; esac
+  sandboxed "$phase" /usr/bin/osascript -e 'return 1' >/dev/null 2>&1 && failed="osascript"
+  [ -z "$failed" ] || die "sandbox-exec let $failed through ($phase); not running $tag's code without it"
 done
 say "building the verifier from $tag's engine/ in a sandbox (a developer's build in a fresh folder: a minute or more)"
 (cd "$work" && sandboxed fetch "$cargo" fetch --locked --manifest-path "$work/src/engine/Cargo.toml") ||

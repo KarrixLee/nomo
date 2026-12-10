@@ -586,16 +586,19 @@ public line). `update-key.sha256` pins the tool you built: right after `swiftc`,
 each rebuild). The script refuses an `update-key` that does not match it. Both live in the same folder, so
 the pin catches a swapped binary, not someone who can rewrite the folder.
 
-1. **Sign.** On your Mac, from a clean checkout of this repo **at the tag**
+1. **Sign.** On your Mac, from a checkout of this repo **at the tag**
    (`git fetch origin --tags && git checkout v<version>`), run `tools/sign-update.sh <version>`. The script
-   refuses any other `HEAD`: the script itself and the source it stamps are then the code your tag vouches
-   for. Before anything is signed it checks:
-   - the tag: the remote's, named `v<version>` inside the tag object, with an SSH signature that verifies
+   refuses any other `HEAD`, and refuses to run unless it is, byte for byte, the tag's own
+   `tools/sign-update.sh`. Every git object it reads comes from a fresh, empty repository in a temp folder,
+   fetched straight from `https://github.com/KarrixLee/nomo.git` with a config the script writes, so no hook,
+   filter, fsmonitor, URL rewrite or attribute in the checkout (or in `~/.gitconfig`) ever runs. Before
+   anything is signed it checks:
+   - the tag: GitHub's, named `v<version>` inside the tag object, with an SSH signature that verifies
      against `~/.nomo-release-keys/allowed_signers` (an OpenPGP or X.509 signature is refused, whatever gpg
      says);
-   - that `HEAD` is the tag's commit, the checkout is clean, and `package.json`, `plugin.json` and
-     `engine/Cargo.toml` say `<version>`;
-   - that the tag is on `origin/main`;
+   - that `HEAD` is the tag's commit, this script is the tag's copy, and `package.json`, `plugin.json` and
+     `engine/Cargo.toml` at the tag say `<version>`;
+   - that the tag is on GitHub's `main`;
    - that no commit after the newest `release: engine binaries for <version>` commit by the author text
      `github-actions[bot]` changed `plugin/bin`, and that this commit has one parent. Anyone who can push can
      write that author text, so this alone proves nothing about who built the files;
@@ -604,12 +607,15 @@ the pin catches a swapped binary, not someone who can rewrite the folder.
      `https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/<version>`, built
      from the binary commit's parent on a GitHub-hosted runner (`gh attestation verify --cert-identity`;
      `--signer-workflow` would match a prefix only). This is the tie to the workflow. Also, `release.yml`,
-     `release-build.yml` and `tools/check-release-binary.sh` at the tag must be the ones that built the files.
-     `gh` must be signed in, and must sit in a folder only you can write (Homebrew's link is followed to its
-     Cellar file);
+     `release-build.yml`, `tools/check-release-binary.sh`, `tools/source-stamp.pl` and
+     `tools/check-windows-imports.sh` at the tag must be the ones that built the files. `gh` must be signed
+     in. The script refuses a `gh` that another account could change: the file and its folder must be owned
+     by you or root and not group- or world-writable (Homebrew's link is followed to its Cellar file). That
+     does not protect against a program already running as you, which could change `gh`, `cargo` or the
+     script itself just as well;
    - that the tag's `SHA256SUMS` is the one inside `nomo-ai@<version>` on npm, and both files match it;
-   - that `BUILD_STAMP` is the stamp of the tag's `engine/` (from a `git archive` of the tag: Rust sources, `Cargo.toml`, `Cargo.lock`,
-     `build.rs`, the toolchain file). Files the engine compiles in from `plugin/` or the repo root are not in
+   - that `BUILD_STAMP` is the stamp of the tag's `engine/` (the tag's `tools/source-stamp.pl` on a `git archive` of the
+     tag: Rust sources, `Cargo.toml`, `Cargo.lock`, `build.rs`, the toolchain file). Files the engine compiles in from `plugin/` or the repo root are not in
      the stamp; the attestation (it names the commit built) and `shipped-binaries` cover those.
 
    It prints both Windows files' hashes, sizes and the build stamp: read them. Then it asks for **Touch ID
@@ -624,11 +630,15 @@ the pin catches a swapped binary, not someone who can rewrite the folder.
    - the verifier may write only its own state folders, with no network.
 
    No step may read `~/.nomo-release-keys`, reach the 1Password or `SSH_AUTH_SOCK` agent, or write the keys,
-   the nomo-site checkout, this checkout, its git folder or the signed file. The script probes each sandbox
-   first and stops if a denied write or read gets through. (sandbox-exec's man page calls it deprecated;
-   macOS 27 still enforces it.) The pinned toolchain must be installed (`rustup toolchain install` it if the
-   build says so). Outside the sandbox, every tool runs from `/usr/bin`, and git runs without any hook or
-   fsmonitor. **Any Touch ID or 1Password prompt after the signing is not the script: cancel it.** The engine's own parser
+   the nomo-site checkout, this checkout, its git folder or the signed file. No step may look up any macOS
+   service (`(deny mach-lookup)`, with no exception: none of the three needs one). That shuts LaunchServices,
+   which could start an app outside the sandbox, and cfprefsd, which writes preferences. Apple Events and
+   running `open`, `osascript` or `launchctl` are denied too. The script probes each sandbox first: a denied
+   write, a key read, a Unix socket, a network connect (build and verify), LaunchServices and `osascript`
+   must all be refused, or it stops. (sandbox-exec's man page calls it deprecated; macOS 27 still enforces
+   it.) The pinned toolchain must be installed (`rustup toolchain install` it if the build says so). Outside
+   the sandbox, every tool runs from `/usr/bin`. **Any Touch ID or 1Password prompt after the signing is not
+   the script: cancel it.** The engine's own parser
    (`nomo update --verify-file`, developer builds only) reads the signed file back, field by field, and the
    file's SHA-256 must still be the one signed. Last, it writes
    `~/nomo-site/website/update/v1/windows-x86_64.signed` (`NOMO_SITE_DIR` for another checkout). It deploys
