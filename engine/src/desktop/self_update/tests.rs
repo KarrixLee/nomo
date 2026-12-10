@@ -845,3 +845,53 @@ fn a_killed_runs_downloads_are_deleted_later() {
     assert!(!killed.exists(), "a killed run's folder is emptied");
     assert!(fresh.exists() && next.exists(), "fresh ones stay");
 }
+
+/// `--verify-file` (tools/sign-update.sh's self-check) prints exactly what the engine's own parser read, names
+/// the key that signed, and refuses a file that does not verify. Its command answers only in a developer's
+/// build: `cargo test` builds without `NOMO_DEV_BUILD` (a release build's value), so there it must refuse.
+#[test]
+fn verify_file_reads_a_signed_file_with_the_engines_parser_in_a_developers_build_only() {
+    let dir = TestDir::new("selfupd-verify");
+    let file = dir.path().join("windows-x86_64.signed");
+    std::fs::write(&file, good()).unwrap();
+    let text = verify_file(&file).unwrap();
+    let want = format!(
+        "ok: signed by dev-test\nversion 2.5.10\nbuild 1a2b3c\nissued {ISSUED}\nexpires 2027-06-18T03:00:00Z\nfiles_host github\n\
+         engine {} {} https://raw.githubusercontent.com/KarrixLee/nomo/v2.5.10/plugin/bin/nomo-windows-x86_64.exe\n\
+         desktop {} {} https://raw.githubusercontent.com/KarrixLee/nomo/v2.5.10/plugin/bin/{}",
+        sha(ENGINE),
+        ENGINE.len(),
+        sha(DESKTOP),
+        DESKTOP.len(),
+        FileKind::Desktop.published_name()
+    );
+    assert_eq!(text, want);
+
+    let mut tampered = good();
+    let last = tampered.len() - 2;
+    tampered[last] ^= 1;
+    std::fs::write(&file, &tampered).unwrap();
+    assert_eq!(
+        verify_file(&file),
+        Err(manifest::Refusal::BadSignature.to_string())
+    );
+    std::fs::write(&file, vec![b'x'; manifest::MAX_ENVELOPE + 1]).unwrap();
+    assert_eq!(
+        verify_file(&file),
+        Err(manifest::Refusal::TooLarge.to_string())
+    );
+    assert!(verify_file(&dir.path().join("missing")).is_err());
+
+    std::fs::write(&file, good()).unwrap();
+    let path = file.to_str().unwrap();
+    let want_code = if crate::hook::shim_upkeep::DEV_BUILD {
+        0
+    } else {
+        2
+    };
+    assert_eq!(verify_file_command(path), want_code);
+    assert_eq!(
+        main(&["--verify-file".to_owned(), path.to_owned()]),
+        want_code
+    );
+}

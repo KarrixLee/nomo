@@ -106,6 +106,19 @@ fn user_command(name: &str, args: &[String]) -> i32 {
     }
 }
 
+/// What `--update-keys` prints for release-build.yml's `update keys` step (NOM-368): `placeholder` while the
+/// owner's main key is still all zeros (`nomo update` is then inert: "not configured"), else `configured`.
+/// A word, not an exit code: an engine without this flag exits 0 in silence and must not read as configured.
+fn print_update_keys() -> i32 {
+    let configured = crate::desktop::update_manifest::release_keys_configured();
+    write_lines(std::iter::once(if configured {
+        "configured"
+    } else {
+        "placeholder"
+    }));
+    0
+}
+
 /// `setsid(2)`. Windows has no sessions to leave; how the helper outlives its hook there is NOM-328.
 fn leave_hook_session() {
     #[cfg(unix)]
@@ -156,6 +169,8 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             write_lines(std::iter::once(crate::base::version::BUILD_STAMP));
             0
         }
+        // The release check on the owner's self-update key (NOM-368, [`print_update_keys`]).
+        Some("--update-keys") => print_update_keys(),
         Some("cursor-status") => {
             if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) {
                 crate::agents::cursor::run_hook(

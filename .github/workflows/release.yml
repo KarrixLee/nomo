@@ -1,6 +1,6 @@
 # The release (plan 4.3-4.5, RELEASE.md "Engine binaries"): builds the four engine files and Windows' Nomo
 # Desktop (NOM-331) from the release commit, checks them, signs and notarises the macOS file, writes SHA256SUMS
-# and commits them (five binaries, SHA256SUMS, and Claude Code's hook launcher pair, NOM-333) to the
+# and commits them (five binaries, SHA256SUMS, BUILD_STAMP, and Claude Code's hook launcher pair, NOM-333) to the
 # same release/<version> branch with `git add -f` (plugin/bin/ is ignored everywhere else). The Windows exe
 # (NOM-320) ships unsigned until NOM-324 (see the TODO(NOM-324) before the commit job).
 #
@@ -176,7 +176,7 @@ jobs:
   # commit's `needs` and take the signed artifact below. Until then the exe ships unsigned.
 
   # The one job with a write token: the five files (the four engines and Nomo Desktop for Windows, NOM-331),
-  # SHA256SUMS and the hook launcher pair (NOM-333), committed to this release branch.
+  # SHA256SUMS, BUILD_STAMP (NOM-368) and the hook launcher pair (NOM-333), committed to this release branch.
   # A push made with GITHUB_TOKEN starts no workflow, so this never re-triggers anything. Runs no cargo.
   commit:
     needs: [build, sign]
@@ -208,6 +208,12 @@ jobs:
           done
           tools/check-release-binary.sh plugin/bin/nomo-*
           (cd plugin/bin && sha256sum nomo-darwin nomo-desktop-windows-x86_64.exe nomo-linux-aarch64 nomo-linux-x86_64 nomo-windows-x86_64.exe >SHA256SUMS && cat SHA256SUMS)
+          # The build stamp (NOM-368): tools/sign-update.sh signs it into the self-update file's `build`, which
+          # `nomo update` stamps the install with. This runner runs the x86_64 engine; its stamp must be the checked-out
+          # source's (release-build.yml checked the Windows files carry the same one).
+          stamp=$(plugin/bin/nomo-linux-x86_64 --build-stamp); source=$(perl tools/source-stamp.pl engine)
+          test "$stamp" = "$source" || { echo "nomo-linux-x86_64 is stamped '$stamp', the checked-out engine/ '$source'" >&2; exit 1; }
+          printf '%s\n' "$stamp" >plugin/bin/BUILD_STAMP
           # Claude Code's hook launcher pair (NOM-333): plugin/hooks/hooks.json runs bin/nomo-hook, which is
           # engine/nomo-hook.sh on macOS and Linux and, as nomo-hook.exe, the Windows engine itself (Windows
           # completes the name with .exe). Byte copies, so check-shipped-binaries.sh compares them with their
@@ -217,6 +223,6 @@ jobs:
           chmod 755 plugin/bin/nomo-hook plugin/bin/nomo-hook.exe
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f plugin/bin/nomo-darwin plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-windows-x86_64.exe plugin/bin/nomo-desktop-windows-x86_64.exe plugin/bin/nomo-hook plugin/bin/nomo-hook.exe plugin/bin/SHA256SUMS
+          git add -f plugin/bin/nomo-darwin plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-windows-x86_64.exe plugin/bin/nomo-desktop-windows-x86_64.exe plugin/bin/nomo-hook plugin/bin/nomo-hook.exe plugin/bin/SHA256SUMS plugin/bin/BUILD_STAMP
           git commit -m "release: engine binaries for ${GITHUB_REF_NAME#release/} ($(git rev-parse --short HEAD))"
           git push origin "HEAD:${GITHUB_REF_NAME}"
