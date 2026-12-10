@@ -427,25 +427,47 @@ describe("NOM-371: release-build.yml fails a Nomo Desktop that links AWS-LC", ()
   };
   const step = wf.jobs.windows!.steps.find((s) => s.id === "desktop-no-aws-lc")!;
 
-  /** The step as the Windows job runs it, on a stand-in exe holding `bytes` (null: no file at all). */
-  async function run(bytes: Uint8Array | null): Promise<{ code: number; out: string }> {
+  /** The step as the Windows job runs it, on a stand-in exe holding `bytes` and a stand-in link map `map` (null:
+   *  no such file). */
+  async function run(bytes: Uint8Array | null, map: string | null): Promise<{ code: number; out: string }> {
     const d = await mkdtemp(join(tmpdir(), "nomo-desktop-aws-lc-"));
     dirs.push(d);
     await mkdir(join(d, "out-desktop"));
     if (bytes !== null) await writeFile(join(d, "out-desktop", "nomo-desktop-windows-x86_64.exe"), bytes);
+    const release = join(d, "engine", "target", "x86_64-pc-windows-msvc", "release");
+    await mkdir(release, { recursive: true });
+    if (map !== null) await writeFile(join(release, "nomo-desktop.map"), map);
     return sh(d, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.run!]);
   }
   const exe = (middle: string) => new Uint8Array([0x4d, 0x5a, 0, 0xff, ...new TextEncoder().encode(middle), 0, 0x90]);
+  const clean = exe("RSA_PSS nomo-update-schedule ws2_32.dll");
+  /** A link.exe map's "Publics by Value" lines. The aws-lc-rs crate's name inside a Rust symbol is not AWS-LC. */
+  const mapOf = (...names: string[]) =>
+    " nomo-desktop\r\n\r\n  Address         Publics by Value              Rva+Base               Lib:Object\r\n\r\n" +
+    names.map((n, i) => ` 0001:0000${i}000       ${n}       0000000140001000 f   nomo_desktop.o\r\n`).join("");
+  const rustOnly = mapOf("_RNvMs8_NtCs5tl1yFn7Ubu_4core3fmt9Formatter3pad", "_RNvXst_Cs3A1DoqJNK89_7zeroizeINtB5_9ZeroizingINtNtCsgnJKlIo1UCU_5alloc3vec3VechEENtNtNtCs5tl1yFn7Ubu_4core3ops4drop4Drop4dropCsInveSOKuNf_9aws_lc_rs");
 
-  test("a companion without AWS-LC passes; one with its strings, in binary data, fails", async () => {
+  test("a companion without AWS-LC passes, even with Rust code instantiated in the aws-lc-rs crate", async () => {
     expect(step.run).toBeDefined();
-    expect((await run(exe("RSA_PSS nomo-update-schedule ws2_32.dll"))).code).toBe(0);
-    const linked = await run(exe("\u0001\u0002AWS-LC KEM method\u0000BAD_ECPOINT"));
-    expect([linked.code, linked.out.includes("::error title=AWS-LC in Nomo Desktop::")]).toEqual([1, true]);
+    const r = await run(clean, rustOnly);
+    expect([r.code, r.out]).toEqual([0, expect.stringContaining("no aws_lc_<version>_ symbol")]);
   });
-  test("a missing or empty file never passes", async () => {
-    expect((await run(null)).code).toBe(1);
-    expect((await run(new Uint8Array())).code).toBe(1);
+  test("AWS-LC symbols in the map fail, with or without its strings in the exe", async () => {
+    const linked = mapOf("_RNvCs_4main", "aws_lc_0_47_0_EVP_parse_public_key", "aws_lc_0_47_0_EC_group_p256");
+    for (const bytes of [clean, exe("\u0001AWS-LC KEM method\u0000")]) {
+      const r = await run(bytes, linked);
+      expect([r.code, r.out.includes("::error title=AWS-LC in Nomo Desktop::"), r.out.includes("aws_lc_0_47_0_EC_group_p256")]).toEqual([1, true, true]);
+    }
+  });
+  test("AWS-LC strings in the exe fail even when the map shows nothing", async () => {
+    const r = await run(exe("\u0001\u0002AWS-LC KEM method\u0000BAD_ECPOINT"), rustOnly);
+    expect([r.code, r.out.includes("contains AWS-LC strings")]).toEqual([1, true]);
+  });
+  test("a missing or empty exe or map never passes", async () => {
+    expect((await run(null, rustOnly)).code).toBe(1);
+    expect((await run(new Uint8Array(), rustOnly)).code).toBe(1);
+    expect((await run(clean, null)).code).toBe(1);
+    expect((await run(clean, "")).code).toBe(1);
   });
 });
 

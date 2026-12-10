@@ -17,7 +17,7 @@
 //! computer is looked at again after [`QUIET`].
 //!
 //! NEVER STARTED: while the release key is a placeholder, or in a developer's build without its update seam
-//! ([`has_source`]: one in-memory compare of the key bytes at start, then no thread and no child), or with
+//! (`has_source`: one in-memory compare of the key bytes at start, then no thread and no child), or with
 //! `NOMO_DISABLE_AUTOUPDATE` set. The `no-auto-update` flag (`nomo update --off`) is read before each check:
 //! it can come and go while the companion runs.
 //!
@@ -269,7 +269,7 @@ pub fn start(paths: &StatePaths, engine: &Path, env: &impl EnvLookup) -> Option<
 }
 
 /// Will a schedule ever check? Not with `NOMO_DISABLE_AUTOUPDATE`, nor without an update source
-/// ([`has_source`]). Both are fixed for the companion's life.
+/// (`has_source`). Both are fixed for the companion's life.
 pub fn scheduled(env: &impl EnvLookup, has_source: bool) -> bool {
     has_source && !self_update::env_off(env)
 }
@@ -279,7 +279,7 @@ pub fn scheduled(env: &impl EnvLookup, has_source: bool) -> bool {
 /// with the owner's key in place of the placeholder. One case differs: a key that is not the placeholder but not
 /// a P-256 point either starts a schedule whose checks answer "not configured". Release CI fails such a key
 /// (`nomo --update-keys` says `invalid`), so no shipped build has one.
-pub fn has_source(env: &impl EnvLookup) -> bool {
+fn has_source(env: &impl EnvLookup) -> bool {
     source_in(
         crate::hook::shim_upkeep::DEV_BUILD,
         update_keys::main_key_is_placeholder(),
@@ -287,7 +287,7 @@ pub fn has_source(env: &impl EnvLookup) -> bool {
     )
 }
 
-/// [`has_source`] for either kind of build, so the tests cover both.
+/// `has_source` for either kind of build, so the tests cover both.
 fn source_in(dev_build: bool, placeholder_key: bool, env: &impl EnvLookup) -> bool {
     if dev_build {
         env(self_update::MANIFEST_URL_VAR).is_some_and(|url| !url.is_empty())

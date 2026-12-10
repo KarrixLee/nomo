@@ -130,18 +130,35 @@ jobs:
           (cd out-desktop && sha256sum nomo-desktop-windows-x86_64.exe >nomo-desktop-windows-x86_64.exe.sha256 && cat nomo-desktop-windows-x86_64.exe.sha256)
       # NOM-371: Nomo Desktop links no AWS-LC. Its update schedule only spawns `nomo update`; when it called the
       # on-curve key check, AWS-LC's whole key parser came along (+662 KB). AWS-LC is linked statically, so the
-      # import table cannot show it; its own strings can ("AWS-LC KEM method", the version text), and no other
-      # code in the companion says "AWS-LC". The size budget (size-budget job) catches a part without strings.
+      # import table cannot show it. Two checks: the link map engine/build.rs asks link.exe for (every symbol it
+      # kept; AWS-LC's all carry the `aws_lc_<major>_<minor>_<patch>_` prefix, while Rust code merely instantiated
+      # in the aws-lc-rs crate is named `...9aws_lc_rs` and does not count), and AWS-LC's own strings in the exe
+      # ("AWS-LC KEM method", the version text; no other code in the companion says "AWS-LC"). A missing map
+      # fails too: the check never passes by not looking. The size budget (size-budget job) is the backstop.
       - name: desktop links no AWS-LC
         id: desktop-no-aws-lc
         run: |
           d=out-desktop/nomo-desktop-windows-x86_64.exe
+          map=engine/target/x86_64-pc-windows-msvc/release/nomo-desktop.map
           test -s "$d" || { echo "$d is missing or empty" >&2; exit 1; }
-          if LC_ALL=C grep -a -q 'AWS-LC' "$d"; then
-            echo "::error title=AWS-LC in Nomo Desktop::$d contains AWS-LC: something nomo-desktop calls reaches aws-lc-rs (update_manifest, self_update::Source, wire/relay?). Only nomo.exe verifies and downloads (NOM-371)."
-            exit 1
+          test -s "$map" || { echo "$map is missing or empty (engine/build.rs asks link.exe for it)" >&2; exit 1; }
+          status=0
+          # `|| true`: no match is grep's exit 1, which the job's pipefail would turn into a silent failure.
+          linked=$({ LC_ALL=C grep -a -o -E 'aws_lc_[0-9]+_[0-9]+_[0-9]+_[A-Za-z0-9_]+' "$map" || true; } | sort -u)
+          if [ -n "$linked" ]; then
+            first=$(printf '%s\n' "$linked" | sed -n '1,5p' | tr '\n' ' ')
+            echo "::error title=AWS-LC in Nomo Desktop::$map lists $(printf '%s\n' "$linked" | wc -l | tr -d ' ') AWS-LC symbols (first: $first): something nomo-desktop calls reaches aws-lc-rs (update_manifest, self_update::Source, wire/relay?). Only nomo.exe verifies and downloads (NOM-371)."
+            status=1
+          else
+            echo "$map: no aws_lc_<version>_ symbol"
           fi
-          echo "$d: no AWS-LC"
+          if LC_ALL=C grep -a -q 'AWS-LC' "$d"; then
+            echo "::error title=AWS-LC in Nomo Desktop::$d contains AWS-LC strings (NOM-371)."
+            status=1
+          else
+            echo "$d: no AWS-LC string"
+          fi
+          exit "$status"
       # NOM-368: does this build carry the owner's self-update key? While the main key is the all-zero placeholder,
       # `nomo update` answers "not configured" and makes no network call: inert, harmless, and no self-update.
       # NOMO_UPDATE_KEYS (top of this file) decides: `required` fails the build, `warn` puts a warning on the run's

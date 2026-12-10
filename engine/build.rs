@@ -103,6 +103,22 @@ fn main() {
             "cargo:rustc-link-arg-bin=nomo-desktop=/MANIFESTINPUT:{}",
             manifest.display()
         );
+        // Nomo Desktop's link map (NOM-371), for release-build.yml's `desktop-no-aws-lc` step: every symbol
+        // link.exe kept, so any `aws_lc_` in it means AWS-LC got linked in (it once cost 662 KB). Beside the exe
+        // (`target/<triple>/release/nomo-desktop.map`, the profile folder above OUT_DIR's `build`), never copied
+        // to plugin/bin. A separate file: the exe's bytes do not change. Release builds only: `cargo test` links
+        // the bin and its test exe at once, and both would write the one map.
+        let out_dir = target("OUT_DIR");
+        let profile_dir = Path::new(&out_dir)
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+            .and_then(Path::parent);
+        if let (Some(dir), "release") = (profile_dir, target("PROFILE").as_str()) {
+            println!(
+                "cargo:rustc-link-arg-bin=nomo-desktop=/MAP:{}",
+                dir.join("nomo-desktop.map").display()
+            );
+        }
     }
 
     let mut files = Vec::new();
