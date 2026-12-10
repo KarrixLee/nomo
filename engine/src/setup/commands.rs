@@ -245,7 +245,7 @@ impl Ctx {
     pub fn global_install_cmd(remove: bool) -> Vec<String> {
         let bun = process_env("NOMO_AI_RUNTIME").is_some_and(|r| r.starts_with("bun "))
             || process_env("npm_config_user_agent").is_some_and(|ua| ua.starts_with("bun/"))
-            || (!Self::on_path("npm") && Self::on_path("bun"));
+            || (!Self::has_program("npm") && Self::has_program("bun"));
         if bun {
             strings(&[
                 "bun",
@@ -270,7 +270,7 @@ impl Ctx {
         } else {
             &["prefix", "-g"]
         };
-        let out = crate::base::program::find_on_path(pm, &process_env)
+        let out = crate::base::program::find_program(pm, &process_env)
             .ok()
             .and_then(|p| {
                 Command::new(p)

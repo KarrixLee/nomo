@@ -2,6 +2,8 @@
 // Windows installer. Never asks, never pairs, never installs the short command; stdout carries one JSON object
 // per agent and nothing else, every human line (and every child's output) goes to stderr.
 import { expect } from "bun:test";
+import { mkdirSync, renameSync } from "node:fs";
+import { join } from "node:path";
 import { expectJson, spec } from "../../harness";
 import { fakeCopy, INSTALLER, installer, plain } from "./cli-kit";
 
@@ -61,4 +63,30 @@ spec("BS-AG-375", "installer: --json on a terminal never asks to pair, never pai
   expect(copy.calls()).toBe("");
   expect(sb.fakeCalls("npm")).toEqual([]);
   expect(sb.fakeCalls("claude")).toHaveLength(3); // marketplace add, marketplace update, install
+});
+
+spec("BS-AG-818", "installer: --json with the minimal PATH a Nomo app launched from Finder passes (launchd's /usr/bin:/bin) still detects and runs the agents installed outside it: Claude Code in ~/.local/bin (its own installer's folder) and Codex in Homebrew's folder (the suite's stand-in); with neither, nothing is found", INSTALLER, async (sb) => {
+  const cli = installer(sb);
+  const minimal = { env: { PATH: "/usr/bin:/bin" } };
+  const none = await cli.run(["--json", "--yes"], minimal);
+  expect(none.exitCode).toBe(1);
+  expect(lines(none.stdout).every((o) => o.action === "skipped" && o.reason === "not found on this machine")).toBe(true);
+  expect(none.stderr).toContain("found no Claude Code, Codex");
+
+  // A logged fake (sb.fakeBin), moved out of the sandbox bin, which is not on this PATH.
+  const plantIn = (dir: string, name: string) => {
+    mkdirSync(dir, { recursive: true });
+    renameSync(sb.fakeBin(name), join(dir, name));
+  };
+  plantIn(sb.path("~/.local/bin"), "claude");
+  plantIn(sb.installBin, "codex");
+  const r = await cli.run(["--json", "--yes"], minimal);
+
+  expect(r.exitCode).toBe(0);
+  expect(lines(r.stdout)).toEqual([
+    { agent: "claude", ok: true, action: "installed" },
+    { agent: "codex", ok: true, action: "installed" },
+  ]);
+  expect(sb.fakeCalls("claude").map((a) => a.slice(0, 2).join(" "))).toEqual(["plugin marketplace", "plugin marketplace", "plugin install"]);
+  expect(sb.fakeCalls("codex").length).toBeGreaterThan(0);
 });

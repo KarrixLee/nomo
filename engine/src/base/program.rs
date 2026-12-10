@@ -7,27 +7,78 @@
 //! `execFile`/`spawn` do exactly that lookup. Here a relative entry is never consulted, and the helper
 //! also leaves the project folder at start-up (`helper::run::main`).
 //!
-//! AFTER `PATH`, the folders installers put these programs in ([`INSTALL_DIRS`], [`HOME_INSTALL_DIRS`]): a
-//! helper Nomo Desktop starts from a login item or Finder inherits launchd's `PATH`
-//! (`/usr/bin:/bin:/usr/sbin:/sbin`), where Homebrew's `codex` or agy's own installer's `~/.local/bin/agy`
-//! are not (NOM-338). Every folder there is the system's or this user's own, as a `PATH` entry would be.
+//! AFTER `PATH`, the folders installers put these programs in ([`search_dirs`]): a helper Nomo Desktop starts
+//! from a login item or Finder inherits launchd's `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), where Homebrew's
+//! `codex` or agy's own installer's `~/.local/bin/agy` are not (NOM-338), and so does the `nomo setup --json`
+//! the Nomo app's first launch or the Windows installer runs (NOM-341). Every folder there is the system's or
+//! this user's own, as a `PATH` entry would be. This is the one list: nothing else keeps its own.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::paths::EnvLookup;
 
-/// The install folders searched after `PATH` and [`HOME_INSTALL_DIRS`], in this order: Homebrew (Apple silicon, then Intel, which is also
-/// the usual Linux `/usr/local`).
+/// The install folders under a folder the environment names, searched first after `PATH`, in this order (an
+/// unset or relative base names none). Unix: the XDG user bin (agy's, pipx's and Claude Code's own installers),
+/// bun's, and npm's documented user-level global prefix.
 #[cfg(unix)]
-const INSTALL_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
-/// The install folders under `HOME` (absolute only), searched first after `PATH`: the XDG user bin (agy's and pipx's installers), bun's, and npm's
-/// documented user-level global prefix.
-#[cfg(unix)]
-const HOME_INSTALL_DIRS: [&str; 3] = [".local/bin", ".bun/bin", ".npm-global/bin"];
+const USER_INSTALL_DIRS: [(&str, &str); 3] = [
+    ("HOME", ".local/bin"),
+    ("HOME", ".bun/bin"),
+    ("HOME", ".npm-global/bin"),
+];
+/// Windows: Claude Code's own installer (`%USERPROFILE%\.local\bin\claude.exe`), bun's global `.exe` shims,
+/// Google's agy installer (`%LOCALAPPDATA%\agy\bin`, measured on the owner's PC), and npm's global prefix
+/// (`%APPDATA%\npm`: only `.cmd` shims, never chosen here, but setup finds the native `claude.exe` npm puts
+/// behind its `claude.cmd` there, `setup::agents::npm_native_claude`). Each installer adds its folder to the
+/// user's `PATH`, but a process started before the install, or by an installer, has the old one.
+#[cfg(windows)]
+const USER_INSTALL_DIRS: [(&str, &str); 4] = [
+    ("USERPROFILE", r".local\bin"),
+    ("USERPROFILE", r".bun\bin"),
+    ("LOCALAPPDATA", r"agy\bin"),
+    ("APPDATA", "npm"),
+];
 
-/// The first `name` on an absolute `PATH` entry, then in the install folders, that is a regular file this
-/// user may execute.
+/// The fixed install folders searched last: Homebrew (Apple silicon, then Intel, which is also the usual Linux
+/// `/usr/local`). Windows has none outside the user's own folders.
+#[cfg(unix)]
+const SYSTEM_INSTALL_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+#[cfg(windows)]
+const SYSTEM_INSTALL_DIRS: [&str; 0] = [];
+
+/// Test seam (dev and test builds only, as `NOMO_AGY_BIN`): replaces [`SYSTEM_INSTALL_DIRS`], a `PATH`-style
+/// list (absolute entries only; empty for none), so a hermetic spec never finds the developer's or the CI
+/// runner's own Homebrew `codex` or `claude`, and can plant one there. The user folders need no seam: the
+/// suite's `HOME`, `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` are the sandbox's.
+const INSTALL_DIRS_SEAM: &str = "NOMO_TEST_INSTALL_DIRS";
+
+/// Every folder [`find_program`] searches, in order: the ABSOLUTE `PATH` entries, then [`USER_INSTALL_DIRS`],
+/// then [`SYSTEM_INSTALL_DIRS`] (or [`INSTALL_DIRS_SEAM`]'s). Only absolute folders: an empty or relative one
+/// (a relative `HOME`, `PATH=.:bin`, Windows' drive-relative `C:bin` or root-relative `\bin`) would resolve
+/// against the current folder. `PATH` is split as the platform does (`;` on Windows, where a quoted entry may
+/// hold one).
+pub fn search_dirs(env: &impl EnvLookup) -> Vec<PathBuf> {
+    search_dirs_in(env, crate::hook::shim_upkeep::DEV_BUILD || cfg!(test))
+}
+
+fn search_dirs_in(env: &impl EnvLookup, seam_honoured: bool) -> Vec<PathBuf> {
+    let path = env("PATH").unwrap_or_default();
+    let users = USER_INSTALL_DIRS
+        .iter()
+        .filter_map(|(base, sub)| env(base).map(|b| Path::new(&b).join(sub)));
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).chain(users).collect();
+    match env(INSTALL_DIRS_SEAM).filter(|_| seam_honoured) {
+        Some(seam) => dirs.extend(std::env::split_paths(&seam)),
+        None => dirs.extend(SYSTEM_INSTALL_DIRS.iter().map(PathBuf::from)),
+    }
+    dirs.retain(|dir| dir.is_absolute());
+    dirs
+}
+
+/// The first `name` in [`search_dirs`] that is a regular file this user may execute. Every part of the engine
+/// that runs a program by name uses this, `nomo setup` included (NOM-341): the Nomo app's first launch and the
+/// Windows installer run setup with a minimal `PATH` that lacks where the agents are.
 ///
 /// # Errors
 ///
@@ -35,55 +86,20 @@ const HOME_INSTALL_DIRS: [&str; 3] = [".local/bin", ".bun/bin", ".npm-global/bin
 /// `name` that is not a bare program name.
 #[cfg(unix)]
 pub fn find_program(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
-    search(name, env, true)
-}
-
-/// [`find_program`] through `PATH` alone, as the user's shell resolves `name`: for `nomo setup`, which runs
-/// from that shell, so it detects and runs exactly the `git`, `npm` or agent the user would (the install
-/// folders are for a helper started with launchd's `PATH`, which setup never is).
-///
-/// # Errors
-///
-/// As [`find_program`].
-#[cfg(unix)]
-pub fn find_on_path(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
-    search(name, env, false)
-}
-
-#[cfg(unix)]
-fn search(name: &str, env: &impl EnvLookup, install_dirs: bool) -> io::Result<PathBuf> {
     let not_found = || io::Error::from_raw_os_error(libc::ENOENT);
     if name.is_empty() || name.contains('/') {
         return Err(not_found());
     }
-    let path = env("PATH").unwrap_or_default();
-    let home = env("HOME")
-        .map(PathBuf::from)
-        .filter(|h| install_dirs && h.is_absolute());
-    let installs = home
-        .iter()
-        .flat_map(|h| HOME_INSTALL_DIRS.iter().map(move |d| h.join(d)))
-        .chain(
-            INSTALL_DIRS
-                .iter()
-                .filter(|_| install_dirs)
-                .map(PathBuf::from),
-        );
-    path.split(':')
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .chain(installs)
+    search_dirs(env)
+        .into_iter()
         .map(|dir| dir.join(name))
         .find(|candidate| is_executable_file(candidate))
         .ok_or_else(not_found)
 }
 
-/// [`find_program`] on Windows: `PATH` is `;`-separated there (a quoted entry may hold a `;`, as
-/// `std::env::split_paths` reads it) and only ABSOLUTE entries count (a drive-relative `C:bin` or a
-/// root-relative `\bin` resolves against the current drive or folder, like a relative one). The name gets
-/// each of `PATHEXT`'s extensions in turn, but only those `CreateProcess` runs itself ([`DIRECT_EXTS`]): a
-/// `.cmd` or `.bat` needs `cmd.exe` and its own quoting rules (CVE-2024-24576), so a batch file is never
-/// chosen, and a shim-only install reads as not installed.
+/// [`find_program`] on Windows: the name gets each of `PATHEXT`'s extensions in turn, but only those
+/// `CreateProcess` runs itself ([`DIRECT_EXTS`]): a `.cmd` or `.bat` needs `cmd.exe` and its own quoting rules
+/// (CVE-2024-24576), so a batch file is never chosen, and a shim-only install reads as not installed.
 ///
 /// # Errors
 ///
@@ -96,22 +112,11 @@ pub fn find_program(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
         return Err(not_found());
     }
     let exts = program_exts(env);
-    let path = env("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
+    search_dirs(env)
+        .iter()
         .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
         .find(|candidate| is_executable_file(candidate))
         .ok_or_else(not_found)
-}
-
-/// [`find_program`]: Windows searches no install folders, so `PATH` alone either way.
-///
-/// # Errors
-///
-/// As [`find_program`].
-#[cfg(windows)]
-pub fn find_on_path(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
-    find_program(name, env)
 }
 
 /// The extensions `CreateProcess` starts directly, without `cmd.exe`.
@@ -270,9 +275,59 @@ mod tests {
         assert_eq!(find_program(PROG, &with_path).unwrap(), first);
         // A relative HOME names no folder.
         assert!(find_program(PROG, &launchd("home".to_owned())).is_err());
-        // `nomo setup`'s lookup is the shell's: PATH only, never the install folders.
-        assert!(find_on_path(PROG, &env).is_err());
-        assert_eq!(find_on_path(PROG, &with_path).unwrap(), first);
+    }
+
+    /// The whole order (NOM-341): absolute `PATH` entries, then the folders under `HOME`, then the fixed system
+    /// folders, which the seam replaces (absolute entries only, empty for none) in dev and test builds alone.
+    #[test]
+    fn search_order_is_path_then_home_then_system_and_the_seam_replaces_system() {
+        const PROG: &str = "nomo-test-brew-only";
+        let dir = TestDir::new("program-order");
+        let home = dir.path().join("home");
+        let planted = dir.path().join("planted");
+        let env_of = |seam: Option<String>| {
+            let home = home.display().to_string();
+            move |k: &str| match k {
+                "PATH" => Some("/usr/bin::bin:/bin".to_owned()),
+                "HOME" => Some(home.clone()),
+                INSTALL_DIRS_SEAM => seam.clone(),
+                _ => None,
+            }
+        };
+        let head = [
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+            home.join(".local/bin"),
+            home.join(".bun/bin"),
+            home.join(".npm-global/bin"),
+        ];
+        let with = |tail: &[PathBuf]| [head.as_slice(), tail].concat();
+        let system = SYSTEM_INSTALL_DIRS.map(PathBuf::from);
+        assert_eq!(search_dirs_in(&env_of(None), true), with(&system));
+        let seam = format!("{}:relative::/nomo-test-other", planted.display());
+        let seamed = [planted.clone(), PathBuf::from("/nomo-test-other")];
+        assert_eq!(
+            search_dirs_in(&env_of(Some(seam.clone())), true),
+            with(&seamed)
+        );
+        assert_eq!(
+            search_dirs_in(&env_of(Some(String::new())), true),
+            with(&[])
+        );
+        // A release build ignores it.
+        assert_eq!(
+            search_dirs_in(&env_of(Some(seam.clone())), false),
+            with(&system)
+        );
+        // A program only in a seam folder is found; one under HOME wins over it.
+        let brew = plant(&planted, PROG, 0o755);
+        assert_eq!(
+            find_program(PROG, &env_of(Some(seam.clone()))).unwrap(),
+            brew
+        );
+        assert!(find_program(PROG, &env_of(Some(String::new()))).is_err());
+        let user = plant(&home.join(".npm-global/bin"), PROG, 0o755);
+        assert_eq!(find_program(PROG, &env_of(Some(seam))).unwrap(), user);
     }
 }
 
@@ -383,5 +438,53 @@ mod windows_tests {
         assert!(is_executable_file(&exe));
         assert!(!is_executable_file(&a.join("agy.cmd")));
         assert!(!is_executable_file(&b.join("agy.exe")));
+    }
+
+    /// A minimal `PATH` (what an app started from Start, or an installer, may hold, NOM-341): `claude.exe`
+    /// from Claude Code's own installer (`%USERPROFILE%\.local\bin`) and agy from Google's
+    /// (`%LOCALAPPDATA%\agy\bin`) are still found, `PATH` first, in [`USER_INSTALL_DIRS`]' order; npm's
+    /// `claude.cmd` in `%APPDATA%\npm` never is, and a drive-relative base names no folder.
+    #[test]
+    fn install_folders_are_searched_after_path() {
+        let dir = TestDir::new("program-win-installs");
+        let profile = dir.path().join("profile");
+        let local = dir.path().join("local");
+        let roaming = dir.path().join("roaming");
+        let claude = plant(&profile.join(r".local\bin"), "claude.exe");
+        let agy = plant(&local.join(r"agy\bin"), "agy.exe");
+        plant(&roaming.join("npm"), "codex.cmd");
+        let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let env_of = |path: String, profile: String| {
+            let local = local.display().to_string();
+            let roaming = roaming.display().to_string();
+            move |k: &str| match k {
+                "PATH" => Some(path.clone()),
+                "USERPROFILE" => Some(profile.clone()),
+                "LOCALAPPDATA" => Some(local.clone()),
+                "APPDATA" => Some(roaming.clone()),
+                _ => None,
+            }
+        };
+        let minimal = format!(r"{sys}\System32;{sys}");
+        let env = env_of(minimal.clone(), profile.display().to_string());
+        assert_eq!(
+            search_dirs(&env)[2..],
+            [
+                profile.join(r".local\bin"),
+                profile.join(r".bun\bin"),
+                local.join(r"agy\bin"),
+                roaming.join("npm"),
+            ]
+        );
+        assert_eq!(find_program("claude", &env).unwrap(), claude);
+        assert_eq!(find_program("agy", &env).unwrap(), agy);
+        assert!(find_program("codex", &env).is_err());
+        let first = plant(&dir.path().join("first"), "claude.exe");
+        let path = format!("{};{minimal}", dir.path().join("first").display());
+        assert_eq!(
+            find_program("claude", &env_of(path, profile.display().to_string())).unwrap(),
+            first
+        );
+        assert!(find_program("claude", &env_of(minimal, "C:profile".to_owned())).is_err());
     }
 }
