@@ -80,11 +80,12 @@ const sourceStamp = (d: string) => sh(d, ["perl", join(d, "tools", "source-stamp
 /** What release.yml's commit job does on the checked-out release branch: five binaries, mode 755, the sums,
  *  `git add -f`. `tag` makes each release's bytes differ. Each binary reports the stamp of the source it was
  *  built from (`stamp` stands in for another source). `alsoCommit` slips a file into the same commit. */
-async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; noSetup?: boolean; alsoCommit?: [string, string] } = {}): Promise<void> {
+async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; winStamp?: string; noSetup?: boolean; alsoCommit?: [string, string] } = {}): Promise<void> {
   await mkdir(join(d, "plugin", "bin"), { recursive: true });
   const stamp = opts.stamp ?? sourceStamp(d);
   for (const n of NAMES) {
-    await writeFile(join(d, "plugin", "bin", n), engine(opts.version ?? VERSION, opts.dev, `${n} ${opts.tag ?? ""}`, stamp, opts.noSetup));
+    const s = n.includes("windows") ? (opts.winStamp ?? stamp) : stamp;
+    await writeFile(join(d, "plugin", "bin", n), engine(opts.version ?? VERSION, opts.dev, `${n} ${opts.tag ?? ""}`, s, opts.noSetup));
     await chmod(join(d, "plugin", "bin", n), opts.mode ?? 0o755);
   }
   const sums = sh(join(d, "plugin", "bin"), ["/bin/sh", "-c", `(command -v sha256sum >/dev/null && sha256sum ${NAMES.join(" ")}) || shasum -a 256 ${NAMES.join(" ")}`]).out;
@@ -214,6 +215,16 @@ describe("NOM-266: the binaries belong to the source beside them, and nothing el
     const old = await repo();
     await releaseCommit(old, { stamp: "" });
     expect(check(old).out).toContain("was built from source stamped ''");
+  });
+
+  test("NOM-369: a Windows file stamped from other source bytes (a CRLF checkout) fails, naming it", async () => {
+    const d = await repo();
+    await releaseCommit(d, { winStamp: "1ud3xyl" });
+    const r = check(d);
+    expect(r.code).toBe(1);
+    for (const n of ["nomo-windows-x86_64.exe", "nomo-desktop-windows-x86_64.exe"]) {
+      expect(r.out).toContain(`plugin/bin/${n} does not carry the checked-out engine/'s stamp '${sourceStamp(d)}'`);
+    }
   });
 
   test("any file in plugin/bin beyond the five binaries and SHA256SUMS fails", async () => {
