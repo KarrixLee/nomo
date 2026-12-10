@@ -103,19 +103,114 @@ pub fn install_checked(
     engine: Source<'_>,
     companion: Source<'_>,
 ) -> io::Result<Installed> {
+    let staged = install_staged(dir, engine, companion, &this_build())?;
+    Ok(staged.commit())
+}
+
+/// The first half of an install: both files in place and `stamp` (`<version> <build stamp>` of the build
+/// being installed, which is not always the build doing the copy: the downloading self-updater installs a
+/// newer one) written, with the files they replaced still kept aside, so the caller can check the new pair
+/// runs and [`Staged::roll_back`] if not, or [`Staged::commit`].
+///
+/// A failure part way puts back everything already replaced, and the stamp that was there: the folder then
+/// holds exactly its old pair under its old stamp. Only an install cut off half way (a crash) leaves no stamp,
+/// which reads as another build, never this one.
+///
+/// # Errors
+///
+/// As [`install_checked`].
+pub fn install_staged(
+    dir: &Path,
+    engine: Source<'_>,
+    companion: Source<'_>,
+    stamp: &str,
+) -> io::Result<Staged> {
     std::fs::create_dir_all(dir)?;
-    let installed = Installed::at(dir);
+    let stamp_file = dir.join(STAMP_FILE);
+    let old_stamp = installed_build(dir);
     // No stamp while the pair changes: an install cut off half way reads as another build, never this one.
-    let stamp = dir.join(STAMP_FILE);
-    match std::fs::remove_file(&stamp) {
+    match std::fs::remove_file(&stamp_file) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    place(engine, &installed.engine)?;
-    place(companion, &installed.companion)?;
-    crate::base::fsx::atomic_write(&stamp, this_build().as_bytes(), None)?;
-    prune_old_copies(dir);
-    Ok(installed)
+    let installed = Installed::at(dir);
+    let mut replaced = Vec::new();
+    let mut placed = Ok(());
+    for (src, dest) in [
+        (engine, &installed.engine),
+        (companion, &installed.companion),
+    ] {
+        match place(src, dest) {
+            Ok(Placed::Unchanged) => {}
+            // Kept for the roll-back: the paths outlive this loop in the result.
+            Ok(Placed::Replaced(aside)) => replaced.push((dest.to_owned(), aside)),
+            Err(e) => {
+                placed = Err(e);
+                break;
+            }
+        }
+    }
+    let mut staged = Staged {
+        installed,
+        replaced,
+        old_stamp,
+    };
+    let done =
+        placed.and_then(|()| crate::base::fsx::atomic_write(&stamp_file, stamp.as_bytes(), None));
+    if let Err(e) = done {
+        // Best-effort: the install's own error is what the caller reports.
+        let _ = staged.roll_back();
+        return Err(e);
+    }
+    Ok(staged)
+}
+
+/// A [`install_staged`] pair, not yet committed.
+#[derive(Debug)]
+#[must_use = "commit it, or roll it back"]
+pub struct Staged {
+    pub installed: Installed,
+    /// Each file replaced, and where its old copy was renamed (`None`: there was none).
+    replaced: Vec<(PathBuf, Option<PathBuf>)>,
+    /// The stamp before the install.
+    old_stamp: Option<String>,
+}
+
+impl Staged {
+    /// Keep the new pair: every old copy nothing runs any more is deleted (one in use stays until the next).
+    pub fn commit(self) -> Installed {
+        prune_old_copies(&self.installed.dir);
+        self.installed
+    }
+
+    /// Put the old pair and its stamp back. Each new file is renamed aside (one may be running: Windows allows
+    /// the rename) to an `.old-…` name, which a later install prunes, then its old copy renamed back in.
+    ///
+    /// # Errors
+    ///
+    /// The first rename that failed; the others are still tried.
+    pub fn roll_back(&mut self) -> io::Result<()> {
+        let rename = |from: &Path, to: &Path| retry_while_in_use(|| std::fs::rename(from, to));
+        let stamp_file = self.installed.dir.join(STAMP_FILE);
+        let _ = std::fs::remove_file(&stamp_file);
+        let mut first = Ok(());
+        for (dest, aside) in self.replaced.drain(..).rev() {
+            let back = rename(&dest, &aside_name(&dest)).and_then(|()| {
+                aside
+                    .as_deref()
+                    .map_or(Ok(()), |aside| rename(aside, &dest))
+            });
+            if first.is_ok() {
+                first = back;
+            }
+        }
+        if first.is_ok()
+            && let Some(old) = &self.old_stamp
+        {
+            first = crate::base::fsx::atomic_write(&stamp_file, old.as_bytes(), None);
+        }
+        first
+    }
 }
 
 /// `build-stamp` in the install folder: `<version> <build stamp>` of the build installed there.
@@ -179,7 +274,7 @@ pub fn start_companion(companion: &Path) -> io::Result<()> {
 
 /// How many times [`start_companion_checked`] looks for the lock, [`super::SETTLE_POLL`] apart: ~5 s, room for
 /// an antivirus to check a fresh `.exe` on its first start.
-const START_TRIES: u32 = 100;
+pub(crate) const START_TRIES: u32 = 100;
 
 /// [`start_companion`], then whether a Nomo Desktop holds its lock within ~5 s (the one just started, or an
 /// older one still handing over to it), so the caller says only what is true.
@@ -254,16 +349,34 @@ const OLD_MARK: &str = ".old-";
 /// The copy being written: `<name>.new`, renamed into place once whole.
 const NEW_MARK: &str = ".new";
 
+/// What [`place`] did.
+enum Placed {
+    /// `dest` already held the file.
+    Unchanged,
+    /// The copy is in; the old `dest` was renamed here (`None`: there was none).
+    Replaced(Option<PathBuf>),
+}
+
+/// `<dest>.old-<pid>-<nanos>`: a rename-aside name no other process or call uses.
+fn aside_name(dest: &Path) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut old = dest.as_os_str().to_owned();
+    old.push(format!("{OLD_MARK}{}-{nanos}", std::process::id()));
+    PathBuf::from(old)
+}
+
 /// Put `src` at `dest`: copy to `<dest>.new`, check it ([`Source::sha256`]), rename the current `dest` aside,
 /// rename the copy in.
-fn place(src: Source<'_>, dest: &Path) -> io::Result<()> {
+fn place(src: Source<'_>, dest: &Path) -> io::Result<Placed> {
     let in_place = match src.sha256 {
         // Checked: only the copy in the folder counts, never the source being "the same" as it.
         Some(want) => has_sha256(dest, want),
         None => same_bytes(src.path, dest)?,
     };
     if in_place {
-        return Ok(());
+        return Ok(Placed::Unchanged);
     }
     let mut new = dest.as_os_str().to_owned();
     new.push(NEW_MARK);
@@ -285,14 +398,7 @@ fn place(src: Source<'_>, dest: &Path) -> io::Result<()> {
             ),
         ));
     }
-    let aside = dest.exists().then(|| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let mut old = dest.as_os_str().to_owned();
-        old.push(format!("{OLD_MARK}{}-{nanos}", std::process::id()));
-        PathBuf::from(old)
-    });
+    let aside = dest.exists().then(|| aside_name(dest));
     // Each rename tried again while a scanner holds the file (Defender reads a fresh `.exe` for a moment).
     let rename = |from: &Path, to: &Path| retry_while_in_use(|| std::fs::rename(from, to));
     if let Some(aside) = &aside
@@ -315,7 +421,7 @@ fn place(src: Source<'_>, dest: &Path) -> io::Result<()> {
         }
         return Err(e);
     }
-    Ok(())
+    Ok(Placed::Replaced(aside))
 }
 
 /// Is `file`'s SHA-256 `want` (hex, either case)? A file that cannot be read is not. Whole file in memory, as
@@ -558,11 +664,55 @@ mod tests {
         assert!(!is_this_build(&dir), "another build");
         install(&dir, &src, &src).unwrap();
         assert!(is_this_build(&dir));
+        // A failed install puts the stamp that was there back: the pair is the old one.
+        write(&dir.join(STAMP_FILE), "2.5.7 0ld");
         assert!(install(&dir, &tmp.path().join("missing"), &src).is_err());
-        assert!(
-            !is_this_build(&dir),
-            "a cut-off install still read as this build"
+        assert_eq!(installed_build(&dir).as_deref(), Some("2.5.7 0ld"));
+        assert!(!is_this_build(&dir));
+    }
+
+    /// A staged install writes the stamp it is given (the build being installed, not the one copying) and keeps
+    /// the old pair aside until it is committed; rolled back, the old pair and its stamp are back, and the new
+    /// files wait aside for the next install's prune.
+    #[test]
+    fn a_staged_install_rolls_back_to_the_old_pair_and_stamp() {
+        let tmp = TestDir::new("install-staged");
+        let (engine, companion) = (tmp.path().join("e"), tmp.path().join("c"));
+        write(&engine, "engine v1");
+        write(&companion, "companion v1");
+        let dir = tmp.path().join("d");
+        install(&dir, &engine, &companion).unwrap();
+        write(&dir.join(STAMP_FILE), "2.5.9 one");
+
+        write(&engine, "engine v2");
+        write(&companion, "companion v2");
+        let src = |path| Source::unchecked(path);
+        let mut staged = install_staged(&dir, src(&engine), src(&companion), "2.5.10 two").unwrap();
+        assert_eq!(installed_build(&dir).as_deref(), Some("2.5.10 two"));
+        assert_eq!(
+            std::fs::read_to_string(&staged.installed.companion).unwrap(),
+            "companion v2"
         );
+        staged.roll_back().unwrap();
+        let got = Installed::at(&dir);
+        assert_eq!(std::fs::read_to_string(&got.engine).unwrap(), "engine v1");
+        assert_eq!(
+            std::fs::read_to_string(&got.companion).unwrap(),
+            "companion v1"
+        );
+        assert_eq!(installed_build(&dir).as_deref(), Some("2.5.9 one"));
+        assert_eq!(
+            names(&dir).len(),
+            5,
+            "the new pair waits aside: {:?}",
+            names(&dir)
+        );
+
+        // Committed this time: the stamp stays, every old copy is pruned.
+        let staged = install_staged(&dir, src(&engine), src(&companion), "2.5.10 two").unwrap();
+        staged.commit();
+        assert_eq!(installed_build(&dir).as_deref(), Some("2.5.10 two"));
+        assert_eq!(names(&dir).len(), 3, "{:?}", names(&dir));
     }
 
     /// The point of it all: an engine that RUNS is replaced anyway (Windows cannot overwrite it, only rename

@@ -61,8 +61,10 @@ pub enum Decision {
 ///
 /// - the same stamp: [`Decision::Current`];
 /// - this build tried [`MAX_ATTEMPTS`] times: keep;
-/// - no stamp: an install that did not finish. Only this build's own unfinished try is taken up again (its
-///   retry); any other build keeps it, because the folder may hold a newer engine than ours;
+/// - no stamp: an install that is running or was cut off (a failed one puts the old stamp back). An unknown
+///   version is never ordered (`version_outranks` is never asked with `None`): only this build's own try, which
+///   it began against a stamp it outranked, is taken up again (its retry, or the run in progress, which a
+///   second updater finds busy); any other build keeps it;
 /// - a stamp: replace only a strictly older version ([`version_outranks`], fail-safe on what it cannot read), or
 ///   the same version with another build stamp ([`build_differs`]). An older build never replaces a newer one.
 pub fn decide(mine: &str, installed: Option<&str>, attempts: u32) -> Decision {
@@ -120,79 +122,148 @@ pub fn due(dir: &Path, stamp: Option<&str>) -> bool {
 /// What happened to Nomo Desktop after an install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesktopStart {
-    /// Started on the new copy (a running older one handed over to it).
+    /// Started on the new copy, and it holds the slot (a running older one handed over to it).
     Started,
-    /// Started, but no Nomo Desktop held its lock within ~5 s.
-    NotUp,
-    /// Not started: none ran, and start at sign-in does not say it should run (off, opted out, unpaired).
+    /// Not started: none ran, and start at sign-in does not say it should run (off, opted out, unpaired). The
+    /// helper was started from the new copy instead.
     NotWanted,
-    /// Not started: this process runs elevated, where Nomo Desktop would too.
+    /// Not started: this process runs elevated, where Nomo Desktop would too. The helper was started instead.
     Elevated,
     /// Not started: a test run (`NOMO_SKIP_WATCHDOG=1`).
     Skipped,
-    /// The start failed.
-    Failed,
 }
 
 impl DesktopStart {
     pub fn as_str(self) -> &'static str {
         match self {
             DesktopStart::Started => "started",
-            DesktopStart::NotUp => "not-up",
             DesktopStart::NotWanted => "not-wanted",
             DesktopStart::Elevated => "elevated",
             DesktopStart::Skipped => "skipped",
-            DesktopStart::Failed => "start-failed",
         }
     }
 }
 
-/// THE REUSABLE STEP (the downloading self-updater calls it too): install `engine` and `companion` into `dir`
-/// (`install::install_checked`: a running file is renamed aside, each copy checked when a hash is given), then
-/// move what runs onto the new copy:
-/// - the helper: an older one is replaced by one started from the new `nomo.exe` (the hook's own rule,
-///   `ownership::ensure_helper_with`), so no helper is left running from a plugin folder;
-/// - Nomo Desktop: started from the new copy, where a running older one hands over to it
-///   (`claim_companion`), only when one was running or start at sign-in says it should run (on, and paired).
-///   Its path never changes, so the sign-in entry and the user's Task Manager switch stay as they are, and the
-///   new one's first login-item sync finds nothing to do (#116's rules hold as at any start). A GUI program
-///   started with no window: nothing flashes.
+/// A file to install and the SHA-256 (hex) its copy in the install folder must have.
+#[derive(Debug, Clone, Copy)]
+pub struct Checked<'a> {
+    pub path: &'a Path,
+    pub sha256: &'a str,
+}
+
+impl<'a> Checked<'a> {
+    fn source(self) -> Source<'a> {
+        Source {
+            path: self.path,
+            sha256: Some(self.sha256),
+        }
+    }
+}
+
+/// Why [`apply`] did not install.
+#[derive(Debug)]
+pub enum ApplyError {
+    /// The copy, a check or a rename failed: the old pair and its stamp are back.
+    Install(io::Error),
+    /// The new Nomo Desktop did not hold the slot within ~5 s (or could not be started): it was stopped and
+    /// the old pair and its stamp put back. The caller records the build as bad.
+    DesktopNotUp,
+}
+
+impl ApplyError {
+    pub fn as_str(&self) -> String {
+        match self {
+            ApplyError::Install(e) => e.kind().to_string(),
+            ApplyError::DesktopNotUp => "desktop-not-up".to_owned(),
+        }
+    }
+}
+
+/// `setup.lock` held: [`apply`] runs only under it.
+#[derive(Debug)]
+pub struct InstallLock {
+    _file: std::fs::File,
+}
+
+/// THE REUSABLE STEP (the downloading self-updater calls it too). Under `setup.lock` (`_lock`), install
+/// `engine` and `companion` into `dir`, each copy checked against its SHA-256 inside the folder
+/// (`install::install_staged`; a running file is renamed aside), with `stamp` (`<version> <build stamp>` of
+/// the build BEING INSTALLED, which is not the running build when an old engine installs a downloaded one),
+/// then move what runs onto the new copy:
+/// - Nomo Desktop, when one was running or start at sign-in says it should run (on, and paired): started from
+///   the new copy, where a running older one hands over to it (`claim_companion`). THE HEALTH CHECK: unless the
+///   new one holds the slot within ~5 s, it is stopped and the old pair and stamp go back
+///   ([`ApplyError::DesktopNotUp`]). Its path never changes, so the sign-in entry and the user's Task Manager
+///   switch stay as they are, and its first login-item sync finds nothing to do (#116's rules hold as at any
+///   start). A GUI program started with no window: nothing flashes. It starts the helper itself.
+/// - Otherwise the helper: an older one is replaced by one started from the new `nomo.exe` (the hook's own rule,
+///   `ownership::ensure_helper_with`), so no helper is left running from a plugin folder.
 ///
-/// The caller holds [`install_lock`]. `skip_start`: a test run, nothing is started.
+/// `skip_start`: a test run, nothing is started.
 ///
 /// # Errors
 ///
-/// The install's error; the folder then keeps a working pair and nothing was started or stopped.
+/// [`ApplyError`]; the folder then holds its old pair under its old stamp.
 pub fn apply(
+    _lock: &InstallLock,
     dir: &Path,
-    engine: Source<'_>,
-    companion: Source<'_>,
+    engine: Checked<'_>,
+    companion: Checked<'_>,
+    stamp: &str,
     paths: &StatePaths,
     skip_start: bool,
-) -> io::Result<(Installed, DesktopStart)> {
+) -> Result<(Installed, DesktopStart), ApplyError> {
     let desktop_ran = super::companion_alive(paths);
-    let installed = install::install_checked(dir, engine, companion)?;
+    let mut staged = install::install_staged(dir, engine.source(), companion.source(), stamp)
+        .map_err(ApplyError::Install)?;
     if skip_start {
-        return Ok((installed, DesktopStart::Skipped));
+        return Ok((staged.commit(), DesktopStart::Skipped));
     }
-    // The helper first, in the environment of the hook that asked: a Nomo Desktop keeps a same-build helper
-    // whoever started it, so the one it starts next keeps this one instead of starting a second.
-    ownership::ensure_helper_with(&paths.watchdog_pid(), false, false, &mut || {
-        // Raced or refused: Nomo Desktop (or the next hook) starts one.
-        let _ = ownership::spawn_detached(&installed.engine, &["cc-watchdog"]);
-    });
     let desktop = if !desktop_ran && !wants_desktop(paths) {
         DesktopStart::NotWanted
     } else if install::starts_elevated(&crate::base::paths::process_env) {
         DesktopStart::Elevated
+    } else if start_desktop_checked(&staged.installed.companion, stamp, paths) {
+        DesktopStart::Started
     } else {
-        match install::start_companion_checked(&installed.companion, paths) {
-            Ok(true) => DesktopStart::Started,
-            Ok(false) => DesktopStart::NotUp,
-            Err(_) => DesktopStart::Failed,
-        }
+        // Best-effort: what could not be put back, the next install (or `nomo setup`) replaces.
+        let _ = staged.roll_back();
+        return Err(ApplyError::DesktopNotUp);
     };
+    let installed = staged.commit();
+    if desktop != DesktopStart::Started {
+        ownership::ensure_helper_with(&paths.watchdog_pid(), false, false, &mut || {
+            // Raced or refused: the next hook starts one.
+            let _ = ownership::spawn_detached(&installed.engine, &["cc-watchdog"]);
+        });
+    }
     Ok((installed, desktop))
+}
+
+/// Start the companion and wait (up to ~5 s, `install::START_TRIES`) until a live Nomo Desktop of `stamp` holds
+/// the slot: the one just started (its pidfile names it), or one of that build already running (the one just
+/// started then exits at once). An older one still handing over does not count. When none does, the one started
+/// is stopped (in-process, no `taskkill`), so nothing runs the files about to be put back.
+fn start_desktop_checked(companion: &Path, stamp: &str, paths: &StatePaths) -> bool {
+    let Ok(mut child) = ownership::spawn_detached(companion, &[]) else {
+        return false;
+    };
+    let pid = child.id();
+    let up = super::within(install::START_TRIES, || {
+        super::companion_alive(paths)
+            && ownership::read_pidfile(&paths.companion_pid()).is_some_and(|h| {
+                h.pid.0 == pid
+                    || h.version
+                        .as_deref()
+                        .zip(h.build.as_deref())
+                        .is_some_and(|(v, b)| stamp.split_once(' ') == Some((v, b)))
+            })
+    });
+    if !up {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    up
 }
 
 /// None ran: should one? Only while paired and start at sign-in is on (never over the user's "off", Nomo's
@@ -203,38 +274,69 @@ fn wants_desktop(paths: &StatePaths) -> bool {
 }
 
 /// `setup.lock` in the state folder, the lock `nomo setup` and `uninstall` hold while they change the install
-/// folder (`setup/checkout.rs`), taken at once or not at all: one install folder changer at a time. `None`:
-/// another holds it (it starts what runs itself), or it cannot be locked.
-pub fn install_lock(paths: &StatePaths) -> Option<std::fs::File> {
-    let lock = ownership::open_lock_file(&paths.root().join("setup.lock"), true).ok()?;
-    lock.try_lock().ok().map(|()| lock)
+/// folder (`setup/checkout.rs`), taken at once or not at all: one install folder changer at a time.
+///
+/// # Errors
+///
+/// `WouldBlock`: another holds it (it starts what runs itself); otherwise it could not be opened or locked.
+pub fn install_lock(paths: &StatePaths) -> io::Result<InstallLock> {
+    let file = ownership::open_lock_file(&paths.root().join("setup.lock"), true)?;
+    match file.try_lock() {
+        Ok(()) => Ok(InstallLock { _file: file }),
+        Err(std::fs::TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 /// How a `desktop-update` run ended, for its trace line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Installed; what happened to Nomo Desktop.
     Updated(DesktopStart),
-    /// Another install runs (or the lock failed): nothing done, that one starts what runs.
+    /// Another install runs: nothing done, that one starts what runs.
     Busy,
-    /// Under the lock the folder no longer needs this build (another install finished first, or a newer build).
+    /// The folder does not need this build (another install finished first, or a newer build).
     Kept,
-    /// The install failed: the old pair stays, and the helper was started from this build's own file, as
-    /// before this feature.
-    Failed(io::ErrorKind),
+    /// Not installed (why, for the trace): the old pair stays, and the helper was started from this build's
+    /// own file, as before this feature.
+    Failed(String),
+}
+
+/// SHA-256 (hex) of `file`, read whole: the two ~10 MB programs, once per update.
+fn sha256_of(file: &Path) -> io::Result<String> {
+    Ok(crate::crypto::hex(&crate::crypto::kdf::sha256(
+        &std::fs::read(file)?,
+    )))
 }
 
 /// `nomo desktop-update` with its facts passed in: `engine` is this build's own file (the plugin's), whose
 /// Nomo Desktop is beside it. Re-decides under [`install_lock`], counts the try in [`TRIED_FILE`] BEFORE the
-/// copy (a try cut off half way counts too), [`apply`]s, and traces one `desktop-update` line with the builds.
+/// copy (a try cut off half way counts too), hashes both files (each copy is checked against what was read
+/// here, so a file swapped while it is copied is refused), [`apply`]s with this build's stamp, and traces one
+/// `desktop-update` line with the builds. A new Nomo Desktop that did not come up marks this build as done
+/// trying: it is never tried again.
 pub fn run(dir: &Path, engine: &Path, paths: &StatePaths, skip_start: bool) -> Outcome {
     let mine = install::this_build();
     // Nothing to do (several hooks started one each, and another finished first): the lock is never touched.
     if !due(dir, install::installed_build(dir).as_deref()) {
         return Outcome::Kept;
     }
-    let Some(_lock) = install_lock(paths) else {
-        return Outcome::Busy;
+    let lock = match install_lock(paths) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Outcome::Busy,
+        Err(e) => {
+            // The hook asked for a helper and nobody else will start one.
+            start_own_helper(engine, paths, skip_start);
+            let outcome = Outcome::Failed(format!("lock: {}", e.kind()));
+            trace(
+                paths,
+                install::installed_build(dir).as_deref(),
+                &mine,
+                &outcome,
+                0,
+            );
+            return outcome;
+        }
     };
     let from = install::installed_build(dir);
     let tried = attempts(dir, &mine);
@@ -242,44 +344,65 @@ pub fn run(dir: &Path, engine: &Path, paths: &StatePaths, skip_start: bool) -> O
         return Outcome::Kept;
     }
     let tried_file = dir.join(TRIED_FILE);
-    // Unwritable: then nothing can be installed there either, and the install below fails the same way.
-    let _ = fsx::atomic_write(
-        &tried_file,
-        format!("{mine} {}", tried + 1).as_bytes(),
-        Some(fsx::MODE_OWNER_ONLY),
-    );
-    let applied = crate::setup::windows::companion_beside(engine)
-        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        .and_then(|companion| {
-            apply(
+    let mark = |n: u32| {
+        // Unwritable: then nothing can be installed there either, and the install fails the same way.
+        let _ = fsx::atomic_write(
+            &tried_file,
+            format!("{mine} {n}").as_bytes(),
+            Some(fsx::MODE_OWNER_ONLY),
+        );
+    };
+    mark(tried + 1);
+    let applied = match crate::setup::windows::companion_beside(engine) {
+        None => Err(ApplyError::Install(io::ErrorKind::NotFound.into())),
+        Some(companion) => match (sha256_of(engine), sha256_of(&companion)) {
+            (Ok(engine_sha), Ok(companion_sha)) => apply(
+                &lock,
                 dir,
-                Source::unchecked(engine),
-                Source::unchecked(&companion),
+                Checked {
+                    path: engine,
+                    sha256: &engine_sha,
+                },
+                Checked {
+                    path: &companion,
+                    sha256: &companion_sha,
+                },
+                &mine,
                 paths,
                 skip_start,
-            )
-        });
+            ),
+            (Err(e), _) | (_, Err(e)) => Err(ApplyError::Install(e)),
+        },
+    };
     let outcome = match applied {
         Ok((_, desktop)) => {
             fsx::remove_if_present(&tried_file);
             Outcome::Updated(desktop)
         }
         Err(e) => {
-            // What the hook would have done without this feature: the helper from this build's own file.
-            if !skip_start {
-                ownership::ensure_helper_with(&paths.watchdog_pid(), false, false, &mut || {
-                    let _ = ownership::spawn_detached(engine, &["cc-watchdog"]);
-                });
+            if matches!(e, ApplyError::DesktopNotUp) {
+                mark(MAX_ATTEMPTS);
             }
-            Outcome::Failed(e.kind())
+            start_own_helper(engine, paths, skip_start);
+            Outcome::Failed(e.as_str())
         }
     };
-    trace(paths, from.as_deref(), &mine, outcome, tried + 1);
+    drop(lock);
+    trace(paths, from.as_deref(), &mine, &outcome, tried + 1);
     outcome
 }
 
+/// What the hook would have done without this feature: the helper from this build's own file.
+fn start_own_helper(engine: &Path, paths: &StatePaths, skip_start: bool) {
+    if !skip_start {
+        ownership::ensure_helper_with(&paths.watchdog_pid(), false, false, &mut || {
+            let _ = ownership::spawn_detached(engine, &["cc-watchdog"]);
+        });
+    }
+}
+
 /// `{event:"desktop-update",result,from,to,attempt,desktop?,why?}`: one line per install tried.
-fn trace(paths: &StatePaths, from: Option<&str>, to: &str, outcome: Outcome, attempt: u32) {
+fn trace(paths: &StatePaths, from: Option<&str>, to: &str, outcome: &Outcome, attempt: u32) {
     #[derive(Serialize)]
     struct Line<'a> {
         event: &'static str,
@@ -290,11 +413,11 @@ fn trace(paths: &StatePaths, from: Option<&str>, to: &str, outcome: Outcome, att
         #[serde(skip_serializing_if = "Option::is_none")]
         desktop: Option<&'static str>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        why: Option<String>,
+        why: Option<&'a str>,
     }
     let (result, desktop, why) = match outcome {
         Outcome::Updated(desktop) => ("updated", Some(desktop.as_str()), None),
-        Outcome::Failed(kind) => ("failed", None, Some(kind.to_string())),
+        Outcome::Failed(why) => ("failed", None, Some(why.as_str())),
         Outcome::Busy | Outcome::Kept => return,
     };
     TraceFile::new(paths.session_trace()).write(
@@ -581,7 +704,7 @@ mod tests {
             );
             assert_eq!(
                 run_settled(&dir, &engine, &paths),
-                Outcome::Failed(io::ErrorKind::NotFound)
+                Outcome::Failed(io::ErrorKind::NotFound.to_string())
             );
             assert_eq!(
                 std::fs::read_to_string(Installed::at(&dir).engine).unwrap(),

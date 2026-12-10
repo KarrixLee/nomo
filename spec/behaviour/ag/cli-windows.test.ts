@@ -116,8 +116,8 @@ spec("BS-AG-809", "installer on Windows: each copy is checked in the install fol
   ]);
   expect(readdirSync(p.installed).sort()).toEqual(["build-stamp", "nomo-desktop.exe", "nomo.exe"]);
 
-  // The file beside the engine is not the one the bootstrap checked: refused, the installed pair kept (its
-  // build-stamp is not: an install that did not finish reads as another build, desktop/install.rs).
+  // The file beside the engine is not the one the bootstrap checked: refused, the installed pair and its
+  // build-stamp put back (desktop/install.rs `install_staged`).
   writeFileSync(companion, "something put there after the check");
   const swapped = await setup("the release the bootstrap checked");
   expect(swapped.exitCode).toBe(1);
