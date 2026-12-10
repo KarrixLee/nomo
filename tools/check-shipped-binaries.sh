@@ -23,7 +23,8 @@
 #   - this machine's binary prints the version in plugin/.claude-plugin/plugin.json, is no developer's
 #     build (`--dev-build` exits 1), lists `setup` in `--entries` (NOM-340: `bunx nomo-ai` and the old
 #     installer paths run `<engine> setup`, and an engine without it exits 0 in silence), and its `--build-stamp` (the source hash engine/build.rs baked in) equals
-#     the stamp tools/source-stamp.pl computes from the checked-out engine/ (NOM-266, needs perl);
+#     the stamp tools/source-stamp.pl computes from the checked-out engine/ (NOM-266, needs perl), and both
+#     Windows files carry that same stamp in their bytes (NOM-369: they cannot run here);
 #   - on macOS (NOM-266), it passes `codesign --verify --strict`, is signed by the expected team and has the
 #     hardened runtime (both read from `codesign -dv --verbose=4`): a laptop build, ad-hoc or signed by anyone
 #     else, fails. The team is H79Y35YW74 (`Developer ID Application: Pok Man Li (H79Y35YW74)`, RELEASE.md);
@@ -92,6 +93,11 @@ if "$bin" --dev-build >/dev/null 2>&1; then fail "$bin is a developer's build"; 
 stamp=$("$bin" --build-stamp 2>&1) || stamp="(exit $?) $stamp"
 source=$(perl tools/source-stamp.pl engine 2>&1) || source="(tools/source-stamp.pl failed) $source"
 [ "$stamp" = "$source" ] || fail "$bin was built from source stamped '$stamp', the checked-out engine/ stamps '$source'"
+# NOM-369: the two Windows files cannot run here, so look for the stamp in their bytes (env! stores it as a
+# plain string). A CRLF checkout once stamped them from other bytes than the tree CI tests.
+for w in nomo-windows-x86_64.exe nomo-desktop-windows-x86_64.exe; do
+  LC_ALL=C grep -a -F -q -- "$source" "plugin/bin/$w" || fail "plugin/bin/$w does not carry the checked-out engine/'s stamp '$source': built from other source bytes"
+done
 [ "$status" = 0 ] || exit 1
 echo "check-shipped-binaries: $bin reports $want, is a release build, lists setup, and was built from this engine/ ($stamp)"
 

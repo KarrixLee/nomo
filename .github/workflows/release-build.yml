@@ -87,6 +87,9 @@ jobs:
       run:
         shell: bash
     steps:
+      # The same bytes as every other build and as ci.yml tests: no CRLF conversion in the checkout (NOM-369;
+      # .gitattributes says so too). Without it, the exe was built from CRLF sources and stamped from them.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
@@ -107,6 +110,9 @@ jobs:
           test "$("$f" --version)" = "$want"
           if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
           "$f" --entries | tr -d '\r' | grep -qx setup || { echo "$f --entries does not list setup (NOM-340)" >&2; exit 1; }
+          # NOM-369: built from the LF source tree CI tests (tools/check-shipped-binaries.sh checks it again on main).
+          stamp=$("$f" --build-stamp | tr -d '\r'); source=$(perl tools/source-stamp.pl engine)
+          test "$stamp" = "$source" || { echo "$f was built from source stamped '$stamp', the checked-out engine/ stamps '$source'" >&2; exit 1; }
           # No Visual C++ runtime DLL to find on the user's machine (crt-static).
           if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$f"; then echo "$f needs the Visual C++ runtime" >&2; exit 1; fi
           # Every hook starts this file: the DLLs it imports are an exact allowlist, read from its import table.
