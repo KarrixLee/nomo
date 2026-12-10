@@ -119,7 +119,7 @@ function engineName(): string | undefined {
  *  - When that binary is missing or not executable, the launcher every hook used:
  *    `<root>/scripts/run.sh <root>/dist/opencode-bridge.mjs`, which finds the engine by `uname` or says
  *    there is none for this system. Never on Windows, where a `.sh` cannot start: the engine's path stands
- *    (the installed copy first, `windowsEngine`), and a missing one fails the spawn, which is a dead bridge
+ *    (the installed copy unless it is older, `windowsEngine`), and a missing one fails the spawn, which is a dead bridge
  *    like any other (fail-open). */
 function bridgeArgv(): string[] {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
@@ -139,17 +139,48 @@ function bridgeArgv(): string[] {
 }
 
 /** Windows: the engine Nomo Desktop's install folder holds (`%LOCALAPPDATA%\Programs\Nomo Desktop\nomo.exe`,
- *  engine/src/desktop/install.rs), as the helper runs (NOM-328), else `bin` (this root's own). Windows cannot
- *  replace a running .exe, and a bridge runs as long as OpenCode: running `~/.nomo`'s file would stand in the
- *  way of every update of that checkout. Hooks of a newer build bring the installed copy up to date
- *  (engine/src/desktop/update.rs), and PROTO guards a copy of another version. */
+ *  engine/src/desktop/install.rs), as the helper runs (NOM-328), when it is not older than this plugin; else
+ *  `bin` (this root's own). Windows cannot replace a running .exe, and a bridge runs as long as OpenCode: running
+ *  `~/.nomo`'s file would stand in the way of every update of that checkout (the updaters move it aside, but
+ *  the installed copy needs no such step). An OLDER installed copy is never chosen: nothing an OpenCode-only
+ *  user runs would bring it up to date (Claude Code's hooks do, and the self-updater once usage keys exist), so
+ *  an updated `~/.nomo` would keep the old engine. A bridge from `bin` starts `desktop-update` when it wants a
+ *  helper (engine/src/helper/ownership.rs), which brings the installed copy up to this build. One small read
+ *  per bridge start: the install folder's build stamp. PROTO guards a copy of another version. */
 function windowsEngine(bin: string): string {
   const local = process.env.LOCALAPPDATA;
   if (local && isAbsolute(local)) {
-    const installed = join(local, "Programs", "Nomo Desktop", "nomo.exe");
-    if (existsSync(installed)) return installed;
+    const dir = join(local, "Programs", "Nomo Desktop");
+    const installed = join(dir, "nomo.exe");
+    let stamp: string | undefined;
+    try { stamp = readFileSync(join(dir, "build-stamp"), "utf8"); } catch { /* none: not a finished install */ }
+    if (existsSync(installed) && installedIsCurrent(stamp, PLUGIN_VERSION)) return installed;
   }
   return bin;
+}
+
+/** A version's numeric core (`2.5.4+codex.1`, `0.0.0-dev` → [2,5,4], [0,0,0]), as engine/src/base/version.rs
+ *  `version_core` reads it; undefined when it is not plain dotted numbers. */
+function versionCore(v: string): number[] | undefined {
+  const core = v.trim().split("+")[0]!.split("-")[0]!;
+  if (!core) return undefined;
+  const parts = core.split(".");
+  return parts.every((p) => /^\d+$/.test(p)) ? parts.map(Number) : undefined;
+}
+
+/** Is the installed copy, whose build stamp (`<version> <build>`) is `stamp`, at least this plugin's version
+ *  `mine`? No stamp, or one that cannot be read as a version, is no: this root's own engine always works. A
+ *  `mine` that cannot be read (never on a release) leaves the installed copy chosen, as before. */
+export function installedIsCurrent(stamp: string | undefined, mine: string): boolean {
+  const installed = stamp === undefined ? undefined : versionCore(stamp.trim().split(" ")[0] ?? "");
+  if (!installed) return false;
+  const own = versionCore(mine);
+  if (!own) return true;
+  for (let i = 0; i < Math.max(installed.length, own.length); i++) {
+    const a = installed[i] ?? 0, b = own[i] ?? 0;
+    if (a !== b) return a > b;
+  }
+  return true;
 }
 
 class BridgeProcess implements Bridge {

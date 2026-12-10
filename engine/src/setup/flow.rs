@@ -20,7 +20,7 @@
 
 use serde::Serialize;
 
-use super::agents::{ALL, AgentId, Done, Failure};
+use super::agents::{ALL, AgentId, Done, Failure, claude_plugin_command};
 use super::commands::short_command_state;
 use super::ctx::{Ctx, OnOff, REPO, Sigint};
 use super::out::Out;
@@ -416,7 +416,7 @@ impl Ctx {
     }
 
     /// Claude Code's and Codex's plugins are removed by the host's own command: printed, never run.
-    fn manual_uninstall_row(&self, agent: AgentId, manual: &'static str) {
+    fn manual_uninstall_row(&self, agent: AgentId, manual: &str) {
         self.say(&format!(
             "  {}",
             self.dim("not covered by nomo-ai — remove it with:")
@@ -467,7 +467,12 @@ impl Ctx {
         let fail = if agent == AgentId::OpenCode {
             self.uninstall_opencode()
         } else if let Some(manual) = agent.manual_uninstall() {
-            self.manual_uninstall_row(agent, manual);
+            if agent == AgentId::Claude {
+                let installed = self.installed(AgentId::Claude);
+                self.manual_uninstall_row(agent, &claude_plugin_command("uninstall", &installed));
+            } else {
+                self.manual_uninstall_row(agent, manual);
+            }
             return false;
         } else {
             self.uninstall_leg(agent)
@@ -685,7 +690,10 @@ pub(super) fn probe_version(program: &str) -> Option<String> {
         });
     }
     let answer = rx.recv_timeout(VERSION_WAIT);
-    if answer.is_err() {
+    // Whatever the answer, the wait below must not block: a child that hangs, or one that closed its stdout but
+    // keeps running, is killed (a version it printed still counts). One that already exited is left alone; a
+    // kill that loses the race to its exit fails harmlessly.
+    if !matches!(child.try_wait(), Ok(Some(_))) {
         let _ = child.kill();
     }
     let _ = child.wait();
@@ -810,9 +818,10 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
 /// host's own `claude plugin` commands; the `~/.nomo` checkout and its `opencode-install`); every other agent one
 /// plain line (`windows::agent_line`). The named agents, else those detected, in the usual order; then Nomo
 /// itself: into the install folder with Nomo Desktop started, then the pair question and "What's left". An
-/// Administrator terminal is refused before anything is written. A bare `uninstall` takes Nomo out of the
-/// install folder (naming no agent means Nomo itself, by design); `uninstall --<agent>` removes OpenCode's stub,
-/// prints the host's own removal command for Claude Code and Codex, and says "not on Windows yet" for the rest.
+/// Administrator terminal is refused before anything is written. A bare `uninstall` removes OpenCode's stub and
+/// prints Claude Code's own removal command when they are there (`uninstall_agents_windows`), then takes Nomo
+/// out of the install folder; `uninstall --<agent>` removes OpenCode's stub, prints the host's own removal
+/// command for Claude Code and Codex, says "not on Windows yet" for the rest, and never removes Nomo itself.
 /// No picker and no short command (its PATH check is Unix-only; `npx nomo-ai pair` works the same).
 fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
     if args.uninstall && !picked.is_empty() {
@@ -1165,6 +1174,24 @@ fn finish(ctx: &Ctx, args: &Args, done: &[AgentId], failures: &[(AgentId, Failur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program that prints its version, closes its stdout and keeps running: the version counts, and the
+    /// probe returns at once instead of waiting for it to exit.
+    #[cfg(unix)]
+    #[test]
+    fn a_version_probe_never_waits_on_a_child_that_keeps_running() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::base::fsx::testdir::TestDir::new("probe-version");
+        let program = dir.path().join("lingers");
+        std::fs::write(&program, "#!/bin/sh\necho 9.9.9\nexec >&-\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            probe_version(&program.to_string_lossy()).as_deref(),
+            Some("9.9.9")
+        );
+        assert!(started.elapsed() < VERSION_WAIT, "{:?}", started.elapsed());
+    }
 
     #[test]
     fn the_runtime_floor_flags_old_bun_and_old_node_22_only() {

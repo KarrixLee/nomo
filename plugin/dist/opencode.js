@@ -291,11 +291,37 @@ function bridgeArgv() {
 function windowsEngine(bin) {
   const local = process.env.LOCALAPPDATA;
   if (local && isAbsolute(local)) {
-    const installed = join(local, "Programs", "Nomo Desktop", "nomo.exe");
-    if (existsSync(installed))
+    const dir = join(local, "Programs", "Nomo Desktop");
+    const installed = join(dir, "nomo.exe");
+    let stamp;
+    try {
+      stamp = readFileSync(join(dir, "build-stamp"), "utf8");
+    } catch {}
+    if (existsSync(installed) && installedIsCurrent(stamp, PLUGIN_VERSION))
       return installed;
   }
   return bin;
+}
+function versionCore(v) {
+  const core = v.trim().split("+")[0].split("-")[0];
+  if (!core)
+    return;
+  const parts = core.split(".");
+  return parts.every((p) => /^\d+$/.test(p)) ? parts.map(Number) : undefined;
+}
+function installedIsCurrent(stamp, mine) {
+  const installed = stamp === undefined ? undefined : versionCore(stamp.trim().split(" ")[0] ?? "");
+  if (!installed)
+    return false;
+  const own = versionCore(mine);
+  if (!own)
+    return true;
+  for (let i = 0;i < Math.max(installed.length, own.length); i++) {
+    const a = installed[i] ?? 0, b = own[i] ?? 0;
+    if (a !== b)
+      return a > b;
+  }
+  return true;
 }
 
 class BridgeProcess {

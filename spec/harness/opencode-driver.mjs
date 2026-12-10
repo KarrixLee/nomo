@@ -15,7 +15,8 @@
 //        · {waitText: [path, text]} (until the file contains text, e.g. a trace line the plugin writes)
 //        · {touch: path} (create the file: tells the case the steps before it were delivered)
 //        · {listeners: label} · {sigint: true}
-//        · {killBridge: true} (SIGKILL this process's `opencode-bridge` child: the plugin's engine dies mid-session)
+//        · {killBridge: true} (SIGKILL this process's `opencode-bridge` child: the plugin's engine dies mid-session;
+//          found with ps; on Windows the running hold's pid in permission-trace.log, else CIM)
 //   v2 with `instances: [dir, …]`: ONE server hosting several directories (the 2.x background service), one
 //        `setup(ctx)` per directory, each with its own stream. `{ev, i}` goes to instance i (default 0);
 //        `{dispose: i}` runs that instance's cleanup now (the others keep the shared bridge).
@@ -23,6 +24,7 @@
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const s = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const calls = [];
@@ -126,9 +128,22 @@ for (const step of s.steps ?? []) {
   } else if ("listeners" in step) {
     listeners(step.listeners);
   } else if ("killBridge" in step) {
-    const ps = spawnSync("/bin/ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8" }).stdout ?? "";
-    const pids = ps.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean)
-      .filter((m) => Number(m[2]) === process.pid && m[3].includes("opencode-bridge")).map((m) => Number(m[1]));
+    // Windows: a running hold names its bridge in permission-trace.log (the bridge writes its own pid on each
+    // line). With no hold there, CIM, which never answered in time on the CI runner (BS-AG-720 stays skipped).
+    const trace = join(process.env.NOMO_CC_DIR ?? "", "permission-trace.log");
+    const holder = process.platform === "win32" && existsSync(trace)
+      ? readFileSync(trace, "utf8").split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } })
+        .filter((t) => t.event === "hold").at(-1)?.pid
+      : undefined;
+    // Elsewhere ps; the process table's parent pids, on Windows from CIM (as the harness's helpersOf reads it).
+    const ps = holder ? "" : process.platform === "win32"
+      ? spawnSync(`${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`, ["-NoProfile", "-NonInteractive", "-Command",
+        `Get-CimInstance Win32_Process -Filter "ParentProcessId = ${process.pid}" | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)" }`],
+      { encoding: "utf8" }).stdout ?? ""
+      : spawnSync("/bin/ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8" }).stdout ?? "";
+    const pids = ps.split(/\r?\n/).map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean)
+      .filter((m) => Number(m[2]) === process.pid && m[3].includes("opencode-bridge")).map((m) => Number(m[1]))
+      .concat(holder ? [holder] : []);
     for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
     log({ call: "killBridge", pids });
     await sleep(100);

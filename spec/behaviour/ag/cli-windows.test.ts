@@ -9,7 +9,8 @@
 // The sandbox sets NOMO_SKIP_WATCHDOG=1, so Nomo Desktop is never started here (no process escapes the case).
 // A stand-in `claude.exe` is this build's engine under that name: `plugin …` is an entry it does not know, which
 // exits 0 and touches nothing, and `--version` prints its own version (newer than Claude Code's 2.1.139 floor).
-// BS-AG-814 updates a real git checkout (the runner's git.exe) while its engine runs.
+// BS-AG-814 updates a real git checkout (the runner's git.exe) while its engine runs; BS-AG-817 uninstalls while a
+// bridge runs the installed engine.
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
@@ -321,7 +322,7 @@ spec("BS-AG-813", "installer on Windows, OpenCode: `--opencode --from <plugin fo
   expect(await importStub()).toBeGreaterThan(0);
 });
 
-spec("BS-AG-814", "installer on Windows, OpenCode through git: a ~/.nomo checkout one commit behind is fast-forwarded while its engine runs (the updater `nomo setup` starts is that file, and a bridge started from it before Nomo Desktop was installed): the changed .exe is moved into the git folder first, so the checkout ends clean, at the new commit, with the new engine, the bridge still running; the next update deletes what the last one moved", { ...WINDOWS, timeoutMs: 120_000 }, async (sb) => {
+spec("BS-AG-814", "installer on Windows, OpenCode through git: a ~/.nomo checkout one commit behind is fast-forwarded while its engine runs (the updater `nomo setup` starts is that file, and a bridge started from it before Nomo Desktop was installed): the changed .exe is moved into the git folder first, so the checkout ends clean, at the new commit, with the new engine, the bridge still running; the next update deletes what the last one moved; with no stub, setup's own pull (the install path) moves it aside too", { ...WINDOWS, timeoutMs: 150_000 }, async (sb) => {
   const p = profile(sb);
   const gitExe = Bun.which("git");
   if (!gitExe) throw new Error("this case needs git on the runner's PATH");
@@ -388,6 +389,44 @@ spec("BS-AG-814", "installer on Windows, OpenCode through git: a ~/.nomo checkou
   const second = readdirSync(aside);
   expect(second).toHaveLength(1); // the updater's own old image this time; the first one is gone
   expect(second).not.toEqual(first);
+
+  // The install path: with no Nomo stub (`uninstall --opencode` keeps ~/.nomo), setup pulls the checkout itself
+  // (fetch, then the fast-forward), and moves the changed engine aside first in the same way, while a bridge runs it.
+  expect((await sb.exec([p.engine, "setup", "uninstall", "--opencode"], { env })).exitCode).toBe(0);
+  release("9.9.11");
+  const again = spawn(leg, ["opencode-bridge"], { stdio: ["pipe", "ignore", "ignore"], env: { ...process.env, ...env, HOME: p.home, NOMO_SKIP_WATCHDOG: "1" }, windowsHide: true });
+  try {
+    await Bun.sleep(300);
+    expect(again.exitCode).toBeNull();
+    const r = await sb.exec([p.engine, "setup", "--opencode", "--json"], { env, timeoutMs: 60_000 });
+    expect([r.exitCode, rows(r.stdout)[0]]).toEqual([0, { agent: "opencode", ok: true, action: "installed" }]);
+    expect(git(nomo, "status", "--porcelain")).toBe("");
+    expect(git(nomo, "rev-parse", "HEAD")).toBe(git(up, "rev-parse", "HEAD"));
+    expect(readFileSync(leg).equals(readFileSync(join(up, "plugin", "bin", "nomo-windows-x86_64.exe")))).toBe(true);
+    expect(again.exitCode).toBeNull();
+  } finally {
+    again.kill();
+    if (again.exitCode === null) await once(again, "exit");
+  }
+});
+
+spec("BS-AG-817", "installer on Windows: a bare uninstall while OpenCode's bridge runs Nomo Desktop's installed engine ends that bridge first, then removes Nomo's files and the install folder (it used to stop part way: nomo.exe could not be deleted, the stamp already gone)", { ...WINDOWS, timeoutMs: 60_000 }, async (sb) => {
+  const p = profile(sb);
+  expect((await sb.exec([p.engine, "setup", "--yes"], { env: p.env })).exitCode).toBe(0);
+  // What OpenCode runs (bridge.ts `windowsEngine`): the installed engine, held open as long as OpenCode runs.
+  const bridge = spawn(join(p.installed, "nomo.exe"), ["opencode-bridge"], { stdio: ["pipe", "ignore", "ignore"], env: { ...process.env, ...p.env, HOME: p.home, NOMO_SKIP_WATCHDOG: "1" }, windowsHide: true });
+  const exited = once(bridge, "exit");
+  try {
+    await Bun.sleep(300);
+    expect(bridge.exitCode).toBeNull();
+    const gone = await sb.exec([p.engine, "setup", "uninstall", "--json"], { env: p.env, timeoutMs: 30_000 });
+    expect([gone.exitCode, rows(gone.stdout)]).toEqual([0, [{ agent: "nomo", ok: true, action: "removed", reason: "sign-in entry left alone: NOMO_SKIP_WATCHDOG=1" }]]);
+    expect(gone.stderr).toContain(`ended 1 more program(s) running from ${p.installed} (an OpenCode bridge)`);
+    expect(existsSync(p.installed)).toBe(false);
+    await exited; // ended by the uninstall, not by this case
+  } finally {
+    if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill();
+  }
 });
 
 spec("BS-AG-815", "installer on Windows, Claude Code installed with npm: the `claude.cmd` shim is never run; the native claude.exe npm put behind it (node_modules\\@anthropic-ai\\claude-code\\bin) runs by its absolute path; while that path still holds the package's placeholder (no postinstall), the leg fails and says to update Claude Code", WINDOWS, async (sb) => {
