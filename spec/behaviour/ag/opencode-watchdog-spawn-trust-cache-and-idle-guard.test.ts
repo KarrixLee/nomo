@@ -83,8 +83,11 @@ spec("BS-AG-323", "a confirmed helper is trusted for 60 s: ten frames inside the
 });
 
 spec("BS-AG-324", "the 2.x idle guard respawns a helper whose holder is dead or older, and leaves a live same-or-newer one alone", async (sb) => {
+  // Inside the profile: on Windows the state-folder guard refuses a NOMO_CC_DIR outside USERPROFILE (OutsideProfile),
+  // and the bridge then exits before any tick. The three folders differ only in their pidfile, so the respawn in
+  // "older" also shows the guard let the other two run.
   const ccFor = (name: string, pidfile: string) => {
-    const dir = join(sb.root, name);
+    const dir = join(sb.home, name);
     sb.write(join(dir, "config.json"), sb.pairing);
     mkdirSync(join(dir, "sessions"), { recursive: true });
     sb.write(join(dir, "watchdog.pid"), pidfile);

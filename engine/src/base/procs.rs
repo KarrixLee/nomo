@@ -227,6 +227,13 @@ pub fn all_command_lines() -> Vec<(Pid, String)> {
     platform::all_command_lines()
 }
 
+/// The program file of every process whose image can be read, from one pass over the table. Windows only:
+/// setup's uninstall stops what runs from the install folder before it deletes the files.
+#[cfg(windows)]
+pub fn all_exe_paths() -> Vec<(Pid, PathBuf)> {
+    platform::all_exe_paths()
+}
+
 /// [`all_command_lines`] restricted to the processes with a controlling terminal ([`Proc::tty`] set), for
 /// matchers that require one (Codex TUI discovery). The terminal is checked first with a cheap kernel
 /// call, so the many terminal-less processes (daemons, apps, their helpers) never pay for an argv read:

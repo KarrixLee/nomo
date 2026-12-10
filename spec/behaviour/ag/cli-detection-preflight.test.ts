@@ -72,7 +72,7 @@ spec("BS-AG-63", "installer: Devin installed as a native plugin needs nothing he
   expect(viaConfig.stdout).toContain(`already installed — updates ${sb.home}/.nomo, then refreshes config.json\n`);
 });
 
-spec("BS-AG-64", "installer: Claude Code already installed (in its own installed_plugins.json, under any marketplace name) shows the update command, runs nothing, and the list says to run it; a cache folder an uninstall left behind is not installed", INSTALLER, async (sb) => {
+spec("BS-AG-64", "installer: Claude Code already installed (in its own installed_plugins.json, under any marketplace name) shows the update command under that name, runs nothing, and the list says to run it; a cache folder an uninstall left behind is not installed", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   // What `claude plugin uninstall` leaves: the cache folder, marked orphaned. Not installed: the leg runs.
@@ -85,9 +85,10 @@ spec("BS-AG-64", "installer: Claude Code already installed (in its own installed
   const r = await cli.run(["--claude", "-y", "--no-global"]);
 
   expect(r.exitCode).toBe(0);
-  expect(r.stdout).toContain("         already installed — update it yourself with:\n           claude plugin update nomo-cc@nomo\n"); // the plan
-  expect(r.stdout).toContain("Claude Code\n  already installed — update it yourself with:\n    claude plugin update nomo-cc@nomo\n  ok\n"); // the leg
-  expect(r.stdout).toContain("Run `claude plugin update nomo-cc@nomo`, then restart Claude Code.");
+  // The command names the key Claude Code lists Nomo by (`claude plugin update` takes <plugin>@<marketplace>).
+  expect(r.stdout).toContain("         already installed — update it yourself with:\n           claude plugin update nomo-cc@anyname\n"); // the plan
+  expect(r.stdout).toContain("Claude Code\n  already installed — update it yourself with:\n    claude plugin update nomo-cc@anyname\n  ok\n"); // the leg
+  expect(r.stdout).toContain("Run `claude plugin update nomo-cc@anyname`, then restart Claude Code.");
   expect(sb.fakeCalls("claude")).toEqual([]);
 });
 

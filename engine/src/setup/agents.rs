@@ -19,7 +19,15 @@ use std::path::Path;
 use super::ctx::{CLONE_URL, Checkout, Ctx, OnOff, REPO, RunOpts};
 use crate::base::paths::{cursor_home, process_env};
 
-const CLAUDE_UPDATE: &str = "claude plugin update nomo-cc@nomo";
+/// `claude plugin <verb> nomo-cc@<marketplace>`, under the key Claude Code lists Nomo by (`installed`, from
+/// `agents::claude::nomo_plugin`: the user may have added the marketplace under another name), else `nomo`.
+pub fn claude_plugin_command(verb: &str, installed: &Installed) -> String {
+    let marketplace = match installed {
+        Installed::Marketplace(name) => name.as_str(),
+        _ => "nomo",
+    };
+    format!("claude plugin {verb} nomo-cc@{marketplace}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentId {
@@ -155,7 +163,8 @@ impl AgentId {
     pub const fn on_windows(self) -> bool {
         matches!(self, AgentId::Claude | AgentId::OpenCode)
     }
-    /// The host's own uninstall, for the agents whose install belongs to their host.
+    /// The host's own uninstall, for the agents whose install belongs to their host (Claude Code's under the
+    /// key it lists Nomo by: [`claude_plugin_command`]).
     pub const fn manual_uninstall(self) -> Option<&'static str> {
         match self {
             AgentId::Claude => Some("claude plugin uninstall nomo-cc@nomo"),
@@ -295,12 +304,9 @@ impl Ctx {
         let yes = |b: bool| if b { Installed::Yes } else { Installed::No };
         match agent {
             // Claude Code's own registry, not its cache (a cache folder outlives `claude plugin uninstall`).
-            AgentId::Claude => crate::agents::claude::nomo_plugin(
-                home,
-                process_env("CLAUDE_CONFIG_DIR").as_deref(),
-            )
-            .and_then(|p| p.key.split_once('@').map(|(_, mp)| mp.to_owned()))
-            .map_or(Installed::No, Installed::Marketplace),
+            AgentId::Claude => crate::agents::claude::nomo_plugin(home, &process_env)
+                .and_then(|p| p.key.split_once('@').map(|(_, mp)| mp.to_owned()))
+                .map_or(Installed::No, Installed::Marketplace),
             AgentId::Codex => host_has_nomo(&format!("{home}/.codex/plugins/cache"), "nomo")
                 .map_or(Installed::No, Installed::Marketplace),
             // Updatable: the checkout has its engine, whose `opencode-update` knows how, AND OpenCode loads it
@@ -429,7 +435,10 @@ impl Ctx {
         let status = self.status(agent);
         match agent {
             AgentId::Claude if status.installed.yes() => {
-                vec![format!("Run `{CLAUDE_UPDATE}`, then restart Claude Code.")]
+                vec![format!(
+                    "Run `{}`, then restart Claude Code.",
+                    claude_plugin_command("update", &status.installed)
+                )]
             }
             AgentId::Claude => vec!["Restart Claude Code so Nomo's hooks load.".to_owned()],
             // The /hooks step is Codex's own safety gate; nothing here can pre-approve it.
@@ -494,11 +503,12 @@ impl Ctx {
             }
         }
         if self.status(AgentId::Claude).installed.yes() {
+            let update = claude_plugin_command("update", &self.status(AgentId::Claude).installed);
             self.set_lines(
                 AgentId::Claude,
                 vec![
                     "already installed — update it yourself with:".to_owned(),
-                    format!("  {CLAUDE_UPDATE}"),
+                    format!("  {update}"),
                 ],
             );
         }
@@ -628,7 +638,10 @@ impl Ctx {
                 self.show_update(lines);
             }
             return Ok(Done::AlreadyInstalled {
-                update: Some(CLAUDE_UPDATE.to_owned()),
+                update: Some(claude_plugin_command(
+                    "update",
+                    &self.status(AgentId::Claude).installed,
+                )),
             });
         }
         let by_hand =

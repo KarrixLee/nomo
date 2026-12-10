@@ -311,7 +311,7 @@ fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
 /// `ACCESS_DENIED`, `SHARING_VIOLATION` or `LOCK_VIOLATION`: what a rename over a file another program holds
 /// open fails with (`ACCESS_DENIED` when that program opened it for deletion or mapped it). Win32 codes:
 /// meaningful only on Windows (elsewhere 5 and 32 are errnos), so callers off Windows never ask.
-fn is_in_use(e: &io::Error) -> bool {
+pub(crate) fn is_in_use(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
