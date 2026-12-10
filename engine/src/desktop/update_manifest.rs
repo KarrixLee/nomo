@@ -34,7 +34,6 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
 use crate::base::version::PLUGIN_VERSION;
-use crate::hook::shim_upkeep::DEV_BUILD;
 
 /// The largest envelope taken (the real one is under 1 KB).
 pub const MAX_ENVELOPE: usize = 16 * 1024;
@@ -80,8 +79,8 @@ const BACKUP_KEY: TrustedKey = TrustedKey {
     point: [0; 65],
 };
 
-/// Developer builds only: the public half of `tests/fixtures/update-test-key.pem`, so the specs and a staging
-/// device pass can sign files. Release CI fails a binary that carries these bytes (L8).
+/// Developer builds only (`self_update::Source`, with `NOMO_UPDATE_MANIFEST_URL`): the public half of
+/// `tests/fixtures/update-test-key.pem`, so the specs and a staging device pass can sign files. Release CI fails a binary that carries these bytes (L8).
 pub const DEV_TEST_KEY: TrustedKey = TrustedKey {
     name: "dev-test",
     point: [
@@ -100,13 +99,10 @@ pub fn release_keys_configured() -> bool {
     MAIN_KEY.point != [0; 65]
 }
 
-/// The keys this build trusts: main and backup, plus the test key in a developer's build.
-pub fn trusted_keys() -> &'static [TrustedKey] {
-    if DEV_BUILD {
-        &[MAIN_KEY, BACKUP_KEY, DEV_TEST_KEY]
-    } else {
-        &[MAIN_KEY, BACKUP_KEY]
-    }
+/// The owner's keys alone, whatever the build: what `nomo update` trusts against the real hosts. A developer's
+/// build never sends the test key there (its private half is in this repo).
+pub fn release_keys() -> &'static [TrustedKey] {
+    &[MAIN_KEY, BACKUP_KEY]
 }
 
 /// Why a file was refused. Every case is a failed check (traced, retried with back-off), never an update.

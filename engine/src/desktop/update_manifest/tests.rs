@@ -246,8 +246,8 @@ fn the_placeholder_keys_verify_nothing_and_a_release_build_has_no_test_key() {
         open(&signed, &[MAIN_KEY, BACKUP_KEY]),
         Err(Refusal::BadSignature)
     );
-    assert_eq!(trusted_keys().contains(&DEV_TEST_KEY), DEV_BUILD);
-    assert!(trusted_keys().starts_with(&[MAIN_KEY, BACKUP_KEY]));
+    assert_eq!(release_keys(), [MAIN_KEY, BACKUP_KEY]);
+    assert!(!release_keys().contains(&DEV_TEST_KEY));
 }
 
 #[test]

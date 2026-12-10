@@ -204,6 +204,13 @@ pub enum ApplyError {
         why: String,
         roll_back: Option<String>,
     },
+    /// The new `nomo.exe` did not answer `--version` with the version being installed (it does not run, or it
+    /// is another version than the stamp says): the old pair was put back before anything was started from
+    /// it. `roll_back`: as for [`ApplyError::DesktopNotUp`].
+    NotRunnable {
+        why: String,
+        roll_back: Option<String>,
+    },
 }
 
 impl std::fmt::Display for ApplyError {
@@ -219,6 +226,14 @@ impl std::fmt::Display for ApplyError {
                 why,
                 roll_back: Some(back),
             } => write!(f, "desktop-not-up: {why}; {back}"),
+            ApplyError::NotRunnable {
+                why,
+                roll_back: None,
+            } => write!(f, "engine-not-runnable: {why}"),
+            ApplyError::NotRunnable {
+                why,
+                roll_back: Some(back),
+            } => write!(f, "engine-not-runnable: {why}; {back}"),
         }
     }
 }
@@ -246,7 +261,9 @@ const TAKEOVER_GRACE: Duration = Duration::ZERO;
 /// `engine` and `companion` into `dir`, each copy checked against its SHA-256 inside the folder
 /// (`install::install_staged`; a running file is renamed aside), and move what runs onto the new copy:
 /// - Nomo Desktop, only when one ran as the update began (one the user quit is never started): started from
-///   the new copy, where the running older one hands over to it (`claim_companion`). THE HEALTH CHECK: unless the
+///   the new copy, where the running older one hands over to it (`claim_companion`). Before anything is started,
+///   the new `nomo.exe --version` must print the stamp's version, or the old pair goes back
+///   ([`ApplyError::NotRunnable`]). THE HEALTH CHECK: unless the
 ///   new one holds the slot within [`HEALTH_WAIT`] (it exits, or never claims), it is stopped and the old pair
 ///   goes back ([`ApplyError::DesktopNotUp`]), and the old one is started again if it already quit. Its path
 ///   never changes, so the sign-in entry and the user's Task Manager switch stay as they are, and its first
@@ -283,6 +300,13 @@ pub fn apply(
         let installed = staged.commit(stamp).map_err(ApplyError::Install)?;
         return Ok((installed, DesktopStart::Skipped));
     }
+    // THE FIRST HEALTH CHECK, before anything is started from the new pair: the new engine runs and is the
+    // version the stamp names (a pair signed or listed by mistake is caught here, not by a user).
+    let version = stamp.split_once(' ').map_or(stamp, |(version, _)| version);
+    if let Err(why) = engine_reports(&staged.installed.engine, version, VERSION_WAIT) {
+        let roll_back = staged.roll_back().err().map(|e| e.to_string());
+        return Err(ApplyError::NotRunnable { why, roll_back });
+    }
     if desktop_ran
         && let Err(why) = start_desktop_checked(&staged.installed.companion, stamp, paths)
     {
@@ -303,6 +327,71 @@ pub fn apply(
         let _ = ownership::spawn_detached(&installed.engine, &["cc-watchdog"]);
     });
     Ok((installed, DesktopStart::NotRunning))
+}
+
+/// How long a new engine may take to answer `--version`: its first start, which an antivirus may scan first
+/// (the ~5 s `install::start_companion_checked` allows), with room to spare.
+const VERSION_WAIT: Duration = Duration::from_secs(15);
+
+/// Does `engine --version` print exactly `want` within `limit`? Started by its full path, no shell, no window
+/// (Windows: `CREATE_NO_WINDOW`), output capped. A reader thread takes the output, so the wait is one
+/// `recv_timeout`, not a poll; an engine that does not answer in time is killed.
+///
+/// # Errors
+///
+/// Why it is not that version, for the trace.
+fn engine_reports(engine: &Path, want: &str, limit: Duration) -> Result<(), String> {
+    use std::io::Read as _;
+    let mut command = std::process::Command::new(engine);
+    command
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .env_remove(crate::setup::windows::HASHES_VAR);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("--version could not start: {e}"))?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("--version: no output pipe".to_owned());
+    };
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let read = stdout.take(256).read_to_end(&mut out).map(|_| out);
+        let _ = sent.send(read);
+    });
+    let answer = got.recv_timeout(limit);
+    if answer.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    let printed = match answer {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return Err(format!("--version: {e}")),
+        Err(_) => {
+            return Err(format!(
+                "--version did not answer within {} ms",
+                limit.as_millis()
+            ));
+        }
+    };
+    let printed = String::from_utf8_lossy(&printed);
+    let printed = printed.trim();
+    match status {
+        Ok(status) if status.success() && printed == want => Ok(()),
+        Ok(status) if status.success() => Err(format!("--version says {printed:?}, not {want}")),
+        Ok(status) => Err(format!("--version exited ({status})")),
+        Err(e) => Err(format!("--version: {e}")),
+    }
 }
 
 /// Start the companion and wait (up to [`HEALTH_WAIT`]) until a live Nomo Desktop of `stamp` holds the slot:
@@ -827,6 +916,57 @@ mod tests {
             }
             assert_eq!((installed, changed), (want, changes), "{pair:?}");
         }
+    }
+
+    /// The first health check: the new engine must print exactly the version being installed. Another version,
+    /// a failing one, or one that never answers (killed at the wait) fails it. Unix only: the stand-in engine is
+    /// a shell script.
+    #[cfg(unix)]
+    #[test]
+    fn the_new_engine_must_answer_version_with_the_stamped_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = TestDir::new("update-version");
+        let engine = |name: &str, body: &str| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        // A script just written can be "busy" for a moment while another test's fork still holds its write
+        // handle (Linux ETXTBSY): asked again then.
+        let ask = |path: &Path, want: &str, wait: Duration| {
+            for _ in 0..50 {
+                match engine_reports(path, want, wait) {
+                    Err(why) if why.contains("busy") => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    answer => return answer,
+                }
+            }
+            Err("busy".to_owned())
+        };
+        let good = engine("good", "echo 2.5.10");
+        assert_eq!(ask(&good, "2.5.10", Duration::from_secs(10)), Ok(()));
+        let why = ask(&good, "2.5.11", Duration::from_secs(10)).unwrap_err();
+        assert!(why.contains("not 2.5.11"), "{why}");
+        let failing = engine("failing", "echo 2.5.10; exit 3");
+        let why = ask(&failing, "2.5.10", Duration::from_secs(10)).unwrap_err();
+        assert!(why.contains("exited"), "{why}");
+        let hung = engine("hung", "exec sleep 30");
+        let started = Instant::now();
+        let why = ask(&hung, "2.5.10", Duration::from_millis(300)).unwrap_err();
+        assert!(why.contains("did not answer"), "{why}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "killed at the wait"
+        );
+        let why = ask(
+            &tmp.path().join("missing"),
+            "2.5.10",
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(why.contains("could not start"), "{why}");
     }
 
     #[test]

@@ -39,6 +39,7 @@ fn envelope(signer: &EcdsaKeyPair, json: &str) -> Vec<u8> {
 const ENGINE: &[u8] = b"engine 2.5.10";
 const DESKTOP: &[u8] = b"desktop 2.5.10";
 const ISSUED: &str = "2026-12-20T03:00:00Z";
+const MANIFEST_PATH: &str = "/update/v1/windows-x86_64.signed";
 
 fn sha(bytes: &[u8]) -> String {
     crate::crypto::hex(&crate::crypto::kdf::sha256(bytes))
@@ -54,20 +55,27 @@ fn json(version: &str, issued: &str) -> String {
     )
 }
 
-fn good() -> Vec<u8> {
-    envelope(&test_signer(), &json("2.5.10", ISSUED))
+fn signed(version: &str) -> Vec<u8> {
+    envelope(&test_signer(), &json(version, ISSUED))
 }
 
-fn bin_path(file: &str) -> String {
-    format!("/KarrixLee/nomo/v2.5.10/plugin/bin/{file}")
+fn good() -> Vec<u8> {
+    signed("2.5.10")
+}
+
+fn bin_path(version: &str, kind: FileKind) -> String {
+    format!(
+        "/KarrixLee/nomo/v{version}/plugin/bin/{}",
+        kind.published_name()
+    )
 }
 
 fn engine_path() -> String {
-    bin_path(FileKind::Engine.published_name())
+    bin_path("2.5.10", FileKind::Engine)
 }
 
 fn desktop_path() -> String {
-    bin_path(FileKind::Desktop.published_name())
+    bin_path("2.5.10", FileKind::Desktop)
 }
 
 /// One canned answer.
@@ -78,6 +86,8 @@ struct Reply {
     /// Send `Content-Length` (otherwise the body runs to the close).
     length: bool,
     location: Option<String>,
+    /// Send this many body bytes, then wait this long before the rest (a slow drip).
+    pause: Option<(usize, Duration)>,
 }
 
 fn ok(body: &[u8]) -> Reply {
@@ -86,6 +96,7 @@ fn ok(body: &[u8]) -> Reply {
         body: body.to_vec(),
         length: true,
         location: None,
+        pause: None,
     }
 }
 
@@ -95,11 +106,13 @@ fn status(status: u16) -> Reply {
         body: Vec::new(),
         length: true,
         location: None,
+        pause: None,
     }
 }
 
 /// A stand-in host on 127.0.0.1 (never the real ones): answers each GET by its path (404 for the rest), one
-/// connection per request, and reports every path asked for. It lives until the test binary exits.
+/// connection per request, each on its own thread, and reports every path asked for. It lives until the test
+/// binary exits.
 fn serve(routes: Vec<(String, Reply)>) -> (String, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -122,16 +135,23 @@ fn serve(routes: Vec<(String, Reply)>) -> (String, mpsc::Receiver<String>) {
                 .find(|(p, _)| *p == path)
                 .map_or_else(|| status(404), |(_, r)| r.clone());
             let _ = asked.send(path);
-            let mut head = format!("HTTP/1.1 {} X\r\nconnection: close\r\n", reply.status);
-            if reply.length {
-                let _ = write!(head, "content-length: {}\r\n", reply.body.len());
-            }
-            if let Some(to) = &reply.location {
-                let _ = write!(head, "location: {to}\r\n");
-            }
-            head.push_str("\r\n");
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(&reply.body);
+            std::thread::spawn(move || {
+                let mut head = format!("HTTP/1.1 {} X\r\nconnection: close\r\n", reply.status);
+                if reply.length {
+                    let _ = write!(head, "content-length: {}\r\n", reply.body.len());
+                }
+                if let Some(to) = &reply.location {
+                    let _ = write!(head, "location: {to}\r\n");
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes());
+                let (first, wait) = reply.pause.unwrap_or((reply.body.len(), Duration::ZERO));
+                let (now, later) = reply.body.split_at(first.min(reply.body.len()));
+                let _ = stream.write_all(now);
+                let _ = stream.flush();
+                std::thread::sleep(wait);
+                let _ = stream.write_all(later);
+            });
         }
     });
     (origin, hits)
@@ -140,7 +160,7 @@ fn serve(routes: Vec<(String, Reply)>) -> (String, mpsc::Receiver<String>) {
 /// The good host: the update file at nomo.gg's path, both programs at GitHub's.
 fn good_host(envelope: &[u8]) -> Vec<(String, Reply)> {
     vec![
-        ("/update/v1/windows-x86_64.signed".to_owned(), ok(envelope)),
+        (MANIFEST_PATH.to_owned(), ok(envelope)),
         (engine_path(), ok(ENGINE)),
         (desktop_path(), ok(DESKTOP)),
     ]
@@ -150,17 +170,27 @@ fn source(origin: &str, urls: &[String]) -> Source {
     Source {
         urls: urls.to_vec(),
         keys: &[DEV_TEST_KEY],
+        allow_http: true,
+        envelope_stall: ENVELOPE_STALL,
+        file_stall: FILE_STALL,
         files_origin: Some(origin.to_owned()),
     }
 }
 
 fn manifest_url(origin: &str) -> String {
-    format!("{origin}/update/v1/windows-x86_64.signed")
+    format!("{origin}{MANIFEST_PATH}")
+}
+
+/// One stand-in host serving `routes`, and a source pointed at it.
+fn host(routes: Vec<(String, Reply)>) -> (Source, mpsc::Receiver<String>) {
+    let (origin, hits) = serve(routes);
+    (source(&origin, &[manifest_url(&origin)]), hits)
 }
 
 /// A state folder and an install folder holding an old pair under `2.5.9 aaaa`.
 struct Computer {
-    tmp: TestDir,
+    /// Held so the folders live as long as the computer.
+    _tmp: TestDir,
     paths: StatePaths,
     dir: PathBuf,
 }
@@ -178,7 +208,11 @@ fn computer(tag: &str) -> Computer {
     std::fs::write(src.join("d"), "desktop old").unwrap();
     install::install(&dir, &src.join("e"), &src.join("d")).unwrap();
     std::fs::write(dir.join("build-stamp"), OLD_STAMP).unwrap();
-    Computer { tmp, paths, dir }
+    Computer {
+        _tmp: tmp,
+        paths,
+        dir,
+    }
 }
 
 impl Computer {
@@ -189,20 +223,31 @@ impl Computer {
             running: Version::parse("2.5.9"),
             install,
             skip_start: true,
+            elevated: false,
             now: "2026-12-21T00:00:00Z".parse().unwrap(),
         }
     }
 
     /// [`run`], taken again while it reads [`Outcome::Busy`]: another test of this binary that forks a child
     /// at that moment holds a copy of our lock until the child execs (as `update`'s tests).
-    fn run(&self, source: &Source, install: bool) -> Outcome {
+    fn ran(&self, source: &Source, install: bool) -> Ran {
         for _ in 0..50 {
-            match run(Some(source), false, &self.job(install)) {
-                Outcome::Busy => std::thread::sleep(Duration::from_millis(20)),
-                outcome => return outcome,
+            match run(Some(source), None, &self.job(install)) {
+                Ran {
+                    outcome: Outcome::Busy,
+                    ..
+                } => std::thread::sleep(Duration::from_millis(20)),
+                ran => return ran,
             }
         }
-        Outcome::Busy
+        Ran {
+            outcome: Outcome::Busy,
+            state_error: None,
+        }
+    }
+
+    fn run(&self, source: &Source, install: bool) -> Outcome {
+        self.ran(source, install).outcome
     }
 
     fn installed(&self) -> (String, String, Option<String>) {
@@ -211,6 +256,18 @@ impl Computer {
             std::fs::read_to_string(i.engine).unwrap(),
             std::fs::read_to_string(i.companion).unwrap(),
             install::installed_build(&self.dir),
+        )
+    }
+
+    fn staging_left(&self) -> Vec<String> {
+        let staging = self.paths.root().join(STAGING_DIR);
+        std::fs::read_dir(&staging).map_or_else(
+            |_| Vec::new(),
+            |d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            },
         )
     }
 
@@ -223,12 +280,11 @@ impl Computer {
                 Some(OLD_STAMP.to_owned())
             )
         );
-        let staging = self.paths.root().join(STAGING_DIR);
-        let left: Vec<_> = std::fs::read_dir(&staging).map_or_else(
-            |_| Vec::new(),
-            |d| d.flatten().map(|e| e.file_name()).collect(),
+        assert_eq!(
+            self.staging_left(),
+            Vec::<String>::new(),
+            "downloads left behind"
         );
-        assert!(left.is_empty(), "downloads left behind: {left:?}");
     }
 
     fn state(&self) -> serde_json::Value {
@@ -247,6 +303,14 @@ impl Computer {
             .filter(|v: &serde_json::Value| v["event"] == "self-update")
             .collect()
     }
+
+    /// Nomo Desktop's copy cannot be written (a folder where its `.new` copy goes): every install fails part
+    /// way, after the engine was placed.
+    fn block_desktop_copy(&self) {
+        let mut blocked = Installed::at(&self.dir).companion.into_os_string();
+        blocked.push(".new");
+        std::fs::create_dir_all(&blocked).unwrap();
+    }
 }
 
 fn failed(outcome: Outcome) -> String {
@@ -260,19 +324,25 @@ fn paths_asked(hits: &mpsc::Receiver<String>) -> Vec<String> {
     hits.try_iter().collect()
 }
 
+fn v(text: &str) -> Version {
+    Version::parse(text).unwrap()
+}
+
 /// The whole way: the verified pair is installed under the signed stamp, nothing is left in the staging
-/// folder, the state remembers the version and `issued`, one trace line says so. A second run finds the
-/// installed version is the floor now and downloads nothing.
+/// folder, the state remembers the version and `issued` and no tries, one trace line says so. A second run
+/// finds the installed version is the floor now and downloads nothing.
 #[test]
 fn a_verified_update_installs_under_the_signed_stamp() {
     let pc = computer("selfupd-ok");
-    let (origin, hits) = serve(good_host(&good()));
-    let src = source(&origin, &[manifest_url(&origin)]);
+    let (src, hits) = host(good_host(&good()));
     assert_eq!(
-        pc.run(&src, true),
-        Outcome::Updated {
-            version: Version::parse("2.5.10").unwrap(),
-            desktop: DesktopStart::Skipped
+        pc.ran(&src, true),
+        Ran {
+            outcome: Outcome::Updated {
+                version: v("2.5.10"),
+                desktop: DesktopStart::Skipped
+            },
+            state_error: None
         }
     );
     assert_eq!(
@@ -285,16 +355,14 @@ fn a_verified_update_installs_under_the_signed_stamp() {
     );
     assert_eq!(
         paths_asked(&hits),
-        [
-            "/update/v1/windows-x86_64.signed".to_owned(),
-            engine_path(),
-            desktop_path()
-        ]
+        [MANIFEST_PATH.to_owned(), engine_path(), desktop_path()]
     );
     let state = pc.state();
     assert_eq!(state["highest_version"], "2.5.10");
     assert_eq!(state["highest_issued"], ISSUED);
     assert_eq!(state["fails"], 0);
+    assert_eq!(state["tries"], 0);
+    assert!(state["tried_version"].is_null(), "{state}");
     assert_eq!(state["last_result"], "updated");
     let lines = pc.trace();
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -306,25 +374,18 @@ fn a_verified_update_installs_under_the_signed_stamp() {
             &serde_json::json!("2.5.10")
         )
     );
-    let staging = pc.paths.root().join(STAGING_DIR);
-    assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
+    assert_eq!(pc.staging_left(), Vec::<String>::new());
 
-    // Still "running 2.5.9" (this process), but 2.5.10 was installed: never downloaded again.
+    // Still "running 2.5.9" (this process), but 2.5.10 is installed: never downloaded again.
     assert_eq!(pc.run(&src, true), Outcome::UpToDate { stale: false });
-    assert_eq!(
-        paths_asked(&hits),
-        ["/update/v1/windows-x86_64.signed".to_owned()]
-    );
+    assert_eq!(paths_asked(&hits), [MANIFEST_PATH.to_owned()]);
 }
 
 /// nomo.gg down (a 500): GitHub's copy is used.
 #[test]
 fn a_failing_first_host_falls_back_to_github() {
     let pc = computer("selfupd-fallback");
-    let (down, down_hits) = serve(vec![(
-        "/update/v1/windows-x86_64.signed".to_owned(),
-        status(500),
-    )]);
+    let (down, down_hits) = serve(vec![(MANIFEST_PATH.to_owned(), status(500))]);
     let (origin, hits) = serve(good_host(&good()));
     let src = source(&origin, &[manifest_url(&down), manifest_url(&origin)]);
     assert!(matches!(pc.run(&src, true), Outcome::Updated { .. }));
@@ -337,8 +398,8 @@ fn a_failing_first_host_falls_back_to_github() {
 fn a_bad_signature_downloads_nothing() {
     let pc = computer("selfupd-badsig");
     let stranger = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
-    let (origin, hits) = serve(good_host(&envelope(&stranger, &json("2.5.10", ISSUED))));
-    let why = failed(pc.run(&source(&origin, &[manifest_url(&origin)]), true));
+    let (src, hits) = host(good_host(&envelope(&stranger, &json("2.5.10", ISSUED))));
+    let why = failed(pc.run(&src, true));
     assert!(why.contains("no trusted key signed it"), "{why}");
     assert_eq!(paths_asked(&hits).len(), 1, "only the update file");
     pc.assert_untouched();
@@ -346,21 +407,30 @@ fn a_bad_signature_downloads_nothing() {
     assert!(pc.state()["highest_issued"].is_null(), "nothing verified");
 }
 
-/// An older version, or one at or under the highest ever installed: up to date, nothing downloaded.
+/// An older version, one at or under the highest ever installed, or one at the INSTALLED folder's version
+/// (newer than the running build): up to date, nothing downloaded.
 #[test]
 fn a_downgrade_is_never_offered() {
     let pc = computer("selfupd-downgrade");
-    let (origin, hits) = serve(good_host(&envelope(&test_signer(), &json("2.5.8", ISSUED))));
-    let src = source(&origin, &[manifest_url(&origin)]);
+    let (src, hits) = host(good_host(&signed("2.5.8")));
     assert_eq!(pc.run(&src, true), Outcome::UpToDate { stale: false });
     assert_eq!(paths_asked(&hits).len(), 1);
 
     pc.write_state(r#"{"highest_version":"2.6.0"}"#);
-    let (origin, hits) = serve(good_host(&good()));
-    let src = source(&origin, &[manifest_url(&origin)]);
+    let (src, hits) = host(good_host(&good()));
     assert_eq!(pc.run(&src, true), Outcome::UpToDate { stale: false });
     assert_eq!(paths_asked(&hits).len(), 1);
     pc.assert_untouched();
+
+    pc.write_state("{}");
+    std::fs::write(pc.dir.join("build-stamp"), "2.5.10 zzzz").unwrap();
+    let (src, hits) = host(good_host(&good()));
+    assert_eq!(pc.run(&src, true), Outcome::UpToDate { stale: false });
+    assert_eq!(
+        paths_asked(&hits).len(),
+        1,
+        "the installed 2.5.10 is the floor"
+    );
 }
 
 /// A signed file older than one already verified (a replay) is refused, even with a newer version.
@@ -368,8 +438,8 @@ fn a_downgrade_is_never_offered() {
 fn a_replayed_older_file_is_refused() {
     let pc = computer("selfupd-replay");
     pc.write_state(r#"{"highest_issued":"2026-12-20T03:00:01Z"}"#);
-    let (origin, hits) = serve(good_host(&good()));
-    let why = failed(pc.run(&source(&origin, &[manifest_url(&origin)]), true));
+    let (src, hits) = host(good_host(&good()));
+    let why = failed(pc.run(&src, true));
     assert!(why.contains("older than one already verified"), "{why}");
     assert_eq!(paths_asked(&hits).len(), 1);
     pc.assert_untouched();
@@ -380,20 +450,20 @@ fn a_replayed_older_file_is_refused() {
     );
 }
 
-/// A program whose bytes are not the signed ones (same size) is deleted; the install folder is not touched.
+/// A program whose bytes are not the signed ones (same size) is deleted; the install folder is not touched,
+/// and no try is used (a download failure never reaches the install folder).
 #[test]
 fn a_wrong_hash_installs_nothing() {
     let pc = computer("selfupd-hash");
     let mut routes = good_host(&good());
     routes[2].1 = ok(b"desktop 2.5.1X");
-    let (origin, _hits) = serve(routes);
-    let why = failed(pc.run(&source(&origin, &[manifest_url(&origin)]), true));
+    let (src, _hits) = host(routes);
+    let why = failed(pc.run(&src, true));
     assert!(why.contains("SHA-256 is not the signed one"), "{why}");
     pc.assert_untouched();
-    assert!(
-        pc.state()["bad_version"].is_null(),
-        "a download is retried later"
-    );
+    let state = pc.state();
+    assert!(state["bad_version"].is_null(), "{state}");
+    assert_eq!(state["tries"], 0, "{state}");
 }
 
 /// More bytes than signed: refused by its `Content-Length`, and without one, cut at the signed size.
@@ -406,11 +476,32 @@ fn an_oversize_file_is_refused() {
             length,
             ..ok(b"engine 2.5.10 and then some")
         };
-        let (origin, _hits) = serve(routes);
-        let why = failed(pc.run(&source(&origin, &[manifest_url(&origin)]), true));
+        let (src, _hits) = host(routes);
+        let why = failed(pc.run(&src, true));
         assert!(why.contains("over 13 bytes"), "{length}: {why}");
         pc.assert_untouched();
     }
+}
+
+/// A host that sends a few bytes and then nothing: cut at the stall limit, not at the 10-minute one.
+#[test]
+fn a_stalled_download_is_cut_at_the_stall_limit() {
+    let pc = computer("selfupd-stall");
+    let mut routes = good_host(&good());
+    routes[1].1 = Reply {
+        pause: Some((4, Duration::from_secs(5))),
+        ..ok(ENGINE)
+    };
+    let (mut src, _hits) = host(routes);
+    src.file_stall = Duration::from_millis(300);
+    let started = std::time::Instant::now();
+    let why = failed(pc.run(&src, true));
+    assert!(why.contains("no bytes for 300 ms"), "{why}");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "cut at the stall"
+    );
+    pc.assert_untouched();
 }
 
 /// A redirect is never followed, for the update file or a program: another host is never asked.
@@ -424,68 +515,151 @@ fn a_redirect_to_another_host_is_not_followed() {
     };
     let mut routes = good_host(&good());
     routes[1].1 = redirect(engine_path());
-    let (origin, _hits) = serve(routes);
-    let why = failed(pc.run(&source(&origin, &[manifest_url(&origin)]), true));
+    let (src, _hits) = host(routes);
+    let why = failed(pc.run(&src, true));
     assert!(why.contains("HTTP 302"), "{why}");
     pc.assert_untouched();
 
-    let (origin, _hits) = serve(vec![(
-        "/update/v1/windows-x86_64.signed".to_owned(),
-        redirect("/update/v1/windows-x86_64.signed".to_owned()),
+    let (src, _hits) = host(vec![(
+        MANIFEST_PATH.to_owned(),
+        redirect(MANIFEST_PATH.to_owned()),
     )]);
-    let why = failed(pc.run(&source(&origin, &[manifest_url(&origin)]), true));
+    let why = failed(pc.run(&src, true));
     assert!(why.contains("HTTP 302"), "{why}");
     assert_eq!(paths_asked(&elsewhere_hits), Vec::<String>::new());
 }
 
-/// While the release key is a placeholder there is no release source, and a run with none stops before
-/// anything: no lock, no state, no network.
+/// Where update files come from. A release build: nothing while the owner key is a placeholder, the seam
+/// ignored, and the test key never trusted. A developer's build: nothing without the seam (never the real
+/// hosts), and with it only that URL, only the test key. No source: the run stops before anything.
 #[test]
-fn the_placeholder_key_refuses_to_run() {
-    assert_eq!(
-        Source::release().is_none(),
-        !manifest::release_keys_configured()
-    );
+fn the_source_is_the_release_or_a_developers_seam_never_both() {
+    let seam = |name: &str| (name == MANIFEST_URL_VAR).then(|| "http://127.0.0.1:9/u".to_owned());
+    let none = |_: &str| None;
     assert!(
         !manifest::release_keys_configured(),
         "the owner's key landed: this test and PR 4's release check change with it"
     );
+    assert!(
+        Source::from_env(false, &seam).is_none(),
+        "the seam is ignored"
+    );
+    assert!(Source::from_env(false, &none).is_none());
+    assert!(!manifest::release_keys().contains(&DEV_TEST_KEY));
+    assert!(
+        Source::from_env(true, &none).is_none(),
+        "a developer's build never asks the real hosts"
+    );
+    // Once the owner's key is in: the real hosts, HTTPS only, the owner's keys only, the seam still ignored.
+    let release = Source::pick(false, true, &seam).unwrap();
+    assert_eq!(
+        release.urls,
+        manifest::MANIFEST_URLS.map(str::to_owned).to_vec()
+    );
+    assert_eq!(release.keys, manifest::release_keys());
+    assert!(!release.keys.contains(&DEV_TEST_KEY));
+    assert!(!release.allow_http);
+    let dev = Source::from_env(true, &seam).unwrap();
+    assert_eq!(dev.urls, ["http://127.0.0.1:9/u".to_owned()]);
+    assert_eq!(dev.keys, [DEV_TEST_KEY]);
+
     let pc = computer("selfupd-placeholder");
-    assert_eq!(run(None, false, &pc.job(true)), Outcome::NotConfigured);
+    assert_eq!(
+        run(None, None, &pc.job(true)).outcome,
+        Outcome::NotConfigured
+    );
     assert!(!pc.paths.root().join(STATE_FILE).exists());
     pc.assert_untouched();
 }
 
-/// An agent plugin present: its own updates own the install folder; nothing is fetched. The check finds a
-/// Claude Code marketplace copy in the home folder it is given.
+/// Claude Code's Nomo plugin registered and enabled: its own updates own the install folder; nothing is
+/// fetched, and the reason is in the trace and the state.
 #[test]
-fn an_agent_plugin_defers_to_its_own_updates() {
+fn a_claude_code_plugin_defers_to_its_own_updates() {
     let pc = computer("selfupd-plugin");
-    let (origin, hits) = serve(good_host(&good()));
-    let src = source(&origin, &[manifest_url(&origin)]);
-    assert_eq!(run(Some(&src), true, &pc.job(true)), Outcome::Deferred);
+    let (src, hits) = host(good_host(&good()));
+    let reason = "Claude Code's Nomo plugin (nomo-cc@nomo)";
+    // The note is skipped while the lock is busy (another test's fork can hold a copy): asked again then.
+    for _ in 0..50 {
+        assert_eq!(
+            run(Some(&src), Some(reason), &pc.job(true)).outcome,
+            Outcome::Deferred(format!("{reason} is installed and enabled"))
+        );
+        if pc.paths.root().join(STATE_FILE).exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(paths_asked(&hits), Vec::<String>::new());
     pc.assert_untouched();
+    assert_eq!(
+        pc.state()["last_result"],
+        format!("deferred: {reason} is installed and enabled")
+    );
+    assert!(
+        pc.trace().last().unwrap()["why"]
+            .as_str()
+            .unwrap()
+            .contains("nomo-cc@nomo")
+    );
+}
 
-    let mut ctx = Ctx::new(crate::setup::out::Out::new(false));
-    let home = pc.tmp.path().join("home");
-    ctx.home = home.to_string_lossy().into_owned();
-    ctx.checkout = home.join(".nomo").to_string_lossy().into_owned();
-    assert!(!agent_plugin_present(&ctx));
-    std::fs::create_dir_all(home.join(".claude/plugins/cache/nomo/nomo-cc/2.5.8")).unwrap();
-    assert!(agent_plugin_present(&ctx));
+/// The plugin check reads evidence, never a folder: a leftover cache is not an install, a registered but
+/// turned-off plugin runs no hooks, and `CLAUDE_CONFIG_DIR` is Claude Code's folder too.
+#[test]
+fn only_a_registered_enabled_claude_code_plugin_counts() {
+    let tmp = TestDir::new("selfupd-claude");
+    let home = tmp.path().join("home");
+    let other = tmp.path().join("other-claude");
+    let env_with = |config_dir: Option<&Path>| {
+        let home = home.to_string_lossy().into_owned();
+        let config_dir = config_dir.map(|d| d.to_string_lossy().into_owned());
+        move |name: &str| match name {
+            "HOME" | "USERPROFILE" => Some(home.clone()),
+            "CLAUDE_CONFIG_DIR" => config_dir.clone(),
+            _ => None,
+        }
+    };
+    let env = env_with(None);
+    let claude = home.join(".claude");
+    std::fs::create_dir_all(claude.join("plugins/cache/nomo/nomo-cc/2.5.8")).unwrap();
+    assert_eq!(claude_code_plugin(&env), None, "a cache folder alone");
+    let registry = r#"{"version":2,"plugins":{"other@x":[{}],"nomo-cc@nomo":[{"scope":"user"}]}}"#;
+    std::fs::write(claude.join("plugins/installed_plugins.json"), registry).unwrap();
+    assert_eq!(
+        claude_code_plugin(&env).as_deref(),
+        Some("Claude Code's Nomo plugin (nomo-cc@nomo)")
+    );
+    std::fs::write(
+        claude.join("settings.json"),
+        r#"{"enabledPlugins":{"nomo-cc@nomo":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(claude_code_plugin(&env), None, "turned off");
+    std::fs::write(
+        claude.join("settings.json"),
+        r#"{"enabledPlugins":{"nomo-cc@nomo":true}}"#,
+    )
+    .unwrap();
+    assert!(claude_code_plugin(&env).is_some());
+
+    std::fs::remove_dir_all(&claude).unwrap();
+    std::fs::create_dir_all(other.join("plugins")).unwrap();
+    std::fs::write(other.join("plugins/installed_plugins.json"), registry).unwrap();
+    assert_eq!(claude_code_plugin(&env), None);
+    assert!(claude_code_plugin(&env_with(Some(&other))).is_some());
 }
 
 /// The install fails part way (Nomo Desktop's copy cannot be written): the engine already placed goes back,
-/// and the old stamp stays. Not a bad version: an install error is tried again later.
+/// the old stamp stays. Each failure uses a try (recorded before the copy); after `MAX_ATTEMPTS` the version
+/// is given up on (nothing downloaded), and a newer version starts over. Not a bad version: an install error
+/// is not a health check.
 #[test]
-fn an_apply_failure_rolls_back_to_the_old_pair() {
+fn a_failing_install_rolls_back_and_is_tried_at_most_twice() {
     let pc = computer("selfupd-rollback");
-    let mut blocked = Installed::at(&pc.dir).companion.into_os_string();
-    blocked.push(".new");
-    std::fs::create_dir_all(&blocked).unwrap();
-    let (origin, _hits) = serve(good_host(&good()));
-    let why = failed(pc.run(&source(&origin, &[manifest_url(&origin)]), true));
+    pc.block_desktop_copy();
+    let (src, hits) = host(good_host(&good()));
+    let why = failed(pc.run(&src, true));
     assert_ne!(why, "");
     pc.assert_untouched();
     // The new engine was placed, then rolled back: it waits aside for the next install's prune.
@@ -498,57 +672,147 @@ fn an_apply_failure_rolls_back_to_the_old_pair() {
         .collect::<Vec<_>>();
     assert_eq!(aside, ["engine 2.5.10"], "{why}");
     let state = pc.state();
+    assert_eq!(
+        (&state["tried_version"], &state["tries"]),
+        (&serde_json::json!("2.5.10"), &serde_json::json!(1))
+    );
     assert!(state["bad_version"].is_null(), "{state}");
     assert!(state["highest_version"].is_null(), "{state}");
+
+    failed(pc.run(&src, true));
+    assert_eq!(pc.state()["tries"], 2);
+    let _ = paths_asked(&hits);
+    assert_eq!(
+        pc.run(&src, true),
+        Outcome::GaveUp {
+            version: v("2.5.10")
+        }
+    );
+    assert_eq!(
+        paths_asked(&hits),
+        [MANIFEST_PATH.to_owned()],
+        "nothing downloaded"
+    );
+    assert_eq!(
+        pc.run(&src, false),
+        Outcome::Available {
+            version: v("2.5.10"),
+            stale: false
+        },
+        "--check still says what is published"
+    );
+    pc.assert_untouched();
+
+    // A newer version gets its own tries.
+    let newer = |kind| bin_path("2.5.11", kind);
+    let (src, _hits) = host(vec![
+        (MANIFEST_PATH.to_owned(), ok(&signed("2.5.11"))),
+        (newer(FileKind::Engine), ok(ENGINE)),
+        (newer(FileKind::Desktop), ok(DESKTOP)),
+    ]);
+    failed(pc.run(&src, true));
+    let state = pc.state();
+    assert_eq!(
+        (&state["tried_version"], &state["tries"]),
+        (&serde_json::json!("2.5.11"), &serde_json::json!(1))
+    );
 }
 
-/// The new Nomo Desktop that did not come up marks the version bad (never offered again); a success raises
-/// the installed floor; anything else changes neither.
+/// A run killed half way through an install left its try on disk: the next run counts the second, and the
+/// one after gives up. Nothing about the try lives only in memory.
 #[test]
-fn only_a_failed_health_check_marks_a_version_bad() {
-    let v = Version::parse("2.5.10").unwrap();
-    let mut state = State::default();
-    state.after_apply(v, &Err(InstallError::Download("x".to_owned())));
-    state.after_apply(
-        v,
-        &Err(InstallError::Apply(ApplyError::Install(io::Error::other(
-            "disk",
-        )))),
+fn a_try_left_by_a_killed_run_counts() {
+    let pc = computer("selfupd-killed");
+    pc.write_state(r#"{"tried_version":"2.5.10","tries":1}"#);
+    pc.block_desktop_copy();
+    let (src, _hits) = host(good_host(&good()));
+    failed(pc.run(&src, true));
+    assert_eq!(
+        pc.run(&src, true),
+        Outcome::GaveUp {
+            version: v("2.5.10")
+        }
     );
-    assert_eq!((&state.highest_version, &state.bad_version), (&None, &None));
-    state.after_apply(
-        v,
-        &Err(InstallError::Apply(ApplyError::DesktopNotUp {
+}
+
+/// The try is written BEFORE the install folder changes: when it cannot be written, nothing is installed.
+/// Unix only: a read-only state folder stands in for the failing write.
+#[cfg(unix)]
+#[test]
+fn no_try_recorded_means_no_install() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let pc = computer("selfupd-norecord");
+    // What the run needs to exist already: its download folder and the lock file.
+    std::fs::create_dir_all(pc.paths.root().join(STAGING_DIR)).unwrap();
+    drop(update::install_lock(&pc.paths).unwrap());
+    let mode = |m| std::fs::set_permissions(pc.paths.root(), std::fs::Permissions::from_mode(m));
+    mode(0o500).unwrap();
+    if std::fs::write(pc.paths.root().join("probe"), "").is_ok() {
+        // Root ignores the mode: nothing to prove here.
+        mode(0o700).unwrap();
+        return;
+    }
+    let (src, hits) = host(good_host(&good()));
+    let outcome = pc.run(&src, true);
+    mode(0o700).unwrap();
+    let why = failed(outcome);
+    assert!(why.contains("nothing was installed"), "{why}");
+    assert_eq!(paths_asked(&hits).len(), 3, "downloaded, then refused");
+    pc.assert_untouched();
+}
+
+/// A new Nomo Desktop (or engine) that did not come up marks the version bad only the second time in a row:
+/// once can be an antivirus scanning a fresh `.exe` past the wait. A success raises the installed floor and
+/// forgets the tries; another failure in between starts the count over.
+#[test]
+fn only_repeated_failed_health_checks_mark_a_version_bad() {
+    let ver = v("2.5.10");
+    let not_up = || {
+        Err(ApplyError::DesktopNotUp {
             why: "it exited".to_owned(),
             roll_back: None,
-        })),
+        })
+    };
+    let mut state = State::default();
+    state.count_try(ver);
+    state.after_apply(ver, &not_up());
+    assert_eq!(state.bad_version, None, "once is not enough");
+    state.count_try(ver);
+    state.after_apply(ver, &Err(ApplyError::Install(io::Error::other("disk"))));
+    state.count_try(ver);
+    state.after_apply(ver, &not_up());
+    assert_eq!(state.bad_version, None, "not in a row");
+    state.after_apply(
+        ver,
+        &Err(ApplyError::NotRunnable {
+            why: "--version says 2.5.9".to_owned(),
+            roll_back: None,
+        }),
     );
     assert_eq!(state.bad_version.as_deref(), Some("2.5.10"));
-    state.after_apply(
-        Version::parse("2.5.9").unwrap(),
-        &Ok(DesktopStart::Restarted),
-    );
-    state.after_apply(v, &Ok(DesktopStart::Restarted));
-    state.after_apply(
-        Version::parse("2.5.9").unwrap(),
-        &Ok(DesktopStart::Restarted),
-    );
+
+    let mut state = State::default();
+    state.count_try(ver);
+    state.after_apply(v("2.5.9"), &Ok(DesktopStart::Restarted));
+    state.after_apply(ver, &Ok(DesktopStart::Restarted));
+    state.after_apply(v("2.5.9"), &Ok(DesktopStart::Restarted));
     assert_eq!(
         state.highest_version.as_deref(),
         Some("2.5.10"),
         "never down"
     );
+    assert_eq!((state.tried_version, state.tries), (None, 0));
 }
 
 /// `--check` downloads nothing, but the verified file still moves the replay floor.
 #[test]
 fn check_only_reports_and_downloads_nothing() {
     let pc = computer("selfupd-check");
-    let (origin, hits) = serve(good_host(&good()));
+    let (src, hits) = host(good_host(&good()));
     assert_eq!(
-        pc.run(&source(&origin, &[manifest_url(&origin)]), false),
+        pc.run(&src, false),
         Outcome::Available {
-            version: Version::parse("2.5.10").unwrap(),
+            version: v("2.5.10"),
             stale: false
         }
     );
@@ -567,19 +831,19 @@ fn missing_everywhere_is_no_info_only_before_the_first_file() {
     assert_eq!(pc.run(&src, true), Outcome::NoInfoYet);
     pc.write_state(r#"{"highest_issued":"2026-12-20T03:00:00Z"}"#);
     let why = failed(pc.run(&src, true));
-    assert!(why.contains("HTTP 404"), "{why}");
+    assert!(why.contains("after one was verified"), "{why}");
 }
 
 /// A state file that is there but damaged refuses the run, never starts over.
 #[test]
 fn a_damaged_state_file_refuses_instead_of_starting_over() {
     let pc = computer("selfupd-damaged");
-    let (origin, hits) = serve(good_host(&good()));
-    let src = source(&origin, &[manifest_url(&origin)]);
+    let (src, hits) = host(good_host(&good()));
     for bad in [
         "{not json",
         r#"{"highest_issued":"yesterday"}"#,
         r#"{"bad_version":"2.5"}"#,
+        r#"{"tried_version":"x"}"#,
     ] {
         pc.write_state(bad);
         let why = failed(pc.run(&src, true));
@@ -587,4 +851,64 @@ fn a_damaged_state_file_refuses_instead_of_starting_over() {
     }
     assert_eq!(paths_asked(&hits), Vec::<String>::new());
     pc.assert_untouched();
+}
+
+/// No stamp: an install folder that needs repair is said so (never installed over); no folder at all is
+/// "not installed". An elevated run stops before any download. Neither asks a host.
+#[test]
+fn repair_not_installed_and_elevated_stop_before_the_network() {
+    let pc = computer("selfupd-repair");
+    let (src, hits) = host(good_host(&good()));
+    std::fs::remove_file(pc.dir.join("build-stamp")).unwrap();
+    assert_eq!(pc.run(&src, true), Outcome::NeedsRepair);
+    std::fs::remove_dir_all(&pc.dir).unwrap();
+    assert_eq!(pc.run(&src, true), Outcome::NotInstalled);
+
+    let pc = computer("selfupd-elevated");
+    let job = Job {
+        skip_start: false,
+        elevated: true,
+        ..pc.job(true)
+    };
+    let why = failed(run(Some(&src), None, &job).outcome);
+    assert!(why.contains("elevated"), "{why}");
+    assert_eq!(paths_asked(&hits), Vec::<String>::new());
+    pc.assert_untouched();
+}
+
+/// `setup.lock` is not held while fetching and downloading: with it held elsewhere, the downloads still run,
+/// then the run is busy, installs nothing and leaves no download behind. Two runs never share a folder.
+#[test]
+fn the_network_runs_unlocked_in_a_folder_of_its_own() {
+    let pc = computer("selfupd-unlocked");
+    let held = update::install_lock(&pc.paths).unwrap();
+    let (src, hits) = host(good_host(&good()));
+    assert_eq!(run(Some(&src), None, &pc.job(true)).outcome, Outcome::Busy);
+    assert_eq!(paths_asked(&hits).len(), 3, "downloaded without the lock");
+    drop(held);
+    pc.assert_untouched();
+
+    let (one, two) = (run_dir(&pc.paths).unwrap(), run_dir(&pc.paths).unwrap());
+    assert_ne!(one, two);
+    assert!(one.exists() && two.exists());
+}
+
+/// A run folder older than `STALE_RUN` (a killed run's) is emptied by the next run; fresh ones stay. Unix only:
+/// a folder's time is set through a plain open there.
+#[cfg(unix)]
+#[test]
+fn a_killed_runs_downloads_are_deleted_later() {
+    let pc = computer("selfupd-prune");
+    let fresh = run_dir(&pc.paths).unwrap();
+    let killed = pc.paths.root().join(STAGING_DIR).join("1-1");
+    std::fs::create_dir(&killed).unwrap();
+    std::fs::write(download_path(&killed, FileKind::Engine), "half").unwrap();
+    let old = std::time::SystemTime::now() - STALE_RUN - Duration::from_secs(60);
+    std::fs::File::open(&killed)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let next = run_dir(&pc.paths).unwrap();
+    assert!(!killed.exists(), "a killed run's folder is emptied");
+    assert!(fresh.exists() && next.exists(), "fresh ones stay");
 }

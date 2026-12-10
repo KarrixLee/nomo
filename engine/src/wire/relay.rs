@@ -564,7 +564,7 @@ impl RelayClient {
         stall: Duration,
     ) -> Result<u64, DownloadError> {
         let client = self.client_for(url).map_err(|_| DownloadError::Setup)?;
-        let stalled = |_| DownloadError::Stalled(stall.as_secs());
+        let stalled = |_| DownloadError::Stalled(stall);
         let exchange = async {
             let mut response = tokio::time::timeout(stall, client.get(url).send())
                 .await
@@ -605,8 +605,8 @@ pub enum DownloadError {
     Setup,
     #[error("timed out")]
     Timeout,
-    #[error("no bytes for {0} s")]
-    Stalled(u64),
+    #[error("no bytes for {} ms", .0.as_millis())]
+    Stalled(Duration),
     #[error("transport error")]
     Transport,
     #[error("HTTP {0}")]
