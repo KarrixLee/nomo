@@ -47,7 +47,7 @@
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -791,6 +791,10 @@ struct State {
     not_up: u32,
     last_check: Option<String>,
     last_ok: Option<String>,
+    /// `last_ok` again, as epoch milliseconds: what Nomo Desktop's schedule reads ([`last_ok_at`]), so the
+    /// companion parses one integer instead of linking a date parser (NOM-371: `jiff` and this whole struct's
+    /// parse cost it 150 KB). Written together with `last_ok`; `nomo status` reads the text.
+    last_ok_ms: Option<i64>,
     /// When the last install succeeded (the version is `highest_version`), for `nomo status`.
     last_update: Option<String>,
     fails: u32,
@@ -884,13 +888,14 @@ impl State {
         }
     }
 
-    fn finish(&mut self, now: Timestamp, outcome: &Outcome) {
-        let now = now.to_string();
+    fn finish(&mut self, at: Timestamp, outcome: &Outcome) {
+        let now = at.to_string();
         if matches!(outcome, Outcome::Failed(_) | Outcome::GaveUp { .. }) {
             self.fails = self.fails.saturating_add(1);
         } else {
             self.fails = 0;
             self.last_ok = Some(now.clone());
+            self.last_ok_ms = Some(at.as_millisecond());
         }
         if matches!(outcome, Outcome::Updated { .. }) {
             self.last_update = Some(now.clone());
@@ -984,11 +989,21 @@ fn install_dir(env: &impl EnvLookup) -> Option<PathBuf> {
     }
 }
 
-/// When a check last ended well (`last_ok`): the anchor of Nomo Desktop's next daily check, so a `nomo update`
-/// run by hand moves it too. `None` when there is none or the file cannot be read.
-pub fn last_ok(paths: &StatePaths) -> Option<Timestamp> {
-    let (state, _) = State::read(paths).ok()?;
-    state.last_ok?.parse().ok()
+/// When a check last ended well (`last_ok_ms`): the anchor of Nomo Desktop's next daily check, so a `nomo update`
+/// run by hand moves it too. `None` when there is none, the file cannot be read, or it was written before
+/// `last_ok_ms` existed (a 2.5.8 test build's): the schedule then plans as if no check had ended well yet, a
+/// first check soon after the start and daily from its own checks, which is what it does on a fresh install.
+///
+/// Nomo Desktop calls this, so it reads the one field and nothing else: no [`State::read`] (its version and
+/// date checks) and no date parser (NOM-371).
+pub fn last_ok_at(paths: &StatePaths) -> Option<SystemTime> {
+    #[derive(Deserialize)]
+    struct Anchor {
+        last_ok_ms: Option<i64>,
+    }
+    let text = fsx::read_limited(&paths.root().join(STATE_FILE), STATE_LIMIT).ok()?;
+    let ms = serde_json::from_str::<Anchor>(&text).ok()?.last_ok_ms?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(u64::try_from(ms).ok()?))
 }
 
 /// `nomo update --off` / `--on`: the `no-auto-update` flag. The line to print.

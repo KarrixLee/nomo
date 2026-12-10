@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 
 use super::*;
 use crate::base::fsx::testdir::TestDir;
+use crate::desktop::self_update::Source;
 use crate::desktop::update_manifest;
 
 /// A clock that moves only when the schedule sleeps, dice that always land on `frac` of the spread, and a
@@ -327,15 +328,79 @@ fn no_source_or_the_off_variable_starts_no_schedule() {
     assert!(!scheduled(&off, true));
     assert!(scheduled(&zero, true));
 
-    // The real decision, in this build: placeholder keys mean no source (self_update's own test), so `start`
-    // returns without a thread.
-    assert_eq!(
-        Source::from_env(&no_env).is_some(),
-        update_manifest::release_keys_configured() && !crate::hook::shim_upkeep::DEV_BUILD
-    );
+    // The real decision, in this build: placeholder keys mean no source, so `start` returns without a thread.
+    assert!(!has_source(&no_env) || crate::hook::shim_upkeep::DEV_BUILD);
     let (_dir, paths) = state("sched-nokeys");
     let started = start(&paths, &paths.root().join("nomo"), &no_env);
-    assert!(started.is_none() || update_manifest::release_keys_configured());
+    assert!(started.is_none() || !update_keys::main_key_is_placeholder());
+}
+
+/// The schedule's own "is there a source" (no key parse, NOM-371) makes `Source::from_env`'s choice in both kinds
+/// of build: a developer's build only with a non-empty seam, a release build only without the placeholder key,
+/// whatever the seam says.
+#[test]
+fn the_schedule_finds_a_source_exactly_when_nomo_update_would() {
+    let no_env = |_: &str| None;
+    let seam = |name: &str| {
+        (name == self_update::MANIFEST_URL_VAR).then(|| "http://127.0.0.1:9/u.signed".to_owned())
+    };
+    let empty_seam = |name: &str| (name == self_update::MANIFEST_URL_VAR).then(String::new);
+    // A developer's build: the seam alone decides, the keys never.
+    for placeholder in [true, false] {
+        assert!(source_in(true, placeholder, &seam));
+        assert!(!source_in(true, placeholder, &no_env));
+        assert!(!source_in(true, placeholder, &empty_seam));
+    }
+    // A release build: the key alone decides, the seam never.
+    assert!(!source_in(false, true, &seam));
+    assert!(!source_in(false, true, &no_env));
+    assert!(source_in(false, false, &no_env));
+    assert!(source_in(false, false, &seam));
+
+    // And in this build, against `nomo update`'s own choice.
+    for env in [
+        &no_env as &dyn Fn(&str) -> Option<String>,
+        &seam,
+        &empty_seam,
+    ] {
+        assert_eq!(has_source(&env), Source::from_env(&env).is_some());
+    }
+    assert_eq!(
+        update_keys::main_key_is_placeholder(),
+        !update_manifest::release_keys_configured(),
+        "a shipped key is the placeholder or a real point (release CI fails anything else)"
+    );
+}
+
+/// `last_ok_ms` (a `nomo update` run by hand) moves the next daily check once it is not in the future. A state
+/// file from before `last_ok_ms` (only the `last_ok` text) counts as no check that ended well: the schedule runs
+/// as on a fresh install, first check after the start, then daily from its own.
+#[test]
+fn the_daily_check_reads_last_ok_ms_and_an_older_file_counts_as_none() {
+    let t0 = SystemTime::UNIX_EPOCH + h(500_000);
+    let by_hand = t0 + h(2);
+    let ms = by_hand
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let file = |paths: &StatePaths, json: &str| {
+        std::fs::write(paths.root().join("update-state.json"), json).unwrap();
+    };
+
+    let (_dir, paths) = state("sched-last-ok-ms");
+    file(
+        &paths,
+        &format!(r#"{{"last_ok":"2027-01-15T10:00:00Z","last_ok_ms":{ms},"fails":0}}"#),
+    );
+    let mut host = Fake::new(0.0, &[], 2);
+    run(&paths, &mut host);
+    assert_eq!(host.checks, [t0 + m(5), by_hand + h(24)]);
+
+    let (_dir, paths) = state("sched-last-ok-old");
+    file(&paths, r#"{"last_ok":"2027-01-15T10:00:00Z","fails":0}"#);
+    let mut host = Fake::new(0.0, &[], 2);
+    run(&paths, &mut host);
+    assert_eq!(host.checks, [t0 + m(5), t0 + m(5) + h(24)]);
 }
 
 /// The check inherits no test seam (any case) nor the state folder (set again explicitly); the user's own

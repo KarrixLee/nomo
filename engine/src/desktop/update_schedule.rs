@@ -17,10 +17,14 @@
 //! computer is looked at again after [`QUIET`].
 //!
 //! NEVER STARTED: while the release key is a placeholder, or in a developer's build without its update seam
-//! (`self_update::Source::from_env`: 2.5.8 without keys costs one in-memory key compare at start, then no
-//! thread and no child), or with
+//! (`has_source`: one in-memory compare of the key bytes at start, then no thread and no child), or with
 //! `NOMO_DISABLE_AUTOUPDATE` set. The `no-auto-update` flag (`nomo update --off`) is read before each check:
 //! it can come and go while the companion runs.
+//!
+//! WHAT IT LINKS (NOM-371): this runs inside Nomo Desktop, which links everything it calls. So it asks
+//! [`update_keys`] (no crypto) whether a key is there, never `update_manifest` or `self_update::Source` (their
+//! on-curve check pulled 662 KB of AWS-LC into the companion), and reads `last_ok` as one integer
+//! ([`self_update::last_ok_at`], no date parser: 150 KB). Verifying is the child's job.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -29,7 +33,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
-use super::self_update::{self, Source};
+use super::{self_update, update_keys};
 use crate::base::clock::{Clock, UnixMillis};
 use crate::base::fsx;
 use crate::base::paths::{EnvLookup, StatePaths};
@@ -205,7 +209,7 @@ pub fn run(paths: &StatePaths, host: &mut dyn Host) {
     let mut plan = Plan::new(start, host.jitter(FIRST_SPREAD));
     loop {
         let now = host.now();
-        let due = plan.due(last_ok(paths), now);
+        let due = plan.due(self_update::last_ok_at(paths), now);
         if let Ok(left) = due.duration_since(now)
             && !left.is_zero()
         {
@@ -227,11 +231,6 @@ pub fn run(paths: &StatePaths, host: &mut dyn Host) {
     }
 }
 
-fn last_ok(paths: &StatePaths) -> Option<SystemTime> {
-    let ms = u64::try_from(self_update::last_ok(paths)?.as_millisecond()).ok()?;
-    Some(SystemTime::UNIX_EPOCH + Duration::from_millis(ms))
-}
-
 /// The running schedule. Dropping it wakes the thread, which then ends.
 #[derive(Debug)]
 pub struct Scheduler {
@@ -241,7 +240,7 @@ pub struct Scheduler {
 /// Start the schedule in a thread of its own, unless it would never check ([`scheduled`]). `engine` is the
 /// `nomo.exe` beside the installed companion.
 pub fn start(paths: &StatePaths, engine: &Path, env: &impl EnvLookup) -> Option<Scheduler> {
-    if !scheduled(env, Source::from_env(env).is_some()) {
+    if !scheduled(env, has_source(env)) {
         return None;
     }
     let (stop, stopped) = mpsc::channel();
@@ -269,11 +268,32 @@ pub fn start(paths: &StatePaths, engine: &Path, env: &impl EnvLookup) -> Option<
     }
 }
 
-/// Will a schedule ever check? Not with `NOMO_DISABLE_AUTOUPDATE`, nor without an update source (`has_source`:
-/// `Source::from_env`, `None` while the release key is a placeholder and in a developer's build without its
-/// seam). Both are fixed for the companion's life.
+/// Will a schedule ever check? Not with `NOMO_DISABLE_AUTOUPDATE`, nor without an update source
+/// (`has_source`). Both are fixed for the companion's life.
 pub fn scheduled(env: &impl EnvLookup, has_source: bool) -> bool {
     has_source && !self_update::env_off(env)
+}
+
+/// Could a check here ever find an update? The same choice `self_update::Source::from_env` makes, without its
+/// key parse: a developer's build only with its seam ([`self_update::MANIFEST_URL_VAR`]), a release build only
+/// with the owner's key in place of the placeholder. One case differs: a key that is not the placeholder but not
+/// a P-256 point either starts a schedule whose checks answer "not configured". Release CI fails such a key
+/// (`nomo --update-keys` says `invalid`), so no shipped build has one.
+fn has_source(env: &impl EnvLookup) -> bool {
+    source_in(
+        crate::hook::shim_upkeep::DEV_BUILD,
+        update_keys::main_key_is_placeholder(),
+        env,
+    )
+}
+
+/// `has_source` for either kind of build, so the tests cover both.
+fn source_in(dev_build: bool, placeholder_key: bool, env: &impl EnvLookup) -> bool {
+    if dev_build {
+        env(self_update::MANIFEST_URL_VAR).is_some_and(|url| !url.is_empty())
+    } else {
+        !placeholder_key
+    }
 }
 
 /// The test seams and per-process markers the engine reads (`base/seams.rs` and the few read elsewhere), by
