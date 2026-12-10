@@ -3,6 +3,12 @@
 Two parts: the npm package `nomo-ai` (sections 1–5) and, from 2.5.5, the engine binaries
 ([Engine binaries](#engine-binaries)).
 
+> **Never rename, transfer or make private `KarrixLee/nomo`.** Installed copies download from it by that
+> exact name: `npx nomo-ai` fetches the release binaries from `raw.githubusercontent.com/KarrixLee/nomo`, and
+> Nomo Desktop's self-update (NOM-368) falls back to the same path when nomo.gg cannot serve its update file.
+> A renamed or private repo breaks both for every installed computer, and old copies cannot be told the new
+> name.
+
 ## Releasing `nomo-ai` to npm
 
 Plan, not pipeline. Nothing here has been built yet. Written on branch `feat/nomo-ai-release`;

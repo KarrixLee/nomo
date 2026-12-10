@@ -13,6 +13,10 @@ cargo-fuzz = true
 [workspace]
 members = ["."]
 
+[lints.rust]
+# `cargo fuzz` sets `--cfg fuzzing`; a plain `cargo check` here does not.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
 [dependencies]
 # The libFuzzer driver cargo-fuzz uses.
 libfuzzer-sys = "=0.4.13"
@@ -232,6 +236,13 @@ bench = false
 [[bin]]
 name = "usage_parsers"
 path = "fuzz_targets/usage_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_manifest"
+path = "fuzz_targets/update_manifest.rs"
 test = false
 doc = false
 bench = false
