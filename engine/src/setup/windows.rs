@@ -522,6 +522,7 @@ mod tests {
             ("setup/windows.rs", include_str!("windows.rs")),
             ("setup/flow.rs", include_str!("flow.rs")),
             ("setup/commands.rs", include_str!("commands.rs")),
+            ("setup/installed.rs", include_str!("installed.rs")),
             ("commands/pair.rs", include_str!("../commands/pair.rs")),
             ("desktop/install.rs", include_str!("../desktop/install.rs")),
             ("desktop/update.rs", include_str!("../desktop/update.rs")),

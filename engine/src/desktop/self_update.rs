@@ -9,8 +9,9 @@
 //!    `NOMO_UPDATE_MANIFEST_URL` ([`Source::from_env`]). Refused before any network call. A developer's build
 //!    never asks the real hosts and a release build never trusts the test key (its private half is in this
 //!    repo).
-//! 2. Claude Code has the Nomo plugin registered and enabled: its hooks bring the install folder up to date
-//!    (`update::run`, NOM-367); defer, and say why ([`claude_code_plugin`]).
+//! 2. Claude Code's Nomo plugin is registered and enabled, or OpenCode's Nomo stub is installed: that plugin's
+//!    engine brings the install folder up to date (`update::run`, NOM-367); defer, and say why
+//!    ([`update_owner`]).
 //! 3. No install stamp: nothing installed, or a folder an install or roll-back left without one ("repair").
 //!    An elevated process is refused here too, before any download (as `update::run`).
 //! 4. UNLOCKED: the update file from nomo.gg, then raw GitHub (`MANIFEST_URLS`), at most `MAX_ENVELOPE` bytes,
@@ -54,6 +55,7 @@ use crate::base::clock::Clock;
 use crate::base::fsx;
 use crate::base::paths::{EnvLookup, StatePaths};
 use crate::base::trace::TraceFile;
+use crate::setup::installed;
 use crate::wire::relay::{DownloadError, RelayClient};
 
 /// The entry `nomo update` runs (`cli.rs`, `setup::commands`).
@@ -305,7 +307,7 @@ pub struct Ran {
     pub state_error: Option<String>,
 }
 
-/// THE RUN. `source`: [`Source::from_env`]. `plugin`: [`claude_code_plugin`]. Traces one `self-update` line,
+/// THE RUN. `source`: [`Source::from_env`]. `plugin`: [`update_owner`]. Traces one `self-update` line,
 /// whatever the end.
 pub fn run(source: Option<&Source>, plugin: Option<&str>, job: &Job<'_>) -> Ran {
     let mut to = None;
@@ -915,71 +917,23 @@ fn trace(job: &Job<'_>, to: Option<Version>, outcome: &Outcome, state_error: Opt
     );
 }
 
-/// Has Claude Code the Nomo plugin (`nomo-cc@…`) registered AND not turned off? Then its hooks run the
-/// plugin's engine (`bin/nomo-hook.exe`, NOM-333), which brings the install folder up to date (`update::run`),
-/// and `nomo update` defers. Evidence only, never a guess from a folder: the plugin's entry in
-/// `plugins/installed_plugins.json` (what `claude plugin uninstall`, setup's uninstall step, removes; a cache
-/// folder can outlive it), and no `false` for it in `settings.json`'s `enabledPlugins`. Claude Code's
-/// folders: `~/.claude` and each `CLAUDE_CONFIG_DIR` entry (as `activity::claude::claude_roots`).
+/// Does an agent plugin's own update path own the install folder? Then `nomo update` defers. Only the agents
+/// whose Nomo engine runs on Windows and reaches `update::run` (through `helper_program`):
+/// - Claude Code: its hooks run the plugin's `bin/nomo-hook.exe` (NOM-333);
+/// - OpenCode: its bridge engine (NOM-331).
 ///
-/// Only Claude Code: the other agents' Nomo hooks are POSIX shell that look for a macOS or Linux engine
+/// Not Codex, Devin or Cursor: their Nomo hooks are POSIX shell that look for a macOS or Linux engine
 /// (`plugin/hooks/codex-hooks.json`, the Devin and Cursor hooks), so on Windows they never reach `update::run`;
-/// deferring to them would leave the computer with no updates at all.
+/// deferring to them would leave the computer with no updates at all. Evidence only, never a guess from a
+/// folder ([`installed`]).
 ///
-/// Returns what was found ("Claude Code's Nomo plugin (nomo-cc@nomo)"), for the output, trace and state.
-pub fn claude_code_plugin(env: &impl EnvLookup) -> Option<String> {
-    #[derive(Deserialize)]
-    #[expect(
-        clippy::zero_sized_map_values,
-        reason = "only the plugin names are read; each entry's value is skipped unparsed"
-    )]
-    struct Installed {
-        #[serde(default)]
-        plugins: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
-    }
-    /// `enabledPlugins` only; a value is `true`, `false` or whatever a later Claude Code writes there.
-    #[derive(Deserialize)]
-    struct Settings {
-        #[serde(default, rename = "enabledPlugins")]
-        enabled: std::collections::BTreeMap<String, serde_json::Value>,
-    }
-    const LIMIT: usize = 4 * 1024 * 1024;
-    let home = crate::base::paths::home_text(env);
-    let configured = env("CLAUDE_CONFIG_DIR").unwrap_or_default();
-    let dirs = std::iter::once(format!("{home}/.claude")).chain(
-        configured
-            .split(',')
-            .map(str::trim)
-            .filter(|d| !d.is_empty())
-            .map(str::to_owned),
-    );
-    for dir in dirs {
-        let dir = Path::new(&dir);
-        let Some(installed) =
-            fsx::read_limited_following(&dir.join("plugins/installed_plugins.json"), LIMIT)
-                .ok()
-                .and_then(|t| serde_json::from_str::<Installed>(&t).ok())
-        else {
-            continue;
-        };
-        let settings = fsx::read_limited_following(&dir.join("settings.json"), LIMIT)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Settings>(&t).ok());
-        let turned_off = |name: &str| {
-            settings
-                .as_ref()
-                .and_then(|s| s.enabled.get(name))
-                .is_some_and(|v| *v == serde_json::Value::Bool(false))
-        };
-        if let Some(name) = installed
-            .plugins
-            .keys()
-            .find(|name| name.starts_with("nomo-cc@") && !turned_off(name))
-        {
-            return Some(format!("Claude Code's Nomo plugin ({name})"));
-        }
-    }
-    None
+/// Returns what was found, for the output, trace and state.
+pub fn update_owner(env: &impl EnvLookup) -> Option<String> {
+    installed::claude_code_plugin(env)
+        .map(|name| format!("Claude Code's Nomo plugin ({name})"))
+        .or_else(|| {
+            installed::opencode_stub(env).map(|stub| format!("OpenCode's Nomo plugin ({stub})"))
+        })
 }
 
 /// `%LOCALAPPDATA%\Programs\Nomo Desktop`; none off Windows.
@@ -1026,11 +980,7 @@ pub fn main(args: &[String]) -> i32 {
         now: Timestamp::now(),
     };
     let source = Source::from_env(crate::hook::shim_upkeep::DEV_BUILD, &process_env);
-    let ran = run(
-        source.as_ref(),
-        claude_code_plugin(&process_env).as_deref(),
-        &job,
-    );
+    let ran = run(source.as_ref(), update_owner(&process_env).as_deref(), &job);
     print(&ran.outcome.line(running));
     if let Some(e) = &ran.state_error {
         print(&format!("Note: {e}; the next check may repeat this one."));

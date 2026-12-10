@@ -604,50 +604,39 @@ fn a_claude_code_plugin_defers_to_its_own_updates() {
     );
 }
 
-/// The plugin check reads evidence, never a folder: a leftover cache is not an install, a registered but
-/// turned-off plugin runs no hooks, and `CLAUDE_CONFIG_DIR` is Claude Code's folder too.
+/// The agents whose own updates own the install folder: Claude Code's registered plugin, then OpenCode's
+/// stub. Nothing else (a Codex cache, an empty home) defers. Each check itself: `setup::installed`.
 #[test]
-fn only_a_registered_enabled_claude_code_plugin_counts() {
-    let tmp = TestDir::new("selfupd-claude");
+fn claude_code_or_opencode_own_the_updates() {
+    let tmp = TestDir::new("selfupd-owner");
     let home = tmp.path().join("home");
-    let other = tmp.path().join("other-claude");
-    let env_with = |config_dir: Option<&Path>| {
+    let env = {
         let home = home.to_string_lossy().into_owned();
-        let config_dir = config_dir.map(|d| d.to_string_lossy().into_owned());
-        move |name: &str| match name {
-            "HOME" | "USERPROFILE" => Some(home.clone()),
-            "CLAUDE_CONFIG_DIR" => config_dir.clone(),
-            _ => None,
-        }
+        move |name: &str| matches!(name, "HOME" | "USERPROFILE").then(|| home.clone())
     };
-    let env = env_with(None);
-    let claude = home.join(".claude");
-    std::fs::create_dir_all(claude.join("plugins/cache/nomo/nomo-cc/2.5.8")).unwrap();
-    assert_eq!(claude_code_plugin(&env), None, "a cache folder alone");
-    let registry = r#"{"version":2,"plugins":{"other@x":[{}],"nomo-cc@nomo":[{"scope":"user"}]}}"#;
-    std::fs::write(claude.join("plugins/installed_plugins.json"), registry).unwrap();
+    std::fs::create_dir_all(home.join(".codex/plugins/cache/nomo")).unwrap();
+    assert_eq!(update_owner(&env), None);
+    let opencode = home.join(".config/opencode/plugins");
+    std::fs::create_dir_all(&opencode).unwrap();
+    std::fs::write(
+        opencode.join("nomo.js"),
+        "// nomo-opencode-install
+",
+    )
+    .unwrap();
+    let found = update_owner(&env).unwrap();
+    assert!(found.starts_with("OpenCode's Nomo plugin ("), "{found}");
+    let claude = home.join(".claude/plugins");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(
+        claude.join("installed_plugins.json"),
+        r#"{"plugins":{"nomo-cc@nomo":[]}}"#,
+    )
+    .unwrap();
     assert_eq!(
-        claude_code_plugin(&env).as_deref(),
+        update_owner(&env).as_deref(),
         Some("Claude Code's Nomo plugin (nomo-cc@nomo)")
     );
-    std::fs::write(
-        claude.join("settings.json"),
-        r#"{"enabledPlugins":{"nomo-cc@nomo":false}}"#,
-    )
-    .unwrap();
-    assert_eq!(claude_code_plugin(&env), None, "turned off");
-    std::fs::write(
-        claude.join("settings.json"),
-        r#"{"enabledPlugins":{"nomo-cc@nomo":true}}"#,
-    )
-    .unwrap();
-    assert!(claude_code_plugin(&env).is_some());
-
-    std::fs::remove_dir_all(&claude).unwrap();
-    std::fs::create_dir_all(other.join("plugins")).unwrap();
-    std::fs::write(other.join("plugins/installed_plugins.json"), registry).unwrap();
-    assert_eq!(claude_code_plugin(&env), None);
-    assert!(claude_code_plugin(&env_with(Some(&other))).is_some());
 }
 
 /// The install fails part way (Nomo Desktop's copy cannot be written): the engine already placed goes back,
