@@ -7,7 +7,8 @@
 # It passes only when:
 #   - nomo-darwin, nomo-linux-x86_64, nomo-linux-aarch64, nomo-windows-x86_64.exe (NOM-320) and Nomo Desktop for
 #     Windows, nomo-desktop-windows-x86_64.exe (NOM-331), are committed under plugin/bin/, mode 100755, and
-#     nothing else is (NOM-266: plugin/bin is exactly those five, SHA256SUMS and Claude Code's hook launcher pair);
+#     nothing else is (NOM-266: plugin/bin is exactly those five, SHA256SUMS, BUILD_STAMP and Claude Code's hook
+#     launcher pair);
 #   - the launcher pair (NOM-333) is committed, mode 100755: plugin/bin/nomo-hook is byte for byte
 #     engine/nomo-hook.sh and plugin/bin/nomo-hook.exe byte for byte nomo-windows-x86_64.exe (hooks.json runs
 #     bin/nomo-hook, which Windows completes with .exe), so neither is listed in SHA256SUMS;
@@ -24,7 +25,8 @@
 #     build (`--dev-build` exits 1), lists `setup` in `--entries` (NOM-340: `bunx nomo-ai` and the old
 #     installer paths run `<engine> setup`, and an engine without it exits 0 in silence), and its `--build-stamp` (the source hash engine/build.rs baked in) equals
 #     the stamp tools/source-stamp.pl computes from the checked-out engine/ (NOM-266, needs perl), and both
-#     Windows files carry that same stamp in their bytes (NOM-369: they cannot run here);
+#     Windows files carry that same stamp in their bytes (NOM-369: they cannot run here), and plugin/bin/BUILD_STAMP
+#     (NOM-368: the stamp tools/sign-update.sh signs into the self-update file) says that same stamp;
 #   - on macOS (NOM-266), it passes `codesign --verify --strict`, is signed by the expected team and has the
 #     hardened runtime (both read from `codesign -dv --verbose=4`): a laptop build, ad-hoc or signed by anyone
 #     else, fails. The team is H79Y35YW74 (`Developer ID Application: Pok Man Li (H79Y35YW74)`, RELEASE.md);
@@ -41,17 +43,17 @@ fail() { echo "check-shipped-binaries: $*" >&2; status=1; }
 names="nomo-darwin nomo-desktop-windows-x86_64.exe nomo-linux-aarch64 nomo-linux-x86_64 nomo-windows-x86_64.exe"
 os=${NOMO_CHECK_OS:-$(uname -s)}
 
-for n in $names nomo-hook nomo-hook.exe SHA256SUMS; do
+for n in $names nomo-hook nomo-hook.exe SHA256SUMS BUILD_STAMP; do
   mode=$(git ls-files -s -- "plugin/bin/$n" | cut -d' ' -f1)
   if [ -z "$mode" ]; then fail "plugin/bin/$n is not committed (run the release workflow on release/<version> first)"
-  elif [ "$n" != SHA256SUMS ] && [ "$mode" != 100755 ]; then fail "plugin/bin/$n is committed as mode $mode, not 100755"
+  elif [ "$n" != SHA256SUMS ] && [ "$n" != BUILD_STAMP ] && [ "$mode" != 100755 ]; then fail "plugin/bin/$n is committed as mode $mode, not 100755"
   fi
 done
 files=$(git ls-files plugin/bin | LC_ALL=C sort | tr '\n' ' ')
-want="plugin/bin/SHA256SUMS plugin/bin/nomo-darwin plugin/bin/nomo-desktop-windows-x86_64.exe plugin/bin/nomo-hook plugin/bin/nomo-hook.exe plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-windows-x86_64.exe "
+want="plugin/bin/BUILD_STAMP plugin/bin/SHA256SUMS plugin/bin/nomo-darwin plugin/bin/nomo-desktop-windows-x86_64.exe plugin/bin/nomo-hook plugin/bin/nomo-hook.exe plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-windows-x86_64.exe "
 [ "$files" = "$want" ] || fail "plugin/bin holds '$files', not exactly '$want'"
 [ "$status" = 0 ] || exit 1
-echo "check-shipped-binaries: the five binaries, the hook launcher pair and SHA256SUMS are committed, the programs 100755, nothing else"
+echo "check-shipped-binaries: the five binaries, the hook launcher pair, SHA256SUMS and BUILD_STAMP are committed, the programs 100755, nothing else"
 
 if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
   fail "the checkout is shallow, so the binary commit cannot be found (check out with fetch-depth: 0)"
@@ -98,6 +100,8 @@ source=$(perl tools/source-stamp.pl engine 2>&1) || source="(tools/source-stamp.
 for w in nomo-windows-x86_64.exe nomo-desktop-windows-x86_64.exe; do
   LC_ALL=C grep -a -F -q -- "$source" "plugin/bin/$w" || fail "plugin/bin/$w does not carry the checked-out engine/'s stamp '$source': built from other source bytes"
 done
+built_stamp=$(cat plugin/bin/BUILD_STAMP)
+[ "$built_stamp" = "$source" ] || fail "plugin/bin/BUILD_STAMP says '$built_stamp', the checked-out engine/ stamps '$source': run the release workflow on this commit again"
 [ "$status" = 0 ] || exit 1
 echo "check-shipped-binaries: $bin reports $want, is a release build, lists setup, and was built from this engine/ ($stamp)"
 

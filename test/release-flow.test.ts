@@ -81,9 +81,9 @@ async function repo(): Promise<string> {
 const sourceStamp = (d: string) => sh(d, ["perl", join(d, "tools", "source-stamp.pl"), join(d, "engine")]).out.trim();
 
 /** What release.yml's commit job does on the checked-out release branch: five binaries, mode 755, the sums,
- *  the hook launcher pair copied from its sources, `git add -f`. `tag` makes each release's bytes differ. Each binary reports the stamp of the source it was
+ *  BUILD_STAMP (NOM-368: the stamp, or `buildStamp`), the hook launcher pair copied from its sources, `git add -f`. `tag` makes each release's bytes differ. Each binary reports the stamp of the source it was
  *  built from (`stamp` stands in for another source). `alsoCommit` slips a file into the same commit. */
-async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; winStamp?: string; noSetup?: boolean; alsoCommit?: [string, string] } = {}): Promise<void> {
+async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; winStamp?: string; buildStamp?: string; noSetup?: boolean; alsoCommit?: [string, string] } = {}): Promise<void> {
   await mkdir(join(d, "plugin", "bin"), { recursive: true });
   const stamp = opts.stamp ?? sourceStamp(d);
   for (const n of NAMES) {
@@ -93,10 +93,11 @@ async function releaseCommit(d: string, opts: { version?: string; mode?: number;
   }
   const sums = sh(join(d, "plugin", "bin"), ["/bin/sh", "-c", `(command -v sha256sum >/dev/null && sha256sum ${NAMES.join(" ")}) || shasum -a 256 ${NAMES.join(" ")}`]).out;
   await writeFile(join(d, "plugin", "bin", "SHA256SUMS"), opts.badSum ? sums.replace(/^[0-9a-f]/, (c) => (c === "0" ? "1" : "0")) : sums);
+  await writeFile(join(d, "plugin", "bin", "BUILD_STAMP"), `${opts.buildStamp ?? stamp}\n`);
   await copyFile(join(d, "engine", "nomo-hook.sh"), join(d, "plugin", "bin", "nomo-hook"));
   await copyFile(join(d, "plugin", "bin", "nomo-windows-x86_64.exe"), join(d, "plugin", "bin", "nomo-hook.exe"));
   for (const n of LAUNCHERS) await chmod(join(d, "plugin", "bin", n), 0o755);
-  git(d, "add", "-f", ...[...NAMES, ...LAUNCHERS].map((n) => `plugin/bin/${n}`), "plugin/bin/SHA256SUMS");
+  git(d, "add", "-f", ...[...NAMES, ...LAUNCHERS].map((n) => `plugin/bin/${n}`), "plugin/bin/SHA256SUMS", "plugin/bin/BUILD_STAMP");
   if (opts.alsoCommit) {
     await writeFile(join(d, opts.alsoCommit[0]), opts.alsoCommit[1]);
     git(d, "add", opts.alsoCommit[0]);
@@ -129,7 +130,7 @@ describe("NOM-249: main never ships without the engine binaries (tools/check-shi
     const d = await repo();
     const r = check(d);
     expect(r.code).toBe(1);
-    for (const n of [...NAMES, ...LAUNCHERS, "SHA256SUMS"]) expect(r.out).toContain(`plugin/bin/${n} is not committed`);
+    for (const n of [...NAMES, ...LAUNCHERS, "SHA256SUMS", "BUILD_STAMP"]) expect(r.out).toContain(`plugin/bin/${n} is not committed`);
   });
 
   test("the release commit passes", async () => {
@@ -247,7 +248,20 @@ describe("NOM-266: the binaries belong to the source beside them, and nothing el
     }
   });
 
-  test("any file in plugin/bin beyond the five binaries, the hook launcher pair and SHA256SUMS fails", async () => {
+  test("NOM-368: a BUILD_STAMP that is not the checked-out engine/'s stamp fails, and so does a missing one", async () => {
+    const d = await repo();
+    await releaseCommit(d, { buildStamp: "1ud3xyl" });
+    const r = check(d);
+    expect([r.code, r.out.includes(`plugin/bin/BUILD_STAMP says '1ud3xyl', the checked-out engine/ stamps '${sourceStamp(d)}'`)]).toEqual([1, true]);
+    // A release commit from before NOM-368 (no BUILD_STAMP) needs the release workflow again.
+    const old = await repo();
+    await releaseCommit(old);
+    git(old, "rm", "-q", "--cached", "plugin/bin/BUILD_STAMP");
+    git(old, "commit", "-qm", "no stamp");
+    expect(check(old).out).toContain("plugin/bin/BUILD_STAMP is not committed");
+  });
+
+  test("any file in plugin/bin beyond the five binaries, the hook launcher pair, SHA256SUMS and BUILD_STAMP fails", async () => {
     const d = await repo();
     await releaseCommit(d);
     await writeFile(join(d, "plugin", "bin", "helper.dylib"), "x");
@@ -331,6 +345,16 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     return evalIf(wf.jobs.gate!.if, github, { marker: { outputs: { go } } });
   }
 
+  test("NOM-368 M4: the commit job attests the five binaries (action pinned by commit) before it commits them", () => {
+    const commit = wf.jobs.commit as unknown as { permissions: Record<string, string>; steps: { name?: string; uses?: string; with?: Record<string, string> }[] };
+    expect(commit.permissions).toEqual({ contents: "write", "id-token": "write", attestations: "write" });
+    const names = commit.steps.map((s) => s.name ?? s.uses ?? "");
+    const at = commit.steps.findIndex((s) => s.uses?.startsWith("actions/attest-build-provenance@"));
+    expect(commit.steps[at]!.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
+    expect(commit.steps[at]!.with!["subject-path"]!.trim().split("\n").sort()).toEqual(NAMES.map((n) => `plugin/bin/${n}`).sort());
+    expect(at).toBeGreaterThan(names.indexOf("SHA256SUMS and BUILD_STAMP"));
+    expect(at).toBeLessThan(names.indexOf("commit"));
+  });
   test("gate needs the marker job, and every later job needs gate", () => {
     expect(wf.jobs.gate!.needs).toBe("marker");
     expect(wf.jobs.build!.needs).toBe("gate");
@@ -351,6 +375,49 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
   });
   test("RELEASE.md's command puts the marker on its own line", () => {
     expect(readFileSync(join(REPO, "RELEASE.md"), "utf8")).toContain('git commit --allow-empty -m "release: build engine binaries" -m "[release-build]"');
+  });
+});
+
+describe("NOM-368: release-build.yml's `update keys` step refuses the placeholder key only when NOMO_UPDATE_KEYS is `required`", () => {
+  const wf = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as {
+    env: Record<string, string>; jobs: Record<string, { steps: { id?: string; run?: string }[] }>;
+  };
+  const step = wf.jobs.windows!.steps.find((s) => s.id === "update-keys")!;
+
+  /** The step as the Windows job runs it (Git Bash, `-eo pipefail`), on a stand-in engine that prints `says` with
+   *  Windows' CRLF (null: an engine without the flag, which exits 0 in silence). */
+  async function run(says: string | null, mode: string): Promise<{ code: number; out: string; summary: string }> {
+    const d = await mkdtemp(join(tmpdir(), "nomo-update-keys-"));
+    dirs.push(d);
+    await mkdir(join(d, "out"));
+    const exe = join(d, "out", "nomo-windows-x86_64.exe");
+    await writeFile(exe, says === null ? "#!/bin/sh\nexit 0\n" : `#!/bin/sh\n[ "$1" = --update-keys ] && printf '${says}\\r\\n'\n`);
+    await chmod(exe, 0o755);
+    const summary = join(d, "summary");
+    await writeFile(summary, "");
+    const r = sh(d, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.run!], { NOMO_UPDATE_KEYS: mode, GITHUB_STEP_SUMMARY: summary });
+    return { ...r, summary: await readFile(summary, "utf8") };
+  }
+
+  test("2.5.8 ships with `warn`: the owner may start self-update in 2.5.9", () => {
+    expect(step.run).toBeDefined();
+    expect(wf.env.NOMO_UPDATE_KEYS).toBe("warn");
+  });
+  test("a build with the owner's key passes either way", async () => {
+    for (const mode of ["warn", "required"]) expect((await run("configured", mode)).code).toBe(0);
+  });
+  test("the placeholder fails under `required`, and under `warn` passes with a warning on the run's summary page", async () => {
+    const required = await run("placeholder", "required");
+    expect([required.code, required.out.includes("::error title=Placeholder update key::")]).toEqual([1, true]);
+    const warn = await run("placeholder", "warn");
+    expect([warn.code, warn.out.includes("::warning title=Self-update is off::")]).toEqual([0, true]);
+    expect(warn.summary).toContain("> [!WARNING]\n> Self-update is off in this build");
+  });
+  test("an engine without the flag, a mistyped key (`invalid`), or a switch that is neither `warn` nor `required`, fails", async () => {
+    expect((await run(null, "warn")).code).toBe(1);
+    for (const mode of ["warn", "required"]) expect((await run("invalid", mode)).code).toBe(1);
+    expect((await run("configured", "")).code).toBe(1);
+    expect((await run("placeholder", "Required")).code).toBe(1);
   });
 });
 

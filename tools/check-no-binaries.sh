@@ -5,7 +5,7 @@
 # release/* and main.
 set -eu
 [ "$#" -eq 2 ] || { echo "usage: $0 <base> <head>" >&2; exit 2; }
-files=$(git diff --name-only --diff-filter=AMRC "$1" "$2" -- 'plugin/bin/nomo-*' 'plugin/bin/SHA256SUMS')
+files=$(git diff --name-only --diff-filter=AMRC "$1" "$2" -- 'plugin/bin/nomo-*' 'plugin/bin/SHA256SUMS' 'plugin/bin/BUILD_STAMP')
 if [ -n "$files" ]; then
   echo "check-no-binaries: engine binaries belong only on release/* (built by CI). Remove them from this branch:" >&2
   printf '  %s\n' $files >&2

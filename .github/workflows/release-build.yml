@@ -16,6 +16,11 @@ permissions:
   contents: read
 env:
   CARGO_TERM_COLOR: never
+  # NOM-368: must a release carry the owner's self-update key? `warn` (2.5.8: the key ceremony may wait, and
+  # self-update start in 2.5.9) or `required`. Set it to `required` in the PR that pastes the real public keys
+  # into engine/src/desktop/update_manifest.rs, and never back. See the windows job's `update keys` step and
+  # RELEASE.md "Self-update keys".
+  NOMO_UPDATE_KEYS: warn
 
 jobs:
   # Static musl files with cargo-zigbuild, each on its own architecture so the result can be run and
@@ -123,6 +128,30 @@ jobs:
           if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$d"; then echo "$d needs the Visual C++ runtime" >&2; exit 1; fi
           tools/check-windows-imports.sh --desktop "$d"
           (cd out-desktop && sha256sum nomo-desktop-windows-x86_64.exe >nomo-desktop-windows-x86_64.exe.sha256 && cat nomo-desktop-windows-x86_64.exe.sha256)
+      # NOM-368: does this build carry the owner's self-update key? While the main key is the all-zero placeholder,
+      # `nomo update` answers "not configured" and makes no network call: inert, harmless, and no self-update.
+      # NOMO_UPDATE_KEYS (top of this file) decides: `required` fails the build, `warn` puts a warning on the run's
+      # summary page. Anything else fails, `invalid` (a main key that is not a P-256 point: a mistyped paste) in
+      # either mode. The engine prints a word, not an exit code (an engine without the flag exits 0 in silence).
+      # test/release-flow.test.ts runs this step against stand-in engines.
+      - name: update keys
+        id: update-keys
+        run: |
+          f=out/nomo-windows-x86_64.exe
+          keys=$("$f" --update-keys | tr -d '\r') || keys="(exit $?) $keys"
+          case "$keys:$NOMO_UPDATE_KEYS" in
+            configured:warn | configured:required) echo "update keys: the owner's key is built in" ;;
+            placeholder:required)
+              echo "::error title=Placeholder update key::$f still has the all-zero placeholder key, and NOMO_UPDATE_KEYS is required: paste the owner's public keys into engine/src/desktop/update_manifest.rs (RELEASE.md, Self-update keys)"
+              exit 1 ;;
+            placeholder:warn)
+              msg="Self-update is off in this build: the update key is still the placeholder, so nomo update answers not configured. Fine for 2.5.8; set NOMO_UPDATE_KEYS to required once the owner's keys are in (RELEASE.md, Self-update keys)."
+              echo "::warning title=Self-update is off::$msg"
+              printf '> [!WARNING]\n> %s\n' "$msg" >>"$GITHUB_STEP_SUMMARY" ;;
+            *)
+              echo "::error title=Update keys check::$f --update-keys said '$keys', NOMO_UPDATE_KEYS is '$NOMO_UPDATE_KEYS' (want configured or placeholder, and warn or required; invalid means the pasted main key is not a P-256 point)"
+              exit 1 ;;
+          esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nomo-windows-x86_64.exe
