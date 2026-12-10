@@ -90,6 +90,11 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   Every release commits `plugin/bin/SHA256SUMS`, which catches a corrupted file, not a tampered one (it
   travels with the files it lists), and `status` prints the running file's SHA-256 so you can compare it
   with the list at the release tag on GitHub. [Runtime and launch](#runtime-and-launch)
+- **Windows: per user, guarded, not yet signed.** Two programs in your own `%LOCALAPPDATA%`, no
+  administrator rights; the state folder stays inside your user folder; one sign-in entry you can switch
+  off in Task Manager; self-update only from a file signed by the owner's key (off until the key is built
+  in). The `.exe` files carry no Authenticode signature yet: check them with `SHA256SUMS` and
+  `gh attestation verify`. [Windows](#windows)
 - **Open source (MIT), zero npm dependencies.** The engine is built from `engine/` (Rust, `Cargo.lock`
   committed, `cargo deny` and `cargo audit` on every push); `plugin/dist/` holds the OpenCode plugin and
   small forwarding files. [Development](#development)
@@ -102,7 +107,8 @@ or cmd) installs Nomo, pairs your phone and starts Nomo Desktop at sign-in, so t
 (Antigravity's through `agy`) and the activity summary. It also sets up Claude Code (2.1.139 or newer: its
 hooks start the engine with no shell) and OpenCode (its `~/.nomo` checkout needs Git for Windows); the other
 agents' sessions are not on Windows yet, and the installer says so per agent. Under Git Bash, commands that go
-through `scripts/run.sh` point to `npx nomo-ai`. On macOS 11 or older the hooks
+through `scripts/run.sh` point to `npx nomo-ai`. What runs on Windows and how it is kept safe:
+[Windows](#windows). On macOS 11 or older the hooks
 stay silent and every command says `Nomo needs macOS 12 or newer.` The installer is the engine's own
 `nomo setup`; `bunx nomo-ai` needs bun or node ≥ 18 only to fetch and check it, and the hooks it sets up
 need neither ([Runtime and launch](#runtime-and-launch), [Installer](#installer-nomo-setup)).
@@ -774,7 +780,8 @@ real installs never set it, and anything that can set your agent's environment c
   for Apple silicon and Intel) or `nomo-linux-x86_64` / `nomo-linux-aarch64`, using shell built-ins only, and
   runs it. If that copy is gone (an update deleted a folder a long-running agent still names), the line
   falls back to the copy's `run.sh`, then to the version-stable hook shim. If there is no engine for your
-  system, hooks stay silent and the commands say so. Windows is not supported.
+  system, hooks stay silent and the commands say so. On Windows, Claude Code starts `bin/nomo-hook.exe`, the
+  engine itself, with no shell ([Claude Code hooks](#claude-code-hooks), [Windows](#windows)).
 - **No JavaScript runtime for hooks.** Claude Code, Codex, Cursor, Devin and Antigravity hooks need no bun
   or node. OpenCode's plugin runs inside OpenCode and talks to the engine over a pipe.
 - **Your project's files are never loaded or run.** Hooks run with your project as working folder. The
@@ -854,7 +861,83 @@ codesign -dv --verbose=4 nomo-darwin 2>&1 | grep -E '^(Identifier|TeamIdentifier
 ```
 
 The identifier is `gg.nomo.engine` and the flags include `runtime` (hardened runtime). The Linux files are
-not signed: the checksums are their check.
+not signed: the checksums are their check. For Windows, see [below](#check-a-windows-file).
+
+## Windows
+
+Windows 10 and 11 (x86_64), plugin 2.5.8. What works there is under [Install](#install); how to set it up,
+the tray icon included, is at [docs.nomo.gg/setup/windows](https://docs.nomo.gg/setup/windows). This
+section is what runs and how it is kept safe.
+
+- **Two programs, per user.** `nomo.exe` (the engine: the helper, the commands) and `nomo-desktop.exe`
+  (Nomo Desktop) live in `%LOCALAPPDATA%\Programs\Nomo Desktop`. No administrator rights, no service, no
+  driver. From an Administrator terminal the installer refuses before changing anything
+  ([Installer](#installer-nomo-setup)). Claude Code's hooks run `bin/nomo-hook.exe`, the same engine, with
+  no shell ([Claude Code hooks](#claude-code-hooks)). Nothing Nomo starts goes through `cmd.exe` or
+  PowerShell.
+- **State folder privacy.** Windows has no `0600`/`0700`, so Nomo changes no access list. It uses the state
+  folder only inside your user folder, whose access list Windows limits to your account, SYSTEM and the
+  Administrators group, and only when no folder on the way is a symbolic link, a junction or any other
+  reparse point. Every file there is opened as itself, never through a link
+  ([State folder guard](#files-on-your-computer)).
+- **The sign-in start entry.** While paired, Nomo Desktop writes one value, `Nomo Desktop`, under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, in-process (no `reg.exe`). Its data is the quoted
+  path of `nomo-desktop.exe` and nothing else. Windows keeps the on/off switch for it apart, under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`. Turn it off in Task Manager
+  > Startup apps (or Settings > Apps > Startup) and Nomo never switches it back on. Nomo writes that switch
+  only to put an item back switched off, after an unpair or uninstall had removed it while you had it off.
+  "Start with Windows" in the tray menu removes the value and closes Nomo Desktop; unpairing and
+  `npx nomo-ai uninstall` remove it too. Details: [How it works](#how-it-works) (the Nomo Desktop part of
+  "Liveness watchdog").
+- **Nomo Desktop and its tray icon.** Nomo Desktop keeps the helper running while paired and shows a tray
+  icon with the same menu as the macOS menu bar icon (link status, usage and approvals switches, pair and
+  unpair, reset, "Start with Windows", help). No window, no web view, no taskbar button. Every menu item
+  is also a command and writes the same files. Quit closes Nomo Desktop only and keeps the pairing.
+- **Self-update** (`nomo update`, NOM-368). Nomo Desktop updates itself only from a file signed by the
+  owner's key (ECDSA P-256). The public keys are compiled into
+  [`engine/src/desktop/update_keys.rs`](engine/src/desktop/update_keys.rs) (`MAIN_KEY`, `BACKUP_KEY`).
+  **While they are all-zero placeholders, self-update is off**: `nomo update` says "not configured" and
+  makes no network call. With real keys, Nomo Desktop checks a few minutes after it starts, then about once
+  a day, only while no session is busy. It fetches the signed file from `nomo.gg`, then
+  `raw.githubusercontent.com`, follows no redirect, and checks the signature before reading the file. It
+  refuses an older signed file than one it already verified. Each program it offers is installed only
+  after its size and SHA-256 match the signed ones. The requests carry no Nomo header, id or pairing data
+  ([Network](#network)). To stop the automatic checks: `npx nomo-ai update --off` (`--on` undoes it), or
+  set `NOMO_DISABLE_AUTOUPDATE=1` (read from the next sign-in). Running `npx nomo-ai update` by hand still
+  works. Signing steps: [`RELEASE.md`](RELEASE.md#self-update-keys).
+- **Unsigned for now** (NOM-329). The two `.exe` files carry no Authenticode signature yet; a code-signing
+  certificate comes later. `npx nomo-ai` downloads them with Node, so they carry no "downloaded from the
+  internet" mark and SmartScreen usually stays quiet. Defender, another antivirus or Smart App Control may
+  still flag or block a new unsigned program. Check the files as below; never turn your antivirus off for
+  Nomo.
+- **WSL.** A plugin inside WSL is the Linux plugin and pairs as its own computer.
+
+#### Check a Windows file
+
+The bootstrap only runs the files whose SHA-256 matches the `SHA256SUMS` in the npm package
+([Installer](#installer-nomo-setup)). To check them yourself, in PowerShell:
+
+```powershell
+cd "$env:LOCALAPPDATA\Programs\Nomo Desktop"
+Get-FileHash nomo.exe, nomo-desktop.exe -Algorithm SHA256
+```
+
+Compare the hashes with `plugin/bin/SHA256SUMS` at the release tag on GitHub
+(`https://github.com/KarrixLee/nomo/blob/v<version>/plugin/bin/SHA256SUMS`): `nomo.exe` is
+`nomo-windows-x86_64.exe` there, `nomo-desktop.exe` is `nomo-desktop-windows-x86_64.exe`.
+
+That ties the files to the list, not the list to the build. To check that GitHub's release workflow built
+a file from the release branch, verify its build provenance attestation with the GitHub CLI (signed in):
+
+```sh
+gh attestation verify nomo.exe --repo KarrixLee/nomo \
+  --cert-identity https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/<version> \
+  --source-ref refs/heads/release/<version> --deny-self-hosted-runners
+```
+
+The same command checks `nomo-desktop.exe`, Claude Code's `bin/nomo-hook.exe` (a copy of the engine) and
+the macOS and Linux engines. `--cert-identity` names the exact workflow file and branch (`--signer-workflow`
+would match a prefix only). A file the workflow did not build has no attestation, and the command fails.
 
 ## How it works
 
