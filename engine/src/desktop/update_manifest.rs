@@ -28,7 +28,7 @@
 //! without the key, so the same signed file can arrive as different bytes. Use the parsed `issued` and
 //! `version` only, as [`decide`] does.
 
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, ParsedPublicKey, UnparsedPublicKey};
 use base64::Engine as _;
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
@@ -92,11 +92,22 @@ pub const DEV_TEST_KEY: TrustedKey = TrustedKey {
     ],
 };
 
-/// Has the owner's main key replaced its placeholder? Until it has, `nomo update` refuses to run at all
-/// ("not configured", no network call): an updater that can never verify anything must not look like one that
-/// checked and found nothing.
+/// Has the owner's main key replaced its placeholder with a real P-256 point? Until it has, `nomo update` refuses
+/// to run at all ("not configured", no network call): an updater that can never verify anything must not look
+/// like one that checked and found nothing. A mistyped key (not a point on the curve) counts as not configured,
+/// so release CI's `required` check fails it (`nomo --update-keys` says `invalid`).
 pub fn release_keys_configured() -> bool {
-    MAIN_KEY.point != [0; 65]
+    is_p256_point(&MAIN_KEY.point)
+}
+
+/// Is the main key still the all-zero placeholder (`nomo --update-keys`: `placeholder`, not `invalid`)?
+pub fn main_key_is_placeholder() -> bool {
+    MAIN_KEY.point == [0; 65]
+}
+
+/// Does aws-lc-rs take `point` as an uncompressed P-256 public key (on the curve, not the point at infinity)?
+fn is_p256_point(point: &[u8; 65]) -> bool {
+    ParsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point).is_ok()
 }
 
 /// The owner's keys alone, whatever the build: what `nomo update` trusts against the real hosts. A developer's

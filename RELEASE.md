@@ -330,7 +330,9 @@ aarch64 and macOS. It fails unless:
   `nomo-windows-x86_64.exe`, NOM-320, and Nomo Desktop for Windows, `nomo-desktop-windows-x86_64.exe`,
   NOM-331) are committed with mode 755, and `plugin/bin` holds nothing else but
   `SHA256SUMS` and Claude Code's hook launcher pair (NOM-333, since 2.5.8): `nomo-hook`, a byte copy of
-  `engine/nomo-hook.sh`, and `nomo-hook.exe`, a byte copy of `nomo-windows-x86_64.exe`, both mode 755;
+  `engine/nomo-hook.sh`, and `nomo-hook.exe`, a byte copy of `nomo-windows-x86_64.exe`, both mode 755, and
+  `BUILD_STAMP` (NOM-368, since 2.5.8): the build stamp, which must equal the checked-out `engine/`'s
+  (`tools/source-stamp.pl`), for `tools/sign-update.sh`;
 - `SHA256SUMS` lists exactly them and matches;
 - `engine/`, `rust-toolchain.toml` and `plugin.json` are unchanged since the commit that last touched
   `SHA256SUMS`, so the binaries are the build of the source beside them (any change there needs the release
@@ -470,6 +472,8 @@ Settings → Actions → General should show the PR box unticked; Settings → R
 8. Only now publish npm (`npm publish`, from `main` at the tag; [Publish order](#publish-order-enforced)).
    Push the tag first (`git push origin v<version>`) and merge with a merge commit, not a squash, so
    `main` contains the tag: `tools/check-publish.ts` refuses otherwise.
+9. Once a release carries the owner's self-update keys: sign and publish Nomo Desktop's self-update file
+   ([Self-update file](#self-update-file-go-live)). Until then there is nothing to sign.
 
 The jobs (review F2: building and signing never share a job, NOM-231):
 
@@ -488,6 +492,8 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
     (Git Bash; the C runtime linked in, so no Visual C++ Redistributable), the same checks, and no
     `vcruntime`/`msvcp` DLL named in the file. **Unsigned** until NOM-324 (Authenticode, OV certificate):
     release.yml marks where that signing job goes (`TODO(NOM-324)`).
+    Its `update keys` step asks the exe whether it carries the owner's self-update key (NOM-368, see
+    [Self-update keys](#self-update-keys)).
   - **size-budget:** the Windows exe may be at most the Linux x86_64 file plus 1 MB; both sizes go to the
     run summary.
   - Each uploads its files with a `.sha256` beside them.
@@ -496,10 +502,13 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
 - **sign:** checks the macOS files' SHA-256, then `tools/sign-macos.sh sign` joins them with `lipo`, runs
   the path check, signs with hardened runtime and notarises. Then `codesign --verify`, `--version` and
   `--dev-build` on the signed file.
-- **commit:** checks every file's SHA-256, writes `plugin/bin/SHA256SUMS`, copies the hook launcher pair
+- **commit:** checks every file's SHA-256, writes `plugin/bin/SHA256SUMS` and `plugin/bin/BUILD_STAMP` (the
+  Linux x86_64 engine's `--build-stamp`, which must equal the source's), copies the hook launcher pair
   (`engine/nomo-hook.sh` to `nomo-hook`, the Windows engine to `nomo-hook.exe`), then `git add -f` the five
-  files, the pair and the sums, commits `release: engine binaries for <version>` to the branch and pushes. A push
-  made with the workflow's token starts no other workflow.
+  files, the pair, the sums and the stamp, commits `release: engine binaries for <version>` to the branch and pushes. A push
+  made with the workflow's token starts no other workflow. Before the commit it makes a build provenance
+  attestation for the five binaries (`actions/attest-build-provenance`, NOM-368): Sigstore-signed, it names
+  this workflow file, the `release/<version>` ref and the commit built. `tools/sign-update.sh` checks it.
 
 What each job can reach:
 
@@ -508,7 +517,7 @@ What each job can reach:
 | gate | cargo (deny, audit, fmt, clippy, test) | none | read, not left on disk | none |
 | build: linux ×2, macos, windows | cargo, cargo-zigbuild, zig, every dependency build script | none (no `secrets:` passed) | read, not left on disk | none |
 | sign | `shasum`, `lipo`, `codesign`, `security`, `notarytool`, the two `tools/` scripts; no cargo, no package manager | the six above, in one step's `env:` only | read, not left on disk | `release` (owner approval, `release/*` only) |
-| commit | `sha256sum`, the path check, `git` | none | `contents: write` (the only one) | none |
+| commit | `sha256sum`, the path check, `git`, the attestation action | none | `contents: write` (the only one), `id-token` and `attestations: write` for the attestation | none |
 
 How sign handles the secrets:
 
@@ -528,6 +537,124 @@ exact version with `--locked` (crates.io checks every crate's checksum); zig as 
 installed with `pip install --require-hashes` against the SHA-256 of each Linux runner's wheel. To bump
 zig, change the version and both hashes in `release-build.yml` together, from the wheel list on
 `pypi.org/project/ziglang/<version>/#files` (the `manylinux` x86_64 and aarch64 files).
+
+### Self-update keys
+
+Nomo Desktop on Windows updates itself (`nomo update`, NOM-368) only from a file signed with the owner's key.
+The public keys are compiled into `engine/src/desktop/update_manifest.rs` (`MAIN_KEY`, `BACKUP_KEY`). Until the
+owner makes them (the one-time steps in PR #124), both are all-zero placeholders. `nomo update` then answers
+"not configured" and makes no network call.
+
+The release build checks which it is. `nomo --update-keys` prints `placeholder` (all zeros), `configured` (a
+real P-256 point), or `invalid` (anything else: a mistyped paste), and the `update keys` step of
+`release-build.yml`'s windows job reads it. `invalid` fails the build in either mode. The switch `NOMO_UPDATE_KEYS`, at the top of
+`release-build.yml`, says what a placeholder means:
+
+| `NOMO_UPDATE_KEYS` | Placeholder key | Owner's key |
+| -- | -- | -- |
+| `warn` (2.5.8) | passes, with a "Self-update is off" warning on the run's summary page | passes |
+| `required` | **the build fails** | passes |
+
+- **Why `warn` for 2.5.8:** the owner may ship 2.5.8 before the key ceremony and start self-update in 2.5.9.
+  A placeholder build is inert, not unsafe. An all-zero point is not a valid key, so nothing can verify, and
+  `nomo update` stops before any network call. It is only useless.
+- **What `required` prevents:** a later release that loses the keys (say, a merge that brings back the
+  zeros). Installed copies would then never update again, with no error at release time.
+- **When the keys land:** set `NOMO_UPDATE_KEYS: required` in the same PR that pastes the public keys, and
+  never set it back. That PR also adds a unit test that pins each pasted key's fingerprint (the SHA-256 of
+  its 65 bytes, as `update-key public` printed it at the ceremony): "a real point" is not "the owner's
+  point", and the test is what catches a valid key that is not his. Only the main key is checked. The backup
+  key is optional, and an all-zero backup key verifies nothing.
+- **Before the keys exist:** check one real attestation. The first `release/2.5.8` run after #137 attests its
+  binaries; on a clean checkout of that branch, run
+  `gh attestation verify plugin/bin/nomo-windows-x86_64.exe --repo KarrixLee/nomo --cert-identity https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/2.5.8 --source-ref refs/heads/release/2.5.8 --source-digest "$(git rev-parse <binary commit>^)" --deny-self-hosted-runners`.
+  It must pass, so the first real signing does not find a broken attestation step.
+- The test-key check (`tools/check-release-binary.sh`, NOM-368 L8) runs whatever the switch says.
+- When self-update goes live, the privacy page gets its line (nomo-site `website/privacy/index.html`,
+  NOM-368 L6): the updater's requests carry no Nomo ids and no pairing data.
+
+### Self-update file (go-live)
+
+Do this for each release once releases carry the owner's keys. Do it after step 8 of
+[Each release](#each-release): `main` merged with a merge commit, the signed tag pushed, npm published. The
+signed file names a version whose binaries must already be on GitHub at its tag, so never sign earlier.
+
+You need `~/.nomo-release-keys/` from the one-time steps (PR #124): `update-key` (built from
+`tools/update-key/main.swift`), `update-key.sha256`, `update-main.se`, and `allowed_signers` (your tag key's
+public line). `update-key.sha256` pins the tool you built: right after `swiftc`, run
+`shasum -a 256 ~/.nomo-release-keys/update-key > ~/.nomo-release-keys/update-key.sha256` (once; again after
+each rebuild). The script refuses an `update-key` that does not match it. Both live in the same folder, so
+the pin catches a swapped binary, not someone who can rewrite the folder.
+
+1. **Sign.** On your Mac, from a checkout of this repo **at the tag**
+   (`git fetch origin --tags && git checkout v<version>`), run `tools/sign-update.sh <version>`. The script
+   refuses any other `HEAD`, and refuses to run unless it is, byte for byte, the tag's own
+   `tools/sign-update.sh`. Every git object it reads comes from a fresh, empty repository in a temp folder,
+   fetched straight from `https://github.com/KarrixLee/nomo.git` with a config the script writes, so no hook,
+   filter, fsmonitor, URL rewrite or attribute in the checkout (or in `~/.gitconfig`) ever runs. Before
+   anything is signed it checks:
+   - the tag: GitHub's, named `v<version>` inside the tag object, with an SSH signature that verifies
+     against `~/.nomo-release-keys/allowed_signers` (an OpenPGP or X.509 signature is refused, whatever gpg
+     says);
+   - that `HEAD` is the tag's commit, this script is the tag's copy, and `package.json`, `plugin.json` and
+     `engine/Cargo.toml` at the tag say `<version>`;
+   - that the tag is on GitHub's `main`;
+   - that no commit after the newest `release: engine binaries for <version>` commit by the author text
+     `github-actions[bot]` changed `plugin/bin`, and that this commit has one parent. Anyone who can push can
+     write that author text, so this alone proves nothing about who built the files;
+   - that both Windows files carry the build provenance attestation the release workflow's commit job makes,
+     with the exact certificate identity
+     `https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/<version>`, built
+     from the binary commit's parent on a GitHub-hosted runner (`gh attestation verify --cert-identity`;
+     `--signer-workflow` would match a prefix only). This is the tie to the workflow. Also, `release.yml`,
+     `release-build.yml`, `tools/check-release-binary.sh`, `tools/source-stamp.pl` and
+     `tools/check-windows-imports.sh` at the tag must be the ones that built the files. `gh` must be signed
+     in. The script refuses a `gh` that another account could change: the file and its folder must be owned
+     by you or root and not group- or world-writable (Homebrew's link is followed to its Cellar file). That
+     does not protect against a program already running as you, which could change `gh`, `cargo` or the
+     script itself just as well;
+   - that the tag's `SHA256SUMS` is the one inside `nomo-ai@<version>` on npm, and both files match it;
+   - that `BUILD_STAMP` is the stamp of the tag's `engine/` (the tag's `tools/source-stamp.pl` on a `git archive` of the
+     tag: Rust sources, `Cargo.toml`, `Cargo.lock`, `build.rs`, the toolchain file). Files the engine compiles in from `plugin/` or the repo root are not in
+     the stamp; the attestation (it names the commit built) and `shipped-binaries` cover those.
+
+   It prints both Windows files' hashes, sizes and the build stamp: read them. Then it asks for **Touch ID
+   once: touch the sensor only then.** It signs from the checked values alone, before any code from the
+   tag's `engine/` has run. Only after that does it build a developer's engine from the tag, in a fresh
+   build folder each time (a minute or so), inside `sandbox-exec`:
+   - `cargo fetch` of the locked crates runs from outside the tag's tree, so the tag's cargo config and
+     toolchain file are not read. It may write only cargo's crate cache and reach the network, but no Unix
+     socket except name lookups;
+   - the build (the tag's build scripts, proc macros and cargo config) runs `--offline` with no network at
+     all, and may write only its build folder and a temp folder;
+   - the verifier may write only its own state folders, with no network.
+
+   No step may read `~/.nomo-release-keys`, reach the 1Password or `SSH_AUTH_SOCK` agent, or write the keys,
+   the nomo-site checkout, this checkout, its git folder or the signed file. No step may look up any macOS
+   service (`(deny mach-lookup)`, with no exception: none of the three needs one). That shuts LaunchServices,
+   which could start an app outside the sandbox, and cfprefsd, which writes preferences. Apple Events and
+   running `open`, `osascript` or `launchctl` are denied too. The script probes each sandbox first: a denied
+   write, a key read, a Unix socket, a network connect (build and verify), LaunchServices and `osascript`
+   must all be refused, or it stops. (sandbox-exec's man page calls it deprecated; macOS 27 still enforces
+   it.) The pinned toolchain must be installed (`rustup toolchain install` it if the build says so). Outside
+   the sandbox, every tool runs from `/usr/bin`. **Any Touch ID or 1Password prompt after the signing is not
+   the script: cancel it.** The engine's own parser
+   (`nomo update --verify-file`, developer builds only) reads the signed file back, field by field, and the
+   file's SHA-256 must still be the one signed. Last, it writes
+   `~/nomo-site/website/update/v1/windows-x86_64.signed` (`NOMO_SITE_DIR` for another checkout). It deploys
+   nothing.
+2. **nomo.gg.** Commit that file in nomo-site and get it into nomo-site `main` (that repo's PR rule). Then,
+   from its clean `main`: `git pull && bun run build && bun run check && bun run deploy`.
+3. **GitHub, the fallback URL.** Open a PR into this repo's `main` that adds `update/v1/windows-x86_64.signed`,
+   a byte copy of the same file. `main` takes changes only by PR (ruleset `protect-main`). The file is
+   outside `engine/`, so `shipped-binaries` stays green. Merge it, then merge main → dev with the script as
+   usual.
+4. **Verify.** Fetch the file from both URLs and compare each with the signed file; the script prints the
+   loop. Both must be the same bytes. Then, on a Windows PC with an older Nomo Desktop, `nomo update --check`
+   offers the new version.
+
+The file expires after 180 days (clients then show it as stale). Running the script again for the same
+version signs a fresh file with a later `issued`, which clients accept.
 
 ### A dry run without the secrets
 

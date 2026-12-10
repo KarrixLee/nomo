@@ -91,6 +91,9 @@ const FILE_STALL: Duration = Duration::from_secs(60);
 const RESULT_LIMIT: usize = 300;
 
 const USAGE: &str = "usage: nomo update [--check|--off|--on]\n  (none)    check for a newer Nomo Desktop and install it now\n  --check   check only; install nothing\n  --off     stop Nomo Desktop's automatic checks (`nomo update` still works)\n  --on      let Nomo Desktop check again";
+/// `--verify-file` in a release build.
+const VERIFY_FILE_REFUSED: &str =
+    "`nomo update --verify-file` is for developer builds only (tools/sign-update.sh builds one).";
 
 /// Nomo Desktop's scheduled run (`update_schedule`): a run by hand, quiet. Exit 0 means the next check is the
 /// daily one, anything else backs off.
@@ -1098,6 +1101,7 @@ pub fn main(args: &[String]) -> i32 {
         [] => (true, false),
         [only] if only == "--check" => (false, false),
         [only] if only == BACKGROUND => (true, true),
+        [flag, envelope] if flag == "--verify-file" => return verify_file_command(envelope),
         [only] if only == "--off" || only == "--on" => {
             return match switch(&paths, only == "--on", &process_env) {
                 Ok(line) => {
@@ -1166,6 +1170,65 @@ pub fn main(args: &[String]) -> i32 {
         None => {}
     }
     ran.outcome.exit_code()
+}
+
+/// `nomo update --verify-file <envelope>`: tools/sign-update.sh's self-check (NOM-368 H2, step 6). A file the
+/// owner just signed is opened by the engine's own [`manifest::open`], the parser installed copies run (not
+/// only the Swift tool's `verify`), and what it says is printed for the script to compare with what it meant
+/// to sign. Exit 0 verified, 1 refused, 2 a release build.
+///
+/// A developer's build only: it also trusts the test key (the script's own test signs with it, and prints
+/// which key signed, so the script can insist on `main`). The `DEV_BUILD` constant decides, as in
+/// [`Source::from_env`], so a release binary holds neither this code nor the test key (L8).
+fn verify_file_command(envelope: &str) -> i32 {
+    let print = crate::commands::print;
+    if !crate::hook::shim_upkeep::DEV_BUILD {
+        print(VERIFY_FILE_REFUSED);
+        return 2;
+    }
+    match verify_file(Path::new(envelope)) {
+        Ok(text) => {
+            print(&text);
+            0
+        }
+        Err(why) => {
+            print(&format!("refused: {why}"));
+            1
+        }
+    }
+}
+
+/// Open `path` with the owner's keys and the test key, and say what it holds, one `<field> <value>` line each.
+///
+/// # Errors
+///
+/// Why it does not verify (unreadable, or a [`manifest::Refusal`]).
+fn verify_file(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_ENVELOPE + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let keys = [manifest::release_keys(), &[manifest::DEV_TEST_KEY]].concat();
+    let m = manifest::open(&bytes, &keys).map_err(|r| r.to_string())?;
+    let host = match m.files_host {
+        manifest::FilesHost::GitHub => "github",
+        manifest::FilesHost::NomoGg => "nomo.gg",
+    };
+    let file = |kind: FileKind| {
+        let spec = m.file(kind);
+        format!("{} {} {}", spec.sha256, spec.size, m.file_url(kind))
+    };
+    Ok(format!(
+        "ok: signed by {}\nversion {}\nbuild {}\nissued {}\nexpires {}\nfiles_host {host}\nengine {}\ndesktop {}",
+        m.signed_by,
+        m.version,
+        m.build,
+        m.issued,
+        m.expires,
+        file(FileKind::Engine),
+        file(FileKind::Desktop)
+    ))
 }
 
 #[cfg(test)]

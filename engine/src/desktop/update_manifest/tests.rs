@@ -250,6 +250,23 @@ fn the_placeholder_keys_verify_nothing_and_a_release_build_has_no_test_key() {
     assert!(!release_keys().contains(&DEV_TEST_KEY));
 }
 
+/// `release_keys_configured` (release CI's `update keys` check, and `nomo update`'s "not configured") takes only a
+/// real P-256 point: the placeholder, a mistyped key and a compressed one are all "not configured".
+#[test]
+fn only_a_real_p256_point_counts_as_a_configured_key() {
+    assert!(!is_p256_point(&[0; 65]), "the placeholder");
+    assert!(is_p256_point(&DEV_TEST_KEY.point), "a real key");
+    let mut typo = DEV_TEST_KEY.point;
+    typo[64] ^= 1;
+    assert!(!is_p256_point(&typo), "one byte off: not on the curve");
+    let mut compressed = DEV_TEST_KEY.point;
+    compressed[0] = 0x02;
+    assert!(!is_p256_point(&compressed), "not the uncompressed form");
+    // This tree still carries the placeholder, so both say so (the key PR flips them, with a test pinning the key).
+    assert!(main_key_is_placeholder());
+    assert!(!release_keys_configured());
+}
+
 #[test]
 fn a_malformed_envelope_is_refused_before_any_key_is_tried() {
     let signer = test_signer();
