@@ -323,7 +323,8 @@ aarch64 and macOS. It fails unless:
 - the five binaries (`nomo-darwin`, `nomo-linux-x86_64`, `nomo-linux-aarch64`, and since 2.5.8
   `nomo-windows-x86_64.exe`, NOM-320, and Nomo Desktop for Windows, `nomo-desktop-windows-x86_64.exe`,
   NOM-331) are committed with mode 755, and `plugin/bin` holds nothing else but
-  `SHA256SUMS`;
+  `SHA256SUMS` and Claude Code's hook launcher pair (NOM-333, since 2.5.8): `nomo-hook`, a byte copy of
+  `engine/nomo-hook.sh`, and `nomo-hook.exe`, a byte copy of `nomo-windows-x86_64.exe`, both mode 755;
 - `SHA256SUMS` lists exactly them and matches;
 - `engine/`, `rust-toolchain.toml` and `plugin.json` are unchanged since the commit that last touched
   `SHA256SUMS`, so the binaries are the build of the source beside them (any change there needs the release
@@ -489,8 +490,9 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
 - **sign:** checks the macOS files' SHA-256, then `tools/sign-macos.sh sign` joins them with `lipo`, runs
   the path check, signs with hardened runtime and notarises. Then `codesign --verify`, `--version` and
   `--dev-build` on the signed file.
-- **commit:** checks every file's SHA-256, writes `plugin/bin/SHA256SUMS`, then `git add -f` the five
-  files and the sums, commits `release: engine binaries for <version>` to the branch and pushes. A push
+- **commit:** checks every file's SHA-256, writes `plugin/bin/SHA256SUMS`, copies the hook launcher pair
+  (`engine/nomo-hook.sh` to `nomo-hook`, the Windows engine to `nomo-hook.exe`), then `git add -f` the five
+  files, the pair and the sums, commits `release: engine binaries for <version>` to the branch and pushes. A push
   made with the workflow's token starts no other workflow.
 
 What each job can reach:

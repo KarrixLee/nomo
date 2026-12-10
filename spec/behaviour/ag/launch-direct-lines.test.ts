@@ -1,16 +1,16 @@
 // AG: the 2.5.5 launch lines (plan 4.1, NOM-245): hook lines start the engine binary directly, with
 // today's run.sh and shim clauses behind it. Run against a real plugin copy (bin/ and the forwarding dist
-// files). Where a case removes run.sh, the line can only have reached the binary.
+// files). Where a case removes run.sh, the line can only have reached the binary. Claude Code's hooks are
+// exec form since NOM-333 (bin/nomo-hook + the entry), spawned here as Claude Code spawns them.
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, setupArgv, spec } from "../../harness";
+import { claudeHookArgv, PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, setupArgv, spec } from "../../harness";
 import { shell, SHIM_REV } from "./launch-kit";
 
 type Manifest = { hooks: Record<string, { hooks: { command: string }[] }[]> };
 const line = (file: string, event: string) =>
   (JSON.parse(readFileSync(file, "utf8")) as Manifest).hooks[event]![0]!.hooks[0]!.command;
-const CLAUDE = join(PLUGIN, "hooks", "hooks.json");
 const CODEX = join(PLUGIN, "hooks", "codex-hooks.json");
 const quiet = { NOMO_OUTBOX: "0" };
 const claudePrompt = (id: string) => ({ session_id: id, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
@@ -40,7 +40,7 @@ spec("BS-AG-800", "the new Claude and Codex lines deliver from a live root, and 
   onlyTheBinary(sb, claude);
   onlyTheBinary(sb, codex);
 
-  const a = await shell(sb, line(CLAUDE, "UserPromptSubmit"), { env: { CLAUDE_PLUGIN_ROOT: claude }, stdin: claudePrompt("s1") });
+  const a = await sb.exec(claudeHookArgv("UserPromptSubmit", claude), { env: { CLAUDE_PLUGIN_ROOT: claude }, stdin: claudePrompt("s1") });
   const b = await shell(sb, line(CODEX, "UserPromptSubmit"), { env: { PLUGIN_ROOT: codex }, stdin: codexPrompt(sb, "t1") });
   expect([a.exitCode, a.stdout, a.stderr, b.exitCode, b.stdout, b.stderr]).toEqual([0, "", "", 0, "", ""]);
   expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["s1", "t1"]);
@@ -164,4 +164,23 @@ spec("BS-AG-806", "the rollback recipe's step 1: `nomo-ai uninstall --cursor --d
   expect(r.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(sb.path("~/.cursor/hooks.json"), "utf8"))).toEqual(cursorSeed);
   expect(JSON.parse(readFileSync(sb.path("~/.config/devin/config.json"), "utf8"))).toEqual(devinSeed);
+});
+
+spec("BS-AG-810", "NOM-333: one hooks.json on every platform: each Claude Code hook, spawned as Claude Code spawns it (exec form, no shell), reaches the engine; launched without its argument it exits 0 in silence", { env: quiet, entries: ["cc-status"] }, async (sb) => {
+  // macOS and Linux run the sh launcher bin/nomo-hook, which execs the engine run.sh has proven (run.sh is
+  // removed, so only that clause can deliver). Windows completes the same command with .exe: the engine itself,
+  // with the extension-less launcher lying beside it, never run.
+  const root = sb.pluginCopy();
+  onlyTheBinary(sb, root);
+  const env = { CLAUDE_PLUGIN_ROOT: root };
+  const start = await sb.exec(claudeHookArgv("UserPromptSubmit", root), { env, stdin: claudePrompt("s1") });
+  const tool = await sb.exec(claudeHookArgv("PreToolUse", root), { env, stdin: { ...claudePrompt("s1"), hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } } });
+  expect([start.exitCode, start.stdout, start.stderr, tool.exitCode, tool.stdout, tool.stderr]).toEqual([0, "", "", 0, "", ""]);
+  expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["s1", "s1"]);
+  expect(await sb.phone.open(sb.relay.events()[0]!.blob)).toMatchObject({ status: "working", title: "hi" });
+
+  // A Claude Code before 2.1.139 ignores `args` and runs the command alone: nothing runs, nothing is said.
+  const bare = await sb.exec([claudeHookArgv("UserPromptSubmit", root)[0]!], { env, stdin: claudePrompt("s2") });
+  expect([bare.exitCode, bare.stdout, bare.stderr]).toEqual([0, "", ""]);
+  expect(sb.relay.events()).toHaveLength(2);
 });

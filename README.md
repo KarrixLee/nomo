@@ -515,6 +515,12 @@ real installs never set it, and anything that can set your agent's environment c
 
 - Wired by the plugin's `hooks.json` (no `settings.json` edits). Status hooks are silent: unpaired → no-op;
   relay down → 2 s POST timeout, exit 0. They cannot affect the session.
+- One `hooks.json` for macOS, Linux and Windows (NOM-333, 2.5.8). Each hook is exec form: Claude Code
+  starts `bin/nomo-hook` with the entry as its one argument, with no shell. On macOS and Linux that file is
+  a small sh launcher (`engine/nomo-hook.sh`) that execs the engine, or `scripts/run.sh` when the engine is
+  not proven yet, or the hook shim; on Windows Claude Code completes the name to `bin/nomo-hook.exe`,
+  which is the engine itself. It needs Claude Code 2.1.139 or newer (the first with `args`); an older one
+  runs the launcher with no argument, and it exits 0 in silence.
 - `PermissionRequest` (timeout 24 h) is the only hook that answers. **"Always allow (this session)"
   stays in this session:** Claude Code often marks its suggested rules (e.g. `Bash(bun test:*)`) to be
   saved to `.claude/settings.local.json`; Nomo keeps the allow rules, extra directories and mode

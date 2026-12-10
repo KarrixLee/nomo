@@ -37,4 +37,13 @@ esac
 mkdir -p "$repo/plugin/bin"
 cp "$target_dir/$profile/nomo$exe" "$repo/plugin/bin/$name.tmp"
 mv "$repo/plugin/bin/$name.tmp" "$repo/plugin/bin/$name"
-echo "dev-bin: plugin/bin/$name ($profile, $version)"
+# Claude Code's hook launcher pair (NOM-333), as the release workflow ships it: plugin/hooks/hooks.json runs
+# bin/nomo-hook, which is engine/nomo-hook.sh on macOS and Linux and the engine itself on Windows.
+cp "$repo/engine/nomo-hook.sh" "$repo/plugin/bin/nomo-hook.tmp"
+chmod 755 "$repo/plugin/bin/nomo-hook.tmp"
+mv "$repo/plugin/bin/nomo-hook.tmp" "$repo/plugin/bin/nomo-hook"
+if [ -n "$exe" ]; then
+  cp "$repo/plugin/bin/$name" "$repo/plugin/bin/nomo-hook.exe.tmp"
+  mv "$repo/plugin/bin/nomo-hook.exe.tmp" "$repo/plugin/bin/nomo-hook.exe"
+fi
+echo "dev-bin: plugin/bin/$name ($profile, $version) and its hook launcher"

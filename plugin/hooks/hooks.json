@@ -1,46 +1,46 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ],
     "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ],
     "PreToolUse": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ],
     "PostToolUse": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ],
     "Notification": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ],
     "PermissionRequest": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-permission; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-permission.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-permission; exit 0", "timeout": 86400 }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-permission"], "timeout": 86400 }] }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ],
     "SessionEnd": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ],
     "StopFailure": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ],
     "PostToolUseFailure": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ],
     "PreCompact": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0", "timeout": 10 }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"], "timeout": 10 }] }
     ],
     "PostCompact": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ],
     "Elicitation": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0", "timeout": 10 }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"], "timeout": 10 }] }
     ],
     "ElicitationResult": [
-      { "hooks": [{ "type": "command", "command": "NOMOR=\"${CLAUDE_PLUGIN_ROOT}\"; NOMOS=\"$HOME/.config/cc-status/hook-shim.sh\"; if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/bin/$NOMOB\" ] && [ \"$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB\" -nt \"$NOMOR/bin/$NOMOB\" ] && exec \"$NOMOR/bin/$NOMOB\" cc-status; [ -n \"$NOMOR\" ] && [ -x \"$NOMOR/scripts/run.sh\" ] && exec \"$NOMOR/scripts/run.sh\" \"$NOMOR/dist/cc-status.mjs\"; [ -x \"$NOMOS\" ] && [ -O \"$NOMOS\" ] && exec \"$NOMOS\" cc-status; exit 0" }] }
+      { "hooks": [{ "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", "args": ["cc-status"] }] }
     ]
   }
 }

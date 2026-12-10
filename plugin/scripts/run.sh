@@ -221,14 +221,15 @@ nomo_no_engine() {
   # NOM-264), so it cannot start there whatever its state. One fork, on this failure path only.
   # Windows (NOM-305): Git Bash, MSYS2 and Cygwin run this file and land on a Linux build that can never
   # start there, so the generic lines below would send the user to reinstall or chmod it. What does work on
-  # Windows (2.5.8, NOM-331) is `npx nomo-ai`: it installs the Windows engine, pairs, and shows usage limits.
-  # Every way in on Windows ends here: no engine-ok stamp is ever written there, so hook lines and the shim
-  # come through this file. Plain ASCII: a Windows console may not print UTF-8.
+  # Windows (2.5.8) is `npx nomo-ai` (NOM-331: the Windows engine, pairing, usage limits) and Claude Code's
+  # hooks (NOM-333: exec form, so Claude Code starts bin/nomo-hook.exe itself and never comes here). What
+  # still comes here is a slash command run through Git Bash, and anything else that runs the sh files.
+  # Plain ASCII: a Windows console may not print UTF-8.
   case "$(uname -sr 2>/dev/null)" in
     'Darwin '[0-9].*|'Darwin '1[0-9].*|'Darwin '20.*) printf 'Nomo needs macOS 12 or newer.\n'; exit 1 ;;
     MINGW*|MSYS*|CYGWIN*)
-      printf "%s %s %s\n" "Nomo's agent sessions aren't on Windows yet." \
-        "To pair this computer for usage limits, run npx nomo-ai in PowerShell." \
+      printf "%s %s %s\n" "Nomo's commands don't run in Git Bash yet." \
+        "To pair this computer or check it, run npx nomo-ai in PowerShell." \
         "Details: https://docs.nomo.gg/setup/install"
       exit 1 ;;
   esac

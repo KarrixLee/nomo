@@ -698,14 +698,16 @@ mod tests {
             let commands = group["hooks"].as_array().unwrap();
             assert_eq!(commands.len(), 1, "{manifest}");
             assert_eq!(commands[0]["timeout"], timeout, "{manifest}");
-            // The shim fallback names the entry as its own argv word.
-            assert!(
-                commands[0]["command"]
+            // Claude's hooks are exec form (NOM-333): the entry is the launcher's one argument. Codex's shell
+            // line names it to the shim fallback as its own argv word.
+            let names_entry = match commands[0].get("args") {
+                Some(args) => *args == serde_json::json!([entry]),
+                None => commands[0]["command"]
                     .as_str()
                     .unwrap()
                     .contains(&format!("\"$NOMOS\" {entry};")),
-                "{manifest}"
-            );
+            };
+            assert!(names_entry, "{manifest}");
             let deciders: Vec<&str> = hooks
                 .iter()
                 .filter(|(_, groups)| groups.to_string().contains(entry))
