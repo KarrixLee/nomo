@@ -1,4 +1,4 @@
-//! Nomo Desktop follows the plugin (Windows, owner 2026-12-10): when a NEWER engine build runs on a computer
+//! Nomo Desktop follows the plugin (Windows, owner 2026-12-10): when a NEWER engine version runs on a computer
 //! whose install folder (`desktop::install`) holds an older one, the folder is brought up to this build, and
 //! the helper and Nomo Desktop move onto the new files. No "run setup again" step.
 //!
@@ -6,16 +6,23 @@
 //! (`ownership::helper_program`, which already reads the folder's build stamp). It never copies anything
 //! itself: a hook's whole budget is a few ms (~180 ms on Windows), and two ~10 MB copies plus an antivirus scan
 //! are not. It starts `nomo desktop-update` instead of the helper, detached as the helper would be, and that
-//! process installs and then starts the helper from the new copy. One process, no wait, no polling: the hook
-//! pays exactly the spawn it was going to pay.
+//! process installs and then starts what runs from the new copy. The hook pays exactly the spawn it was going
+//! to pay.
 //!
-//! Never downgrades ([`decide`]): only a strictly newer version, or the same version built from other sources,
-//! replaces the folder's build. Two plugins at different versions on one computer (Claude Code's cache and
-//! `~/.nomo`) settle on the newer one: the older one never replaces it, so nothing goes back and forth.
+//! Never downgrades, never swaps back and forth ([`decide`]): only a strictly newer version replaces the
+//! folder's build. The same version with another build stamp is kept: one release version has several builds
+//! (2.5.8 has three Windows stamps), and two plugin copies of one version would otherwise swap the folder
+//! without end (only a developer's build replaces it, to test this very path; `nomo setup` installs any build
+//! by hand). Two plugins at different versions on one computer (Claude Code's cache and `~/.nomo`) settle on
+//! the newer one.
 //!
-//! Fails quietly: a failed copy leaves the old pair working (`install::install_checked` puts a file back), is
-//! traced (`desktop-update`), and this build tries at most [`MAX_ATTEMPTS`] times in all (`update-tried`, beside
-//! the stamp), never in a loop. `nomo setup` still installs any build by hand.
+//! What is copied is what the plugin ships: both files are checked against the `SHA256SUMS` beside them
+//! before anything is copied (a half-updated `~/.nomo` never pairs a new engine with an old Nomo Desktop), and
+//! each copy again inside the install folder (`install::install_staged`).
+//!
+//! Fails quietly: a failed install puts the old pair and its stamp back (a new Nomo Desktop that does not come
+//! up included: [`apply`]'s health check), is traced (`desktop-update`), and this build tries at most
+//! [`MAX_ATTEMPTS`] times in all (`update-tried`, beside the stamp), never in a loop.
 //!
 //! macOS and Linux need none of this: there is no install folder. A helper runs from the plugin's own file,
 //! which Unix can replace while it runs, and a hook of a newer build replaces an older helper; the Mac's Nomo
@@ -23,6 +30,7 @@
 
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -45,29 +53,33 @@ pub(crate) const TRIED_FILE: &str = "update-tried";
 /// build until `nomo setup` (or a newer build) replaces it.
 pub const MAX_ATTEMPTS: u32 = 2;
 
+/// The checksums the release ships beside the binaries (`plugin/bin/SHA256SUMS`).
+const SUMS_FILE: &str = "SHA256SUMS";
+
 /// What a build does about the install folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     /// The folder holds this very build.
     Current,
-    /// Leave it: a newer build, one we cannot read, or this build gave up on it.
+    /// Leave it: a newer version, the same version, one we cannot read, or this build gave up on it.
     Keep,
     /// Install this build over it.
     Replace,
 }
 
 /// THE RULE, pure. `mine`: this build's `<version> <build stamp>`. `installed`: the folder's stamp (`None`:
-/// missing or unreadable). `attempts`: how often THIS build already tried ([`TRIED_FILE`]).
+/// missing or unreadable). `attempts`: how often THIS build already tried ([`TRIED_FILE`]). `dev_build`: a
+/// developer's build (`DEV_BUILD`).
 ///
 /// - the same stamp: [`Decision::Current`];
 /// - this build tried [`MAX_ATTEMPTS`] times: keep;
-/// - no stamp: an install that is running or was cut off (a failed one puts the old stamp back). An unknown
-///   version is never ordered (`version_outranks` is never asked with `None`): only this build's own try, which
-///   it began against a stamp it outranked, is taken up again (its retry, or the run in progress, which a
-///   second updater finds busy); any other build keeps it;
-/// - a stamp: replace only a strictly older version ([`version_outranks`], fail-safe on what it cannot read), or
-///   the same version with another build stamp ([`build_differs`]). An older build never replaces a newer one.
-pub fn decide(mine: &str, installed: Option<&str>, attempts: u32) -> Decision {
+/// - no stamp: an install that was cut off (a running one keeps the old stamp until its commit, and a failed
+///   one puts it back): replace, within the tries, so the folder recovers (a second updater that finds one
+///   running finds `setup.lock` held and does nothing). The version is never ordered against an unknown one;
+/// - a stamp: replace only a strictly older version ([`version_outranks`], fail-safe on what it cannot read). The
+///   same version with another build stamp is kept (several builds of one release would swap the folder back and
+///   forth), except by a developer's build ([`build_differs`]). An older build never replaces a newer one.
+pub fn decide(mine: &str, installed: Option<&str>, attempts: u32, dev_build: bool) -> Decision {
     if installed == Some(mine) {
         return Decision::Current;
     }
@@ -75,16 +87,12 @@ pub fn decide(mine: &str, installed: Option<&str>, attempts: u32) -> Decision {
         return Decision::Keep;
     }
     let Some(installed) = installed else {
-        return if attempts > 0 {
-            Decision::Replace
-        } else {
-            Decision::Keep
-        };
+        return Decision::Replace;
     };
     let (my_version, my_build) = split(mine);
     let (version, build) = split(installed);
     let newer = version_outranks(my_version, Some(version));
-    let rebuilt = my_version == version && build_differs(build, my_build);
+    let rebuilt = dev_build && my_version == version && build_differs(build, my_build);
     if newer || rebuilt {
         Decision::Replace
     } else {
@@ -100,8 +108,8 @@ fn split(stamp: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// How often this build (`mine`) already tried to install itself into `dir`: [`TRIED_FILE`] when it names
-/// this build, else 0.
+/// How often the build `mine` already tried to install itself into `dir`: [`TRIED_FILE`] when it names that
+/// build, else 0.
 fn attempts(dir: &Path, mine: &str) -> u32 {
     fsx::read_limited(&dir.join(TRIED_FILE), 128).map_or(0, |text| {
         text.trim()
@@ -116,19 +124,22 @@ fn attempts(dir: &Path, mine: &str) -> u32 {
 /// tiny read ([`TRIED_FILE`]), never the executables.
 pub fn due(dir: &Path, stamp: Option<&str>) -> bool {
     let mine = install::this_build();
-    decide(&mine, stamp, attempts(dir, &mine)) == Decision::Replace
+    decide(
+        &mine,
+        stamp,
+        attempts(dir, &mine),
+        crate::hook::shim_upkeep::DEV_BUILD,
+    ) == Decision::Replace
 }
 
 /// What happened to Nomo Desktop after an install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesktopStart {
-    /// Started on the new copy, and it holds the slot (a running older one handed over to it).
-    Started,
-    /// Not started: none ran, and start at sign-in does not say it should run (off, opted out, unpaired). The
-    /// helper was started from the new copy instead.
-    NotWanted,
-    /// Not started: this process runs elevated, where Nomo Desktop would too. The helper was started instead.
-    Elevated,
+    /// It ran: started again on the new copy, and the new one holds the slot.
+    Restarted,
+    /// None ran when the update began (never started over the user's quit): the helper was started from the
+    /// new copy instead.
+    NotRunning,
     /// Not started: a test run (`NOMO_SKIP_WATCHDOG=1`).
     Skipped,
 }
@@ -136,9 +147,8 @@ pub enum DesktopStart {
 impl DesktopStart {
     pub fn as_str(self) -> &'static str {
         match self {
-            DesktopStart::Started => "started",
-            DesktopStart::NotWanted => "not-wanted",
-            DesktopStart::Elevated => "elevated",
+            DesktopStart::Restarted => "restarted",
+            DesktopStart::NotRunning => "not-running",
             DesktopStart::Skipped => "skipped",
         }
     }
@@ -160,21 +170,36 @@ impl<'a> Checked<'a> {
     }
 }
 
-/// Why [`apply`] did not install.
+/// Why [`apply`] did not install. The old pair and its stamp are back in every case (unless the message says
+/// putting them back failed too).
 #[derive(Debug)]
 pub enum ApplyError {
-    /// The copy, a check or a rename failed: the old pair and its stamp are back.
+    /// This process runs elevated: Nomo Desktop and the helper would too, out of a normal `uninstall`'s reach.
+    /// Nothing was touched.
+    Elevated,
+    /// The copy, a check, a rename or the stamp failed (the full error, with any failed roll-back).
     Install(io::Error),
-    /// The new Nomo Desktop did not hold the slot within ~5 s (or could not be started): it was stopped and
-    /// the old pair and its stamp put back. The caller records the build as bad.
-    DesktopNotUp,
+    /// The new Nomo Desktop did not hold the slot within [`HEALTH_WAIT`]: it was stopped and the old pair put
+    /// back. The caller records the build as bad. `roll_back`: why putting the old pair back failed, if it did.
+    DesktopNotUp {
+        why: String,
+        roll_back: Option<String>,
+    },
 }
 
-impl ApplyError {
-    pub fn as_str(&self) -> String {
+impl std::fmt::Display for ApplyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ApplyError::Install(e) => e.kind().to_string(),
-            ApplyError::DesktopNotUp => "desktop-not-up".to_owned(),
+            ApplyError::Elevated => f.write_str("elevated: not updated"),
+            ApplyError::Install(e) => write!(f, "{e}"),
+            ApplyError::DesktopNotUp {
+                why,
+                roll_back: None,
+            } => write!(f, "desktop-not-up: {why}"),
+            ApplyError::DesktopNotUp {
+                why,
+                roll_back: Some(back),
+            } => write!(f, "desktop-not-up: {why}; {back}"),
         }
     }
 }
@@ -185,25 +210,40 @@ pub struct InstallLock {
     _file: std::fs::File,
 }
 
+/// How long a new Nomo Desktop may take to hold the slot: an older one's takeover (asked, the grace, then a hard
+/// stop and [`super::TAKEOVER_WAIT`]) plus the time an antivirus takes over a fresh unsigned `.exe` on its first
+/// start (the ~5 s `install::start_companion_checked` allows). 12 s on Windows.
+pub const HEALTH_WAIT: Duration = TAKEOVER_GRACE
+    .saturating_add(super::TAKEOVER_WAIT)
+    .saturating_add(super::SETTLE_POLL.saturating_mul(install::START_TRIES));
+/// Windows asks the older companion to stop and waits this long before a hard stop.
+#[cfg(windows)]
+const TAKEOVER_GRACE: Duration = ownership::STOP_GRACE;
+/// Unix stops it with SIGTERM at once.
+#[cfg(not(windows))]
+const TAKEOVER_GRACE: Duration = Duration::ZERO;
+
 /// THE REUSABLE STEP (the downloading self-updater calls it too). Under `setup.lock` (`_lock`), install
 /// `engine` and `companion` into `dir`, each copy checked against its SHA-256 inside the folder
-/// (`install::install_staged`; a running file is renamed aside), with `stamp` (`<version> <build stamp>` of
-/// the build BEING INSTALLED, which is not the running build when an old engine installs a downloaded one),
-/// then move what runs onto the new copy:
-/// - Nomo Desktop, when one was running or start at sign-in says it should run (on, and paired): started from
-///   the new copy, where a running older one hands over to it (`claim_companion`). THE HEALTH CHECK: unless the
-///   new one holds the slot within ~5 s, it is stopped and the old pair and stamp go back
-///   ([`ApplyError::DesktopNotUp`]). Its path never changes, so the sign-in entry and the user's Task Manager
-///   switch stay as they are, and its first login-item sync finds nothing to do (#116's rules hold as at any
-///   start). A GUI program started with no window: nothing flashes. It starts the helper itself.
+/// (`install::install_staged`; a running file is renamed aside), and move what runs onto the new copy:
+/// - Nomo Desktop, only when one ran as the update began (one the user quit is never started): started from
+///   the new copy, where the running older one hands over to it (`claim_companion`). THE HEALTH CHECK: unless the
+///   new one holds the slot within [`HEALTH_WAIT`] (it exits, or never claims), it is stopped and the old pair
+///   goes back ([`ApplyError::DesktopNotUp`]), and the old one is started again if it already quit. Its path
+///   never changes, so the sign-in entry and the user's Task Manager switch stay as they are, and its first
+///   login-item sync finds nothing to do (#116's rules hold as at any start). A GUI program started with no
+///   window: nothing flashes. It starts the helper itself.
 /// - Otherwise the helper: an older one is replaced by one started from the new `nomo.exe` (the hook's own rule,
 ///   `ownership::ensure_helper_with`), so no helper is left running from a plugin folder.
 ///
-/// `skip_start`: a test run, nothing is started.
+/// `stamp` (`<version> <build stamp>` of the build BEING INSTALLED, which is not the running build when an old
+/// engine installs a downloaded one) is written only after the health check passed; until then the folder keeps
+/// its old stamp. Refused when this process runs elevated (not in a test run, as setup). `skip_start`: a test run, nothing is
+/// started.
 ///
 /// # Errors
 ///
-/// [`ApplyError`]; the folder then holds its old pair under its old stamp.
+/// [`ApplyError`].
 pub fn apply(
     _lock: &InstallLock,
     dir: &Path,
@@ -213,48 +253,53 @@ pub fn apply(
     paths: &StatePaths,
     skip_start: bool,
 ) -> Result<(Installed, DesktopStart), ApplyError> {
+    // As setup: a test run starts nothing, so nothing would run elevated.
+    if !skip_start && install::starts_elevated(&crate::base::paths::process_env) {
+        return Err(ApplyError::Elevated);
+    }
     let desktop_ran = super::companion_alive(paths);
     let mut staged = install::install_staged(dir, engine.source(), companion.source(), stamp)
         .map_err(ApplyError::Install)?;
     if skip_start {
-        return Ok((staged.commit(), DesktopStart::Skipped));
+        let installed = staged.commit(stamp).map_err(ApplyError::Install)?;
+        return Ok((installed, DesktopStart::Skipped));
     }
-    let desktop = if !desktop_ran && !wants_desktop(paths) {
-        DesktopStart::NotWanted
-    } else if install::starts_elevated(&crate::base::paths::process_env) {
-        DesktopStart::Elevated
-    } else if start_desktop_checked(&staged.installed.companion, stamp, paths) {
-        DesktopStart::Started
-    } else {
-        // Best-effort: what could not be put back, the next install (or `nomo setup`) replaces.
-        let rolled_back = staged.roll_back().is_ok();
+    if desktop_ran
+        && let Err(why) = start_desktop_checked(&staged.installed.companion, stamp, paths)
+    {
+        let roll_back = staged.roll_back().err().map(|e| e.to_string());
         // The old one may have quit already, asked by the new one before it was stopped: start it again on
         // the old pair, so the computer is not left without a Nomo Desktop.
-        if rolled_back && desktop_ran && !super::companion_alive(paths) {
+        if roll_back.is_none() && !super::companion_alive(paths) {
             let _ = install::start_companion(&staged.installed.companion);
         }
-        return Err(ApplyError::DesktopNotUp);
-    };
-    let installed = staged.commit();
-    if desktop != DesktopStart::Started {
-        ownership::ensure_helper_with(&paths.watchdog_pid(), false, false, &mut || {
-            // Raced or refused: the next hook starts one.
-            let _ = ownership::spawn_detached(&installed.engine, &["cc-watchdog"]);
-        });
+        return Err(ApplyError::DesktopNotUp { why, roll_back });
     }
-    Ok((installed, desktop))
+    let installed = staged.commit(stamp).map_err(ApplyError::Install)?;
+    if desktop_ran {
+        return Ok((installed, DesktopStart::Restarted));
+    }
+    ownership::ensure_helper_with(&paths.watchdog_pid(), false, false, &mut || {
+        // Raced or refused: the next hook starts one.
+        let _ = ownership::spawn_detached(&installed.engine, &["cc-watchdog"]);
+    });
+    Ok((installed, DesktopStart::NotRunning))
 }
 
-/// Start the companion and wait (up to ~5 s, `install::START_TRIES`) until a live Nomo Desktop of `stamp` holds
-/// the slot: the one just started (its pidfile names it), or one of that build already running (the one just
-/// started then exits at once). An older one still handing over does not count. When none does, the one started
-/// is stopped (in-process, no `taskkill`), so nothing runs the files about to be put back.
-fn start_desktop_checked(companion: &Path, stamp: &str, paths: &StatePaths) -> bool {
-    let Ok(mut child) = ownership::spawn_detached(companion, &[]) else {
-        return false;
-    };
+/// Start the companion and wait (up to [`HEALTH_WAIT`]) until a live Nomo Desktop of `stamp` holds the slot:
+/// the one just started (its pidfile names it), or one of that build already running (the one just started
+/// then exits at once). An older one still handing over does not count. The one started exiting otherwise ends
+/// the wait at once. When none holds it, the one started is stopped (in-process, no `taskkill`), so nothing
+/// runs the files about to be put back.
+///
+/// # Errors
+///
+/// Why it is not up, for the trace.
+fn start_desktop_checked(companion: &Path, stamp: &str, paths: &StatePaths) -> Result<(), String> {
+    let mut child =
+        ownership::spawn_detached(companion, &[]).map_err(|e| format!("could not start: {e}"))?;
     let pid = child.id();
-    let up = super::within(install::START_TRIES, || {
+    let holds = || {
         super::companion_alive(paths)
             && ownership::read_pidfile(&paths.companion_pid()).is_some_and(|h| {
                 h.pid.0 == pid
@@ -263,19 +308,31 @@ fn start_desktop_checked(companion: &Path, stamp: &str, paths: &StatePaths) -> b
                         .zip(h.build.as_deref())
                         .is_some_and(|(v, b)| stamp.split_once(' ') == Some((v, b)))
             })
-    });
-    if !up {
-        let _ = child.kill();
-        let _ = child.wait();
+    };
+    let deadline = Instant::now() + HEALTH_WAIT;
+    // ponytail: SETTLE_POLL checks of a bounded wait (≤ HEALTH_WAIT, once per update, never in a hook); a watch
+    // on companion.pid plus a thread waiting on the child is the upgrade, at the cost of the in-process kill.
+    loop {
+        if holds() {
+            return Ok(());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return if holds() {
+                Ok(())
+            } else {
+                Err(format!("it exited ({status})"))
+            };
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "it did not hold the slot within {} s",
+                HEALTH_WAIT.as_secs()
+            ));
+        }
+        std::thread::sleep(super::SETTLE_POLL);
     }
-    up
-}
-
-/// None ran: should one? Only while paired and start at sign-in is on (never over the user's "off", Nomo's
-/// opt-out, or an item the OS turned off).
-fn wants_desktop(paths: &StatePaths) -> bool {
-    crate::base::config::load_config(paths).is_some()
-        && super::login_item::report(paths) == super::login_item::Report::On
 }
 
 /// `setup.lock` in the state folder, the lock `nomo setup` and `uninstall` hold while they change the install
@@ -300,7 +357,8 @@ pub enum Outcome {
     Updated(DesktopStart),
     /// Another install runs: nothing done, that one starts what runs.
     Busy,
-    /// The folder does not need this build (another install finished first, or a newer build).
+    /// The folder does not need this build (another install finished first, a newer or the same version, or
+    /// this build is done trying).
     Kept,
     /// Not installed (why, for the trace): the old pair stays, and the helper was started from this build's
     /// own file, as before this feature.
@@ -314,54 +372,110 @@ fn sha256_of(file: &Path) -> io::Result<String> {
     )))
 }
 
+/// The hash `sums` (a `SHA256SUMS` text: `<hex>  <name>` per line) lists for `name`.
+fn listed<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
+    sums.lines().find_map(|line| {
+        let (hash, file) = line.split_once(char::is_whitespace)?;
+        // `sha256sum`'s binary-mode marker.
+        (file.trim_start().trim_start_matches('*') == name
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(hash)
+    })
+}
+
+/// The plugin's pair, each file's SHA-256 checked against the `SHA256SUMS` beside it, before anything is copied.
+///
+/// # Errors
+///
+/// Why the pair is not the one the release ships: no `SHA256SUMS`, a file it does not list, another hash.
+fn shipped_pair(engine: &Path, companion: &Path) -> Result<[String; 2], String> {
+    let sums_file = engine
+        .parent()
+        .map(|bin| bin.join(SUMS_FILE))
+        .ok_or("no plugin folder")?;
+    let sums =
+        fsx::read_limited(&sums_file, 4096).map_err(|_| format!("no readable {SUMS_FILE}"))?;
+    let check = |file: &Path| {
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("an unnamed file")?;
+        let want =
+            listed(&sums, name).ok_or_else(|| format!("{SUMS_FILE} does not list {name}"))?;
+        let got = sha256_of(file).map_err(|e| format!("{name}: {e}"))?;
+        if got.eq_ignore_ascii_case(want) {
+            Ok(got)
+        } else {
+            Err(format!("{name} is not the file {SUMS_FILE} lists"))
+        }
+    };
+    Ok([check(engine)?, check(companion)?])
+}
+
 /// `nomo desktop-update` with its facts passed in: `engine` is this build's own file (the plugin's), whose
-/// Nomo Desktop is beside it. Re-decides under [`install_lock`], counts the try in [`TRIED_FILE`] BEFORE the
-/// copy (a try cut off half way counts too), hashes both files (each copy is checked against what was read
-/// here, so a file swapped while it is copied is refused), [`apply`]s with this build's stamp, and traces one
-/// `desktop-update` line with the builds. A new Nomo Desktop that did not come up marks this build as done
-/// trying: it is never tried again.
-pub fn run(dir: &Path, engine: &Path, paths: &StatePaths, skip_start: bool) -> Outcome {
-    let mine = install::this_build();
+/// Nomo Desktop is beside it; `mine` its `<version> <build stamp>`. Skipped when this process runs elevated.
+/// Re-decides under [`install_lock`] (a missing stamp there is an install that was cut off), counts the try in
+/// [`TRIED_FILE`] BEFORE the copy (a try cut off half way counts too), checks the pair against the plugin's
+/// `SHA256SUMS`, [`apply`]s with `mine`, and traces one `desktop-update` line with the builds, whatever the end.
+pub fn run(dir: &Path, engine: &Path, mine: &str, paths: &StatePaths, skip_start: bool) -> Outcome {
+    let dev = crate::hook::shim_upkeep::DEV_BUILD;
+    let installed_build = install::installed_build(dir);
+    let trace_end = |outcome: Outcome, from: Option<&str>, attempt: Option<u32>| {
+        trace(paths, from, mine, &outcome, attempt);
+        outcome
+    };
+    // Setup refuses an elevated terminal too: Nomo Desktop and the helper would run elevated. A test run starts
+    // nothing, so nothing would run elevated (setup's own exception).
+    if !skip_start && install::starts_elevated(&crate::base::paths::process_env) {
+        start_own_helper(engine, paths, skip_start);
+        return trace_end(
+            Outcome::Failed(ApplyError::Elevated.to_string()),
+            installed_build.as_deref(),
+            None,
+        );
+    }
     // Nothing to do (several hooks started one each, and another finished first): the lock is never touched.
-    if !due(dir, install::installed_build(dir).as_deref()) {
-        return Outcome::Kept;
+    if decide(mine, installed_build.as_deref(), attempts(dir, mine), dev) != Decision::Replace {
+        return trace_end(Outcome::Kept, installed_build.as_deref(), None);
     }
     let lock = match install_lock(paths) {
         Ok(lock) => lock,
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Outcome::Busy,
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            return trace_end(Outcome::Busy, installed_build.as_deref(), None);
+        }
         Err(e) => {
             // The hook asked for a helper and nobody else will start one.
             start_own_helper(engine, paths, skip_start);
-            let outcome = Outcome::Failed(format!("lock: {}", e.kind()));
-            trace(
-                paths,
-                install::installed_build(dir).as_deref(),
-                &mine,
-                &outcome,
-                0,
+            return trace_end(
+                Outcome::Failed(format!("lock: {e}")),
+                installed_build.as_deref(),
+                None,
             );
-            return outcome;
         }
     };
     let from = install::installed_build(dir);
-    let tried = attempts(dir, &mine);
-    if decide(&mine, from.as_deref(), tried) != Decision::Replace {
-        return Outcome::Kept;
+    let tried = attempts(dir, mine);
+    if decide(mine, from.as_deref(), tried, dev) != Decision::Replace {
+        return trace_end(Outcome::Kept, from.as_deref(), None);
     }
     let tried_file = dir.join(TRIED_FILE);
-    let mark = |n: u32| {
-        // Unwritable: then nothing can be installed there either, and the install fails the same way.
-        let _ = fsx::atomic_write(
-            &tried_file,
-            format!("{mine} {n}").as_bytes(),
-            Some(fsx::MODE_OWNER_ONLY),
-        );
-    };
-    mark(tried + 1);
-    let applied = match crate::setup::windows::companion_beside(engine) {
-        None => Err(ApplyError::Install(io::ErrorKind::NotFound.into())),
-        Some(companion) => match (sha256_of(engine), sha256_of(&companion)) {
-            (Ok(engine_sha), Ok(companion_sha)) => apply(
+    // Unwritable: then nothing can be installed there either, and the install fails the same way.
+    let _ = fsx::atomic_write(
+        &tried_file,
+        format!("{mine} {}", tried + 1).as_bytes(),
+        Some(fsx::MODE_OWNER_ONLY),
+    );
+    let applied = crate::setup::windows::companion_beside(engine)
+        .ok_or_else(|| {
+            format!(
+                "no {} beside the engine",
+                crate::setup::windows::COMPANION_PUBLISHED
+            )
+        })
+        .and_then(|companion| {
+            let [engine_sha, companion_sha] = shipped_pair(engine, &companion)?;
+            apply(
                 &lock,
                 dir,
                 Checked {
@@ -372,29 +486,24 @@ pub fn run(dir: &Path, engine: &Path, paths: &StatePaths, skip_start: bool) -> O
                     path: &companion,
                     sha256: &companion_sha,
                 },
-                &mine,
+                mine,
                 paths,
                 skip_start,
-            ),
-            (Err(e), _) | (_, Err(e)) => Err(ApplyError::Install(e)),
-        },
-    };
+            )
+            .map_err(|e| e.to_string())
+        });
     let outcome = match applied {
         Ok((_, desktop)) => {
             fsx::remove_if_present(&tried_file);
             Outcome::Updated(desktop)
         }
-        Err(e) => {
-            if matches!(e, ApplyError::DesktopNotUp) {
-                mark(MAX_ATTEMPTS);
-            }
+        Err(why) => {
             start_own_helper(engine, paths, skip_start);
-            Outcome::Failed(e.as_str())
+            Outcome::Failed(why)
         }
     };
     drop(lock);
-    trace(paths, from.as_deref(), &mine, &outcome, tried + 1);
-    outcome
+    trace_end(outcome, from.as_deref(), Some(tried + 1))
 }
 
 /// What the hook would have done without this feature: the helper from this build's own file.
@@ -406,15 +515,22 @@ fn start_own_helper(engine: &Path, paths: &StatePaths, skip_start: bool) {
     }
 }
 
-/// `{event:"desktop-update",result,from,to,attempt,desktop?,why?}`: one line per install tried.
-fn trace(paths: &StatePaths, from: Option<&str>, to: &str, outcome: &Outcome, attempt: u32) {
+/// `{event:"desktop-update",result,from,to,attempt?,desktop?,why?}`: one line per run.
+fn trace(
+    paths: &StatePaths,
+    from: Option<&str>,
+    to: &str,
+    outcome: &Outcome,
+    attempt: Option<u32>,
+) {
     #[derive(Serialize)]
     struct Line<'a> {
         event: &'static str,
         result: &'static str,
         from: Option<&'a str>,
         to: &'a str,
-        attempt: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attempt: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         desktop: Option<&'static str>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -423,7 +539,8 @@ fn trace(paths: &StatePaths, from: Option<&str>, to: &str, outcome: &Outcome, at
     let (result, desktop, why) = match outcome {
         Outcome::Updated(desktop) => ("updated", Some(desktop.as_str()), None),
         Outcome::Failed(why) => ("failed", None, Some(why.as_str())),
-        Outcome::Busy | Outcome::Kept => return,
+        Outcome::Busy => ("busy", None, None),
+        Outcome::Kept => ("kept", None, None),
     };
     TraceFile::new(paths.session_trace()).write(
         Clock::real().now(),
@@ -453,7 +570,13 @@ pub fn main() -> i32 {
             install::windows_install_dir(&process_env),
             std::env::current_exe(),
         ) {
-            run(&dir, &engine, &paths, seams.skip_helper);
+            run(
+                &dir,
+                &engine,
+                &install::this_build(),
+                &paths,
+                seams.skip_helper,
+            );
         }
     }
     0
@@ -467,126 +590,203 @@ mod tests {
     const OLD: &str = "2.5.9 aaaa";
     const NEW: &str = "2.5.10 bbbb";
 
+    /// `(mine, installed, attempts, dev_build, want, why)`.
+    type Case = (
+        &'static str,
+        Option<&'static str>,
+        u32,
+        bool,
+        Decision,
+        &'static str,
+    );
+    const CASES: &[Case] = &[
+        (
+            NEW,
+            Some(OLD),
+            0,
+            false,
+            Decision::Replace,
+            "a newer version replaces an older one",
+        ),
+        (
+            OLD,
+            Some(NEW),
+            0,
+            false,
+            Decision::Keep,
+            "never an older version over a newer one",
+        ),
+        (
+            NEW,
+            Some(NEW),
+            0,
+            false,
+            Decision::Current,
+            "the same build: nothing to do",
+        ),
+        (
+            NEW,
+            Some(NEW),
+            5,
+            false,
+            Decision::Current,
+            "the same build, whatever was tried",
+        ),
+        (
+            "2.5.10 cccc",
+            Some(NEW),
+            0,
+            false,
+            Decision::Keep,
+            "a release: the same version is kept",
+        ),
+        (
+            "2.5.10 cccc",
+            Some(NEW),
+            0,
+            true,
+            Decision::Replace,
+            "a developer's build of it replaces",
+        ),
+        (
+            "2.5.10",
+            Some(NEW),
+            0,
+            true,
+            Decision::Keep,
+            "no build stamp of ours: not a different build",
+        ),
+        (
+            "2.10.0 x",
+            Some("2.9.0 y"),
+            0,
+            false,
+            Decision::Replace,
+            "numeric, not text: 2.10 beats 2.9",
+        ),
+        (
+            NEW,
+            Some("garbage"),
+            0,
+            false,
+            Decision::Keep,
+            "a stamp we cannot read: keep",
+        ),
+        (
+            "0.0.0-dev x",
+            Some(OLD),
+            0,
+            true,
+            Decision::Keep,
+            "a developer build never replaces a release",
+        ),
+        (
+            NEW,
+            None,
+            0,
+            false,
+            Decision::Replace,
+            "no stamp: a cut-off install recovers",
+        ),
+        (
+            NEW,
+            None,
+            1,
+            false,
+            Decision::Replace,
+            "no stamp after our own failed try: the retry",
+        ),
+        (
+            NEW,
+            Some(OLD),
+            1,
+            false,
+            Decision::Replace,
+            "one failed try: one retry",
+        ),
+        (
+            NEW,
+            Some(OLD),
+            MAX_ATTEMPTS,
+            false,
+            Decision::Keep,
+            "tried enough: never a loop",
+        ),
+        (
+            NEW,
+            None,
+            MAX_ATTEMPTS,
+            false,
+            Decision::Keep,
+            "tried enough, no stamp: keep",
+        ),
+    ];
+
     #[test]
     fn the_decision_table() {
-        use Decision::{Current, Keep, Replace};
-        for (mine, installed, attempts, want, why) in [
-            (
-                NEW,
-                Some(OLD),
-                0,
-                Replace,
-                "a newer version replaces an older one",
-            ),
-            (
-                OLD,
-                Some(NEW),
-                0,
-                Keep,
-                "never an older version over a newer one",
-            ),
-            (NEW, Some(NEW), 0, Current, "the same build: nothing to do"),
-            (
-                NEW,
-                Some(NEW),
-                5,
-                Current,
-                "the same build, whatever was tried",
-            ),
-            (
-                "2.5.10 cccc",
-                Some(NEW),
-                0,
-                Replace,
-                "the same version, other sources",
-            ),
-            (
-                "2.5.10",
-                Some(NEW),
-                0,
-                Keep,
-                "no build stamp of ours: not a different build",
-            ),
-            (
-                "2.10.0 x",
-                Some("2.9.0 y"),
-                0,
-                Replace,
-                "numeric, not text: 2.10 beats 2.9",
-            ),
-            (
-                NEW,
-                Some("garbage"),
-                0,
-                Keep,
-                "a stamp we cannot read: keep",
-            ),
-            (
-                "0.0.0-dev x",
-                Some(OLD),
-                0,
-                Keep,
-                "a developer build never replaces a release",
-            ),
-            (
-                NEW,
-                None,
-                0,
-                Keep,
-                "no stamp, another build's cut-off install: keep",
-            ),
-            (
-                NEW,
-                None,
-                1,
-                Replace,
-                "no stamp after our own failed try: the retry",
-            ),
-            (NEW, Some(OLD), 1, Replace, "one failed try: one retry"),
-            (
-                NEW,
-                Some(OLD),
-                MAX_ATTEMPTS,
-                Keep,
-                "tried enough: never a loop",
-            ),
-            (
-                NEW,
-                None,
-                MAX_ATTEMPTS,
-                Keep,
-                "tried enough, no stamp: keep",
-            ),
-        ] {
-            assert_eq!(decide(mine, installed, attempts), want, "{why}");
+        for &(mine, installed, attempts, dev, want, why) in CASES {
+            assert_eq!(decide(mine, installed, attempts, dev), want, "{why}");
         }
     }
 
-    /// Two plugins at different versions on one computer (Claude Code's cache and `~/.nomo`), their hooks taking
-    /// turns in every order: the folder changes once, to the newer build, and stays there.
+    /// Two plugins on one computer (Claude Code's cache and `~/.nomo`), their hooks taking turns in every order,
+    /// each install a success (so `update-tried` is gone each time): at different versions the folder changes
+    /// once, to the newer build; two release builds of ONE version (2.5.8 has three Windows stamps) never swap it.
     #[test]
-    fn two_plugin_versions_never_ping_pong() {
-        for order in [[OLD, NEW], [NEW, OLD]] {
-            let mut installed = Some(OLD);
-            let mut changes = 0;
+    fn two_plugin_copies_never_ping_pong() {
+        let one_version = ["2.5.8 scxzbd", "2.5.8 p2fcqt"];
+        for (pair, start, want, changes) in [
+            ([OLD, NEW], OLD, NEW, 1),
+            ([NEW, OLD], OLD, NEW, 1),
+            (one_version, one_version[0], one_version[0], 0),
+            (
+                [one_version[1], one_version[0]],
+                one_version[0],
+                one_version[0],
+                0,
+            ),
+        ] {
+            let mut installed = start;
+            let mut changed = 0;
             for _ in 0..10 {
-                for mine in order {
-                    if decide(mine, installed, 0) == Decision::Replace {
-                        installed = Some(mine);
-                        changes += 1;
+                for mine in pair {
+                    if decide(mine, Some(installed), 0, false) == Decision::Replace {
+                        installed = mine;
+                        changed += 1;
                     }
                 }
             }
-            assert_eq!((installed, changes), (Some(NEW), 1), "{order:?}");
+            assert_eq!((installed, changed), (want, changes), "{pair:?}");
         }
+    }
+
+    #[test]
+    fn sha256sums_lines_are_read_by_name() {
+        let (a, b) = ("a".repeat(64), "B".repeat(64));
+        let sums = format!(
+            "{a}  nomo-windows-x86_64.exe\n{b} *nomo-desktop-windows-x86_64.exe\nzz  bad\n"
+        );
+        assert_eq!(listed(&sums, "nomo-windows-x86_64.exe"), Some(a.as_str()));
+        assert_eq!(
+            listed(&sums, "nomo-desktop-windows-x86_64.exe"),
+            Some(b.as_str())
+        );
+        assert_eq!(listed(&sums, "bad"), None, "not a SHA-256");
+        assert_eq!(listed(&sums, "nomo-darwin"), None);
     }
 
     fn write(path: &Path, text: &str) {
         std::fs::write(path, text).unwrap();
     }
 
-    /// The plugin's `bin`: this build's engine and Nomo Desktop under their published names.
-    fn plugin(tmp: &TestDir, engine: &str, companion: Option<&str>) -> std::path::PathBuf {
+    /// The plugin's `bin`: an engine and Nomo Desktop under their published names, with the `SHA256SUMS` of
+    /// what was written (`sums: false`: none).
+    fn plugin(
+        tmp: &TestDir,
+        engine: &str,
+        companion: Option<&str>,
+        sums: bool,
+    ) -> std::path::PathBuf {
         let bin = tmp.path().join("plugin").join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let exe = bin.join("nomo-windows-x86_64.exe");
@@ -596,16 +796,29 @@ mod tests {
             Some(text) => write(&beside, text),
             None => drop(std::fs::remove_file(&beside)),
         }
+        let hash = |text: &str| crate::crypto::hex(&crate::crypto::kdf::sha256(text.as_bytes()));
+        let sums_file = bin.join(SUMS_FILE);
+        if sums {
+            let listed = format!(
+                "{}  nomo-windows-x86_64.exe\n{}  {}\n",
+                hash(engine),
+                hash(companion.unwrap_or("")),
+                crate::setup::windows::COMPANION_PUBLISHED
+            );
+            write(&sums_file, &listed);
+        } else {
+            drop(std::fs::remove_file(&sums_file));
+        }
         exe
     }
 
     /// [`run`], taken again while it reads [`Outcome::Busy`] (a few tries): another test of this binary that
     /// forks a child at that moment holds a copy of our lock until the child execs (test-only: the real
     /// `desktop-update` is one thread). The Busy case itself is asserted with `run`.
-    fn run_settled(dir: &Path, engine: &Path, paths: &StatePaths) -> Outcome {
+    fn run_settled(dir: &Path, engine: &Path, mine: &str, paths: &StatePaths) -> Outcome {
         for _ in 0..50 {
-            match run(dir, engine, paths, true) {
-                Outcome::Busy => std::thread::sleep(std::time::Duration::from_millis(20)),
+            match run(dir, engine, mine, paths, true) {
+                Outcome::Busy => std::thread::sleep(Duration::from_millis(20)),
                 outcome => return outcome,
             }
         }
@@ -617,36 +830,38 @@ mod tests {
             .unwrap_or_default()
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
-            .filter(|v: &serde_json::Value| v["event"] == ENTRY)
+            .filter(|v: &serde_json::Value| v["event"] == ENTRY && v["result"] != "busy")
             .collect()
     }
 
-    /// The hand-off: the installed pair of another build is replaced by the plugin's (both files, the stamp says
-    /// this build, nothing left aside), traced with both builds; a second run finds nothing to do. Nothing is
-    /// started (a test run).
-    #[test]
-    fn an_older_install_is_replaced_by_this_build_and_traced() {
-        let tmp = TestDir::new("update-run");
+    /// A state folder and an install folder holding the plugin's first pair under the stamp `OLD`.
+    fn installed_old(tmp: &TestDir) -> (StatePaths, std::path::PathBuf) {
         let paths = StatePaths::at(tmp.path().join("state"));
         std::fs::create_dir_all(paths.root()).unwrap();
         let dir = tmp.path().join("Programs").join("Nomo Desktop");
-        let engine = plugin(&tmp, "engine old", Some("desktop old"));
+        let engine = plugin(tmp, "engine old", Some("desktop old"), true);
         install::install(
             &dir,
             &engine,
             &crate::setup::windows::companion_beside(&engine).unwrap(),
         )
         .unwrap();
-        // Another build of this version installed it.
-        let mine = install::this_build();
-        let (version, _) = split(&mine);
-        let other = format!("{version} 0ther");
-        write(&dir.join("build-stamp"), &other);
-        assert!(due(&dir, Some(&other)));
+        write(&dir.join("build-stamp"), OLD);
+        (paths, dir)
+    }
 
-        let engine = plugin(&tmp, "engine new", Some("desktop new"));
-        let outcome = run_settled(&dir, &engine, &paths);
-        assert_eq!(outcome, Outcome::Updated(DesktopStart::Skipped));
+    /// The hand-off: an older version's pair is replaced by the plugin's (both files, the stamp says the new
+    /// build, nothing left aside), traced with both builds; a second run finds nothing to do and says so.
+    /// Nothing is started (a test run).
+    #[test]
+    fn an_older_install_is_replaced_by_this_build_and_traced() {
+        let tmp = TestDir::new("update-run");
+        let (paths, dir) = installed_old(&tmp);
+        let engine = plugin(&tmp, "engine new", Some("desktop new"), true);
+        assert_eq!(
+            run_settled(&dir, &engine, NEW, &paths),
+            Outcome::Updated(DesktopStart::Skipped)
+        );
         let installed = Installed::at(&dir);
         assert_eq!(
             std::fs::read_to_string(&installed.engine).unwrap(),
@@ -656,7 +871,7 @@ mod tests {
             std::fs::read_to_string(&installed.companion).unwrap(),
             "desktop new"
         );
-        assert!(install::is_this_build(&dir));
+        assert_eq!(install::installed_build(&dir).as_deref(), Some(NEW));
         assert!(
             !dir.join(TRIED_FILE).exists(),
             "a finished install forgets its tries"
@@ -664,77 +879,89 @@ mod tests {
         let lines = trace_lines(&paths);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["result"], "updated");
-        assert_eq!(lines[0]["from"], other.as_str());
-        assert_eq!(lines[0]["to"], mine.as_str());
+        assert_eq!(lines[0]["from"], OLD);
+        assert_eq!(lines[0]["to"], NEW);
+        assert_eq!(lines[0]["attempt"], 1);
         assert_eq!(lines[0]["desktop"], "skipped");
 
-        assert!(!due(&dir, install::installed_build(&dir).as_deref()));
-        assert_eq!(run_settled(&dir, &engine, &paths), Outcome::Kept);
-        assert_eq!(
-            trace_lines(&paths).len(),
-            1,
-            "nothing to do, nothing traced"
-        );
+        assert_eq!(run_settled(&dir, &engine, NEW, &paths), Outcome::Kept);
+        let lines = trace_lines(&paths);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1]["result"], "kept");
     }
 
-    /// A newer build in the folder is never touched; an install that fails keeps the old pair, is retried once,
-    /// and then never again for this build; another install holding the lock means this one does nothing.
+    /// A newer version, or the same version, in the folder is never touched; a pair that is not what the
+    /// plugin's `SHA256SUMS` lists is never copied; an install that fails keeps the old pair and stamp, is
+    /// retried once, and then never again for this build; another install holding the lock means this one does
+    /// nothing; an install cut off (no stamp) recovers.
     #[test]
-    fn a_newer_install_is_kept_and_a_failing_one_is_tried_twice_at_most() {
+    fn what_is_kept_refused_and_retried() {
         let tmp = TestDir::new("update-fail");
-        let paths = StatePaths::at(tmp.path().join("state"));
-        std::fs::create_dir_all(paths.root()).unwrap();
-        let dir = tmp.path().join("Nomo Desktop");
-        let engine = plugin(&tmp, "engine installed", Some("desktop installed"));
-        install::install(
-            &dir,
-            &engine,
-            &crate::setup::windows::companion_beside(&engine).unwrap(),
-        )
-        .unwrap();
-
-        write(&dir.join("build-stamp"), "999.0.0 newer");
-        let engine = plugin(&tmp, "engine mine", None);
-        assert!(!due(&dir, Some("999.0.0 newer")));
-        assert_eq!(run_settled(&dir, &engine, &paths), Outcome::Kept);
-
-        // Another build of this version, but no Nomo Desktop beside this engine: the install fails, the pair stays.
-        let mine = install::this_build();
-        let other = format!("{} 0ther", split(&mine).0);
-        write(&dir.join("build-stamp"), &other);
-        for attempt in 1..=MAX_ATTEMPTS {
-            assert!(
-                due(&dir, install::installed_build(&dir).as_deref()),
-                "try {attempt}"
-            );
+        let (paths, dir) = installed_old(&tmp);
+        for kept in ["999.0.0 newer", "2.5.10 0ther"] {
+            write(&dir.join("build-stamp"), kept);
+            let engine = plugin(&tmp, "engine mine", Some("desktop mine"), true);
             assert_eq!(
-                run_settled(&dir, &engine, &paths),
-                Outcome::Failed(io::ErrorKind::NotFound.to_string())
+                run_settled(&dir, &engine, NEW, &paths),
+                Outcome::Kept,
+                "{kept}"
             );
             assert_eq!(
                 std::fs::read_to_string(Installed::at(&dir).engine).unwrap(),
-                "engine installed"
+                "engine old"
             );
-            assert_eq!(attempts(&dir, &mine), attempt);
         }
-        assert!(
-            !due(&dir, install::installed_build(&dir).as_deref()),
+
+        // An older stamp, but the plugin's pair is not what its SHA256SUMS lists (or there is none): never
+        // copied, the old pair and stamp stay; two tries at most.
+        write(&dir.join("build-stamp"), OLD);
+        let engine = plugin(&tmp, "engine mine", Some("desktop mine"), true);
+        write(
+            &engine.with_file_name(crate::setup::windows::COMPANION_PUBLISHED),
+            "desktop from an older pull",
+        );
+        let Outcome::Failed(why) = run_settled(&dir, &engine, NEW, &paths) else {
+            panic!("a pair SHA256SUMS does not list was installed");
+        };
+        assert!(why.contains("is not the file SHA256SUMS lists"), "{why}");
+        let engine = plugin(&tmp, "engine mine", Some("desktop mine"), false);
+        let Outcome::Failed(why) = run_settled(&dir, &engine, NEW, &paths) else {
+            panic!("a pair without SHA256SUMS was installed");
+        };
+        assert!(why.contains("no readable SHA256SUMS"), "{why}");
+        assert_eq!(attempts(&dir, NEW), MAX_ATTEMPTS);
+        assert_eq!(
+            std::fs::read_to_string(Installed::at(&dir).engine).unwrap(),
+            "engine old"
+        );
+        assert_eq!(install::installed_build(&dir).as_deref(), Some(OLD));
+        let engine = plugin(&tmp, "engine mine", Some("desktop mine"), true);
+        assert_eq!(
+            run_settled(&dir, &engine, NEW, &paths),
+            Outcome::Kept,
             "never a third try"
         );
-        assert_eq!(run_settled(&dir, &engine, &paths), Outcome::Kept);
         let lines = trace_lines(&paths);
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert_eq!(lines[1]["result"], "failed");
-        assert_eq!(lines[1]["attempt"], 2);
+        let failed: Vec<_> = lines.iter().filter(|l| l["result"] == "failed").collect();
+        assert_eq!(failed.len(), 2, "{lines:?}");
+        assert_eq!(failed[1]["attempt"], 2);
 
-        // A newer build of the plugin gets its own tries.
-        write(&dir.join(TRIED_FILE), "0.0.1 x 2");
-        assert!(due(&dir, Some(&other)));
-        let _held = install_lock(&paths).unwrap();
+        // Another build of the plugin gets its own tries; setup holding the lock means it does nothing.
+        let other = "2.5.11 cccc";
+        let held = install_lock(&paths).unwrap();
         assert_eq!(
-            run(&dir, &engine, &paths, true),
+            run(&dir, &engine, other, &paths, true),
             Outcome::Busy,
             "setup holds the lock"
         );
+        drop(held);
+
+        // An install cut off half way (no stamp) is taken up again and finished.
+        std::fs::remove_file(dir.join("build-stamp")).unwrap();
+        assert_eq!(
+            run_settled(&dir, &engine, other, &paths),
+            Outcome::Updated(DesktopStart::Skipped)
+        );
+        assert_eq!(install::installed_build(&dir).as_deref(), Some(other));
     }
 }

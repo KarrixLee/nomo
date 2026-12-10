@@ -107,7 +107,7 @@ pub struct CompanionClaim {
 /// for by a blocked thread that lets go of the lock if the claim gave up ([`lock_in_background`]); the other
 /// case tries every [`TAKEOVER_POLL`], so a process that goes on after a failed claim (the in-process tests)
 /// never sees the lock taken behind its back, not even for a moment.
-const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const TAKEOVER_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Why a companion did not start, for its one trace line.

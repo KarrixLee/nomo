@@ -103,22 +103,23 @@ pub fn install_checked(
     engine: Source<'_>,
     companion: Source<'_>,
 ) -> io::Result<Installed> {
-    let staged = install_staged(dir, engine, companion, &this_build())?;
-    Ok(staged.commit())
+    let stamp = this_build();
+    install_staged(dir, engine, companion, &stamp)?.commit(&stamp)
 }
 
-/// The first half of an install: both files in place and `stamp` (`<version> <build stamp>` of the build
-/// being installed, which is not always the build doing the copy: the downloading self-updater installs a
-/// newer one) written, with the files they replaced still kept aside, so the caller can check the new pair
-/// runs and [`Staged::roll_back`] if not, or [`Staged::commit`].
+/// The first half of an install: both files in place, with the files they replaced still kept aside, so the
+/// caller can check that the new pair runs, then [`Staged::commit`] (which writes `stamp`) or
+/// [`Staged::roll_back`]. `stamp`: `<version> <build stamp>` of the build being installed, which is not always
+/// the build doing the copy (the downloading self-updater installs a newer one).
 ///
-/// A failure part way puts back everything already replaced, and the stamp that was there: the folder then
-/// holds exactly its old pair under its old stamp. Only an install cut off half way (a crash) leaves no stamp,
-/// which reads as another build, never this one.
+/// The old stamp stays until the commit, so a pair half replaced reads as the OLD build, which the next
+/// install replaces; only when it already names the build being installed is it removed first, so a pair half
+/// replaced never reads as that build. A failure part way puts back everything already replaced: the folder
+/// then holds exactly its old pair under its old stamp.
 ///
 /// # Errors
 ///
-/// As [`install_checked`].
+/// As [`install_checked`]; a roll-back that failed too is named in the message.
 pub fn install_staged(
     dir: &Path,
     engine: Source<'_>,
@@ -126,43 +127,42 @@ pub fn install_staged(
     stamp: &str,
 ) -> io::Result<Staged> {
     std::fs::create_dir_all(dir)?;
-    let stamp_file = dir.join(STAMP_FILE);
     let old_stamp = installed_build(dir);
-    // No stamp while the pair changes: an install cut off half way reads as another build, never this one.
-    match std::fs::remove_file(&stamp_file) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let installed = Installed::at(dir);
-    let mut replaced = Vec::new();
-    let mut placed = Ok(());
-    for (src, dest) in [
-        (engine, &installed.engine),
-        (companion, &installed.companion),
-    ] {
-        match place(src, dest) {
-            Ok(Placed::Unchanged) => {}
-            // Kept for the roll-back: the paths outlive this loop in the result.
-            Ok(Placed::Replaced(aside)) => replaced.push((dest.to_owned(), aside)),
-            Err(e) => {
-                placed = Err(e);
-                break;
-            }
+    if old_stamp.as_deref() == Some(stamp) {
+        match std::fs::remove_file(dir.join(STAMP_FILE)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
     }
     let mut staged = Staged {
-        installed,
-        replaced,
+        installed: Installed::at(dir),
+        replaced: Vec::new(),
         old_stamp,
     };
-    let done =
-        placed.and_then(|()| crate::base::fsx::atomic_write(&stamp_file, stamp.as_bytes(), None));
-    if let Err(e) = done {
-        // Best-effort: the install's own error is what the caller reports.
-        let _ = staged.roll_back();
-        return Err(e);
+    for which in [Which::Engine, Which::Companion] {
+        let (src, dest) = match which {
+            Which::Engine => (engine, &staged.installed.engine),
+            Which::Companion => (companion, &staged.installed.companion),
+        };
+        match place(src, dest) {
+            Ok(Placed::Unchanged) => {}
+            Ok(Placed::Replaced(aside)) => staged.replaced.push((which, aside)),
+            Err(e) => {
+                return Err(match staged.roll_back() {
+                    Ok(()) => e,
+                    Err(back) => io::Error::new(e.kind(), format!("{e}; {back}")),
+                });
+            }
+        }
     }
     Ok(staged)
+}
+
+/// One of the pair.
+#[derive(Debug, Clone, Copy)]
+enum Which {
+    Engine,
+    Companion,
 }
 
 /// A [`install_staged`] pair, not yet committed.
@@ -171,45 +171,88 @@ pub fn install_staged(
 pub struct Staged {
     pub installed: Installed,
     /// Each file replaced, and where its old copy was renamed (`None`: there was none).
-    replaced: Vec<(PathBuf, Option<PathBuf>)>,
+    replaced: Vec<(Which, Option<PathBuf>)>,
     /// The stamp before the install.
     old_stamp: Option<String>,
 }
 
 impl Staged {
-    /// Keep the new pair: every old copy nothing runs any more is deleted (one in use stays until the next).
-    pub fn commit(self) -> Installed {
-        prune_old_copies(&self.installed.dir);
-        self.installed
+    fn path(&self, which: Which) -> &Path {
+        match which {
+            Which::Engine => &self.installed.engine,
+            Which::Companion => &self.installed.companion,
+        }
     }
 
-    /// Put the old pair and its stamp back. Each new file is renamed aside (one may be running: Windows allows
-    /// the rename) to an `.old-…` name, which a later install prunes, then its old copy renamed back in.
+    /// Keep the new pair: write `stamp`, then delete every old copy nothing runs any more (one in use stays
+    /// until the next install).
     ///
     /// # Errors
     ///
-    /// The first rename that failed; the others are still tried.
+    /// The stamp could not be written: the old pair is put back (and a failed roll-back named).
+    pub fn commit(mut self, stamp: &str) -> io::Result<Installed> {
+        if let Err(e) = crate::base::fsx::atomic_write(
+            &self.installed.dir.join(STAMP_FILE),
+            stamp.as_bytes(),
+            None,
+        ) {
+            return Err(match self.roll_back() {
+                Ok(()) => e,
+                Err(back) => io::Error::new(e.kind(), format!("{e}; {back}")),
+            });
+        }
+        prune_old_copies(&self.installed.dir);
+        Ok(self.installed)
+    }
+
+    /// Put the old pair and its stamp back. Each new file is renamed aside (one may be running: Windows allows
+    /// the rename) to an `.old-…` name, which a later install prunes, then its old copy renamed back in; when
+    /// that fails the new file goes back in its place, so the folder is never left without it (as [`place`]).
+    ///
+    /// # Errors
+    ///
+    /// Every file that could not be put back, by name (the others are still done); "MISSING" when even the new
+    /// file could not go back (the folder then lacks it until the next install).
     pub fn roll_back(&mut self) -> io::Result<()> {
         let rename = |from: &Path, to: &Path| retry_while_in_use(|| std::fs::rename(from, to));
-        let stamp_file = self.installed.dir.join(STAMP_FILE);
-        let _ = std::fs::remove_file(&stamp_file);
-        let mut first = Ok(());
-        for (dest, aside) in self.replaced.drain(..).rev() {
-            let back = rename(&dest, &aside_name(&dest)).and_then(|()| {
-                aside
-                    .as_deref()
-                    .map_or(Ok(()), |aside| rename(aside, &dest))
-            });
-            if first.is_ok() {
-                first = back;
+        let mut failed = Vec::new();
+        let replaced = std::mem::take(&mut self.replaced);
+        for (which, old) in replaced.into_iter().rev() {
+            let dest = self.path(which);
+            let name = dest
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let bad = aside_name(dest);
+            if let Err(e) = rename(dest, &bad) {
+                failed.push(format!("{name}: the new copy stays ({e})"));
+                continue;
+            }
+            // There was none before: the new one stays aside, for the prune.
+            let Some(old) = old else { continue };
+            if let Err(e) = rename(&old, dest) {
+                failed.push(match rename(&bad, dest) {
+                    Ok(()) => format!("{name}: the new copy stays ({e})"),
+                    Err(again) => format!("{name}: MISSING ({e}; {again})"),
+                });
             }
         }
-        if first.is_ok()
-            && let Some(old) = &self.old_stamp
+        if let Some(old) = &self.old_stamp
+            && let Err(e) = crate::base::fsx::atomic_write(
+                &self.installed.dir.join(STAMP_FILE),
+                old.as_bytes(),
+                None,
+            )
         {
-            first = crate::base::fsx::atomic_write(&stamp_file, old.as_bytes(), None);
+            failed.push(format!("{STAMP_FILE}: {e}"));
         }
-        first
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "putting the old pair back failed: {}",
+                failed.join("; ")
+            )))
+        }
     }
 }
 
@@ -671,9 +714,9 @@ mod tests {
         assert!(!is_this_build(&dir));
     }
 
-    /// A staged install writes the stamp it is given (the build being installed, not the one copying) and keeps
-    /// the old pair aside until it is committed; rolled back, the old pair and its stamp are back, and the new
-    /// files wait aside for the next install's prune.
+    /// A staged install keeps the old stamp and the old pair aside until it is committed, and the commit writes
+    /// the stamp it is given (the build being installed, not the one copying); rolled back, the old pair and its
+    /// stamp are back, and the new files wait aside for the next install's prune.
     #[test]
     fn a_staged_install_rolls_back_to_the_old_pair_and_stamp() {
         let tmp = TestDir::new("install-staged");
@@ -688,7 +731,11 @@ mod tests {
         write(&companion, "companion v2");
         let src = |path| Source::unchecked(path);
         let mut staged = install_staged(&dir, src(&engine), src(&companion), "2.5.10 two").unwrap();
-        assert_eq!(installed_build(&dir).as_deref(), Some("2.5.10 two"));
+        assert_eq!(
+            installed_build(&dir).as_deref(),
+            Some("2.5.9 one"),
+            "the old stamp stays until the commit"
+        );
         assert_eq!(
             std::fs::read_to_string(&staged.installed.companion).unwrap(),
             "companion v2"
@@ -710,7 +757,7 @@ mod tests {
 
         // Committed this time: the stamp stays, every old copy is pruned.
         let staged = install_staged(&dir, src(&engine), src(&companion), "2.5.10 two").unwrap();
-        staged.commit();
+        staged.commit("2.5.10 two").unwrap();
         assert_eq!(installed_build(&dir).as_deref(), Some("2.5.10 two"));
         assert_eq!(names(&dir).len(), 3, "{:?}", names(&dir));
     }
