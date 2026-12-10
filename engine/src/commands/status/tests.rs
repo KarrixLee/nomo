@@ -445,6 +445,15 @@ fn the_usage_row_says_what_was_read_how_and_when_it_reached_the_phone() {
             .map(String::as_str),
         Some("Antigravity: agy is not signed in (checked 0s ago) — run agy once to sign in")
     );
+    state
+        .antigravity
+        .apply(Read::failed(ReadState::NotInstalled, None, None), now);
+    assert_eq!(
+        usage_rows(&state, false, at(now))
+            .first()
+            .map(String::as_str),
+        Some("Antigravity: agy not found (checked 0s ago)")
+    );
 }
 
 /// NOM-338: the Desktop row exists only on a computer that runs (or ran) Nomo Desktop, and says whether it
