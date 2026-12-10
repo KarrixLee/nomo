@@ -18,13 +18,18 @@
 //!   nomo setup opencode-install              global: `$XDG_CONFIG_HOME/opencode` (~/.config/opencode)
 //!   nomo setup opencode-install --project    this repo only: ./.opencode
 //!   nomo setup opencode-install --force      overwrite files this did not write
+//!
+//! WINDOWS (NOM-334): OpenCode reads the same `$XDG_CONFIG_HOME/opencode`, else `<profile>\.config\opencode`
+//! (its `global-roots.ts`: `XDG_CONFIG_HOME || path.join(os.homedir(), ".config")`). The stub names the bundle
+//! as a file URL with `/` separators ([`OPENCODE_STUB_URL`]). No command files: their templates are POSIX shell
+//! that runs `scripts/run.sh`, which refuses Git Bash (NOM-305), so `npx nomo-ai pair|status|…` stands in.
 
 use std::fs;
 use std::path::Path;
 
 use super::out::Out;
 use crate::base::jsstr::is_js_line_terminator;
-use crate::base::paths::{home_text, opencode_stub_target, process_env};
+use crate::base::paths::{OPENCODE_STUB_URL, home_text, node, opencode_stub_target, process_env};
 
 /// Carried by every file this writes, so a re-run can tell "mine, refresh it" from "someone else's nomo.js".
 /// Never change it without a migration.
@@ -115,10 +120,13 @@ fn run(leg: &Leg, root: &str, project: bool) -> Result<(), i32> {
     if root.is_empty() {
         return leg.fail("could not resolve the plugin root from this program's location");
     }
+    // Windows: `C:/…` with `/` (the canonical `\\?\C:\…` the root comes as, made plain), as the URL needs it.
+    let root = &js_root(root, cfg!(windows));
     // The stub is a JS string literal after a `//` comment and the commands are baked shell: a path holding a
     // quote, a backslash or a line break (JavaScript's four, U+2028/U+2029 included: either ends the comment
     // and runs the rest) would produce a file that parses as something else, so refuse rather than generate it.
-    if root.contains(['"', '\\', '$', '`']) || root.contains(is_js_line_terminator) {
+    // In the Windows file URL `%`, `#` and `?` mean something else too.
+    if unquotable(root, cfg!(windows)) {
         return leg.fail(&format!(
             "the plugin path contains a character or line break that cannot be quoted safely: {root}"
         ));
@@ -146,7 +154,36 @@ fn run(leg: &Leg, root: &str, project: bool) -> Result<(), i32> {
     };
 
     let stub = write_stub(leg, root, &bundle, &config_dir)?;
+    if cfg!(windows) {
+        leg.say(&format!("plugin   -> {stub}"));
+        leg.say(&format!("            re-exports {bundle}"));
+        leg.say(&format!(
+            "no /nomo-* commands on Windows: run `{} pair` (or status, reset, unpair) from any terminal",
+            crate::commands::NOMO_AI
+        ));
+        leg.say("restart OpenCode to pick it up (plugins are imported once at server start; there is no hot reload).");
+        return Ok(());
+    }
     install_commands(leg, root, &templates, &bundle, &stub, &config_dir, project)
+}
+
+/// The plugin root as the stub names it: on Windows (`windows`) in Node's plain form, `C:/Users/…` (no verbatim
+/// `\\?\` prefix, `/` separators); elsewhere as given.
+fn js_root(root: &str, windows: bool) -> String {
+    if windows {
+        node::normalize(root)
+    } else {
+        root.to_owned()
+    }
+}
+
+/// A root the stub (or a baked command) cannot hold as written. On Windows (`windows`) also what a file URL
+/// reads differently (`%` an escape, `#` a fragment, `?` a query); they are refused, never encoded, so the
+/// stub reads back as the path it was written from.
+fn unquotable(root: &str, windows: bool) -> bool {
+    root.contains(['"', '\\', '$', '`'])
+        || root.contains(is_js_line_terminator)
+        || (windows && root.contains(['%', '#', '?']))
 }
 
 /// The folder this runs in, as the old script's `$PWD`: the shell keeps an inherited `PWD` (its symlinks
@@ -170,13 +207,8 @@ fn write_stub(leg: &Leg, root: &str, bundle: &str, config_dir: &str) -> Result<S
     let stub = format!("{config_dir}/plugins/nomo.js");
     leg.claim(&stub, STUB_PROOF)?;
     fs::create_dir_all(format!("{config_dir}/plugins")).map_err(|e| io_fail(leg, &stub, &e))?;
-    fs::write(
-        &stub,
-        format!(
-            "// {MARK} — regenerate with {root}/scripts/opencode-install.sh\nexport {{ default }} from \"{bundle}\";\n"
-        ),
-    )
-    .map_err(|e| io_fail(leg, &stub, &e))?;
+    fs::write(&stub, stub_text(root, bundle, cfg!(windows)))
+        .map_err(|e| io_fail(leg, &stub, &e))?;
     // VERIFY THE STUB, not our own variables: read the path back out of the file just written.
     let written = fs::read_to_string(&stub).unwrap_or_default();
     let Some(resolved) = opencode_stub_target(&written) else {
@@ -210,6 +242,20 @@ fn write_stub(leg: &Leg, root: &str, bundle: &str, config_dir: &str) -> Result<S
         }
     }
     Ok(stub)
+}
+
+/// The stub: the marker line, then the re-export of `bundle` (on Windows, `windows`, as a file URL).
+fn stub_text(root: &str, bundle: &str, windows: bool) -> String {
+    if windows {
+        format!(
+            "// {MARK} — regenerate with {} --opencode\nexport {{ default }} from \"{OPENCODE_STUB_URL}{bundle}\";\n",
+            crate::commands::NOMO_AI
+        )
+    } else {
+        format!(
+            "// {MARK} — regenerate with {root}/scripts/opencode-install.sh\nexport {{ default }} from \"{bundle}\";\n"
+        )
+    }
 }
 
 /// Every command template, the root baked in, then the summary.
@@ -267,4 +313,44 @@ fn install_commands(
     leg.say("restart OpenCode to pick it up (plugins are imported once at server start; there is no hot reload).");
     leg.say("then run /nomo-status — or /nomo-pair if this computer has never been paired.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Windows stub re-exports a file URL of the `/` root, under the marker; refused there: what a URL reads
+    /// differently. A profile with a space and Korean letters is fine (the URL parser encodes them itself).
+    #[test]
+    fn the_windows_stub_is_a_file_url_and_refuses_url_characters() {
+        let root = "C:/Users/김 철수/.nomo/plugin";
+        let text = stub_text(root, &format!("{root}/dist/opencode.js"), true);
+        assert!(
+            text.starts_with(&format!("// {MARK} — regenerate with ")),
+            "{text}"
+        );
+        assert!(text.ends_with(
+            "\nexport { default } from \"file:///C:/Users/김 철수/.nomo/plugin/dist/opencode.js\";\n"
+        ));
+        assert!(!unquotable(root, true));
+        for bad in ["C:/a%20b", "C:/a#b", "C:/a?b", "C:\\a", "C:/a\"b"] {
+            assert!(unquotable(bad, true), "{bad}");
+        }
+        // Elsewhere `%`, `#` and `?` stay allowed, as they always were.
+        assert!(!unquotable("/h/a#b%c?d", false));
+    }
+
+    /// The canonical root Windows hands over (`\\?\C:\…`) becomes Node's plain `C:/…`.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_root_is_made_plain() {
+        assert_eq!(
+            js_root(r"\\?\C:\Users\김 철수\.nomo\plugin", true),
+            "C:/Users/김 철수/.nomo/plugin"
+        );
+        assert_eq!(
+            js_root(r"C:\Users\me/.nomo/plugin", true),
+            "C:/Users/me/.nomo/plugin"
+        );
+    }
 }

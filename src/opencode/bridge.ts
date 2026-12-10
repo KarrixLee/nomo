@@ -100,8 +100,10 @@ interface Pending { resolve: (value: Record<string, unknown> | null) => void; ti
 
 /** This system's engine binary name, by the rule run.sh and the hook lines use (NOM-245): macOS (where
  *  `/System/Library/CoreServices` exists) takes the universal `nomo-darwin`; Linux reads the machine name
- *  from `/proc/sys/kernel/arch` (exactly what `uname -m` prints). Undefined when neither answers. */
+ *  from `/proc/sys/kernel/arch` (exactly what `uname -m` prints); Windows has the one x64 build, which Windows
+ *  on Arm runs under emulation (NOM-334). Undefined when none answers. */
 function engineName(): string | undefined {
+  if (process.platform === "win32") return "nomo-windows-x86_64.exe";
   if (existsSync("/System/Library/CoreServices")) return "nomo-darwin";
   try {
     const arch = readFileSync("/proc/sys/kernel/arch", "utf8").trim();
@@ -116,7 +118,8 @@ function engineName(): string | undefined {
  *    sits in between (NOM-245): `<root>/bin/nomo-<platform> opencode-bridge`.
  *  - When that binary is missing or not executable, the launcher every hook used:
  *    `<root>/scripts/run.sh <root>/dist/opencode-bridge.mjs`, which finds the engine by `uname` or says
- *    there is none for this system. */
+ *    there is none for this system. Never on Windows, where a `.sh` cannot start: the engine's path stands,
+ *    and a missing one fails the spawn, which is a dead bridge like any other (fail-open). */
 function bridgeArgv(): string[] {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
   if (forced) return [forced, "opencode-bridge"];
@@ -125,6 +128,7 @@ function bridgeArgv(): string[] {
   const name = engineName();
   if (name) {
     const bin = join(root, "bin", name);
+    if (process.platform === "win32") return [bin, "opencode-bridge"];
     try {
       accessSync(bin, constants.X_OK);
       if (statSync(bin).isFile()) return [bin, "opencode-bridge"];
@@ -160,7 +164,9 @@ class BridgeProcess implements Bridge {
     this.helloTimedOut = false;
     try {
       const [cmd, ...args] = bridgeArgv();
-      const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"] });
+      // windowsHide: a console program started by a parent without a console (OpenCode 2.x's background
+      // service can be one) would open a window of its own.
+      const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       this.child = child;
       this.alive = true;
       child.on("error", () => this.died(child));

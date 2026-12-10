@@ -149,6 +149,12 @@ impl AgentId {
             AgentId::Claude | AgentId::Codex => None,
         }
     }
+    /// Set up by `nomo setup` on Windows too (NOM-333, NOM-334): Claude Code's hooks are exec form, so no
+    /// shell runs them, and OpenCode's plugin starts the engine itself. The others get one line
+    /// (`windows::agent_line`).
+    pub const fn on_windows(self) -> bool {
+        matches!(self, AgentId::Claude | AgentId::OpenCode)
+    }
     /// The host's own uninstall, for the agents whose install belongs to their host.
     pub const fn manual_uninstall(self) -> Option<&'static str> {
         match self {
@@ -526,6 +532,32 @@ impl Ctx {
     }
 
     fn install_claude(&self) -> Result<Done, Failure> {
+        let done = self.install_claude_plugin()?;
+        if cfg!(windows) && !self.dry {
+            self.claude_version_note();
+        }
+        Ok(done)
+    }
+
+    /// Claude Code older than [`CLAUDE_EXEC_FORM`] drops a hook's `args` (PR #122). On macOS and Linux the
+    /// launcher then runs `cc-status`, so status keeps working; on Windows `nomo-hook.exe` starts with no entry
+    /// and Nomo stays silent. Said there, never blocking: an unknown version says nothing.
+    fn claude_version_note(&self) {
+        let Some(version) = super::flow::probe_version("claude") else {
+            return;
+        };
+        if predates_exec_form(&version) {
+            let [a, b, c] = CLAUDE_EXEC_FORM;
+            self.say(&format!(
+                "  {} Claude Code {} is older than {a}.{b}.{c}, so on Windows Nomo's hooks stay silent.",
+                self.bold("Warning:"),
+                version.split_whitespace().next().unwrap_or_default()
+            ));
+            self.say("  Update it (`claude update`), then restart Claude Code.");
+        }
+    }
+
+    fn install_claude_plugin(&self) -> Result<Done, Failure> {
         if self.status(AgentId::Claude).installed.yes() {
             if let Some(lines) = &self.status(AgentId::Claude).lines {
                 self.show_update(lines);
@@ -537,8 +569,14 @@ impl Ctx {
         let by_hand =
             format!("    /plugin marketplace add {REPO}\n    /plugin install nomo-cc@nomo");
         if !Self::on_path("claude") {
+            // Windows: only a `claude.exe` counts. npm's `claude.cmd` needs cmd.exe, which Nomo never starts.
+            let missing = if cfg!(windows) {
+                "no claude.exe on PATH (a claude.cmd is never run: it needs a command shell)"
+            } else {
+                "`claude` is not on PATH"
+            };
             return Err(Failure::new(
-                "`claude` is not on PATH",
+                missing,
                 format!("Install the Claude Code CLI, or from inside Claude Code run:\n{by_hand}"),
             ));
         }
@@ -738,6 +776,28 @@ impl Ctx {
     }
 }
 
+/// The first Claude Code that runs a hook's `args` (exec form, `plugin/hooks/hooks.json` since NOM-333).
+const CLAUDE_EXEC_FORM: [u64; 3] = [2, 1, 139];
+
+/// Is `claude --version`'s answer (`2.1.341 (Claude Code)`) older than [`CLAUDE_EXEC_FORM`]? An answer that is
+/// not a version reads as no.
+fn predates_exec_form(answer: &str) -> bool {
+    let parts: Option<Vec<u64>> = answer
+        .split_whitespace()
+        .next()
+        .map(|v| {
+            v.split(['.', '-', '+'])
+                .take(3)
+                .map(|n| n.parse().ok())
+                .collect()
+        })
+        .and_then(|v: Vec<Option<u64>>| v.into_iter().collect());
+    match parts.as_deref() {
+        Some([a, b, c]) => [*a, *b, *c] < CLAUDE_EXEC_FORM,
+        _ => false,
+    }
+}
+
 const DEVIN_PLUGIN_ROW: &str =
     "already installed as a Devin plugin (devin plugins) — nothing to install here";
 
@@ -750,6 +810,25 @@ mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
     use std::fs;
+
+    /// The exec-form floor: below 2.1.139 warns, from it on (and anything that is not a version) does not.
+    #[test]
+    fn claude_versions_before_exec_form_are_told_apart() {
+        for old in ["2.1.138 (Claude Code)", "2.0.999", "1.9.0", "2.1.0-beta"] {
+            assert!(predates_exec_form(old), "{old}");
+        }
+        for new in [
+            "2.1.139 (Claude Code)",
+            "2.1.341 (Claude Code)",
+            "3.0.0",
+            "",
+            "Claude Code",
+            "2.1",
+            "x.y.z",
+        ] {
+            assert!(!predates_exec_form(new), "{new}");
+        }
+    }
 
     #[test]
     fn codex_source_type_reads_both_spellings_and_only_its_section() {

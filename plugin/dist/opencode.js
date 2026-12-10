@@ -258,6 +258,8 @@ var REVIVE_FIRST_MS = 1000;
 var REVIVE_MAX_MS = 60000;
 var REQUEST_TIMEOUT_MS = 15000;
 function engineName() {
+  if (process.platform === "win32")
+    return "nomo-windows-x86_64.exe";
   if (existsSync("/System/Library/CoreServices"))
     return "nomo-darwin";
   try {
@@ -276,6 +278,8 @@ function bridgeArgv() {
   const name = engineName();
   if (name) {
     const bin = join(root, "bin", name);
+    if (process.platform === "win32")
+      return [bin, "opencode-bridge"];
     try {
       accessSync(bin, constants.X_OK);
       if (statSync(bin).isFile())
@@ -309,7 +313,7 @@ class BridgeProcess {
     this.helloTimedOut = false;
     try {
       const [cmd, ...args] = bridgeArgv();
-      const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "ignore"] });
+      const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       this.child = child;
       this.alive = true;
       child.on("error", () => this.died(child));

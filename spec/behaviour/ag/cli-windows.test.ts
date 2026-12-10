@@ -1,16 +1,20 @@
-// AG: `nomo setup` on Windows (engine/src/setup/windows.rs + flow.rs `windows_flow`, NOM-331), the usage-only
-// 2.5.8 release: one plain line per agent, Nomo and Nomo Desktop copied from beside the running engine into the
-// install folder (each checked there against the hashes the npx bootstrap passes in NOMO_AI_SHA256), then
-// pairing; `usage off|on` is the usage switch; `uninstall` takes it out again. Windows only. The profile folder has a space and Korean letters, as a real one
-// can (C:\Users\김 철수), and so does the folder the engine runs from (the npx bootstrap's cache is in it).
+// AG: `nomo setup` on Windows (engine/src/setup/windows.rs + flow.rs `windows_flow`, NOM-331): Claude Code's leg
+// (its own `claude plugin` commands, NOM-333) and OpenCode's (the ~/.nomo copy and its stub, NOM-334), one plain
+// line for every other agent, Nomo and Nomo Desktop copied from beside the running engine into the install
+// folder (each checked there against the hashes the npx bootstrap passes in NOMO_AI_SHA256), then pairing;
+// `usage off|on` is the usage switch; `uninstall` takes it out again. Windows only. The profile folder has a
+// space and Korean letters, as a real one can (C:\Users\김 철수), and so does the folder the engine runs from
+// (the npx bootstrap's cache is in it).
 //
 // The sandbox sets NOMO_SKIP_WATCHDOG=1, so Nomo Desktop is never started here (no process escapes the case).
+// A stand-in `claude.exe` is this build's engine under that name: `plugin …` is an entry it does not know, which
+// exits 0 and touches nothing, and `--version` prints its own version (newer than Claude Code's 2.1.139 floor).
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rustBinary, type Sandbox, spec } from "../../harness";
-import { INSTALLER } from "./cli-kit";
+import { INSTALLER, pluginCopy } from "./cli-kit";
 
 const WINDOWS = { ...INSTALLER, platforms: ["win32" as const] };
 const DESKTOP = "a stand-in Nomo Desktop (never started: NOMO_SKIP_WATCHDOG=1)";
@@ -35,14 +39,22 @@ function profile(sb: Sandbox, opts: { companion?: boolean; cache?: string } = {}
   return { home, local, cache, engine, env, installed };
 }
 
-spec("BS-AG-807", "installer on Windows: one plain line per detected agent, Nomo and Nomo Desktop copied into the install folder (a profile with a space and Korean letters), then `status` runs the installed engine", WINDOWS, async (sb) => {
+/** A `claude.exe` on PATH that exits 0 for `plugin …` (see the header). */
+const fakeClaude = (sb: Sandbox): void => copyFileSync(rustBinary(), join(sb.binDir, "claude.exe"));
+
+const rows = (out: string) => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+
+spec("BS-AG-807", "installer on Windows: Claude Code's leg and one plain line for every other detected agent, Nomo and Nomo Desktop copied into the install folder (a profile with a space and Korean letters), then `status` runs the installed engine", WINDOWS, async (sb) => {
   const p = profile(sb);
   const before = await sb.exec([p.engine, "setup", "status"], { env: p.env });
   expect([before.exitCode, before.stderr]).toEqual([1, "nomo-ai: Nomo is not installed on this computer yet — run `npx nomo-ai` first.\n"]);
 
+  fakeClaude(sb);
   const r = await sb.exec([p.engine, "setup", "--yes"], { env: p.env });
   expect(r.exitCode).toBe(0);
-  expect(r.stdout).toContain("Claude Code: not on Windows yet\n");
+  expect(r.stdout).toContain("Claude Code\n  $ claude plugin marketplace add KarrixLee/nomo\n  $ claude plugin install nomo-cc@nomo -y\n  ok\n");
+  expect(r.stdout).not.toContain("Warning:");
+  expect(r.stdout).toContain("Restart Claude Code so Nomo's hooks load.");
   expect(r.stdout).toContain("Antigravity: usage limits only (through agy); its sessions are not on Windows yet\n");
   expect(r.stdout).toContain("not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)\n");
   expect(r.stdout).toContain("  ok\n");
@@ -65,17 +77,21 @@ spec("BS-AG-807", "installer on Windows: one plain line per detected agent, Nomo
   expect([on.exitCode, on.stdout, existsSync(noUsage)]).toEqual([0, expect.stringContaining("Usage from this computer is ON"), false]);
 });
 
-spec("BS-AG-808", "installer on Windows: --json gives one `unsupported` result per named agent and exits 0; --dry-run writes nothing; no Nomo Desktop beside the engine fails with exit 1", WINDOWS, async (sb) => {
+spec("BS-AG-808", "installer on Windows: --json gives one `unsupported` result per named agent that is not set up on Windows, a `failed` Claude Code row with no claude.exe on PATH (Nomo still installed, exit 1); --dry-run writes nothing; no Nomo Desktop beside the engine fails with exit 1", WINDOWS, async (sb) => {
   const p = profile(sb);
   const dry = await sb.exec([p.engine, "setup", "--yes", "--dry-run"], { env: p.env });
   expect(dry.exitCode).toBe(0);
   expect(dry.stdout).toContain("  would start Nomo Desktop\n");
   expect(existsSync(p.installed)).toBe(false);
 
-  const json = await sb.exec([p.engine, "setup", "--json", "--claude", "--antigravity"], { env: p.env });
-  expect(json.exitCode).toBe(0);
-  expect(json.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l))).toEqual([
-    { agent: "claude", ok: false, action: "unsupported", error: "not on Windows yet" },
+  const json = await sb.exec([p.engine, "setup", "--json", "--claude", "--antigravity", "--codex"], { env: p.env });
+  expect(json.exitCode).toBe(1);
+  expect(rows(json.stdout)).toEqual([
+    {
+      agent: "claude", ok: false, action: "failed", error: "no claude.exe on PATH (a claude.cmd is never run: it needs a command shell)",
+      hint: "Install the Claude Code CLI, or from inside Claude Code run:\n    /plugin marketplace add KarrixLee/nomo\n    /plugin install nomo-cc@nomo",
+    },
+    { agent: "codex", ok: false, action: "unsupported", error: "not on Windows yet" },
     { agent: "antigravity", ok: false, action: "unsupported", error: "usage limits only (through agy); its sessions are not on Windows yet" },
     { agent: "nomo", ok: true, action: "installed" },
   ]);
@@ -87,7 +103,7 @@ spec("BS-AG-808", "installer on Windows: --json gives one `unsupported` result p
   expect(missing.stderr).toContain("nomo-ai: Nomo — FAILED\n  Nomo Desktop (nomo-desktop-windows-x86_64.exe) is missing beside ");
 });
 
-spec("BS-AG-809", "installer on Windows: each copy is checked in the install folder against the bootstrap's NOMO_AI_SHA256; a second setup with a new Nomo Desktop replaces it; a swapped file is refused and the old pair kept; `uninstall --<agent>` removes nothing; a bare uninstall stops Nomo, removes its files and the install folder (a test run never touches the real sign-in entry), and a second one finds nothing to remove", WINDOWS, async (sb) => {
+spec("BS-AG-809", "installer on Windows: each copy is checked in the install folder against the bootstrap's NOMO_AI_SHA256; a second setup with a new Nomo Desktop replaces it; a swapped file is refused and the old pair kept; `uninstall --<agent>` never removes Nomo itself; a bare uninstall stops Nomo, removes its files and the install folder (a test run never touches the real sign-in entry), and a second one finds nothing to remove", WINDOWS, async (sb) => {
   const p = profile(sb);
   const companion = join(p.cache, "nomo-desktop-windows-x86_64.exe");
   const engineSha = sha(readFileSync(p.engine));
@@ -105,15 +121,14 @@ spec("BS-AG-809", "installer on Windows: each copy is checked in the install fol
   expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe(v2);
   expect(readdirSync(p.installed).sort()).toEqual(["build-stamp", "nomo-desktop.exe", "nomo.exe"]);
 
-  const rows = (out: string) => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-
   // Naming an agent never removes Nomo itself.
   const named = await sb.exec([p.engine, "setup", "uninstall", "--opencode", "--claude", "--json"], { env: p.env });
   expect(named.exitCode).toBe(0);
   expect(rows(named.stdout)).toEqual([
     { agent: "claude", ok: true, action: "manual", update: "claude plugin uninstall nomo-cc@nomo" },
-    { agent: "opencode", ok: false, action: "unsupported", error: "not on Windows yet" },
+    { agent: "opencode", ok: true, action: "removed" },
   ]);
+  expect(named.stdout + named.stderr).toContain("nothing of Nomo's in ");
   expect(readdirSync(p.installed).sort()).toEqual(["build-stamp", "nomo-desktop.exe", "nomo.exe"]);
 
   // The file beside the engine is not the one the bootstrap checked: refused, the installed pair and its
@@ -202,4 +217,66 @@ spec("BS-AG-811", "Nomo Desktop follows the plugin on Windows: `desktop-update` 
   expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe("Nomo Desktop, the next build");
   expect(readFileSync(stampFile, "utf8").trim()).toBe("999.0.0 newer");
   expect(updates("updated").length).toBe(1);
+});
+
+spec("BS-AG-812", "installer on Windows, Claude Code: `--claude` runs claude.exe's own `plugin marketplace add` and `plugin install` (no shell), --dry-run runs nothing, a second setup with Nomo in Claude Code's plugin cache prints the update command and runs nothing, and `uninstall --claude` prints Claude Code's own removal command", WINDOWS, async (sb) => {
+  const p = profile(sb);
+  fakeClaude(sb);
+  const dry = await sb.exec([p.engine, "setup", "--claude", "--dry-run"], { env: p.env });
+  expect(dry.exitCode).toBe(0);
+  expect(dry.stdout).toContain("Claude Code\n  would run: claude plugin marketplace add KarrixLee/nomo\n  would run: claude plugin install nomo-cc@nomo -y\n  ok (dry run)\n");
+
+  const first = await sb.exec([p.engine, "setup", "--claude", "--json"], { env: p.env });
+  expect([first.exitCode, rows(first.stdout)]).toEqual([0, [
+    { agent: "claude", ok: true, action: "installed" },
+    { agent: "nomo", ok: true, action: "installed" },
+  ]]);
+  expect(first.stderr).toContain("  $ claude plugin marketplace add KarrixLee/nomo\n  $ claude plugin install nomo-cc@nomo -y\n");
+
+  // What `claude plugin install` leaves: Nomo in Claude Code's plugin cache (under the user's marketplace name).
+  mkdirSync(join(p.home, ".claude", "plugins", "cache", "nomo", "nomo-cc", "2.5.8"), { recursive: true });
+  const again = await sb.exec([p.engine, "setup", "--claude", "--json"], { env: p.env });
+  expect([again.exitCode, rows(again.stdout)]).toEqual([0, [
+    { agent: "claude", ok: true, action: "already-installed", update: "claude plugin update nomo-cc@nomo" },
+    { agent: "nomo", ok: true, action: "installed" },
+  ]]);
+  expect(again.stderr).not.toContain("$ claude plugin");
+
+  const gone = await sb.exec([p.engine, "setup", "uninstall", "--claude", "--json"], { env: p.env });
+  expect([gone.exitCode, rows(gone.stdout)]).toEqual([0, [{ agent: "claude", ok: true, action: "manual", update: "claude plugin uninstall nomo-cc@nomo" }]]);
+  expect(existsSync(join(p.installed, "nomo.exe"))).toBe(true); // naming an agent never removes Nomo itself
+});
+
+spec("BS-AG-813", "installer on Windows, OpenCode: `--opencode --from <plugin folder>` fills ~/.nomo, writes the stub in <profile>\\.config\\opencode\\plugins as a file URL of the copy's bundle and no /nomo-* commands; OpenCode importing that stub starts the copy's Windows engine as its bridge (paired: the plugin is live); `uninstall --opencode` removes the stub and only it", { ...WINDOWS, timeoutMs: 60_000 }, async (sb) => {
+  const p = profile(sb);
+  const app = pluginCopy(join(sb.root, "앱 app", "plugin"));
+  // OpenCode's own default (global-roots.ts): XDG_CONFIG_HOME unset, so <profile>\.config\opencode.
+  const env = { ...p.env, XDG_CONFIG_HOME: "" };
+  const r = await sb.exec([p.engine, "setup", "--opencode", "--from", app, "--json"], { env });
+  expect([r.exitCode, rows(r.stdout)]).toEqual([0, [
+    { agent: "opencode", ok: true, action: "installed" },
+    { agent: "nomo", ok: true, action: "installed" },
+  ]]);
+  expect(r.stderr).toContain("opencode-install: no /nomo-* commands on Windows: run `npx nomo-ai pair` (or status, reset, unpair) from any terminal\n");
+
+  const config = join(p.home, ".config", "opencode");
+  const stub = join(config, "plugins", "nomo.js");
+  // The leg's engine names its plugin folder by its real path, made plain: C:/…/.nomo/plugin.
+  const root = realpathSync.native(join(p.home, ".nomo", "plugin")).replaceAll("\\", "/");
+  expect(readFileSync(stub, "utf8")).toBe(`// nomo-opencode-install — regenerate with npx nomo-ai --opencode\nexport { default } from "file:///${root}/dist/opencode.js";\n`);
+  expect(existsSync(join(config, "commands"))).toBe(false);
+
+  // OpenCode's import of the stub: the bundle in ~/.nomo starts ~/.nomo's Windows engine as its bridge, which
+  // answers paired, so the plugin hands OpenCode its hooks.
+  sb.write(join(p.env.NOMO_CC_DIR, "config.json"), sb.pairing);
+  const { r: oc, calls } = await sb.opencode({ mode: "v1", dist: stub, steps: [{ sleep: 300 }] }, { env: { ...env, NOMO_TEST_OPENCODE_BRIDGE: undefined } });
+  expect([oc.exitCode, oc.stderr]).toEqual([0, ""]);
+  expect(calls.find((c) => c.call === "init")?.hookKeys.length).toBeGreaterThan(0);
+
+  const gone = await sb.exec([p.engine, "setup", "uninstall", "--opencode", "--json"], { env });
+  expect([gone.exitCode, rows(gone.stdout)]).toEqual([0, [{ agent: "opencode", ok: true, action: "removed" }]]);
+  expect(existsSync(stub)).toBe(false);
+  expect(existsSync(join(config, "plugins"))).toBe(true); // the folder may hold the user's own plugins
+  expect(existsSync(join(p.home, ".nomo", "plugin", "dist", "opencode.js"))).toBe(true); // the checkout stays
+  expect(existsSync(join(p.installed, "nomo.exe"))).toBe(true);
 });

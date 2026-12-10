@@ -341,72 +341,71 @@ BS-NEW-106  launcher / shim has no Windows pick yet
 BS-NEW-108  launcher / shim has no Windows pick yet
 BS-NEW-287  launcher / shim has no Windows pick yet
 
-# ── nomo-ai installer (63)
-# Agent installs: not on Windows yet. On Windows 2.5.8 the installer is usage only (NOM-331, BS-AG-807 and BS-AG-808); Claude Code and OpenCode come in their own slices.
-BS-AG-44  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-47  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-48  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-49  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-50  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-51  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-52  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-53  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-54  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-58  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-59  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-60  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-61  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-62  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-63  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-64  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-65  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-66  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-74  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-75  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-76  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-77  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-78  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-79  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-80  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-81  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-82  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-86  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-88  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-89  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-90  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-91  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-92  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-93  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-94  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-95  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-96  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-97  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-98  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-99  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-100  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-101  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-102  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-103  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-104  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-NEW-2900  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-NEW-2901  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-NEW-2905  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-NEW-2906  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
+# ── nomo-ai installer (62)
+# The macOS/Linux installer cases: POSIX stand-ins (sh fakes for claude and git, a ~/.nomo clone) and the Cursor, Antigravity and Devin legs, which are not on Windows. Windows' own installer cases: BS-AG-807, BS-AG-808 and BS-AG-809 (Nomo itself), BS-AG-812 (Claude Code, NOM-333) and BS-AG-813 (OpenCode, NOM-334).
+BS-AG-44  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-47  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-48  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-49  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-50  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-51  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-52  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-53  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-54  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-58  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-59  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-60  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-61  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-62  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-63  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-64  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-65  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-66  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-74  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-75  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-76  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-77  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-78  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-79  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-80  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-81  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-82  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-86  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-88  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-89  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-90  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-91  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-92  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-93  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-94  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-95  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-96  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-97  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-98  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-99  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-100  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-101  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-102  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-103  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-104  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-NEW-2900  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-NEW-2901  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-NEW-2905  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-NEW-2906  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-373  needs a pty (expect / script)
-BS-AG-374  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
+BS-AG-374  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-375  needs a pty (expect / script)
-BS-AG-376  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-377  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-378  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-381  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-382  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-383  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-BS-AG-384  agent installs are not on Windows yet (2.5.8 is usage only: BS-AG-807, BS-AG-808)
-# Agent uninstalls: on Windows a bare `uninstall` takes Nomo itself out (the install folder, the sign-in entry; BS-AG-809), and `uninstall --<agent>` removes nothing (BS-AG-84 runs there: Claude Code's and Codex's lines print the host's own command).
+BS-AG-376  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-377  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-378  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-381  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-382  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-383  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-384  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+# Agent uninstalls: on Windows a bare `uninstall` takes Nomo itself out (the install folder, the sign-in entry; BS-AG-809); `uninstall --opencode` removes OpenCode's stub (BS-AG-87, BS-AG-813 run there), Claude Code's and Codex's lines print the host's own command (BS-AG-84 runs there), the rest remove nothing.
 BS-AG-42  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there
 BS-AG-83  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there
-BS-AG-85  on Windows `uninstall --<agent>` removes nothing: agent hooks are not on Windows yet (2.5.8 is usage only: BS-AG-809)
-BS-AG-87  on Windows `uninstall --<agent>` removes nothing: agent hooks are not on Windows yet (2.5.8 is usage only: BS-AG-809)
+BS-AG-85  on Windows `uninstall --antigravity` removes nothing: Antigravity's hooks are not on Windows
 
 # ── Cursor installer refuses Windows paths (3)
 # cursor-install refuses a plugin path containing a backslash (it cannot be written safely into a hook command). Cursor is deferred in P-NOM-10.

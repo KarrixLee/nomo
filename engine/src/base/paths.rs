@@ -398,14 +398,27 @@ pub fn opencode_stub_paths(env: &impl EnvLookup) -> [String; 2] {
     ]
 }
 
+/// What the Windows stub puts before its target (`file:///C:/Users/…/dist/opencode.js`): Node's ESM loader,
+/// which OpenCode's Node build imports plugins with, reads `C:/…` as a URL with the scheme `c:` and refuses
+/// it, so on Windows the absolute path is written as a file URL (Bun takes either). macOS and Linux keep the
+/// plain path.
+pub const OPENCODE_STUB_URL: &str = "file:///";
+
 /// The absolute `<plugin-root>/dist/opencode.js` an installed stub re-exports: the first line that is
-/// exactly `export { default } from "<target>";` (`/^export \{ default \} from "(.+)";$/m`).
+/// exactly `export { default } from "<target>";` (`/^export \{ default \} from "(.+)";$/m`). On Windows the
+/// [`OPENCODE_STUB_URL`] in front is dropped, leaving the path the installer wrote (`C:/…`, never
+/// percent-encoded).
 pub fn opencode_stub_target(text: &str) -> Option<&str> {
     text.split(crate::base::jsstr::is_js_line_terminator)
         .find_map(|line| {
             let target = line
                 .strip_prefix("export { default } from \"")?
                 .strip_suffix("\";")?;
+            let target = if cfg!(windows) {
+                target.strip_prefix(OPENCODE_STUB_URL).unwrap_or(target)
+            } else {
+                target
+            };
             // `.+` is greedy and `.` matches `"`, so the target is everything between the fixed ends.
             (!target.is_empty()).then_some(target)
         })
@@ -1030,5 +1043,28 @@ mod tests {
         ] {
             assert_eq!(opencode_stub_target(miss), None, "{miss:?}");
         }
+    }
+
+    /// Windows: the stub's file URL reads back as the path the installer wrote, which `opencode-update`
+    /// accepts as an absolute checkout bundle; a plain path (a hand-written stub) still reads as itself.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_stub_reads_back_as_its_path() {
+        let path = "C:/Users/김 철수/.nomo/plugin/dist/opencode.js";
+        let stub =
+            format!("// nomo-opencode-install\nexport {{ default }} from \"file:///{path}\";\n");
+        assert_eq!(opencode_stub_target(&stub), Some(path));
+        assert_eq!(
+            crate::commands::opencode_update::accepted_target(&stub),
+            Some(path)
+        );
+        assert_eq!(
+            opencode_stub_target(&format!("export {{ default }} from \"{path}\";")),
+            Some(path)
+        );
+        assert_eq!(
+            opencode_stub_target("export { default } from \"file:///\";"),
+            None
+        );
     }
 }
