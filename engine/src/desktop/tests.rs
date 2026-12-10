@@ -797,16 +797,17 @@ impl LoginItemOs for FakeAppService<'_> {
         login_item::app_service_switched_off(self.status, self.paths)
     }
     fn register(&mut self) -> std::io::Result<()> {
-        use login_item::AppServiceStatus::{Enabled, NotRegistered, RequiresApproval};
+        use login_item::AppServiceStatus::{Enabled, NotFound, NotRegistered, RequiresApproval};
         self.calls.push("register");
-        if self.status == NotRegistered {
+        if matches!(self.status, NotRegistered | NotFound) {
             self.status = if self.asks { RequiresApproval } else { Enabled };
         }
         Ok(())
     }
     fn unregister(&mut self) -> std::io::Result<()> {
+        use login_item::AppServiceStatus::{NotFound, NotRegistered};
         self.calls.push("unregister");
-        if self.status == login_item::AppServiceStatus::NotRegistered {
+        if matches!(self.status, NotRegistered | NotFound) {
             return Err(std::io::ErrorKind::NotFound.into());
         }
         self.status = login_item::AppServiceStatus::NotRegistered;
@@ -910,7 +911,7 @@ fn macos_start_at_login_follows_the_rule() {
 /// where to give it, and registered once. Once allowed, the same word from macOS is the user's "off".
 #[test]
 fn macos_requires_approval_waits_until_allowed() {
-    use login_item::AppServiceStatus::{Enabled, NotFound, RequiresApproval};
+    use login_item::AppServiceStatus::{Enabled, RequiresApproval};
     use menu::Login;
     let dir = TestDir::new("login-item-mac-approval");
     let paths = StatePaths::at(dir.path());
@@ -932,21 +933,99 @@ fn macos_requires_approval_waits_until_allowed() {
     assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
     assert_eq!(os.calls, ["register"]);
 
-    // Waiting for approval, then unpaired: removed, and the record goes with it.
+    // Waiting for approval, then unpaired: removed, and its record kept, so the next pairing never adds it back
+    // (macOS says the same word for an item the user allowed and then switched off).
     let dir = TestDir::new("login-item-mac-approval-unpair");
     let paths = StatePaths::at(dir.path());
     let mut os = FakeAppService::new(&paths, true);
     login_item::sync(&paths, true, &mut os);
     login_item::sync(&paths, false, &mut os);
     assert_eq!(os.calls, ["register", "unregister"]);
-    assert_eq!(login_item::report(&paths), Report::Unknown);
-
-    // Not a signed app bundle (the framework finds no service): nothing to switch, nothing registered.
-    os.status = NotFound;
-    os.calls.clear();
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
     login_item::sync(&paths, true, &mut os);
-    assert_eq!(os.calls, [] as [&str; 0]);
-    assert_eq!(mac_shown(&paths, &os), Login::Unavailable);
+    assert_eq!(os.calls, ["register", "unregister"]);
+    assert_eq!(
+        mac_shown(&paths, &os),
+        Login::Off,
+        "the menu's switch adds it back"
+    );
+}
+
+/// The review's repro (PR #150): the first sync sees "requires approval"; the user allows it and switches it off
+/// again with no sync in between (the companion syncs only on a change); then unpair and pair again. The user's
+/// "off" must never be re-added.
+#[test]
+fn macos_off_after_an_unseen_approval_is_never_re_added() {
+    use login_item::AppServiceStatus::{Enabled, RequiresApproval};
+    let dir = TestDir::new("login-item-mac-unseen-allow");
+    let paths = StatePaths::at(dir.path());
+    let mut os = FakeAppService::new(&paths, true);
+    let mut gate = login_item::SyncOnChange::default();
+    gate.sync(&paths, true, &mut os);
+    assert_eq!(login_item::report(&paths), Report::NeedsApproval);
+    // Allowed, then switched off, in the same run: no sync sees either.
+    os.status = Enabled;
+    os.status = RequiresApproval;
+    assert!(
+        !gate.sync(&paths, true, &mut os),
+        "nothing Nomo watches changed"
+    );
+    // Unpaired, then paired again (the next start included).
+    gate.sync(&paths, false, &mut os);
+    gate.sync(&paths, true, &mut os);
+    login_item::SyncOnChange::default().sync(&paths, true, &mut os);
+    assert_eq!(
+        os.calls,
+        ["register", "unregister"],
+        "re-added after the user turned it off"
+    );
+}
+
+/// A fresh install reads `NotFound` ("never seen this service", Apple DTS) before its first register: that is not
+/// registered, so the first sync adds it. A build that cannot register traces why, once per start.
+#[test]
+fn macos_a_fresh_install_registers_from_not_found() {
+    use login_item::AppServiceStatus::{Enabled, NotFound};
+    #[derive(Debug)]
+    struct Unsigned;
+    impl LoginItemOs for Unsigned {
+        fn state(&self) -> OsState {
+            OsState::Off
+        }
+        fn register(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other(
+                "the app's code signature doesn't meet the requirements",
+            ))
+        }
+        fn unregister(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+    }
+    let dir = TestDir::new("login-item-mac-fresh");
+    let paths = StatePaths::at(dir.path());
+    let mut os = FakeAppService::new(&paths, false);
+    os.status = NotFound;
+    assert_eq!(os.state(), OsState::Off);
+    assert!(!os.switched_off());
+    assert_eq!(
+        mac_shown(&paths, &os),
+        menu::Login::On,
+        "wanted, not added yet"
+    );
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register"]);
+    assert_eq!(os.status, Enabled);
+    assert_eq!(login_item::report(&paths), Report::On);
+
+    let dir = TestDir::new("login-item-mac-unsigned");
+    let paths = StatePaths::at(dir.path());
+    let mut gate = login_item::SyncOnChange::default();
+    gate.sync(&paths, true, &mut Unsigned);
+    gate.sync(&paths, true, &mut Unsigned);
+    let trace = std::fs::read_to_string(paths.session_trace()).unwrap();
+    assert_eq!(trace.matches("register-failed").count(), 1, "{trace}");
+    assert!(trace.contains("code signature"), "{trace}");
+    assert_eq!(login_item::report(&paths), Report::Unknown);
 }
 
 /// Only the companion inside an installed app bundle registers: never one run from the disk image, from App

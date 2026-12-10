@@ -66,7 +66,15 @@ impl LoginItemOs for AppService {
         }
     }
 
+    /// Already gone (not listed) is `NotFound`, read from the status before any call: the crate decodes
+    /// `NSError.code` without its domain, so an error code alone cannot say "already gone" safely.
     fn unregister(&mut self) -> io::Result<()> {
+        if matches!(
+            self.status(),
+            AppServiceStatus::NotRegistered | AppServiceStatus::NotFound
+        ) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         self.service.unregister().map_err(io_error)
     }
 }

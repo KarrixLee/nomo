@@ -82,6 +82,17 @@ pub fn login_shown(report: Report, os: OsState, switched_off: bool) -> Login {
 
 /// Read the facts now. `os`: the companion's own view of its login item (Windows: the Run key).
 pub fn read(paths: &StatePaths, now: UnixMillis, os: &dyn LoginItemOs) -> Facts {
+    read_with_login(paths, now, login_now(paths, os))
+}
+
+/// Start at login now: Nomo's record and the OS's word (macOS: an XPC round trip to the login items service).
+pub fn login_now(paths: &StatePaths, os: &dyn LoginItemOs) -> Login {
+    login_shown(login_item::report(paths), os.state(), os.switched_off())
+}
+
+/// The facts with start at login as given (a doorbell ring keeps what the menu shows: the OS is asked again
+/// when the menu opens and after each action, never at every change in the state folder).
+pub fn read_with_login(paths: &StatePaths, now: UnixMillis, login: Login) -> Facts {
     let approvals = if tier::is_free_mode(paths, now) {
         Approvals::FreePlan
     } else if tier::local_approvals(paths) == tier::Approvals::On {
@@ -93,7 +104,7 @@ pub fn read(paths: &StatePaths, now: UnixMillis, os: &dyn LoginItemOs) -> Facts 
         link: link(paths, now),
         usage_on: !fsx::flag_exists(&paths.no_usage()),
         approvals,
-        login: login_shown(login_item::report(paths), os.state(), os.switched_off()),
+        login,
     }
 }
 
@@ -160,8 +171,9 @@ const LOGIN_TURNED_OFF_TEXT: &str = if cfg!(windows) {
     "Start at login: turned off in System Settings"
 };
 /// macOS only (Windows never asks).
+/// "Login Items" up to macOS 14, "Login Items & Extensions" from macOS 15: both start with the words named.
 const LOGIN_NEEDS_APPROVAL_TEXT: &str =
-    "Start at login: allow Nomo Desktop in System Settings > General > Login Items";
+    "Start at login: allow Nomo Desktop in System Settings, under General > Login Items";
 
 /// THE MENU, top to bottom, for `view`: the same items and states on macOS and Windows.
 pub fn entries(view: View) -> Vec<Entry> {
@@ -599,7 +611,7 @@ mod mapping {
         assert!(
             waiting
                 .text
-                .ends_with("System Settings > General > Login Items"),
+                .ends_with("System Settings, under General > Login Items"),
             "says where to allow it: {}",
             waiting.text
         );

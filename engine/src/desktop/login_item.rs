@@ -105,23 +105,25 @@ pub enum AppServiceStatus {
     NotRegistered,
     Enabled,
     RequiresApproval,
-    /// The framework knows no such service: not a signed app bundle.
+    /// The framework has never seen this service: what a fresh install reads before its first register (Apple
+    /// DTS, developer forums thread 719862), so it counts as not registered. A build that cannot register at all
+    /// (unsigned) then fails its register, traced once per start.
     NotFound,
 }
 
 /// macOS: `SMAppService`'s status as the rule sees it. `RequiresApproval` is also what macOS reports once the user
 /// switches the item off in System Settings > General > Login Items: when Nomo's record says it saw the item
 /// allowed (`on`, or `turned-off` since), that is the user's "off"; otherwise it is still waiting for a first
-/// approval. `NotRegistered` after Nomo added it (removed with "-" there, or by a reset of the login items) is
-/// off too, but gone rather than switched off ([`app_service_switched_off`]), so the menu's switch can add it
-/// back. Platform-neutral, so every OS tests it.
+/// approval. `NotRegistered` (or `NotFound`) after Nomo added it (removed with "-" there, or by a reset of the
+/// login items) is off too, but gone rather than switched off ([`app_service_switched_off`]), so the menu's switch
+/// can add it back. Only a companion inside the installed bundle asks ([`macos_bundled_companion`]). Platform-neutral,
+/// so every OS tests it.
 pub fn app_service_state(status: AppServiceStatus, paths: &StatePaths) -> OsState {
     match status {
         AppServiceStatus::Enabled => OsState::On,
-        AppServiceStatus::NotRegistered => OsState::Off,
+        AppServiceStatus::NotRegistered | AppServiceStatus::NotFound => OsState::Off,
         AppServiceStatus::RequiresApproval if seen_allowed(paths) => OsState::Off,
         AppServiceStatus::RequiresApproval => OsState::NeedsApproval,
-        AppServiceStatus::NotFound => OsState::Unsupported,
     }
 }
 
@@ -290,16 +292,19 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
                 }
             };
             // An item the user had turned off (or deleted) stays the user's "off": the record is kept, so a
-            // new pairing never turns it on. Only an item that was on is forgotten. (While unpaired this
+            // new pairing never turns it on. Only an item that was on is forgotten. One still waiting for approval
+            // is kept too: macOS reports an item the user allowed and then switched off with the same word, and
+            // no sync may have seen the allowed moment in between (the companion syncs only on a change). Never
+            // re-adding is the safe side; the menu's switch adds it back. (While unpaired this
             // Unregister comes back at each sync; harmless: an item already gone counts as done, no OS key is
             // written, and only the `login-item` file is rewritten with the same word.)
-            if before != OsState::Off {
+            if before == OsState::On {
                 fsx::remove_if_present(&paths.login_item());
                 return;
             }
             // Switched off and deleted by Nomo just now: the next pairing lists it again, off (Windows keeps
             // the user's switch apart from the value). Never over a switch `uninstall` saved.
-            if deleted && !removed_by_nomo {
+            if deleted && before == OsState::Off && !removed_by_nomo {
                 mark_removed_by_nomo(paths, &[]);
             }
         }
