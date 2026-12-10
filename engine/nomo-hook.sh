@@ -9,9 +9,10 @@
 #     bare name is never tried (libuv's search_path; Bun's which_win, the runtime Claude Code ships in), so
 #     the same command starts bin/nomo-hook.exe, the Windows engine under the launcher's name (a byte copy of
 #     nomo-windows-x86_64.exe). No Git Bash and no PowerShell are needed.
-# Exec form arrived in Claude Code 2.1.139. An older one ignores `args` and runs the command through a shell
-# with no argument: this file then exits 0 at once (it cannot tell which entry was meant, and a guess could
-# report a host that is not Claude Code).
+# Exec form arrived in Claude Code 2.1.139 (May 2026). An older one drops `args` and runs the command through
+# `sh -c` with no argument: this file then runs cc-status, which handles every event (PermissionRequest
+# included, as a status: it prints nothing, so the approval stays the terminal's own prompt), and Nomo keeps
+# showing the session. There a root path with a space cannot work: `sh -c` splits it and the hook exits 127.
 #
 # SAME COST AS THE OLD sh -c LINE: one /bin/sh (the kernel starts it for the #! line, where Claude Code used to
 # start `sh -c`), built-ins only, then `exec` into the engine. The clauses are the old line's, in its order:
@@ -26,7 +27,7 @@
 # folder after an update (marked .orphaned_at), so a running session's root stays put.
 #
 # EXIT 0 ON NOTHING FOUND, never an error and never a word on stderr: a hook must leave the agent alone.
-[ "$#" -gt 0 ] || exit 0
+[ "$#" -gt 0 ] || set -- cc-status
 NOMOR=${0%/bin/nomo-hook}
 NOMOS="$HOME/.config/cc-status/hook-shim.sh"
 if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null

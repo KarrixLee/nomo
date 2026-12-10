@@ -519,8 +519,10 @@ real installs never set it, and anything that can set your agent's environment c
   starts `bin/nomo-hook` with the entry as its one argument, with no shell. On macOS and Linux that file is
   a small sh launcher (`engine/nomo-hook.sh`) that execs the engine, or `scripts/run.sh` when the engine is
   not proven yet, or the hook shim; on Windows Claude Code completes the name to `bin/nomo-hook.exe`,
-  which is the engine itself. It needs Claude Code 2.1.139 or newer (the first with `args`); an older one
-  runs the launcher with no argument, and it exits 0 in silence.
+  which is the engine itself. Claude Code 2.1.139 or newer (the first with `args`) gets everything. An
+  older one drops `args` and runs the launcher with no argument: on macOS and Linux it then reports status
+  for every event (`cc-status`), and approvals stay in the terminal; it cannot work when the plugin's path
+  has a space (`sh -c` splits it, exit 127). On Windows an older one runs nothing.
 - `PermissionRequest` (timeout 24 h) is the only hook that answers. **"Always allow (this session)"
   stays in this session:** Claude Code often marks its suggested rules (e.g. `Bash(bun test:*)`) to be
   saved to `.claude/settings.local.json`; Nomo keeps the allow rules, extra directories and mode

@@ -166,7 +166,7 @@ spec("BS-AG-806", "the rollback recipe's step 1: `nomo-ai uninstall --cursor --d
   expect(JSON.parse(readFileSync(sb.path("~/.config/devin/config.json"), "utf8"))).toEqual(devinSeed);
 });
 
-spec("BS-AG-810", "NOM-333: one hooks.json on every platform: each Claude Code hook, spawned as Claude Code spawns it (exec form, no shell), reaches the engine; launched without its argument it exits 0 in silence", { env: quiet, entries: ["cc-status"] }, async (sb) => {
+spec("BS-AG-810", "NOM-333: one hooks.json on every platform: each Claude Code hook, spawned as Claude Code spawns it (exec form, no shell), reaches the engine; launched without its argument (Claude Code before 2.1.139) the sh launcher still reports status, and the Windows engine exits 0 in silence", { env: quiet, entries: ["cc-status"] }, async (sb) => {
   // macOS and Linux run the sh launcher bin/nomo-hook, which execs the engine run.sh has proven (run.sh is
   // removed, so only that clause can deliver). Windows completes the same command with .exe: the engine itself,
   // with the extension-less launcher lying beside it, never run.
@@ -179,8 +179,9 @@ spec("BS-AG-810", "NOM-333: one hooks.json on every platform: each Claude Code h
   expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["s1", "s1"]);
   expect(await sb.phone.open(sb.relay.events()[0]!.blob)).toMatchObject({ status: "working", title: "hi" });
 
-  // A Claude Code before 2.1.139 ignores `args` and runs the command alone: nothing runs, nothing is said.
+  // A Claude Code before 2.1.139 drops `args` and runs the command alone. The sh launcher (macOS, Linux) falls
+  // back to cc-status, which handles every event; on Windows the same name is the engine, which exits 0 with no entry.
   const bare = await sb.exec([claudeHookArgv("UserPromptSubmit", root)[0]!], { env, stdin: claudePrompt("s2") });
   expect([bare.exitCode, bare.stdout, bare.stderr]).toEqual([0, "", ""]);
-  expect(sb.relay.events()).toHaveLength(2);
+  expect(sb.relay.events().map((e) => e.sessionId)).toEqual(process.platform === "win32" ? ["s1", "s1"] : ["s1", "s1", "s2"]);
 });
