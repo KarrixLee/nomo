@@ -421,6 +421,34 @@ describe("NOM-368: release-build.yml's `update keys` step refuses the placeholde
   });
 });
 
+describe("NOM-371: release-build.yml fails a Nomo Desktop that links AWS-LC", () => {
+  const wf = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as {
+    jobs: Record<string, { steps: { id?: string; run?: string }[] }>;
+  };
+  const step = wf.jobs.windows!.steps.find((s) => s.id === "desktop-no-aws-lc")!;
+
+  /** The step as the Windows job runs it, on a stand-in exe holding `bytes` (null: no file at all). */
+  async function run(bytes: Uint8Array | null): Promise<{ code: number; out: string }> {
+    const d = await mkdtemp(join(tmpdir(), "nomo-desktop-aws-lc-"));
+    dirs.push(d);
+    await mkdir(join(d, "out-desktop"));
+    if (bytes !== null) await writeFile(join(d, "out-desktop", "nomo-desktop-windows-x86_64.exe"), bytes);
+    return sh(d, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.run!]);
+  }
+  const exe = (middle: string) => new Uint8Array([0x4d, 0x5a, 0, 0xff, ...new TextEncoder().encode(middle), 0, 0x90]);
+
+  test("a companion without AWS-LC passes; one with its strings, in binary data, fails", async () => {
+    expect(step.run).toBeDefined();
+    expect((await run(exe("RSA_PSS nomo-update-schedule ws2_32.dll"))).code).toBe(0);
+    const linked = await run(exe("\u0001\u0002AWS-LC KEM method\u0000BAD_ECPOINT"));
+    expect([linked.code, linked.out.includes("::error title=AWS-LC in Nomo Desktop::")]).toEqual([1, true]);
+  });
+  test("a missing or empty file never passes", async () => {
+    expect((await run(null)).code).toBe(1);
+    expect((await run(new Uint8Array())).code).toBe(1);
+  });
+});
+
 describe("NOM-251: main → dev leaves the binaries untracked on dev (tools/merge-main-into-dev.sh)", () => {
   /** main after a release merged in; dev cut from main before it, never holding a binary. */
   async function released(): Promise<string> {

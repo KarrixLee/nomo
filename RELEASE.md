@@ -493,9 +493,10 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
     `vcruntime`/`msvcp` DLL named in the file. **Unsigned** until NOM-324 (Authenticode, OV certificate):
     release.yml marks where that signing job goes (`TODO(NOM-324)`).
     Its `update keys` step asks the exe whether it carries the owner's self-update key (NOM-368, see
-    [Self-update keys](#self-update-keys)).
-  - **size-budget:** the Windows exe may be at most the Linux x86_64 file plus 1 MB; both sizes go to the
-    run summary.
+    [Self-update keys](#self-update-keys)). Its `desktop links no AWS-LC` step fails a Nomo Desktop that
+    carries AWS-LC (NOM-371: only `nomo.exe` verifies and downloads).
+  - **size-budget:** the Windows exe may be at most the Linux x86_64 file plus 1 MB, and Nomo Desktop at most
+    1 MiB (NOM-371); the sizes go to the run summary.
   - Each uploads its files with a `.sha256` beside them.
   - ci.yml also calls this workflow on every `[spec-gate]` commit (`release-build-dry-run`), so a release
     branch learns about a broken build or budget before its `[release-build]` commit.
@@ -541,7 +542,7 @@ zig, change the version and both hashes in `release-build.yml` together, from th
 ### Self-update keys
 
 Nomo Desktop on Windows updates itself (`nomo update`, NOM-368) only from a file signed with the owner's key.
-The public keys are compiled into `engine/src/desktop/update_manifest.rs` (`MAIN_KEY`, `BACKUP_KEY`). Until the
+The public keys are compiled into `engine/src/desktop/update_keys.rs` (`MAIN_KEY`, `BACKUP_KEY`). Until the
 owner makes them (the one-time steps in PR #124), both are all-zero placeholders. `nomo update` then answers
 "not configured" and makes no network call.
 

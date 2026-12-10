@@ -365,8 +365,15 @@ fn a_verified_update_installs_under_the_signed_stamp() {
     assert!(state["tried_version"].is_null(), "{state}");
     assert_eq!(state["last_result"], "updated");
     assert_eq!(state["last_update"], "2026-12-21T00:00:00Z");
-    // The scheduler's anchor for the next daily check.
-    assert_eq!(last_ok(&pc.paths), Some(pc.job(true).now));
+    // The scheduler's anchor for the next daily check: the same instant as the `last_ok` text, as an integer.
+    let now = pc.job(true).now;
+    assert_eq!(state["last_ok"], now.to_string());
+    assert_eq!(state["last_ok_ms"], now.as_millisecond());
+    let ms = u64::try_from(now.as_millisecond()).unwrap();
+    assert_eq!(
+        last_ok_at(&pc.paths),
+        Some(SystemTime::UNIX_EPOCH + Duration::from_millis(ms))
+    );
     let lines = pc.trace();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(
@@ -936,6 +943,44 @@ fn a_background_run_is_marked_in_its_trace_line() {
     assert_eq!(lines[0]["result"], "not-configured");
     assert_eq!(lines[0]["background"], true);
     assert_eq!(Outcome::Off.exit_code(), 0);
+}
+
+/// Nomo Desktop's anchor (`last_ok_at`) is `last_ok_ms` alone: missing in an older file, negative, not an
+/// integer, a damaged or missing file all mean none (the schedule then runs as on a fresh install), and the rest
+/// of the file is never checked (a version or date `State::read` would refuse does not hide it).
+#[test]
+fn desktop_reads_last_ok_ms_alone() {
+    let dir = TestDir::new("upd-last-ok-at");
+    let paths = StatePaths::at(dir.path().to_owned());
+    let at = |json: &str| {
+        std::fs::write(paths.root().join(STATE_FILE), json).unwrap();
+        last_ok_at(&paths)
+    };
+    assert_eq!(last_ok_at(&paths), None, "no file");
+    let t = SystemTime::UNIX_EPOCH + Duration::from_millis(1_797_000_000_123);
+    assert_eq!(at(r#"{"last_ok_ms":1797000000123}"#), Some(t));
+    assert_eq!(
+        at(
+            r#"{"highest_version":"x","highest_issued":"never","last_ok_ms":1797000000123,"new":{"a":1}}"#
+        ),
+        Some(t),
+        "the other fields are not checked"
+    );
+    assert_eq!(
+        at(r#"{"last_ok":"2026-12-22T01:02:03Z","fails":0}"#),
+        None,
+        "written before last_ok_ms"
+    );
+    assert_eq!(at(r#"{"last_ok_ms":null}"#), None);
+    assert_eq!(at(r#"{"last_ok_ms":-5}"#), None, "before 1970");
+    assert_eq!(
+        at(r#"{"last_ok_ms":"1797000000123"}"#),
+        None,
+        "not an integer"
+    );
+    assert_eq!(at("{"), None, "damaged");
+    std::fs::write(paths.root().join(STATE_FILE), vec![b' '; STATE_LIMIT + 1]).unwrap();
+    assert_eq!(last_ok_at(&paths), None, "over the limit");
 }
 
 /// `nomo status`'s Updates row: the facts on one line, every problem on a second.
