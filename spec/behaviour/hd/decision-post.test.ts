@@ -96,7 +96,9 @@ spec("BS-HD-19", "a POST that never answers is abandoned at 6 s, then one probe 
   for (const sid of ["s1", "c1"]) {
     const posts = sb.relay.find("POST /v1/cc/decision").filter((p) => p.json.sessionId === sid);
     expect({ sid, posts: posts.length }).toEqual({ sid, posts: 1 }); // a timeout on a blocking agent is never retried
-    const waited = posts[0]!.abortedAt! - posts[0]!.at;
+    // From the card's own `ts`, stamped before the POST went out: the relay's `at` is read once the body has
+    // arrived, after the 6 s timeout already started, so a late read shrank the gap (NOM-366).
+    const waited = posts[0]!.abortedAt! - posts[0]!.json.ts;
     expect(waited).toBeGreaterThanOrEqual(5_900);
     expect(waited).toBeLessThan(8_000);
     const gets = sb.relay.find("GET /v1/cc/decision/:id").filter((g) => g.path.endsWith(posts[0]!.json.requestId));

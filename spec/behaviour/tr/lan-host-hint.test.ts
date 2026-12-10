@@ -61,7 +61,9 @@ spec("BS-TR-44", "the hint rides the first watchdog POST after bind, not the nex
   sb.record("d3", { pid: await sb.deadPid() });
   const refresh = await sb.waitFor(() => withHint(sb)[2], { what: "the refreshed hint" });
   expect(refresh.json.lanHint).toBe(again.json.lanHint);
-  expect(refresh.at - again.at).toBeGreaterThanOrEqual(300_000 * scale);
+  // From the hint's own `ts`: the moment it was sealed, which is when the helper's refresh clock starts. The
+  // relay's `at` of that POST is read later, and a late read shrank the gap (NOM-366).
+  expect(refresh.at - hint.ts).toBeGreaterThanOrEqual(300_000 * scale);
 });
 
 spec("BS-TR-45", "a listener instance the worker has not heard of gets one greet beat to carry its hint, again after a restart", async (sb) => {

@@ -77,11 +77,14 @@ spec("BS-WDA-41", "a relay that never answers is abandoned after 2 s; the record
   const [first, second] = await sb.waitFor(() => postsFor(sb, "s1").length >= 2 && postsFor(sb, "s1"), { what: "two end POSTs for s1", timeoutMs: 15_000 });
 
   expect(first!.abortedAt).toBeDefined();
-  const waited = first!.abortedAt! - first!.at;
+  // Starts from the end frame's own `ts` (its sweep's time, stamped before the POST went out), never the relay's
+  // `at`: that is read once the body has arrived, after the 2 s timeout already started, so a late read shrank
+  // the gap (NOM-366). The relay sees the abort no earlier than the helper gave up.
+  const waited = first!.abortedAt! - first!.json.ts;
   expect(waited).toBeGreaterThanOrEqual(1900); // the 2 s POST timeout never scales
   expect(waited).toBeLessThan(3500);
-  // Then one poll interval to the next sweep.
-  expect(second!.at - first!.abortedAt!).toBeGreaterThanOrEqual(POLL_MS - 50);
+  // Then one poll interval to the next sweep: its frame is stamped when that sweep starts.
+  expect(second!.json.ts - first!.json.ts).toBeGreaterThanOrEqual(2_000 + POLL_MS - 50);
   expect(second!.at - first!.abortedAt!).toBeLessThan(POLL_MS + 1500);
   expect(second!.json).toMatchObject({ sessionId: "s1", op: "end" });
   expect(sb.file("sessions/s1.json").exists).toBe(true);
