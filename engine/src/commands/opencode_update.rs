@@ -407,16 +407,17 @@ const ASIDE_DIR: &str = "nomo-old";
 /// Windows cannot overwrite or delete a running `.exe`, and the checkout's engine runs while it is updated:
 /// it IS the updater `nomo setup` starts, and an OpenCode bridge started before Nomo Desktop was installed
 /// runs it too. A fast-forward over it fails part way (git asks "Unlink of file failed. Should I try
-/// again?"). Windows CAN rename a running file (desktop/install.rs), so each `.exe` the fast-forward changes
-/// is renamed into `<git dir>/nomo-old/` and a fresh copy of the same bytes put back in its place: the working
-/// tree is unchanged, and the merge then replaces a file nothing runs. Whatever runs keeps its old image.
-/// Moved files from earlier updates are deleted first, those still running left for the next one.
+/// again?"). Windows CAN rename a running file (desktop/install.rs), so each `plugin/bin/*.exe` the move to
+/// `target` changes is renamed into `<git dir>/nomo-old/` and a fresh copy of the same bytes put back in its
+/// place: the working tree is unchanged, and git then replaces a file nothing runs. Whatever runs keeps its old
+/// image. Moved files from earlier updates are deleted first, those still running left for the next one. Only
+/// the engines' folder: nothing else of ours is a program that runs.
 ///
 /// # Errors
 ///
 /// What could not be moved, by name. Nothing is half done: a file whose copy could not go back in is
 /// renamed back from aside.
-fn move_changed_exes_aside(root: &str, upstream: &str, git: &Git<'_>) -> Result<(), String> {
+fn move_changed_exes_aside(root: &str, target: &str, git: &Git<'_>) -> Result<(), String> {
     let git_dir = git(root, &["rev-parse", "--absolute-git-dir"]);
     if git_dir.status != 0 || git_dir.stdout.is_empty() {
         return Err(format!(
@@ -427,13 +428,15 @@ fn move_changed_exes_aside(root: &str, upstream: &str, git: &Git<'_>) -> Result<
     let aside_dir = Path::new(&git_dir.stdout).join(ASIDE_DIR);
     if let Ok(entries) = std::fs::read_dir(&aside_dir) {
         for entry in entries.flatten() {
+            // One still running stays until a later update finds it free.
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    // --no-renames: a renamed `.exe` is a deleted one too, which a running image blocks as well.
+    // --no-renames: a renamed `.exe` is a deleted one too, which a running image blocks as well. -z: names as
+    // they are (no quoting of non-ASCII letters), NUL after each.
     let changed = git(
         root,
-        &["diff", "--name-only", "--no-renames", "HEAD", upstream],
+        &["diff", "--name-only", "--no-renames", "-z", "HEAD", target],
     );
     if changed.status != 0 {
         return Err(format!(
@@ -445,11 +448,15 @@ fn move_changed_exes_aside(root: &str, upstream: &str, git: &Git<'_>) -> Result<
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let rename = |from: &Path, to: &Path| fsx::retry_while_in_use(|| std::fs::rename(from, to));
-    for name in changed.stdout.lines().filter(|n| {
-        Path::new(n)
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-    }) {
+    let engines = changed.stdout.split('\0').filter(|n| {
+        n.strip_prefix("plugin/bin/").is_some_and(|base| {
+            !base.contains('/')
+                && Path::new(base)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        })
+    });
+    for (n, name) in engines.enumerate() {
         let file = Path::new(root).join(name);
         let Some(base) = file.file_name().map(|b| b.to_string_lossy().into_owned()) else {
             continue;
@@ -458,7 +465,7 @@ fn move_changed_exes_aside(root: &str, upstream: &str, git: &Git<'_>) -> Result<
             continue;
         }
         std::fs::create_dir_all(&aside_dir).map_err(|e| format!("{}: {e}", aside_dir.display()))?;
-        let aside = aside_dir.join(format!("{base}.old-{}-{nanos}", std::process::id()));
+        let aside = aside_dir.join(format!("{base}.old-{}-{nanos}-{n}", std::process::id()));
         let mut fresh = file.as_os_str().to_owned();
         fresh.push(".nomo-new");
         let fresh = std::path::PathBuf::from(fresh);
@@ -468,9 +475,16 @@ fn move_changed_exes_aside(root: &str, upstream: &str, git: &Git<'_>) -> Result<
         }
         if let Err(e) = rename(&file, &aside) {
             let _ = std::fs::remove_file(&fresh);
-            return Err(format!(
-                "{name} is in use and could not be moved aside ({e})"
-            ));
+            // ERROR_NOT_SAME_DEVICE: a rename cannot cross drives, and the git folder (a `.git` file pointing
+            // elsewhere, a worktree) is on another one.
+            return Err(if cfg!(windows) && e.raw_os_error() == Some(17) {
+                format!(
+                    "its git folder {} is on another drive than {root}, so {name} cannot be moved aside while it runs",
+                    git_dir.stdout
+                )
+            } else {
+                format!("{name} is in use and could not be moved aside ({e})")
+            });
         }
         if let Err(e) = rename(&fresh, &file) {
             let back = rename(&aside, &file);
@@ -484,6 +498,16 @@ fn move_changed_exes_aside(root: &str, upstream: &str, git: &Git<'_>) -> Result<
         }
     }
     Ok(())
+}
+
+/// [`move_changed_exes_aside`] with the real git, for setup's own pull of `~/.nomo` (`setup/checkout.rs`), which
+/// can meet a running checkout engine too (an OpenCode bridge when Nomo Desktop is not installed).
+///
+/// # Errors
+///
+/// As [`move_changed_exes_aside`].
+pub fn move_running_exes_aside(root: &str, target: &str) -> Result<(), String> {
+    move_changed_exes_aside(root, target, &real_git)
 }
 
 /// `opencodeUpdate`: check, then (only when behind) fast-forward and re-run the installer. 0 for both
@@ -608,9 +632,7 @@ pub fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use crate::base::fsx::testdir::TestDir;
-    #[cfg(unix)]
     use std::collections::HashMap;
 
     #[test]
@@ -649,7 +671,6 @@ mod tests {
     }
 
     /// A scripted git: answers by the exact argument line, anything else exits 1.
-    #[cfg(unix)]
     fn scripted(answers: &[(&str, i32, &str)]) -> impl Fn(&str, &[&str]) -> GitRun {
         let map: HashMap<String, (i32, String)> = answers
             .iter()
@@ -671,7 +692,6 @@ mod tests {
     /// The Windows step's file moves (BS-AG-814 runs them on Windows with the engine running): each changed
     /// `.exe` keeps its bytes in place, its old file goes into the git folder, nothing else is touched, and
     /// the next run deletes what the last one moved.
-    #[cfg(unix)]
     #[test]
     fn changed_exes_are_moved_into_the_git_folder_and_their_bytes_put_back() {
         let dir = TestDir::new("ocaside");
@@ -682,11 +702,20 @@ mod tests {
         std::fs::write(bin.join("nomo-windows-x86_64.exe"), "engine v1").unwrap();
         std::fs::write(bin.join("nomo-darwin"), "mac engine").unwrap();
         let git_dir = root.join(".git").to_string_lossy().into_owned();
-        let changed =
-            "plugin/bin/nomo-windows-x86_64.exe\nplugin/bin/nomo-darwin\nplugin/bin/gone.EXE";
+        // NUL-separated (-z), a name with non-ASCII letters as git writes it there, and an .exe outside
+        // plugin/bin that is never moved.
+        let changed = "plugin/bin/nomo-windows-x86_64.exe\0plugin/bin/nomo-darwin\0plugin/bin/gone.EXE\0\
+                       plugin/bin/엔진 helper.exe\0plugin/tools/other.exe\0";
+        std::fs::write(bin.join("엔진 helper.exe"), "helper v1").unwrap();
+        std::fs::create_dir_all(root.join("plugin/tools")).unwrap();
+        std::fs::write(root.join("plugin/tools/other.exe"), "not an engine").unwrap();
         let answers = [
             ("rev-parse --absolute-git-dir", 0, git_dir.as_str()),
-            ("diff --name-only --no-renames HEAD origin/main", 0, changed),
+            (
+                "diff --name-only --no-renames -z HEAD origin/main",
+                0,
+                changed,
+            ),
         ];
         let git = scripted(&answers);
         let root_text = root.to_string_lossy().into_owned();
@@ -705,11 +734,12 @@ mod tests {
             Ok(())
         );
         let first = listing();
-        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(first.len(), 2, "{first:?}");
         assert!(
             first[0].starts_with("nomo-windows-x86_64.exe.old-"),
             "{first:?}"
         );
+        assert!(first[1].starts_with("엔진 helper.exe.old-"), "{first:?}");
         assert_eq!(
             std::fs::read_to_string(aside.join(&first[0])).unwrap(),
             "engine v1"
@@ -723,7 +753,14 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         in_bin.sort();
-        assert_eq!(in_bin, ["nomo-darwin", "nomo-windows-x86_64.exe"]);
+        assert_eq!(
+            in_bin,
+            ["nomo-darwin", "nomo-windows-x86_64.exe", "엔진 helper.exe"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("plugin/tools/other.exe")).unwrap(),
+            "not an engine"
+        );
 
         std::thread::sleep(std::time::Duration::from_millis(2));
         assert_eq!(
@@ -731,14 +768,17 @@ mod tests {
             Ok(())
         );
         let second = listing();
-        assert_eq!(second.len(), 1, "{second:?}");
-        assert_ne!(second, first, "the first run's file is pruned");
+        assert_eq!(second.len(), 2, "{second:?}");
+        assert!(
+            second.iter().all(|n| !first.contains(n)),
+            "the first run's files are pruned"
+        );
 
         let no_git = scripted(&[]);
         assert!(move_changed_exes_aside(&root_text, "origin/main", &no_git).is_err());
     }
 
-    #[cfg(unix)] // Windows: the OpenCode install is a later Windows slice, not built yet
+    #[cfg(unix)] // POSIX paths throughout; on Windows the real updater runs in BS-AG-814 and BS-AG-816
     #[test]
     fn a_checkout_one_commit_behind_reports_the_remote_version() {
         let dir = TestDir::new("ocupdate");

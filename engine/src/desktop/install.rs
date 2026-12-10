@@ -262,7 +262,7 @@ impl Staged {
 }
 
 /// `build-stamp` in the install folder: `<version> <build stamp>` of the build installed there.
-const STAMP_FILE: &str = "build-stamp";
+pub(crate) const STAMP_FILE: &str = "build-stamp";
 
 /// Is `name` a file an install puts in the folder: the two programs, the stamp and an update's count of its
 /// tries (`desktop::update`), or what they leave behind

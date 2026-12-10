@@ -239,9 +239,10 @@ impl Ctx {
     }
 
     /// `uninstall` on Windows ([`take_out`]): Nomo Desktop stopped first (it would start the helper again), then
-    /// the helper, both asked to stop before a hard stop (NOM-328's stop requests); the sign-in entry removed
-    /// in-process (no `reg.exe`), then Nomo's own files and, when nothing else is in it, the install folder. The
-    /// pairing stays (`unpair` ends it).
+    /// the helper, both asked to stop before a hard stop (NOM-328's stop requests), then anything else running
+    /// from the install folder (an OpenCode bridge); the programs deleted, then the sign-in entry removed
+    /// in-process (no `reg.exe`), then the rest of Nomo's files and, when nothing else is in it, the install
+    /// folder. The pairing stays (`unpair` ends it).
     ///
     /// # Errors
     ///
@@ -291,24 +292,60 @@ impl Ctx {
             ));
             return Ok(Removal::Removed(reason));
         }
-        for line in take_out(&dir, stop_running, || unregister(test_run, &paths))? {
+        let end = || {
+            end_programs_in(&dir);
+        };
+        for line in take_out(
+            &dir,
+            || stop_running(&dir),
+            end,
+            || unregister(test_run, &paths),
+        )? {
             self.say(&format!("  {} {line}", self.dim("$")));
         }
         Ok(Removal::Removed(reason))
     }
 }
 
-/// Take Nomo out of `dir`, in an order that never strands a running program: stop what runs (`stop`), and
-/// refuse right there when that failed, before the sign-in entry or a file is touched (a Nomo Desktop or helper
-/// left running with its files half gone could neither be stopped by the next `uninstall` nor be found), then
-/// the sign-in entry (`unregister`), then the files. The lines say what was done.
+/// Take Nomo out of `dir`, in an order that never strands a running program and leaves, wherever it stops, a
+/// state the next `uninstall` finishes:
+/// 1. stop what runs (`stop`: how many other programs it ended, see [`stop_running`]), and refuse right there
+///    when that failed, before anything is touched (a Nomo Desktop or helper left running with its files half
+///    gone could neither be stopped by the next `uninstall` nor be found);
+/// 2. the programs ([`remove_programs`]), each stop of `end_programs` away from free: the one step something
+///    outside Nomo can block (an OpenCode bridge runs the installed engine). Refused with nothing else touched;
+/// 3. the sign-in entry (`unregister`), then the stamp and what is left ([`remove_our_files`]).
+///
+/// The lines say what was done.
 fn take_out(
     dir: &Path,
-    stop: impl FnOnce() -> Result<(), String>,
+    stop: impl FnOnce() -> Result<usize, String>,
+    end_programs: impl FnMut(),
     unregister: impl FnOnce() -> Result<&'static str, String>,
 ) -> Result<Vec<String>, String> {
-    stop()?;
+    let ended = stop()?;
     let mut done = vec!["stopped Nomo Desktop and the helper".to_owned()];
+    if ended > 0 {
+        done.push(format!(
+            "ended {ended} more program(s) running from {} (an OpenCode bridge)",
+            dir.display()
+        ));
+    }
+    let could_not =
+        |e: &std::io::Error, hint: &str| format!("could not remove {}: {e}{hint}", dir.display());
+    remove_programs(dir, end_programs).map_err(|e| {
+        // ACCESS_DENIED on a program: it still runs (after the stops), so it is not ours to end: another
+        // user's, or one started as administrator. The OpenCode bridge is the usual one.
+        let hint = match e.raw_os_error() {
+            Some(5) if cfg!(windows) => {
+                " (a program still runs from that folder: quit OpenCode, whose Nomo bridge runs it, and \
+                 anything started as administrator, then run uninstall again)"
+            }
+            Some(32) if cfg!(windows) => " (close any window open in that folder)",
+            _ => "",
+        };
+        could_not(&e, hint)
+    })?;
     done.push(unregister()?.to_owned());
     let emptied = remove_our_files(dir).map_err(|e| {
         // ERROR_SHARING_VIOLATION: an Explorer window (or a terminal) has the folder open.
@@ -317,7 +354,7 @@ fn take_out(
         } else {
             ""
         };
-        format!("could not remove {}: {e}{hint}", dir.display())
+        could_not(&e, hint)
     })?;
     done.push(if emptied {
         format!("removed {}", dir.display())
@@ -330,14 +367,69 @@ fn take_out(
     Ok(done)
 }
 
-/// Delete Nomo's own files in `dir` (`install::is_ours`; the stamp and `update-tried` first, so a folder left
-/// half way reads as another build that no hook installs over: `desktop::update::decide`), then `dir` itself.
-/// `Ok(false)`: other files are in it, so it stays. Never a recursive delete: the folder is the user's to put
-/// things in, and nothing of ours is in a subfolder.
+/// How many times [`remove_programs`] ends what runs from the folder and tries a program again: an OpenCode
+/// plugin starts its bridge again a second after it ended (`bridge.ts` `REVIVE_FIRST_MS`), so a delete can lose
+/// that race once; three rounds and the scanner's retries after them settle it.
+const PROGRAM_TRIES: u32 = 3;
+
+/// Is `name` (one of ours, `install::is_ours`) the stamp or the update count, or a temp copy of either? Those go
+/// after the programs.
+fn is_record(name: &str) -> bool {
+    name.starts_with(crate::desktop::install::STAMP_FILE)
+        || name.starts_with(crate::desktop::update::TRIED_FILE)
+}
+
+/// Delete Nomo's programs in `dir` before anything else: the engine and its moved-aside, cut-off and temp
+/// copies first (what an OpenCode bridge runs), then Nomo Desktop's (stopped already). A running program
+/// cannot be deleted on Windows, so each failure ends what runs from `dir` (`end_programs`) and tries again.
+/// When the engine cannot go, nothing at all was touched; the stamp always stays for later, so a folder left
+/// here reads to a hook as it did before.
+fn remove_programs(dir: &Path, mut end_programs: impl FnMut()) -> std::io::Result<()> {
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    let engine = format!("{}{}", ids::ENGINE_BINARY, std::env::consts::EXE_SUFFIX);
+    let mut programs = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if install::is_ours(name) && !is_record(name) && entry.file_type()?.is_file() {
+            programs.push((!name.starts_with(engine.as_str()), entry.path()));
+        }
+    }
+    programs.sort();
+    for (_, file) in programs {
+        let mut freed = false;
+        for _ in 0..PROGRAM_TRIES {
+            if gone(std::fs::remove_file(&file)).is_ok() {
+                freed = true;
+                break;
+            }
+            end_programs();
+        }
+        if !freed {
+            // A scanner (Defender) holding it for a moment is the one wait left.
+            gone(retry_while_in_use(|| std::fs::remove_file(&file)))?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete the rest of Nomo's files in `dir` (`install::is_ours`; the stamp and `update-tried` first, so a
+/// folder left half way reads as another build that no hook installs over: `desktop::update::decide`), then
+/// `dir` itself. `Ok(false)`: other files are in it, so it stays. Never a recursive delete: the folder is the
+/// user's to put things in, and nothing of ours is in a subfolder.
 fn remove_our_files(dir: &Path) -> std::io::Result<bool> {
     // Each delete tried again while a scanner (or an Explorer window) holds it for a moment.
     let remove = |file: &Path| retry_while_in_use(|| std::fs::remove_file(file));
-    for first in ["build-stamp", crate::desktop::update::TRIED_FILE] {
+    for first in [
+        crate::desktop::install::STAMP_FILE,
+        crate::desktop::update::TRIED_FILE,
+    ] {
         match remove(&dir.join(first)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -369,10 +461,13 @@ fn runs_from(dir: &Path, exe: &Path) -> bool {
         .is_some_and(|id| dir_id(dir) == Some(id))
 }
 
-/// Stop Nomo Desktop, then the helper; an error when either still runs. Whatever the stops reported (a
-/// pidfile that could not be read, a hard stop still finishing), the answer is [`both_gone`].
+/// Stop Nomo Desktop, then the helper, then end whatever else runs from the install folder `dir` (an OpenCode
+/// bridge: the plugin starts the installed engine, and a bridge starts the helper again when it finds none, so
+/// it goes before the final check); an error when Nomo Desktop or the helper still runs. Whatever the stops
+/// reported (a pidfile that could not be read, a hard stop still finishing), the answer is [`both_gone`].
+/// `Ok`: how many other programs were ended.
 #[cfg(windows)]
-fn stop_running() -> Result<(), String> {
+fn stop_running(dir: &Path) -> Result<usize, String> {
     use crate::commands::reset::{Stopped, stop_helper};
     let paths = crate::base::paths::StatePaths::from_env(&crate::base::paths::process_env);
     if !stop_companion(&paths) {
@@ -381,7 +476,49 @@ fn stop_running() -> Result<(), String> {
     if stop_helper(&paths) == Stopped::StillRunning {
         return Err(HELPER_RUNNING.to_owned());
     }
-    both_gone(&paths, SETTLE_TRIES)
+    let ended = end_programs_in(dir);
+    both_gone(&paths, SETTLE_TRIES).map(|()| ended)
+}
+
+/// This user's processes running a program of ours from `dir` (`install::is_ours`: the engine, Nomo Desktop, a
+/// copy an update moved aside), by the image Windows loaded, never this process. The folder is compared by
+/// identity, so another spelling of it (case, a short 8.3 name) still counts; another user's process is in
+/// the table too, but ending it fails, and the delete that follows says so.
+#[cfg(windows)]
+fn programs_in(dir: &Path) -> Vec<crate::base::procs::Pid> {
+    use crate::base::fsx::dir_id;
+    let Some(id) = dir_id(dir) else {
+        return Vec::new();
+    };
+    let me = crate::base::procs::Pid::current();
+    crate::base::procs::all_exe_paths()
+        .into_iter()
+        .filter(|(pid, exe)| {
+            *pid != me
+                && exe
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(install::is_ours)
+                && exe.parent().and_then(dir_id) == Some(id)
+        })
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// End every process [`programs_in`] finds (a hard stop: an OpenCode bridge has no stop request, and its
+/// plugin fails open and starts one again later, from `~/.nomo`'s engine once this folder's is gone), then
+/// wait up to [`SETTLE_TRIES`] looks for them to be gone. What still runs is the delete's to report: a program
+/// that runs cannot be deleted. How many there were.
+#[cfg(windows)]
+fn end_programs_in(dir: &Path) -> usize {
+    let found = programs_in(dir);
+    for pid in &found {
+        // `false` is a process that exited meanwhile, or another user's: the wait below and the delete decide.
+        let _ = crate::base::procs::terminate(*pid);
+    }
+    // Still running after the wait: the delete that follows fails on it and says what to quit.
+    let _ = crate::desktop::within(SETTLE_TRIES, || programs_in(dir).is_empty());
+    found.len()
 }
 
 /// How many times [`both_gone`] looks, [`crate::desktop::SETTLE_POLL`] apart: ~2 s for a stopped process to
@@ -413,8 +550,14 @@ fn both_gone(paths: &crate::base::paths::StatePaths, tries: u32) -> Result<(), S
     clippy::unnecessary_wraps,
     reason = "the Windows twin's signature, so `remove_nomo_windows` builds everywhere"
 )]
-fn stop_running() -> Result<(), String> {
-    Ok(())
+fn stop_running(_dir: &Path) -> Result<usize, String> {
+    Ok(0)
+}
+
+/// Never runs off Windows; nothing runs from an install folder there.
+#[cfg(not(windows))]
+const fn end_programs_in(_dir: &Path) -> usize {
+    0
 }
 
 /// Remove the sign-in entry, unless this is a test run (`test_run`), which never touches the real one, and
@@ -690,6 +833,7 @@ mod tests {
         let out = take_out(
             &dir,
             || Err(COMPANION_RUNNING.to_owned()),
+            || {},
             || {
                 unregistered = true;
                 Ok("removed the sign-in entry")
@@ -700,6 +844,69 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
         // Windows has no tray icon to quit from: the refusal names Task Manager.
         assert!(COMPANION_RUNNING.contains("nomo-desktop.exe in Task Manager (Details)"));
+    }
+
+    /// The engine held by something else (here an open handle that refuses deletion, as a running image does;
+    /// BS-AG-817 runs a real bridge): each failed delete ends what runs from the folder and tries again, so a
+    /// bridge that lets go is removed with the rest. One that never lets go refuses the uninstall with every
+    /// file still there, the stamp included, and the sign-in entry never asked for: the next `uninstall`
+    /// starts from the same install.
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_ends_what_holds_the_engine_or_leaves_the_install_whole() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+        let hold = |file: &Path| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(file)
+                .unwrap()
+        };
+
+        let tmp = TestDir::new("win-takeout-held");
+        let dir = install_folder(&tmp);
+        let mut bridge = Some(hold(&dir.join("nomo.exe")));
+        let mut ends = 0;
+        let done = take_out(
+            &dir,
+            || Ok(1),
+            || {
+                ends += 1;
+                bridge.take();
+            },
+            || Ok("removed the sign-in entry"),
+        )
+        .unwrap();
+        assert_eq!(ends, 1);
+        assert!(
+            done[1].starts_with("ended 1 more program(s) running from "),
+            "{done:?}"
+        );
+        assert!(!dir.exists());
+
+        let tmp = TestDir::new("win-takeout-stuck");
+        let dir = install_folder(&tmp);
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        let _stuck = hold(&dir.join("nomo.exe"));
+        let mut unregistered = false;
+        let out = take_out(
+            &dir,
+            || Ok(0),
+            || {},
+            || {
+                unregistered = true;
+                Ok("removed the sign-in entry")
+            },
+        );
+        let e = out.unwrap_err();
+        assert!(
+            e.starts_with(&format!("could not remove {}", dir.display())),
+            "{e}"
+        );
+        assert!(!unregistered);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
+        assert!(dir.join("build-stamp").exists());
     }
 
     /// Setup refuses an elevated terminal only where a normal one was possible: UAC on (or unset: on by
@@ -825,7 +1032,7 @@ mod tests {
             std::fs::write(dir.join(theirs), "mine").unwrap();
         }
         std::fs::create_dir(dir.join("sub")).unwrap();
-        let done = take_out(&dir, || Ok(()), || Ok("removed the sign-in entry")).unwrap();
+        let done = take_out(&dir, || Ok(0), || {}, || Ok("removed the sign-in entry")).unwrap();
         assert!(
             done[2].contains("holds files that are not Nomo's"),
             "{done:?}"
@@ -839,7 +1046,7 @@ mod tests {
 
         let tmp = TestDir::new("win-takeout-empty");
         let dir = install_folder(&tmp);
-        let done = take_out(&dir, || Ok(()), || Ok("removed the sign-in entry")).unwrap();
+        let done = take_out(&dir, || Ok(0), || {}, || Ok("removed the sign-in entry")).unwrap();
         assert_eq!(done[2], format!("removed {}", dir.display()));
         assert!(!dir.exists());
     }

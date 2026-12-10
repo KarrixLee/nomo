@@ -202,8 +202,8 @@ BS-AG-35  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinf
 BS-AG-144  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
 BS-AG-328  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
 BS-AG-367  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
-BS-AG-710  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
-BS-AG-711  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
+BS-AG-710  the run.sh fallback and its #!/bin/sh recorders are POSIX: on Windows the plugin starts the installed engine or bin\nomo-windows-x86_64.exe and never run.sh (BS-AG-813)
+BS-AG-711  the run.sh fallback and its #!/bin/sh recorders are POSIX: on Windows the plugin starts the installed engine or bin\nomo-windows-x86_64.exe and never run.sh (BS-AG-813)
 BS-HK-47  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
 BS-HK-56  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
 BS-HK-84  needs a POSIX tool or file (sqlite3 CLI, ls, mkdir, ps, /proc, zoneinfo)
@@ -342,7 +342,7 @@ BS-NEW-108  launcher / shim has no Windows pick yet
 BS-NEW-287  launcher / shim has no Windows pick yet
 
 # ── nomo-ai installer (62)
-# The macOS/Linux installer cases: POSIX stand-ins (sh fakes for claude and git, a ~/.nomo clone) and the Cursor, Antigravity and Devin legs, which are not on Windows. Windows' own installer cases: BS-AG-807, BS-AG-808 and BS-AG-809 (Nomo itself), BS-AG-812 and BS-AG-815 (Claude Code, NOM-333), BS-AG-813 and BS-AG-814 (OpenCode, NOM-334).
+# The macOS/Linux installer cases: POSIX stand-ins (sh fakes for claude and git, a ~/.nomo clone) and the Cursor, Antigravity and Devin legs, which are not on Windows. Windows' own installer cases: BS-AG-807, BS-AG-808, BS-AG-809 and BS-AG-817 (Nomo itself), BS-AG-812 and BS-AG-815 (Claude Code, NOM-333), BS-AG-813, BS-AG-814 and BS-AG-816 (OpenCode, NOM-334).
 BS-AG-44  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-47  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-48  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
@@ -402,7 +402,7 @@ BS-AG-381  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-
 BS-AG-382  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-383  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-384  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
-# Agent uninstalls: on Windows a bare `uninstall` takes Nomo itself out (the install folder, the sign-in entry; BS-AG-809); `uninstall --opencode` removes OpenCode's stub (BS-AG-87, BS-AG-813 run there), Claude Code's and Codex's lines print the host's own command (BS-AG-84 runs there), the rest remove nothing.
+# Agent uninstalls: on Windows a bare `uninstall` removes OpenCode's stub, prints Claude Code's own removal command, then takes Nomo itself out (an OpenCode bridge running the installed engine is ended first; the install folder, the sign-in entry: BS-AG-809, BS-AG-812, BS-AG-813, BS-AG-817); `uninstall --opencode` removes OpenCode's stub (BS-AG-87, BS-AG-813 run there), Claude Code's and Codex's lines print the host's own command (BS-AG-84 runs there), the rest remove nothing.
 BS-AG-42  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there
 BS-AG-83  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there
 BS-AG-85  on Windows `uninstall --antigravity` removes nothing: Antigravity's hooks are not on Windows
@@ -490,69 +490,19 @@ BS-WDA-61  Codex is deferred on Windows
 BS-WDB-38  Codex is deferred on Windows
 BS-WDB-51  Codex is deferred on Windows
 
-# ── OpenCode (a later P-NOM-10 slice) (61)
-# OpenCode on Windows comes after Claude Code.
-BS-AG-285  OpenCode is a later Windows slice
-BS-AG-287  OpenCode is a later Windows slice
-BS-AG-288  OpenCode is a later Windows slice
-BS-AG-289  OpenCode is a later Windows slice
-BS-AG-290  OpenCode is a later Windows slice
-BS-AG-291  OpenCode is a later Windows slice
-BS-AG-292  OpenCode is a later Windows slice
-BS-AG-293  OpenCode is a later Windows slice
-BS-AG-294  OpenCode is a later Windows slice
-BS-AG-295  OpenCode is a later Windows slice
-BS-AG-296  OpenCode is a later Windows slice
-BS-AG-297  OpenCode is a later Windows slice
-BS-AG-298  OpenCode is a later Windows slice
-BS-AG-299  OpenCode is a later Windows slice
-BS-AG-300  OpenCode is a later Windows slice
-BS-AG-301  OpenCode is a later Windows slice
-BS-AG-302  OpenCode is a later Windows slice
-BS-AG-303  OpenCode is a later Windows slice
-BS-AG-304  OpenCode is a later Windows slice
-BS-AG-305  OpenCode is a later Windows slice
-BS-AG-306  OpenCode is a later Windows slice
-BS-AG-307  OpenCode is a later Windows slice
-BS-AG-308  OpenCode is a later Windows slice
-BS-AG-309  OpenCode is a later Windows slice
-BS-AG-310  OpenCode is a later Windows slice
-BS-AG-311  OpenCode is a later Windows slice
-BS-AG-312  OpenCode is a later Windows slice
-BS-AG-313  OpenCode is a later Windows slice
-BS-AG-314  OpenCode is a later Windows slice
-BS-AG-315  OpenCode is a later Windows slice
-BS-AG-316  OpenCode is a later Windows slice
-BS-AG-317  OpenCode is a later Windows slice
-BS-AG-318  OpenCode is a later Windows slice
-BS-AG-319  OpenCode is a later Windows slice
-BS-AG-320  OpenCode is a later Windows slice
-BS-AG-321  OpenCode is a later Windows slice
-BS-AG-322  OpenCode is a later Windows slice
-BS-AG-324  OpenCode is a later Windows slice
-BS-AG-325  OpenCode is a later Windows slice
-BS-AG-326  OpenCode is a later Windows slice
-BS-AG-327  OpenCode is a later Windows slice
-BS-AG-329  OpenCode is a later Windows slice
-BS-AG-333  OpenCode is a later Windows slice
-BS-AG-334  OpenCode is a later Windows slice
-BS-AG-335  OpenCode is a later Windows slice
-BS-AG-336  OpenCode is a later Windows slice
-BS-AG-360  OpenCode is a later Windows slice
-BS-AG-361  OpenCode is a later Windows slice
-BS-AG-362  OpenCode is a later Windows slice
-BS-AG-369  OpenCode is a later Windows slice
-BS-AG-370  OpenCode is a later Windows slice
-BS-AG-371  OpenCode is a later Windows slice
-BS-AG-372  OpenCode is a later Windows slice
-BS-AG-700  OpenCode is a later Windows slice
-BS-AG-701  OpenCode is a later Windows slice
-BS-AG-707  OpenCode is a later Windows slice
-BS-AG-720  OpenCode is a later Windows slice
-BS-AG-721  OpenCode is a later Windows slice
-BS-AG-722  OpenCode is a later Windows slice
-BS-NEW-2644  OpenCode is a later Windows slice
-BS-NEW-2982  OpenCode is a later Windows slice
+# ── OpenCode (11)
+# OpenCode runs on Windows since NOM-334 (its plugin starts the engine's bridge itself; setup: BS-AG-813, BS-AG-814,
+# BS-AG-816). The plugin cases run there through the stand-in OpenCode server; these stay POSIX-only, each for its own reason.
+BS-AG-322  checks that the helper the bridge starts leads its own process group and session (/bin/ps pgid, stat), which Windows processes do not have
+BS-AG-325  the 2.x window watcher counts windows with lsof, which Windows lacks (no count: rows are kept, by design); its lsof stand-ins are #!/bin/sh scripts
+BS-AG-326  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
+BS-AG-327  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
+BS-AG-333  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
+BS-AG-334  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
+BS-AG-335  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
+BS-AG-336  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
+BS-AG-722  its stand-in bridge is a #!/bin/sh script (NOMO_TEST_OPENCODE_BRIDGE runs `<program> opencode-bridge`), which Windows cannot start
+BS-NEW-2644  its stand-in bridge is a #!/bin/sh script (NOMO_TEST_OPENCODE_BRIDGE runs `<program> opencode-bridge`), which Windows cannot start
 
 # ── Cursor (deferred in P-NOM-10) (29)
 # Not a Windows slice yet. Seen: titles from state.vscdb and pid-1 owner cases (Windows has no pid 1).
