@@ -60,5 +60,5 @@ spec("BS-AG-375", "installer: --json on a terminal never asks to pair, never pai
   expect(out).not.toContain("What's left");
   expect(copy.calls()).toBe("");
   expect(sb.fakeCalls("npm")).toEqual([]);
-  expect(sb.fakeCalls("claude")).toHaveLength(2);
+  expect(sb.fakeCalls("claude")).toHaveLength(3); // marketplace add, marketplace update, install
 });

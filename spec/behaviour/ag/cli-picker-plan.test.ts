@@ -44,6 +44,7 @@ spec("BS-AG-67", "installer: the picker opens on the first detected agent, ticke
     "",
     "  ❯ 1. [*] Claude Code  (detected)",
     "         claude plugin marketplace add KarrixLee/nomo",
+    "         claude plugin marketplace update nomo",
     "         claude plugin install nomo-cc@nomo -y",
     "    2. [ ] OpenAI Codex  (not detected)",
     "    3. [ ] OpenCode  (not detected)",
