@@ -573,7 +573,10 @@ export class Sandbox {
     const log = join(this.root, "tmp", `oc-${n}.calls.jsonl`);
     const directory = join(this.root, "work", "api");
     mkdirSync(directory, { recursive: true });
-    const file = this.write(join(this.root, "tmp", `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, ...scenario });
+    // Windows: the runner's own profile and temp folders, for the driver's CIM query (killBridge). PowerShell
+    // started in the sandbox's empty profile builds its module cache first, which outlasted a 10 s wait.
+    const host = WINDOWS ? Object.fromEntries(["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"].map((k) => [k, process.env[k]])) : undefined;
+    const file = this.write(join(this.root, "tmp", `oc-${n}.json`), { dist: join(PLUGIN, "dist", "opencode.js"), log, directory, host, ...scenario });
     // The plugin starts its bridge itself: `<plugin>/bin/nomo-<platform> opencode-bridge` (NOM-245).
     const r = await this.exec([process.execPath, join(import.meta.dir, "opencode-driver.mjs"), file, ...(opts.argv ?? [])],
       { env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...opts.env }, timeoutMs: 60_000 });

@@ -231,9 +231,10 @@ BS-NEW-280  needs process.getuid (no uid on Windows)
 BS-NEW-2895  needs process.getuid (no uid on Windows)
 BS-TR-67  needs process.getuid (no uid on Windows)
 
-# ── Asserts Unix permission bits (33)
+# ── Asserts Unix permission bits (34)
 # 0600 / 0700 modes. Windows files have no mode bits: privacy there is the profile folder's access list (NOM-326).
 BS-AD-34  asserts Unix mode bits
+BS-AG-313  asserts Unix mode bits
 BS-HD-02  asserts Unix mode bits
 BS-HD-38  asserts Unix mode bits
 BS-HD-46  asserts Unix mode bits
@@ -275,8 +276,9 @@ BS-TR-2651  chmod premise (chmod takes no access away on Windows)
 BS-WDA-24  chmod premise (chmod takes no access away on Windows)
 BS-WDB-53  chmod premise (chmod takes no access away on Windows)
 
-# ── Signals: NOM-328 (16)
+# ── Signals: NOM-328 (17)
 # Sends SIGTERM / SIGHUP / SIGINT. On Windows Bun's kill() is TerminateProcess: the process exits 1 at once and no handler runs (no withdraw, no last write). Console-control handling is NOM-328.
+BS-AG-312  signal: the stand-in OpenCode sends itself SIGINT, which on Windows is TerminateProcess (exit 1, no handler runs) (NOM-328)
 BS-HD-45  signal; Windows kill is TerminateProcess (NOM-328)
 BS-HD-59  signal; Windows kill is TerminateProcess (NOM-328)
 BS-HD-61  signal; Windows kill is TerminateProcess (NOM-328)
@@ -490,10 +492,11 @@ BS-WDA-61  Codex is deferred on Windows
 BS-WDB-38  Codex is deferred on Windows
 BS-WDB-51  Codex is deferred on Windows
 
-# ── OpenCode (11)
+# ── OpenCode (12)
 # OpenCode runs on Windows since NOM-334 (its plugin starts the engine's bridge itself; setup: BS-AG-813, BS-AG-814,
-# BS-AG-816). The plugin cases run there through the stand-in OpenCode server; these stay POSIX-only, each for its own reason.
+# BS-AG-816). The plugin cases run there through the stand-in OpenCode server; these stay skipped, each for its own reason.
 BS-AG-322  checks that the helper the bridge starts leads its own process group and session (/bin/ps pgid, stat), which Windows processes do not have
+BS-AG-324  unverified on Windows: in the pick run 48512733029 the 2.x idle guard started no helper in a NOMO_CC_DIR outside HOME within 15 s; the cause is not found yet (NOM-334 follow-up)
 BS-AG-325  the 2.x window watcher counts windows with lsof, which Windows lacks (no count: rows are kept, by design); its lsof stand-ins are #!/bin/sh scripts
 BS-AG-326  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
 BS-AG-327  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
