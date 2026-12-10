@@ -146,8 +146,8 @@ pub(super) fn frame_refused(detail: &PostDetail) -> bool {
 }
 
 /// When the back-off a failed long send just armed lets the next one go: the shared clock's `nextAt`.
-pub(super) fn armed_retry_at(cx: &Cycle<'_>, outcome: PostOutcome) -> Option<i64> {
-    (outcome == PostOutcome::Failed).then(|| cx.state.resend.get().next_at)
+pub(super) fn armed_retry_at(clock: &Cell<ResendBackoff>, outcome: PostOutcome) -> Option<i64> {
+    (outcome == PostOutcome::Failed).then(|| clock.get().next_at)
 }
 
 /// Feed a long-timeout send into the shared back-off; a revoke never does (`None`).
@@ -220,7 +220,7 @@ pub async fn correct(
         outcome,
         &detail,
         backoff_ms,
-        armed_retry_at(cx, outcome),
+        armed_retry_at(&cx.state.resend, outcome),
     ));
     match outcome {
         PostOutcome::Revoked => Fix::Revoked,
@@ -285,6 +285,47 @@ mod tests {
             0.0
         );
         assert_eq!(clock.get(), ResendBackoff::default());
+    }
+
+    /// The `retryAt` a failed resend line carries is exactly when the back-off it armed opens: its sweep's
+    /// `now` plus the `backoffMs` beside it (BS-WDB-11 and BS-WDB-13 pace the next POST against it).
+    #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the waits here are whole milliseconds (200 ms doubling), exact in i64"
+    )]
+    fn a_failed_line_says_when_the_back_off_it_armed_opens() {
+        let clock = Cell::new(ResendBackoff::default());
+        let id = SessionId::parse("u1").unwrap();
+        let fresh = Record::parse(r#"{"op":"update","lastEvent":"working"}"#).unwrap();
+        let detail = PostDetail {
+            status: Some(503),
+            ms: Some(3),
+            ..PostDetail::default()
+        };
+        let mut now = 1_700_000_000_000;
+        for _ in 0..4 {
+            let wait = note_resend(&clock, false, UnixMillis(now), 200.0, 1.0);
+            let opens = now + wait as i64;
+            let line = ResendTrace::new(
+                "pending-update",
+                &id,
+                &fresh,
+                PostOutcome::Failed,
+                &detail,
+                Some(wait),
+                armed_retry_at(&clock, PostOutcome::Failed),
+            );
+            let json: Value =
+                serde_json::from_str(&crate::base::json::to_js_json(&line).unwrap()).unwrap();
+            assert_eq!(json["backoffMs"].as_f64(), Some(wait));
+            assert_eq!(json["retryAt"].as_i64(), Some(opens), "wait {wait}");
+            assert!(!resend_allowed(&clock, UnixMillis(opens - 1)));
+            assert!(resend_allowed(&clock, UnixMillis(opens)));
+            now = opens + 7;
+        }
+        assert_eq!(armed_retry_at(&clock, PostOutcome::Delivered), None);
+        assert_eq!(armed_retry_at(&clock, PostOutcome::Revoked), None);
     }
 
     #[test]

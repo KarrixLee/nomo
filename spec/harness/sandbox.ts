@@ -797,17 +797,28 @@ function windowsPath(binDir: string): string {
  *  hard link, else a copy; a symbolic link needs a privilege there). They used to be linked into each sandbox's
  *  bin, and the windows-latest image's provjobd (not ours) opened the sandbox's node.exe when it ran and held it
  *  for seconds after node exited, without delete-sharing: close()'s rmSync then failed EBUSY (handle64 at
- *  teardown, spec-pick run 48009970785). Nothing here is deleted, so nothing races provjobd; the first run from a
- *  new path was also the slow one there (0.4 s, at times 13 s), now once per machine, not once per case.
- *  ponytail: kept for good in the temp folder (hard links, no space); one folder per runtime build, named after its
- *  size and mtime. */
+ *  teardown, spec-pick run 48009970785). Nothing in the current folder is deleted, so nothing races provjobd;
+ *  the first run from a new path was also the slow one there (0.4 s, at times 13 s), now once per machine, not
+ *  once per case.
+ *  One folder per runtime build, named after its size and mtime. A hard link costs no space while it shares the
+ *  runtime's file; the copy fallback (another volume) and a link left behind by a runtime upgrade cost the full
+ *  size, so folders of other builds are removed when a new one is made (best effort: one in use stays). */
 let runtimeDir: string | undefined;
 function windowsRuntime(): string {
   if (runtimeDir) return runtimeDir;
   const node = Bun.which("node");
   const sources: [from: string, name: string][] = [[process.execPath, "bun.exe"], ...(node ? [[node, "node.exe"] as [string, string]] : [])];
   const key = sources.map(([p]) => { const st = statSync(p); return `${p}|${st.size}|${st.mtimeMs}`; }).join("|");
-  const dir = join(tmpdir(), "nomo-spec-runtime", Bun.hash(key).toString(36));
+  const base = join(tmpdir(), "nomo-spec-runtime");
+  const build = Bun.hash(key).toString(36);
+  const dir = join(base, build);
+  if (!existsSync(dir)) {
+    let olds: string[] = [];
+    try { olds = readdirSync(base).filter((n) => n !== build); } catch { /* no folder yet */ }
+    for (const old of olds) {
+      try { rmSync(join(base, old), { recursive: true, force: true }); } catch { /* in use (another run, provjobd): it stays */ }
+    }
+  }
   mkdirSync(dir, { recursive: true });
   for (const [from, name] of sources) {
     const to = join(dir, name);

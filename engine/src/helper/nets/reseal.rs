@@ -85,7 +85,7 @@ pub async fn reseal_for_pairing(
         outcome,
         &detail,
         backoff_ms,
-        armed_retry_at(cx, outcome),
+        armed_retry_at(&cx.state.resend, outcome),
     ));
     match outcome {
         PostOutcome::Revoked => Fix::Revoked,

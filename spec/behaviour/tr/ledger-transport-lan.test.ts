@@ -294,7 +294,8 @@ spec("BS-TR-141", "CC's own file drives state with a Mac-authored blob sealed un
   expect(await sb.phone.open(busy.sessions[0].blob)).toMatchObject({ status: "working", label: "proj" });
   expect((await heldFrames).frames).toEqual([]);
   // From when the poll was asked, not from the flip: the 150 ms sleep before `flipped` can oversleep on a loaded
-  // runner, and a late `flipped` shrank the gap (NOM-366). A flip that woke the poll would end it within ~150 ms.
+  // runner, and a late `flipped` shrank the gap (NOM-366). A flip that woke the poll would end it one watcher
+  // debounce (100 ms, LAN_FRAMES_WATCH_DEBOUNCE) after the flip: about 250 ms after `asked`, far under the floor.
   expect(framesWoke - asked).toBeGreaterThanOrEqual(2_500);
   expect((await frames(sb, 0)).seq).toBe(f.seq); // the two cursors are independent
 
