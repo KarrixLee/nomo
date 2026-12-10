@@ -18,6 +18,10 @@ mod macos;
 pub mod macos_argv;
 #[cfg(windows)]
 mod windows;
+#[cfg(any(windows, test))]
+mod windows_cmdline;
+#[cfg(windows)]
+mod windows_direct;
 
 #[cfg(target_os = "linux")]
 use linux as platform;
@@ -128,8 +132,8 @@ pub fn parent_of_this_process() -> Pid {
     Pid(std::os::unix::process::parent_id())
 }
 
-/// [`parent_of_this_process`] on Windows: the parent pid the kernel names, from one snapshot. Unchecked
-/// against start times (that costs a second snapshot on every hook): a hook's parent is the agent waiting
+/// [`parent_of_this_process`] on Windows: the parent pid the kernel names, read directly. Unchecked against start
+/// times (that costs a second read on every hook): a hook's parent is the agent waiting
 /// for it to exit, so it is alive and its pid not reused. A check that outlives that moment pins the
 /// parent with [`ParentAtStart`].
 #[cfg(windows)]
@@ -202,7 +206,7 @@ fn trimmed(line: Option<String>) -> Option<String> {
 
 /// [`process`], then [`command_line`] when `read_command` accepts the facts (`None` when it does not). The
 /// helper check every hook makes (`helper::ownership::holder`). Two plain calls on Unix; Windows reads both
-/// from ONE process snapshot, as each call costs a whole snapshot there (NOM-349).
+/// from ONE open of the process (NOM-349, NOM-374).
 pub fn process_and_command_line(
     pid: Pid,
     read_command: impl FnOnce(&Proc) -> bool,

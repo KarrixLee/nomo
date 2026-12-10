@@ -1,17 +1,18 @@
-//! Process facts on Windows (NOM-321): alive, start time, owner, command line, parent chain, working folder
-//! and the process list, from `sysinfo`, whose FFI (a Toolhelp snapshot, `OpenProcess`, `GetProcessTimes`,
-//! the PEB reads of the command line and working folder) stays inside the crate, so ours stays
-//! `deny(unsafe_code)`.
+//! Process facts on Windows (NOM-321, NOM-374): alive, start time, owner, command line, parent chain, working
+//! folder and the process list.
 //!
-//! A one-pid call refreshes exactly the pid it asks about with only the fields it reads. The Toolhelp
-//! snapshot under it still lists every pid (that is how Windows answers "does pid N exist, and who is its
-//! parent"), and that list is the cost: ~1.7 ms per snapshot on CI, whatever is read from it. So a hook's
-//! usual lookups (its parent, the parent's command line) are one snapshot each, and the parent chain is
-//! read from ONE snapshot of the whole table ([`table`]) rather than one per hop. The process list with
-//! command lines ([`all_command_lines`]) and owners ([`all_processes`]) is the helper's, never a hook's.
+//! One pid is read straight from the kernel ([`windows_direct::read`], the audited `unsafe`): opened once, no
+//! process-table snapshot, and its command line split by our own [`joined_args`], so shell32 never loads. A
+//! paired hook asks three such questions (its parent, the helper check, the drainer check); as Toolhelp snapshots
+//! through sysinfo they were ~12 of its 20 ms on a runner (NOM-348).
 //!
-//! "Unknown" is never "dead": a process another user owns, or one running elevated, is in the snapshot
-//! like any other, so it is alive; its unreadable facts come back as `None` (start time, command line).
+//! The whole table (the parent chain [`table`], the process list with owners [`all_processes`], the program
+//! files [`all_exe_paths`]) and the working folder still come from `sysinfo`, whose FFI stays inside the crate:
+//! a table walk needs the snapshot anyway, and the parent chain is read from ONE snapshot of the whole table
+//! rather than one per hop. Command lines are always ours, so every matcher reads the same text from every path.
+//!
+//! "Unknown" is never "dead": a process another user owns, or one running elevated or protected, is alive like
+//! any other; its unreadable facts come back as `None` (start time, command line) and its owner as not ours.
 //!
 //! Windows leaves a dead parent's pid on its children and hands that pid to the next process, so a parent
 //! pid alone proves nothing. A parent counts only when it started no later than its child ([`walk`],
@@ -26,6 +27,8 @@ use std::path::PathBuf;
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use super::windows_cmdline::joined_args;
+use super::windows_direct::{self, Opened};
 use super::{Pid, Proc, THIS_USER, TtyDev};
 use crate::base::clock::UnixSeconds;
 
@@ -42,10 +45,10 @@ fn our_pid(pid: sysinfo::Pid) -> Pid {
     Pid(pid.as_u32())
 }
 
-/// One Toolhelp snapshot, with `kind` read for `pid` and for this process. `None` when the snapshot itself
-/// (or sysinfo's set-up) failed: this process is always in a good one, so its absence tells a failed
-/// snapshot ("unknown") from a pid that is not running ("gone"). Pid 0 is the idle pseudo-process, never a
-/// real one (as `kill(0, 0)` is never a process on Unix): `None` too, and the callers answer "no process".
+/// One Toolhelp snapshot through sysinfo, with `kind` read for `pid` and for this process: what [`terminate`]
+/// and [`cwd`] still need. `None` when the snapshot itself (or sysinfo's set-up) failed: this process is always in
+/// a good one, so its absence tells a failed snapshot ("unknown") from a pid that is not running ("gone"). Pid 0
+/// is the idle pseudo-process, never a real one (as `kill(0, 0)` is never a process on Unix): `None` too.
 fn refresh(pid: Pid, kind: ProcessRefreshKind) -> Option<System> {
     if pid.0 == 0 {
         return None;
@@ -57,8 +60,8 @@ fn refresh(pid: Pid, kind: ProcessRefreshKind) -> Option<System> {
     (seen > 0).then_some(sys)
 }
 
-/// The start time `GetProcessTimes` gave. 0 = it refused (an elevated or protected process): unknown, never
-/// "started at the epoch", which would make any pid look older than every record and pass for its old
+/// The start time `GetProcessTimes` gave sysinfo. 0 = it refused (an elevated or protected process): unknown,
+/// never "started at the epoch", which would make any pid look older than every record and pass for its old
 /// process.
 fn started_at(p: &sysinfo::Process) -> Option<UnixSeconds> {
     i64::try_from(p.start_time())
@@ -76,8 +79,8 @@ fn owner(p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> u32 {
     }
 }
 
-/// The facts of one process. `ppid` is the parent pid the snapshot names, unchecked: the parent may be
-/// dead and its pid reused ([`walk`] and [`verified_parent`] check it).
+/// The facts of one process in a sysinfo table ([`all_processes`]). `ppid` is the parent pid the snapshot names,
+/// unchecked: the parent may be dead and its pid reused ([`walk`] and [`verified_parent`] check it).
 fn facts(pid: Pid, p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> Proc {
     let uid = owner(p, mine);
     Proc {
@@ -87,71 +90,103 @@ fn facts(pid: Pid, p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> Proc {
         started_at: started_at(p),
         uid,
         euid: uid,
-        // An exited process whose handle someone still holds stays in the table with no threads; sysinfo
-        // does not report the thread count. It has no command line, so every identity check reads it as
-        // unreadable, and `alive` counts it as alive exactly like `kill(pid, 0)` counts a Unix zombie.
+        // sysinfo does not say whether a process has exited (an exited process stays in the table while someone
+        // holds a handle to it); the one-pid read ([`proc_of`]) does.
         zombie: false,
     }
 }
 
-pub(super) fn process(pid: Pid) -> Option<Proc> {
-    let sys = refresh(
-        pid,
-        ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
-    )?;
-    let mine = sys
-        .process(sys_pid(Pid::current()))
-        .and_then(sysinfo::Process::user_id);
-    Some(facts(pid, sys.process(sys_pid(pid))?, mine))
-}
-
-/// In the snapshot = alive, whoever owns it (Unix: `EPERM` counts as alive). A failed snapshot is
-/// "unknown", so alive too: nothing is reaped, taken over or replaced on a guess.
-pub(super) fn alive(pid: Pid) -> bool {
+/// `pid` read straight from the kernel ([`windows_direct::read`]). Pid 0 is the idle pseudo-process, never a
+/// real one: gone.
+fn read(pid: Pid, with_command: bool) -> Opened {
     if pid.0 == 0 {
-        return false;
+        return Opened::Gone;
     }
-    refresh(pid, ProcessRefreshKind::nothing())
-        .is_none_or(|sys| sys.process(sys_pid(pid)).is_some())
+    windows_direct::read(pid.0, with_command)
 }
 
-/// The arguments as Windows split the command line (`CommandLineToArgvW`), joined by single spaces like
-/// `ps -o args=` joins argv, so every matcher reads the same shape on every platform. `None` when there
-/// are none (unreadable).
-fn joined(args: &[std::ffi::OsString]) -> Option<String> {
-    let mut args = args.iter();
-    let mut line = args.next()?.to_string_lossy().into_owned();
-    for arg in args {
-        line.push(' ');
-        line.push_str(&arg.to_string_lossy());
+/// This process's owner (its token's user SID), for "same user as us?" ([`proc_of`]).
+fn my_owner() -> Option<Vec<u8>> {
+    match read(Pid::current(), false) {
+        Opened::Read(facts) => facts.owner,
+        Opened::Gone | Opened::Refused => None,
     }
-    Some(line)
 }
 
-/// The command line, joined like `ps -o args=` ([`joined`]). `None` when gone or unreadable (another
-/// user's or an elevated process: its memory cannot be read).
+/// A `FILETIME` start as whole seconds since the epoch, computed exactly as sysinfo's (a record written from one
+/// is compared with the other). 0 or earlier is unknown, never "started at the epoch" ([`started_at`]).
+fn started_at_ticks(ticks: u64) -> Option<UnixSeconds> {
+    i64::try_from((ticks / 10_000_000).saturating_sub(11_644_473_600))
+        .ok()
+        .filter(|s| *s > 0)
+        .map(UnixSeconds)
+}
+
+/// The facts of a pid read directly; `None` when no process has it. One that refused even the least access
+/// right is alive with nothing known (protected, or the kernel would not say). The parent pid is the one the
+/// kernel names, unchecked ([`verified_parent`] checks it).
+fn proc_of(pid: Pid, opened: &Opened, mine: Option<&[u8]>) -> Option<Proc> {
+    let unknown = Proc {
+        pid,
+        ppid: Pid(0),
+        tty: None,
+        started_at: None,
+        uid: OTHER_USER,
+        euid: OTHER_USER,
+        zombie: false,
+    };
+    match opened {
+        Opened::Gone => None,
+        Opened::Refused => Some(unknown),
+        Opened::Read(facts) => {
+            let uid = if mine.is_some() && facts.owner.as_deref() == mine {
+                THIS_USER
+            } else {
+                OTHER_USER
+            };
+            Some(Proc {
+                ppid: Pid(facts.parent),
+                started_at: facts.created.and_then(started_at_ticks),
+                uid,
+                euid: uid,
+                // Exited, kept in the table by a handle someone holds: alive to [`alive`] as a Unix zombie is to
+                // `kill(pid, 0)`, but it has no command line and never hands a pidfile back.
+                zombie: facts.exited,
+                ..unknown
+            })
+        }
+    }
+}
+
+/// The command line of a pid read directly, joined like `ps -o args=` ([`joined_args`]).
+fn command_of(opened: &Opened) -> Option<String> {
+    match opened {
+        Opened::Read(facts) => joined_args(facts.command.as_deref()?),
+        Opened::Gone | Opened::Refused => None,
+    }
+}
+
+pub(super) fn process(pid: Pid) -> Option<Proc> {
+    proc_of(pid, &read(pid, false), my_owner().as_deref())
+}
+
+/// It opens, whoever owns it (Unix: `EPERM` counts as alive), or it refused even the least access right: alive
+/// either way, so nothing is reaped, taken over or replaced on a guess.
+pub(super) fn alive(pid: Pid) -> bool {
+    !matches!(read(pid, false), Opened::Gone)
+}
+
+/// The command line, joined like `ps -o args=` ([`joined_args`]). `None` when gone or unreadable (a protected
+/// process, or an exited one).
 pub(super) fn command_line(pid: Pid) -> Option<String> {
-    let sys = refresh(
-        pid,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-    )?;
-    joined(sys.process(sys_pid(pid))?.cmd())
+    command_of(&read(pid, true))
 }
 
-/// [`process`] and [`command_line`] from ONE snapshot: each snapshot lists every pid on the computer, so
-/// the two reads the helper check makes on every hook cost one listing, not two (NOM-349).
+/// [`process`] and [`command_line`] from ONE direct read: the helper check every hook makes.
 pub(super) fn process_and_command_line(pid: Pid) -> Option<(Proc, Option<String>)> {
-    let sys = refresh(
-        pid,
-        ProcessRefreshKind::nothing()
-            .with_user(UpdateKind::Always)
-            .with_cmd(UpdateKind::Always),
-    )?;
-    let mine = sys
-        .process(sys_pid(Pid::current()))
-        .and_then(sysinfo::Process::user_id);
-    let p = sys.process(sys_pid(pid))?;
-    Some((facts(pid, p, mine), joined(p.cmd())))
+    let opened = read(pid, true);
+    let facts = proc_of(pid, &opened, my_owner().as_deref())?;
+    Some((facts, command_of(&opened)))
 }
 
 /// The hard stop: `sysinfo`'s kill is `taskkill.exe /PID <pid> /F` (Windows has no SIGTERM to catch, and a
@@ -221,63 +256,49 @@ pub(super) fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
     table().map_or_else(Vec::new, |sys| walk(&sys, pid, max_depth))
 }
 
-/// [`super::ancestor_commands`] on Windows: [`walk`] over one [`table`], then the chain's command lines
-/// from one more snapshot that opens only the chain: two snapshots in all, whatever the depth.
+/// [`super::ancestor_commands`] on Windows: [`walk`] over one [`table`], then each ancestor's command line read
+/// directly while the table's handles keep every pid in it from being reused: one snapshot, whatever the depth.
 pub(super) fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
-    let Some(mut sys) = table() else {
+    let Some(sys) = table() else {
         return Vec::new();
     };
-    let chain = walk(&sys, pid, max_depth);
-    let wanted: Vec<sysinfo::Pid> = chain.iter().map(|p| sys_pid(*p)).collect();
-    if !wanted.is_empty() {
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&wanted),
-            false,
-            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-        );
-    }
-    chain
+    walk(&sys, pid, max_depth)
         .into_iter()
-        .map(|p| (p, sys.process(sys_pid(p)).and_then(|x| joined(x.cmd()))))
+        .map(|p| (p, command_line(p)))
         .collect()
 }
 
-/// The parent pid the snapshot names for `pid`, unchecked (see [`Proc::ppid`]), from one snapshot that
-/// opens only `pid`.
+/// The parent pid the kernel names for `pid`, unchecked (see [`Proc::ppid`]), from one direct read.
 pub(super) fn parent_pid(pid: Pid) -> Option<Pid> {
-    refresh(pid, ProcessRefreshKind::nothing())?
-        .process(sys_pid(pid))?
-        .parent()
-        .map(our_pid)
+    match read(pid, false) {
+        Opened::Read(facts) => Some(Pid(facts.parent)),
+        Opened::Gone | Opened::Refused => None,
+    }
+}
+
+/// `pid`'s start time and the parent pid the kernel names for it, from one direct read; `None` when it is gone
+/// or its start time cannot be read.
+fn start_and_parent(pid: Pid) -> Option<(UnixSeconds, Pid)> {
+    match read(pid, false) {
+        Opened::Read(facts) => Some((facts.created.and_then(started_at_ticks)?, Pid(facts.parent))),
+        Opened::Gone | Opened::Refused => None,
+    }
 }
 
 /// `pid`'s parent and the parent's start time, when that parent is still the process that started `pid`
 /// (it started no later than `pid`, as in [`walk`]); `None` when it has none, it is gone, or either start
-/// time cannot be read. Two snapshots, each opening one process: cheaper than a [`table`].
+/// time cannot be read. Two direct reads.
 pub(super) fn verified_parent(pid: Pid) -> Option<(Pid, UnixSeconds)> {
-    let mut sys = System::new().ok()?;
-    let mut read = |pid: Pid| {
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[sys_pid(pid)]),
-            false,
-            ProcessRefreshKind::nothing(),
-        );
-        let p = sys.process(sys_pid(pid))?;
-        Some((started_at(p)?, p.parent().map(our_pid)))
-    };
-    let (child_started, parent) = read(pid)?;
-    let parent = parent.filter(|p| p.0 > 0 && *p != pid)?;
-    let (started, _) = read(parent)?;
+    let (child_started, parent) = start_and_parent(pid)?;
+    let parent = Some(parent).filter(|p| p.0 > 0 && *p != pid)?;
+    let (started, _) = start_and_parent(parent)?;
     (started.0 <= child_started.0).then_some((parent, started))
 }
 
-/// `pid` still runs the process that started at `started`. A failed snapshot is "unknown", so true: an
-/// approval hold is never abandoned on a guess.
+/// `pid` still runs the process that started at `started`. A pid that refuses even the least access right, or
+/// whose start time cannot be read, is not the process we pinned (ours always opens and says).
 pub(super) fn still_running(pid: Pid, started: UnixSeconds) -> bool {
-    refresh(pid, ProcessRefreshKind::nothing()).is_none_or(|sys| {
-        sys.process(sys_pid(pid))
-            .is_some_and(|p| started_at(p) == Some(started))
-    })
+    start_and_parent(pid).is_some_and(|(at, _)| at == started)
 }
 
 /// Every process with its facts (owner included), from one full refresh. A parent pid is kept only when
@@ -314,20 +335,19 @@ pub(super) fn all_processes() -> Vec<Proc> {
         .collect()
 }
 
-/// The command line of every process whose memory we can read (see [`command_line`]), from one full
-/// refresh: the helper's whole-table matchers, never a hook.
+/// The command line of every process that answers (see [`command_line`]): one [`table`] for the pids, then each
+/// read directly while the table's handles keep its pids from being reused. The helper's whole-table matchers,
+/// never a hook.
 pub(super) fn all_command_lines() -> Vec<(Pid, String)> {
-    let Ok(mut sys) = System::new() else {
+    let Some(sys) = table() else {
         return Vec::new();
     };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        false,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
-    );
     sys.processes()
-        .iter()
-        .filter_map(|(pid, p)| Some((our_pid(*pid), joined(p.cmd())?)))
+        .keys()
+        .filter_map(|pid| {
+            let pid = our_pid(*pid);
+            Some((pid, command_line(pid)?))
+        })
         .collect()
 }
 
@@ -387,6 +407,35 @@ mod tests {
         parent_of_this_process,
     };
     use super::*;
+
+    /// The command line as sysinfo gives it: shell32's `CommandLineToArgvW`, the arguments joined by single spaces.
+    /// The reference [`joined_args`] must match (`the_split_matches_command_line_to_argv`).
+    fn sysinfo_command_line(pid: Pid) -> Option<String> {
+        let sys = refresh(
+            pid,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        )?;
+        let mut args = sys.process(sys_pid(pid))?.cmd().iter();
+        let mut line = args.next()?.to_string_lossy().into_owned();
+        for arg in args {
+            line.push(' ');
+            line.push_str(&arg.to_string_lossy());
+        }
+        Some(line)
+    }
+
+    /// The facts sysinfo's snapshot gives for `pid` (parent, start time, owner), the reference the direct read
+    /// must match.
+    fn sysinfo_facts(pid: Pid) -> Option<Proc> {
+        let sys = refresh(
+            pid,
+            ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
+        )?;
+        let mine = sys
+            .process(sys_pid(Pid::current()))
+            .and_then(sysinfo::Process::user_id);
+        Some(facts(pid, sys.process(sys_pid(pid))?, mine))
+    }
 
     fn now_secs() -> i64 {
         i64::try_from(
@@ -602,12 +651,92 @@ mod tests {
         assert!(terminate(grandchild));
     }
 
+    /// The direct read agrees with sysinfo's snapshot on this process and a child: parent, start time (a record
+    /// written by an older build compares against it), owner, and the command line.
+    #[test]
+    fn the_direct_read_matches_the_snapshot() {
+        let mut child = Command::new("ping")
+            .args(["-n", "41", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = Pid(child.id());
+        for p in [Pid::current(), pid] {
+            let direct = process(p).unwrap();
+            assert_eq!(Some(&direct), sysinfo_facts(p).as_ref(), "{p:?}");
+            assert_eq!(direct.uid, THIS_USER);
+            assert!(!direct.zombie);
+            let line = eventually(|| command_line(p)).unwrap();
+            assert_eq!(Some(&line), sysinfo_command_line(p).as_ref(), "{p:?}");
+        }
+        assert_eq!(parent_pid(pid), Some(Pid::current()));
+        let me = process(Pid::current()).unwrap();
+        assert_eq!(
+            verified_parent(pid),
+            Some((Pid::current(), me.started_at.unwrap()))
+        );
+        // The kernel ignores a pid's two low bits when it opens one: 4n + 1 must not read as process 4n.
+        for odd in [Pid(pid.0 + 1), Pid(Pid::current().0 + 2)] {
+            assert!(!alive(odd), "{odd:?}");
+            assert_eq!(process(odd), None);
+            assert_eq!(command_line(odd), None);
+        }
+        // Exited while our `Child` still holds its handle: in the table (alive, as `kill(pid, 0)` sees a Unix
+        // zombie), but a zombie with no command line.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(alive(pid));
+        let zombie = process(pid).unwrap();
+        assert!(zombie.zombie, "{zombie:?}");
+        assert_eq!(command_line(pid), None);
+        drop(child);
+        assert!(eventually(|| (!alive(pid)).then_some(())).is_some());
+    }
+
+    /// Our split against shell32's own `CommandLineToArgvW` (through sysinfo) on real command lines: `cmd /c`
+    /// runs `ping` and ignores everything after `& rem`, so the tail can be any text, kept byte for byte in cmd's
+    /// command line by `raw_arg`.
+    #[test]
+    fn the_split_matches_command_line_to_argv() {
+        use std::os::windows::process::CommandExt as _;
+        for tail in [
+            "plain words",
+            r#""quoted words" "" x"#,
+            r#"a"b"" c d"#,
+            r#""a""b c""#,
+            r#"""" x y"#,
+            r#"a\\\\"b c" d e"#,
+            r#"a\\\"b c d"#,
+            r#"a\\\b d"e f"g h"#,
+            "tabs\there  and\t\tspaces   ",
+            r#"trailing backslash\ "and \\" end\"#,
+            r#""unterminated quote"#,
+            "ünï cødé 日本",
+        ] {
+            let mut child = Command::new("cmd")
+                .args(["/d", "/c"])
+                .raw_arg(format!("ping -n 5 127.0.0.1 & rem {tail}"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = Pid(child.id());
+            let ours = eventually(|| command_line(pid)).unwrap();
+            assert_eq!(Some(&ours), sysinfo_command_line(pid).as_ref(), "{tail}");
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+
     /// The lookups a hook makes, timed on this test's real chain (cargo, the CI shell, the runner): every
     /// paired hook reads its parent (`HookEnv::from_process`) and checks the helper named in the pidfile
     /// (`ownership::holder`: its facts and command line; cargo stands in for it here); the first hook of a
     /// never-tracked session also reads the parent's command line and the chain (`hook_command`,
     /// `ancestor_commands`). Target: under 5 ms per hook (NOM-321). The engine-windows job runs it alone and
-    /// prints the numbers, with the helper check's old two-snapshot form beside it (NOM-349).
+    /// prints the numbers, with sysinfo's one-snapshot form of the helper check beside it (NOM-374).
     #[test]
     #[ignore = "timing: the engine-windows CI job runs it alone with --nocapture"]
     #[expect(
@@ -627,11 +756,11 @@ mod tests {
             assert!(command.is_some());
             start.elapsed()
         };
-        let two_snapshot_check = || {
+        let snapshot_check = || {
             let start = Instant::now();
             let parent = parent_of_this_process();
-            assert!(process(parent).is_some());
-            assert!(trimmed_command_line(parent).is_some());
+            assert!(sysinfo_facts(parent).is_some());
+            assert!(sysinfo_command_line(parent).is_some());
             start.elapsed()
         };
         let with_chain = || {
@@ -642,19 +771,20 @@ mod tests {
             (start.elapsed(), chain.len())
         };
         every_hook(); // warm the loader and the file cache, as a hook's second run is
+        snapshot_check();
         // The two forms of the helper check alternate, so a runner that slows down part-way slows both.
         let (mut after_runs, mut before_runs) = (Vec::new(), Vec::new());
         for _ in 0..30 {
             after_runs.push(every_hook());
-            before_runs.push(two_snapshot_check());
+            before_runs.push(snapshot_check());
         }
         let (every_lo, every, hi) = median(after_runs);
         eprintln!(
-            "every hook (parent + helper check, one snapshot each): median {every:?}, min {every_lo:?}, max {hi:?}"
+            "every hook (parent + helper check, read directly): median {every:?}, min {every_lo:?}, max {hi:?}"
         );
         let (before_lo, before, hi) = median(before_runs);
         eprintln!(
-            "the same with the helper check's facts and command line read apart (before NOM-349): median {before:?}, min {before_lo:?}, max {hi:?}"
+            "the same through sysinfo snapshots (before NOM-374): median {before:?}, min {before_lo:?}, max {hi:?}"
         );
         let depth = with_chain().1;
         let (first_lo, first, hi) = median((0..30).map(|_| with_chain().0).collect());
@@ -665,7 +795,7 @@ mod tests {
             (0..30)
                 .map(|_| {
                     let start = Instant::now();
-                    alive(Pid(u32::MAX - 2));
+                    refresh(Pid(u32::MAX - 3), ProcessRefreshKind::nothing());
                     start.elapsed()
                 })
                 .collect(),
@@ -687,23 +817,20 @@ mod tests {
         // for the chain against a 15 ms limit), so every bound is a count of this run's own snapshots, and
         // each side is a min of 30 (the run least disturbed by the runner). The 5 ms target (NOM-321) is
         // printed, not asserted.
-        // - The helper check reads one snapshot, not two (NOM-349): cheaper than the old form, measured
-        //   alternately in this same run. One snapshot apart, ~1.7 ms on CI against ~0.1 ms of noise.
+        // - A paired hook reads two processes directly and takes no snapshot (NOM-374): below ONE snapshot, and
+        //   below the snapshot form measured alternately in this same run.
+        assert!(
+            every_lo < snapshot_lo,
+            "every hook {every_lo:?} not below one snapshot {snapshot_lo:?}"
+        );
         assert!(
             every_lo < before_lo,
-            "every hook {every_lo:?} not below the two-snapshot form {before_lo:?}"
+            "every hook {every_lo:?} not below the snapshot form {before_lo:?}"
         );
-        // - A paired hook is two snapshots and a command-line read: well under four snapshots' worth.
+        // - The chain is one whole table plus direct reads of the parent and each ancestor; twice one table
+        //   and a snapshot is a regression guard that scales with the runner.
         assert!(
-            every_lo < snapshot_lo * 4,
-            "every hook {every_lo:?} against one snapshot {snapshot_lo:?}"
-        );
-        // - The chain is three snapshots (the parent, its command line, the chain's command lines) plus one
-        //   whole table (about that on CI); twice that is a regression guard that scales with the runner. Under
-        //   5 ms needs one `NtQuerySystemInformation` call returning every parent and start time without opening
-        //   a process, which is FFI our code does not do (RUST-STYLE 4).
-        assert!(
-            first_lo < (snapshot_lo * 3 + whole_lo) * 2,
+            first_lo < (snapshot_lo + whole_lo) * 2,
             "with the chain {first_lo:?} against snapshot {snapshot_lo:?} and table {whole_lo:?}"
         );
     }

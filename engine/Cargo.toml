@@ -249,12 +249,11 @@ tray-icon = { version = "0.28", default-features = false }
 notify = { version = "=9.0.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-# Process facts on Windows (NOM-321): alive, start time and command line for one pid. Reading another
-# process's command line means `NtQueryInformationProcess` plus a read of its PEB, which is `unsafe` FFI;
-# sysinfo keeps that inside the crate, so ours stays `deny(unsafe_code)` (the alternative, `windows-sys` and
-# our own calls, would need a second owner exception to RUST-STYLE 4). `system` only (process facts; no
-# disks, networks, components or users). base/procs/windows.rs refreshes exactly one pid with only the
-# fields it reads, never the whole process table on a hook. deny.toml allows sysinfo only as our direct
+# Process facts on Windows (NOM-321): the whole process table (the parent chain, the process list with owners
+# and program files) and the working folder. One pid is no longer read through it (NOM-374): sysinfo answers a
+# one-pid question with a snapshot of every process and splits command lines with shell32, about 12 ms of a
+# 20 ms hook, so base/procs/windows_direct.rs reads one pid itself (the audited exception, RUST-STYLE 4).
+# `system` only (process facts; no disks, networks, components or users). deny.toml allows sysinfo only as our direct
 # dependency and tests/supply_chain.rs only here, on Windows (NOM-359): on macOS and Linux its argv parser
 # reads environment strings as arguments (NOM-227); on Windows the command line is one string the kernel
 # keeps, not an argv block. Pinned EXACTLY: it holds the FFI.
@@ -296,7 +295,10 @@ winreg = { version = "=0.56.0", default-features = false }
 # child std starts gets every inheritable handle of ours, so a helper would keep a caller's output pipe open
 # and the caller would hang. The windows-sys 0.61 that tokio/mio/winreg already link: no new crate, one
 # feature they enable already. Goes with `Command::inherit_handles(false)` at the Rust 1.101 bump.
-windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation"] }
+# NOM-374: the one-pid process read in the audited `base/procs/windows_direct.rs` (`OpenProcess`,
+# `NtQueryInformationProcess`, `GetProcessTimes`, `OpenProcessToken`, `GetTokenInformation`): the declarations
+# behind four more features of the same crate. Their DLLs (kernel32, ntdll, advapi32) are already static imports.
+windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Kernel", "Win32_System_Threading", "Wdk_System_Threading"] }
 # Nomo Desktop's Win32 message loop (NOM-339), on the thread that owns the tray icon: tray-icon and muda leave
 # the loop to their host, and `GetMessage`/`DispatchMessage` are `unsafe` FFI in windows-sys (and in winsafe,
 # whose `DispatchMessage` is `unsafe fn`). This crate runs that loop inside itself behind a safe `block_on`,
@@ -313,10 +315,11 @@ winmsg-executor = { version = "=0.3.2", default-features = false }
 tokio = { version = "1", default-features = false, features = ["test-util"] }
 
 [lints.rust]
-# No unsafe in our code, with TWO audited exceptions: the `sysctl(KERN_PROCARGS2)` call in
-# base/procs/macos_argv.rs (owner decision, NOM-227) and the Windows `SetHandleInformation` call in
-# base/no_inherit.rs (NOM-328, until Rust 1.101's `Command::inherit_handles`); RUST-STYLE section 4. `deny`,
-# not `forbid`, only so those two functions can opt in; tests/supply_chain.rs fails on any other.
+# No unsafe in our code, with THREE audited exceptions: the `sysctl(KERN_PROCARGS2)` call in
+# base/procs/macos_argv.rs (owner decision, NOM-227), the Windows `SetHandleInformation` call in
+# base/no_inherit.rs (NOM-328, until Rust 1.101's `Command::inherit_handles`) and the Windows one-pid process
+# read in base/procs/windows_direct.rs (owner decision 2026-12-11, NOM-374); RUST-STYLE section 4. `deny`, not
+# `forbid`, only so those three functions can opt in; tests/supply_chain.rs fails on any other.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"

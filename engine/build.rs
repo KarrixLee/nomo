@@ -79,8 +79,9 @@ fn main() {
     //
     // `nomo` only: every hook starts it, and the loader maps each static import at every start, with what that
     // DLL imports in turn (shell32 brings user32, gdi32 and imm32; oleaut32 brings combase). Both are there for
-    // sysinfo: shell32 for the `CommandLineToArgvW` that splits another process's command line, oleaut32 for
-    // windows-result's rich error text (`GetErrorInfo`, which an HRESULT error path can still call).
+    // sysinfo: shell32 for the `CommandLineToArgvW` its command-line refresh calls (which the engine never asks
+    // for since NOM-374: base/procs/windows_direct.rs reads command lines itself), oleaut32 for windows-result's
+    // rich error text (`GetErrorInfo`, which an HRESULT error path can still call).
     // Delay-loaded, each maps on its first call instead (NOM-343's runner measurement: 13.1 -> 8.3 ms per
     // start). Only these two, because both are KnownDLLs: Windows maps them from System32 whatever the
     // search path. The delay-load helper loads with `LoadLibraryExA(name, NULL, 0)`, and the dependent-load
