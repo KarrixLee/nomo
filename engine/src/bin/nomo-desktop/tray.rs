@@ -50,7 +50,7 @@ struct Tray {
     paths: StatePaths,
     engine: PathBuf,
     trace: TraceFile,
-    /// The companion's own view of its login item: the Run key on Windows, none yet on macOS (NOM-341).
+    /// The companion's own view of its login item: the Run key on Windows, `SMAppService` on macOS.
     login: Box<dyn LoginItemOs>,
     busy: Option<Busy>,
     reset_failed: bool,
@@ -122,7 +122,7 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
         Ok(platform) => platform,
         Err(why) => return note(&trace, "no-icon", why),
     };
-    let login = os::login_item();
+    let login = os::login_item(&paths);
     let view = View {
         facts: menu::read(&paths, Clock::real().now(), login.as_ref()),
         busy: None,

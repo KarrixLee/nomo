@@ -764,3 +764,229 @@ fn the_menus_login_switch_removes_the_item_and_stops_the_companion_on_windows() 
     assert_eq!(os.calls, ["register", "unregister", "register"]);
     assert_eq!(login_item::report(&paths), Report::On);
 }
+
+// ---- macOS: SMAppService.mainApp (NOM-341) ----------------------------------------------------------------
+
+/// `SMAppService.mainApp`, faked as macOS behaves: register lists the app (allowed, or waiting for the user's OK
+/// when `asks`), an item the user switches off in System Settings reads `RequiresApproval`, and unregister of an
+/// item no longer listed is `JobNotFound` (the real side maps it to `NotFound`). The state goes through the same
+/// mapping as the real one.
+struct FakeAppService<'a> {
+    status: login_item::AppServiceStatus,
+    asks: bool,
+    paths: &'a StatePaths,
+    calls: Vec<&'static str>,
+}
+
+impl<'a> FakeAppService<'a> {
+    fn new(paths: &'a StatePaths, asks: bool) -> Self {
+        FakeAppService {
+            status: login_item::AppServiceStatus::NotRegistered,
+            asks,
+            paths,
+            calls: Vec::new(),
+        }
+    }
+}
+
+impl LoginItemOs for FakeAppService<'_> {
+    fn state(&self) -> OsState {
+        login_item::app_service_state(self.status, self.paths)
+    }
+    fn switched_off(&self) -> bool {
+        login_item::app_service_switched_off(self.status, self.paths)
+    }
+    fn register(&mut self) -> std::io::Result<()> {
+        use login_item::AppServiceStatus::{Enabled, NotRegistered, RequiresApproval};
+        self.calls.push("register");
+        if self.status == NotRegistered {
+            self.status = if self.asks { RequiresApproval } else { Enabled };
+        }
+        Ok(())
+    }
+    fn unregister(&mut self) -> std::io::Result<()> {
+        self.calls.push("unregister");
+        if self.status == login_item::AppServiceStatus::NotRegistered {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        self.status = login_item::AppServiceStatus::NotRegistered;
+        Ok(())
+    }
+}
+
+fn mac_shown(paths: &StatePaths, os: &FakeAppService<'_>) -> menu::Login {
+    menu::login_shown(login_item::report(paths), os.state(), os.switched_off())
+}
+
+/// The rule on macOS: on while paired; the user's "off" in System Settings (which macOS reports as "requires
+/// approval") shows as off at once, survives every later start (an update is a new companion process on the
+/// same state folder) and an unpair, and is never re-added; the menu's switch works both ways.
+#[test]
+fn macos_start_at_login_follows_the_rule() {
+    use login_item::AppServiceStatus::{Enabled, NotRegistered, RequiresApproval};
+    use menu::Login;
+    let dir = TestDir::new("login-item-mac");
+    let paths = StatePaths::at(dir.path());
+    let mut os = FakeAppService::new(&paths, false);
+    assert_eq!(mac_shown(&paths, &os), Login::On, "wanted, not added yet");
+
+    // Paired: added once.
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register"]);
+    assert_eq!(login_item::report(&paths), Report::On);
+    assert_eq!(mac_shown(&paths, &os), Login::On);
+
+    // Switched off in System Settings: off at once (before any sync), never "waiting for approval".
+    os.status = RequiresApproval;
+    assert_eq!(os.state(), OsState::Off);
+    assert_eq!(mac_shown(&paths, &os), Login::TurnedOffInOs);
+    for _ in 0..3 {
+        // Each a new companion start, an update included.
+        login_item::SyncOnChange::default().sync(&paths, true, &mut os);
+    }
+    assert_eq!(
+        os.calls,
+        ["register"],
+        "re-added after the user turned it off"
+    );
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    assert_eq!(mac_shown(&paths, &os), Login::TurnedOffInOs);
+
+    // Switched back on there: on, nothing registered.
+    os.status = Enabled;
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register"]);
+    assert_eq!(login_item::report(&paths), Report::On);
+
+    // Off from the menu: removed now, it sticks, and the menu bar app stays.
+    let quit = menu::set_login(&paths, false, true, &mut os).unwrap();
+    assert_eq!(quit, cfg!(windows));
+    assert_eq!(os.calls, ["register", "unregister"]);
+    assert_eq!(os.status, NotRegistered);
+    login_item::SyncOnChange::default().sync(&paths, true, &mut os);
+    assert_eq!(os.calls.len(), 2);
+    assert_eq!(login_item::report(&paths), Report::OptedOut);
+    assert_eq!(mac_shown(&paths, &os), Login::Off);
+    // On from the menu: added again.
+    menu::set_login(&paths, true, true, &mut os).unwrap();
+    assert_eq!(os.calls, ["register", "unregister", "register"]);
+    assert_eq!(mac_shown(&paths, &os), Login::On);
+
+    // Switched off in System Settings, then unpaired: removed all the same, the "off" remembered, and the next
+    // pairing never turns it on. No longer listed in System Settings, so the menu shows plain off.
+    os.status = RequiresApproval;
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, false, &mut os);
+    assert_eq!(os.calls.last(), Some(&"unregister"));
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    let before = os.calls.len();
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(
+        os.calls.len(),
+        before,
+        "re-added after the user turned it off"
+    );
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    assert_eq!(mac_shown(&paths, &os), Login::Off);
+
+    // Removed from the list with "-" (gone, not switched off): plain off, never re-added by a sync, and the
+    // menu's switch adds it back.
+    menu::set_login(&paths, true, true, &mut os).unwrap();
+    assert_eq!(os.status, Enabled);
+    os.status = NotRegistered;
+    assert!(!os.switched_off());
+    assert_eq!(mac_shown(&paths, &os), Login::Off);
+    let before = os.calls.len();
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls.len(), before);
+    menu::set_login(&paths, true, true, &mut os).unwrap();
+    assert_eq!(os.calls.last(), Some(&"register"));
+    assert_eq!(mac_shown(&paths, &os), Login::On);
+}
+
+/// "Requires approval" right after Nomo added it (never allowed yet): shown as waiting for the user's OK, with
+/// where to give it, and registered once. Once allowed, the same word from macOS is the user's "off".
+#[test]
+fn macos_requires_approval_waits_until_allowed() {
+    use login_item::AppServiceStatus::{Enabled, NotFound, RequiresApproval};
+    use menu::Login;
+    let dir = TestDir::new("login-item-mac-approval");
+    let paths = StatePaths::at(dir.path());
+    let mut os = FakeAppService::new(&paths, true);
+    login_item::sync(&paths, true, &mut os);
+    login_item::SyncOnChange::default().sync(&paths, true, &mut os);
+    assert_eq!(os.calls, ["register"]);
+    assert_eq!(os.state(), OsState::NeedsApproval);
+    assert_eq!(login_item::report(&paths), Report::NeedsApproval);
+    assert_eq!(mac_shown(&paths, &os), Login::NeedsApproval);
+    // Allowed in System Settings.
+    os.status = Enabled;
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(login_item::report(&paths), Report::On);
+    // Then switched off there: the user's "off", not approval again.
+    os.status = RequiresApproval;
+    assert_eq!(mac_shown(&paths, &os), Login::TurnedOffInOs);
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(login_item::report(&paths), Report::TurnedOffInOs);
+    assert_eq!(os.calls, ["register"]);
+
+    // Waiting for approval, then unpaired: removed, and the record goes with it.
+    let dir = TestDir::new("login-item-mac-approval-unpair");
+    let paths = StatePaths::at(dir.path());
+    let mut os = FakeAppService::new(&paths, true);
+    login_item::sync(&paths, true, &mut os);
+    login_item::sync(&paths, false, &mut os);
+    assert_eq!(os.calls, ["register", "unregister"]);
+    assert_eq!(login_item::report(&paths), Report::Unknown);
+
+    // Not a signed app bundle (the framework finds no service): nothing to switch, nothing registered.
+    os.status = NotFound;
+    os.calls.clear();
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.calls, [] as [&str; 0]);
+    assert_eq!(mac_shown(&paths, &os), Login::Unavailable);
+}
+
+/// Only the companion inside an installed app bundle registers: never one run from the disk image, from App
+/// Translocation's copy, or from a build folder.
+#[test]
+fn macos_registers_only_from_the_installed_bundle() {
+    let cases = [
+        (
+            "/Applications/Nomo Desktop.app/Contents/MacOS/nomo-desktop",
+            true,
+        ),
+        (
+            "/Users/k/Applications/Nomo Desktop.app/Contents/MacOS/nomo-desktop",
+            true,
+        ),
+        (
+            "/Volumes/Nomo Desktop/Nomo Desktop.app/Contents/MacOS/nomo-desktop",
+            false,
+        ),
+        (
+            "/private/var/folders/x1/abc/T/AppTranslocation/0F1E2D3C-4B5A/d/Nomo Desktop.app/Contents/MacOS/nomo-desktop",
+            false,
+        ),
+        ("/Users/k/nomo/engine/target/release/nomo-desktop", false),
+        (
+            "/Applications/Nomo Desktop.app/Contents/Resources/nomo-desktop",
+            false,
+        ),
+        ("/Applications/Nomo Desktop.app/Contents/MacOS/nomo", false),
+        (
+            "/Applications/Nomo Desktop/Contents/MacOS/nomo-desktop",
+            false,
+        ),
+        ("Nomo Desktop.app/Contents/MacOS/nomo-desktop", false),
+    ];
+    for (exe, want) in cases {
+        assert_eq!(
+            login_item::macos_bundled_companion(Path::new(exe)),
+            want,
+            "{exe}"
+        );
+    }
+}

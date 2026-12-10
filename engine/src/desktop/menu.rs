@@ -40,8 +40,11 @@ pub enum Login {
     /// `StartupApproved\Run`). Shown, never switched back on by Nomo: the user switches it on where they
     /// switched it off.
     TurnedOffInOs,
-    /// Nothing to switch (Windows: this copy runs outside the install folder, or the registry cannot be read).
-    /// Not in the menu.
+    /// Added, waiting for the user to allow it in the OS (macOS "Requires approval"). Shown with where to allow
+    /// it, not clickable.
+    NeedsApproval,
+    /// Nothing to switch: this copy runs outside the Mac app bundle (from the disk image, a translocated copy, a
+    /// build folder) or the Windows install folder, macOS 12, or the OS cannot be read. Not in the menu.
     Unavailable,
 }
 
@@ -57,21 +60,23 @@ pub struct Facts {
 /// right now (`os`, and `switched_off`: [`LoginItemOs::switched_off`]): the user may have switched the item off
 /// in Task Manager since that sync, and the menu shows it at once. "Turned off in Windows Settings" only when
 /// the OS's own switch says off; an item that is simply gone (deleted in regedit, by a cleaner) is plain off,
-/// and a click adds it back ([`set_login`]). On macOS until NOM-341 `os` is always `Unsupported`, so the record
-/// alone decides; on Windows `Unsupported` means no item is possible here.
+/// and a click adds it back ([`set_login`]). `Unsupported` means no item is possible here.
 pub fn login_shown(report: Report, os: OsState, switched_off: bool) -> Login {
     match (report, os) {
-        (_, OsState::Unsupported) if cfg!(windows) => Login::Unavailable,
-        // Switched back on in the OS since the record said off.
-        (Report::TurnedOffInOs, OsState::On) => Login::On,
+        (_, OsState::Unsupported) => Login::Unavailable,
         // Nomo added it and the OS's switch reads off now: the record is only behind.
         (Report::TurnedOffInOs | Report::On, OsState::Off) if switched_off => Login::TurnedOffInOs,
         // Turned off in Nomo; or gone, or naming another program, without the OS's switch saying off.
-        (Report::OptedOut, _) | (Report::TurnedOffInOs | Report::On, OsState::Off) => Login::Off,
-        // macOS: the record alone.
-        (Report::TurnedOffInOs, _) => Login::TurnedOffInOs,
-        // Never added yet (unpaired, before the first sync) is still wanted.
-        (Report::On | Report::NeedsApproval | Report::Unknown, _) => Login::On,
+        (Report::OptedOut, _)
+        | (Report::TurnedOffInOs | Report::On | Report::NeedsApproval, OsState::Off) => Login::Off,
+        // Waiting for the user's OK (macOS; an item the user switched off there reads off, not this).
+        (Report::On | Report::NeedsApproval | Report::Unknown, OsState::NeedsApproval) => {
+            Login::NeedsApproval
+        }
+        (Report::TurnedOffInOs, OsState::NeedsApproval) => Login::TurnedOffInOs,
+        // On (switched back on in the OS since the record said off, too), or never added yet (unpaired, before
+        // the first sync) and still wanted.
+        (_, OsState::On) | (Report::Unknown, OsState::Off) => Login::On,
     }
 }
 
@@ -154,6 +159,9 @@ const LOGIN_TURNED_OFF_TEXT: &str = if cfg!(windows) {
 } else {
     "Start at login: turned off in System Settings"
 };
+/// macOS only (Windows never asks).
+const LOGIN_NEEDS_APPROVAL_TEXT: &str =
+    "Start at login: allow Nomo Desktop in System Settings > General > Login Items";
 
 /// THE MENU, top to bottom, for `view`: the same items and states on macOS and Windows.
 pub fn entries(view: View) -> Vec<Entry> {
@@ -206,11 +214,18 @@ pub fn entries(view: View) -> Vec<Entry> {
     } else {
         item("pair", "Pair with iPhone…", idle)
     };
-    // Turned off in the OS: shown, not clickable (Nomo never switches it back on there).
+    // Turned off in the OS, or waiting for the user's OK there: shown, not clickable (Nomo never switches it on
+    // there; the user does, where the text says).
     let login = match facts.login {
         Login::TurnedOffInOs => Some(Item {
             id: "login",
             text: LOGIN_TURNED_OFF_TEXT,
+            enabled: false,
+            checked: Some(false),
+        }),
+        Login::NeedsApproval => Some(Item {
+            id: "login",
+            text: LOGIN_NEEDS_APPROVAL_TEXT,
             enabled: false,
             checked: Some(false),
         }),
@@ -316,16 +331,36 @@ mod tests {
                 link: Link::NotPaired,
                 usage_on: true,
                 approvals: Approvals::On,
-                login: Login::On,
+                login: Login::Unavailable,
             }
+        );
+        assert_eq!(
+            read(&paths, now, &OsLooksOff).login,
+            Login::On,
+            "not added yet"
         );
         crate::commands::usage::apply(&paths, crate::hold::approvals::Switch::Off).unwrap();
         crate::hold::approvals::apply(&paths, crate::hold::approvals::Switch::Off).unwrap();
         login_item::set_wanted(&paths, false).unwrap();
-        let facts = read(&paths, now, &login_item::Unsupported);
+        let facts = read(&paths, now, &OsLooksOff);
         assert!(!facts.usage_on);
         assert_eq!(facts.login, Login::Off);
         assert_eq!(facts.approvals, Approvals::Paused);
+    }
+
+    /// An OS with a login item that is not registered.
+    struct OsLooksOff;
+
+    impl LoginItemOs for OsLooksOff {
+        fn state(&self) -> OsState {
+            OsState::Off
+        }
+        fn register(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+        fn unregister(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
     }
 
     #[test]
@@ -428,7 +463,7 @@ mod mapping {
             login_shown(Report::TurnedOffInOs, Off, true),
             Login::TurnedOffInOs
         );
-        for report in [Report::On, Report::TurnedOffInOs] {
+        for report in [Report::On, Report::TurnedOffInOs, Report::NeedsApproval] {
             assert_eq!(
                 login_shown(report, Off, false),
                 Login::Off,
@@ -445,22 +480,26 @@ mod mapping {
             Login::On,
             "not added yet"
         );
-        assert_eq!(
-            login_shown(Report::NeedsApproval, NeedsApproval, false),
-            Login::On
-        );
-        // Unsupported: no item possible on Windows (hidden); on macOS until NOM-341 the record decides.
-        for (report, mac) in [
-            (Report::OptedOut, Login::Off),
-            (Report::On, Login::On),
-            (Report::TurnedOffInOs, Login::TurnedOffInOs),
+        for report in [Report::NeedsApproval, Report::Unknown, Report::On] {
+            assert_eq!(
+                login_shown(report, NeedsApproval, false),
+                Login::NeedsApproval,
+                "{report:?}"
+            );
+        }
+        // Unsupported: no item possible here (hidden), whatever the record says.
+        for report in [
+            Report::OptedOut,
+            Report::On,
+            Report::TurnedOffInOs,
+            Report::NeedsApproval,
+            Report::Unknown,
         ] {
-            let want = if cfg!(windows) {
-                Login::Unavailable
-            } else {
-                mac
-            };
-            assert_eq!(login_shown(report, Unsupported, false), want, "{report:?}");
+            assert_eq!(
+                login_shown(report, Unsupported, false),
+                Login::Unavailable,
+                "{report:?}"
+            );
         }
     }
 
@@ -548,6 +587,22 @@ mod mapping {
             "nothing to switch: not in the menu"
         );
         assert_eq!(login.checked, Some(false));
+        let waiting = find(
+            view(Facts {
+                login: Login::NeedsApproval,
+                ..FACTS
+            }),
+            "login",
+        )
+        .unwrap();
+        assert_eq!((waiting.enabled, waiting.checked), (false, Some(false)));
+        assert!(
+            waiting
+                .text
+                .ends_with("System Settings > General > Login Items"),
+            "says where to allow it: {}",
+            waiting.text
+        );
         let settings = if cfg!(windows) {
             "Windows Settings"
         } else {

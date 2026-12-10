@@ -19,6 +19,10 @@
 //! What Nomo remembers is `login-item`: present = Nomo added the item, and its word is what the OS said at
 //! the companion's last look, which `status` reports (the `nomo` binary never asks the OS itself: that would
 //! link the OS framework into every hook start).
+//!
+//! macOS reports an item the user switched off in System Settings with the same word as one still waiting for
+//! a first approval (`requiresApproval`); `login-item` tells them apart ([`app_service_state`]): once Nomo saw it
+//! allowed, that word is the user's "off", shown and kept as off, never as "waiting for approval".
 
 use crate::base::clock::UnixMillis;
 use crate::base::fsx;
@@ -68,8 +72,8 @@ pub trait LoginItemOs {
     }
 }
 
-/// No login item in this build: the OS calls arrive with NOM-341 (Mac) and NOM-328 (Windows). Never
-/// registers anything.
+/// No login item here: a companion outside the Mac app bundle or the Windows install folder, macOS 12, Linux.
+/// Never registers anything.
 #[derive(Debug, Clone, Copy)]
 pub struct Unsupported;
 
@@ -93,6 +97,70 @@ pub fn startup_approved(switch: Option<&[u8]>) -> bool {
     switch
         .and_then(<[u8]>::first)
         .is_none_or(|first| first & 1 == 0)
+}
+
+/// macOS: what `SMAppService.mainApp.status` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppServiceStatus {
+    NotRegistered,
+    Enabled,
+    RequiresApproval,
+    /// The framework knows no such service: not a signed app bundle.
+    NotFound,
+}
+
+/// macOS: `SMAppService`'s status as the rule sees it. `RequiresApproval` is also what macOS reports once the user
+/// switches the item off in System Settings > General > Login Items: when Nomo's record says it saw the item
+/// allowed (`on`, or `turned-off` since), that is the user's "off"; otherwise it is still waiting for a first
+/// approval. `NotRegistered` after Nomo added it (removed with "-" there, or by a reset of the login items) is
+/// off too, but gone rather than switched off ([`app_service_switched_off`]), so the menu's switch can add it
+/// back. Platform-neutral, so every OS tests it.
+pub fn app_service_state(status: AppServiceStatus, paths: &StatePaths) -> OsState {
+    match status {
+        AppServiceStatus::Enabled => OsState::On,
+        AppServiceStatus::NotRegistered => OsState::Off,
+        AppServiceStatus::RequiresApproval if seen_allowed(paths) => OsState::Off,
+        AppServiceStatus::RequiresApproval => OsState::NeedsApproval,
+        AppServiceStatus::NotFound => OsState::Unsupported,
+    }
+}
+
+/// macOS: switched off by the user in System Settings (listed there, switch off), as against gone.
+pub fn app_service_switched_off(status: AppServiceStatus, paths: &StatePaths) -> bool {
+    status == AppServiceStatus::RequiresApproval && seen_allowed(paths)
+}
+
+/// Nomo saw the item allowed at some sync: `on`, or `turned-off` since.
+fn seen_allowed(paths: &StatePaths) -> bool {
+    fsx::read_limited(&paths.login_item(), 64).is_ok_and(|w| matches!(w.trim(), ON | TURNED_OFF))
+}
+
+/// macOS: is `exe` the companion inside an installed app bundle (`<…>.app/Contents/MacOS/nomo-desktop`)? Never
+/// a copy run from a mounted disk image (`/Volumes/…`) or from App Translocation's read-only copy of a
+/// quarantined app (`/private/var/folders/…/AppTranslocation/…`): both go away, and a login item would then
+/// name nothing. Never a development build outside a bundle. Platform-neutral, so every OS tests it.
+// ponytail: anything under /Volumes counts as a disk image, an app kept on an external disk included; a statfs
+// read-only check if anyone runs it from there.
+pub fn macos_bundled_companion(exe: &std::path::Path) -> bool {
+    let named = |p: Option<&std::path::Path>, name: &str| {
+        p.and_then(std::path::Path::file_name)
+            .is_some_and(|n| n == name)
+    };
+    let macos = exe.parent();
+    let contents = macos.and_then(std::path::Path::parent);
+    let bundle = contents.and_then(std::path::Path::parent);
+    let in_bundle = named(Some(exe), super::ids::BINARY_NAME)
+        && named(macos, "MacOS")
+        && named(contents, "Contents")
+        && bundle
+            .and_then(std::path::Path::extension)
+            .is_some_and(|e| e == "app");
+    in_bundle
+        && exe.has_root()
+        && !exe.starts_with("/Volumes")
+        && !exe
+            .components()
+            .any(|c| c.as_os_str() == "AppTranslocation")
 }
 
 /// FILETIME of the Unix epoch: 100 ns ticks since 1601-01-01.
@@ -195,7 +263,10 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
     match action {
         Action::Nothing => {}
         Action::Register => {
-            if os.register().is_err() {
+            if let Err(e) = os.register() {
+                // Once per start at most ([`SyncOnChange`]): why it was refused (macOS: a bad signature, a
+                // policy) is what the next look needs.
+                note(paths, "register-failed", &e.to_string());
                 return;
             }
         }
@@ -213,7 +284,10 @@ pub fn sync(paths: &StatePaths, paired: bool, os: &mut dyn LoginItemOs) {
             let deleted = match os.unregister() {
                 Ok(()) => true,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-                Err(_) => return,
+                Err(e) => {
+                    note(paths, "unregister-failed", &e.to_string());
+                    return;
+                }
             };
             // An item the user had turned off (or deleted) stays the user's "off": the record is kept, so a
             // new pairing never turns it on. Only an item that was on is forgotten. (While unpaired this

@@ -82,7 +82,7 @@ pub fn quit_soon() {
 }
 
 /// The Run key, when this is the installed companion; otherwise nothing to switch.
-pub fn login_item() -> Box<dyn LoginItemOs> {
+pub fn login_item(_paths: &StatePaths) -> Box<dyn LoginItemOs> {
     match RunKey::installed() {
         Some(key) => Box::new(key),
         None => Box::new(Unsupported),
