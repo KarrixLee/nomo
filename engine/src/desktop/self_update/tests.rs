@@ -935,7 +935,8 @@ fn status_says_what_was_verified_and_installed_and_what_is_wrong() {
             .1
             .as_deref(),
         Some(
-            "automatic updates are off (NOMO_DISABLE_AUTOUPDATE is set); the last check failed \
+            "automatic updates are off (NOMO_DISABLE_AUTOUPDATE is set; a change to it takes effect from the \
+             next sign-in); the last check failed \
              (`nomo update --check` shows why)"
         )
     );

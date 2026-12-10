@@ -17,6 +17,8 @@ struct Fake {
     stop_after: usize,
     sleeps: Vec<Duration>,
     checks: Vec<SystemTime>,
+    /// At the first sleep once this many checks ran, the clock is set back this far instead of moving on.
+    set_back: Option<(usize, Duration)>,
 }
 
 impl Fake {
@@ -28,6 +30,7 @@ impl Fake {
             stop_after,
             sleeps: Vec::new(),
             checks: Vec::new(),
+            set_back: None,
         }
     }
 
@@ -50,7 +53,13 @@ impl Host for Fake {
         if self.checks.len() >= self.stop_after || self.sleeps.len() > 10_000 {
             return true;
         }
-        self.now += d;
+        match self.set_back {
+            Some((after, back)) if after == self.checks.len() => {
+                self.now -= back;
+                self.set_back = None;
+            }
+            _ => self.now += d,
+        }
         false
     }
 
@@ -82,18 +91,14 @@ const fn m(n: u64) -> Duration {
 #[test]
 fn the_first_check_is_5_to_30_minutes_after_the_start() {
     let t0 = SystemTime::UNIX_EPOCH + h(500_000);
-    assert_eq!(Plan::new(t0, Duration::ZERO).due(None, t0), t0 + m(5));
+    let first =
+        |jitter: Duration, last_ok: Option<SystemTime>| Plan::new(t0, jitter).due(last_ok, t0);
+    assert_eq!(first(Duration::ZERO, None), t0 + m(5));
     let latest = FIRST_SPREAD.saturating_sub(Duration::from_secs(1));
-    assert_eq!(
-        Plan::new(t0, latest).due(None, t0),
-        t0 + m(30) - Duration::from_secs(1)
-    );
+    assert_eq!(first(latest, None) + Duration::from_secs(1), t0 + m(30));
     // An old `last_ok` does not bring it forward, nor a fresh one push it back: the first check is the start's.
-    assert_eq!(
-        Plan::new(t0, Duration::ZERO).due(Some(t0 - h(100)), t0),
-        t0 + m(5)
-    );
-    assert_eq!(Plan::new(t0, Duration::ZERO).due(Some(t0), t0), t0 + m(5));
+    assert_eq!(first(Duration::ZERO, Some(t0 - h(100))), t0 + m(5));
+    assert_eq!(first(Duration::ZERO, Some(t0)), t0 + m(5));
 
     let (_dir, paths) = state("sched-first");
     let mut host = Fake::new(0.5, &[], 1);
@@ -103,9 +108,9 @@ fn the_first_check_is_5_to_30_minutes_after_the_start() {
 }
 
 /// Then about daily, the spread rolled once per check (the cap's wakes never move it), and no sleep is longer
-/// than [`MAX_SLEEP`]: 24 h 30 min is five sleeps.
+/// than [`MAX_SLEEP`] (1 h): 24 h 30 min is 25 sleeps.
 #[test]
-fn then_daily_with_the_spread_and_never_a_sleep_past_six_hours() {
+fn then_daily_with_the_spread_and_never_a_sleep_past_the_cap() {
     let (_dir, paths) = state("sched-daily");
     let mut host = Fake::new(0.25, &[], 3);
     run(&paths, &mut host);
@@ -116,6 +121,7 @@ fn then_daily_with_the_spread_and_never_a_sleep_past_six_hours() {
         host.sleeps
     );
     assert!(host.sleeps.contains(&MAX_SLEEP), "{:?}", host.sleeps);
+    assert_eq!(MAX_SLEEP, h(1));
 }
 
 #[test]
@@ -139,7 +145,7 @@ fn failures_back_off_1_2_4_8_16_then_24_hours() {
 }
 
 /// `last_ok` is the file's (a check by hand moves the next daily one, and ends a back-off), never earlier than
-/// our own check, and one in the future (a clock set back) counts as now.
+/// our own check; one in the future is not believed (it neither moves the daily check nor ends a back-off).
 #[test]
 fn the_daily_check_follows_the_last_check_that_ended_well() {
     let t = SystemTime::UNIX_EPOCH + h(500_000);
@@ -155,28 +161,54 @@ fn the_daily_check_follows_the_last_check_that_ended_well() {
     );
     assert_eq!(
         plan.due(Some(t + h(900)), t + h(1)),
-        t + h(25) + j,
-        "a future one"
-    );
-    assert_eq!(
-        plan.due(None, t - h(900)),
-        t - h(900) + h(24) + j,
-        "a clock set back"
+        t + h(24) + j,
+        "a future one is ignored"
     );
 
     plan.checked(t, false, j);
     plan.checked(t, false, j);
     assert_eq!(plan.due(Some(t - h(1)), t), t + h(2), "backing off");
     assert_eq!(
-        plan.due(None, t - h(900)),
-        t - h(900) + h(2),
-        "backing off, a clock set back"
+        plan.due(Some(t + h(900)), t + m(10)),
+        t + h(2),
+        "a future one does not end the back-off"
     );
     assert_eq!(
         plan.due(Some(t + m(30)), t + m(40)),
         t + m(30) + h(24) + j,
         "a check by hand ended well"
     );
+}
+
+/// The clock set back 10 days (a dead CMOS battery, a wrong manual setting, a VM snapshot): before the first
+/// check, after one that ended well, and after one that failed. The next check comes 5 min, 24 h or 1 h later BY
+/// THE NEW CLOCK, not once the clock has caught up with the old one.
+#[test]
+fn a_clock_set_back_is_reckoned_by_the_new_clock() {
+    let back = h(240);
+    let (_dir, paths) = state("sched-setback");
+    let run_with = |results: &[bool], set_back_after: usize| {
+        let mut host = Fake::new(0.0, results, set_back_after + 1);
+        host.set_back = Some((set_back_after, back));
+        let t0 = host.now;
+        run(&paths, &mut host);
+        (t0, host.checks, host.sleeps)
+    };
+
+    // Before the first check: it comes 5 min after the jump (the jump took the first sleep's place).
+    let (t0, checks, _) = run_with(&[], 0);
+    assert_eq!(checks, [t0 - back + m(5)]);
+
+    // After a check that ended well: the next is 24 h after the jump.
+    let (t0, checks, sleeps) = run_with(&[true], 1);
+    let first = t0 + m(5);
+    assert_eq!(checks, [first, first - back + h(24)]);
+    assert!(sleeps.iter().all(|s| *s <= MAX_SLEEP), "{sleeps:?}");
+
+    // After a failure: the back-off's 1 h, after the jump.
+    let (t0, checks, _) = run_with(&[false], 1);
+    let first = t0 + m(5);
+    assert_eq!(checks, [first, first - back + h(1)]);
 }
 
 #[test]
@@ -193,7 +225,11 @@ fn the_off_flag_stops_checks_until_it_is_gone() {
     run(&paths, &mut host);
     assert_eq!(host.inner.checks.len(), 0);
     assert!(host.inner.sleeps.iter().all(|s| *s <= MAX_SLEEP));
-    assert!(host.inner.sleeps.len() < 40, "{}", host.inner.sleeps.len());
+    assert!(
+        host.inner.sleeps.len() <= 24 * 7 + 1,
+        "{}",
+        host.inner.sleeps.len()
+    );
 
     // Gone again: the next due time checks.
     std::fs::remove_file(paths.no_auto_update()).unwrap();
@@ -302,31 +338,59 @@ fn no_source_or_the_off_variable_starts_no_schedule() {
     assert!(started.is_none() || update_manifest::release_keys_configured());
 }
 
-/// The check inherits no `NOMO_*` test seam (any case), nor the state folder (set again explicitly); the
-/// developer's update seam and the rest of the environment stay.
+/// The check inherits no test seam (any case) nor the state folder (set again explicitly); the user's own
+/// settings (`NOMO_ALLOW_ELEVATED`, the off variable, any setting a later version adds), the developer's update
+/// seam and the rest of the environment pass.
 #[test]
-fn the_check_inherits_no_test_seam() {
-    let names = [
+fn the_check_inherits_no_test_seam_but_every_setting() {
+    let denied = [
+        "NOMO_SKIP_WATCHDOG",
+        "nomo_test_now_ms",
+        "NOMO_TEST_UID",
+        "NOMO_TIME_SCALE",
+        "NOMO_DEVIN_INSTALL_TEST_GATE",
+        "NOMO_AGY_BIN",
+        "NOMO_CC_DIR",
+    ];
+    let passed = [
         "PATH",
         "SystemRoot",
         "HTTPS_PROXY",
-        "NOMO_SKIP_WATCHDOG",
-        "nomo_test_now_ms",
-        "NOMO_CC_DIR",
+        "NOMO_ALLOW_ELEVATED",
+        "nomo_allow_elevated",
         "NOMO_DISABLE_AUTOUPDATE",
         "NOMO_UPDATE_MANIFEST_URL",
+        "NOMO_SOME_FUTURE_SETTING",
         "NOMOX",
+        "MY_TEST_VAR",
     ];
-    let removed = seam_vars(names.iter().map(OsString::from));
+    let names = denied.iter().chain(passed.iter()).map(OsString::from);
+    assert_eq!(seam_vars(names), denied.map(OsString::from));
     assert_eq!(
-        removed,
-        [
-            "NOMO_SKIP_WATCHDOG",
-            "nomo_test_now_ms",
-            "NOMO_CC_DIR",
-            "NOMO_DISABLE_AUTOUPDATE"
-        ]
-        .map(OsString::from)
+        crate::desktop::install::ALLOW_ELEVATED_VAR,
+        "NOMO_ALLOW_ELEVATED"
+    );
+}
+
+/// Every variable `base/seams.rs` reads is denied: a seam added there without a place in [`SEAMS`] fails here.
+#[test]
+fn every_seam_in_seams_rs_is_denied() {
+    let source = include_str!("../../base/seams.rs");
+    let names: Vec<&str> = source
+        .split('"')
+        .filter(|piece| {
+            piece.starts_with("NOMO_")
+                && piece
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .collect();
+    assert!(names.len() >= 20, "{names:?}");
+    let denied = seam_vars(names.iter().map(OsString::from));
+    assert_eq!(
+        denied.len(),
+        names.len(),
+        "not denied: {names:?} vs {denied:?}"
     );
 }
 

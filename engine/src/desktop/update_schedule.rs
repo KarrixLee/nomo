@@ -7,10 +7,11 @@
 //! rolled once per check. A check that fails (exit not 0, or no start at all) backs off 1, 2, 4, 8, 16 h, then
 //! [`DAILY`]. Every random spread keeps a million computers from asking at the same second.
 //!
-//! NO POLLING: the thread sleeps until the check is due, at most [`MAX_SLEEP`] at a time, in a timed wait on a
-//! channel that the companion's end wakes. The cap is for Windows, whose timeouts do not count time asleep
-//! (a laptop shut for a night would otherwise push the check a night late); each wake compares the wall clock
-//! again. No FFI for wake timers.
+//! NO POLLING: the thread sleeps until the check is due, at most [`MAX_SLEEP`] (1 h) at a time, in a timed
+//! wait on a channel that the companion's end wakes. The cap is for Windows, whose timeouts do not count time
+//! asleep (a laptop shut for a night would otherwise push the check a night late); each wake reckons the due
+//! time again by the wall clock, and a clock set back is rebased onto the new one ([`Plan::due`]). No FFI for
+//! wake timers.
 //!
 //! ONLY WHEN IDLE: no live remote-approval hold and no file in `sessions/` changed in the last [`QUIET`]. A busy
 //! computer is looked at again after [`QUIET`].
@@ -48,8 +49,9 @@ pub const FIRST_SPREAD: Duration = Duration::from_mins(25);
 pub const DAILY: Duration = Duration::from_hours(24);
 /// ...plus up to this much more.
 pub const DAILY_SPREAD: Duration = Duration::from_hours(2);
-/// The longest one sleep lasts.
-pub const MAX_SLEEP: Duration = Duration::from_hours(6);
+/// The longest one sleep lasts: a computer that wakes from a night shut checks within this of the due time
+/// (one wake an hour costs nothing).
+pub const MAX_SLEEP: Duration = Duration::from_hours(1);
 /// A session file changed this recently, or a live hold: the computer is busy.
 pub const QUIET: Duration = Duration::from_mins(10);
 
@@ -77,7 +79,9 @@ pub trait Host {
 /// Where the schedule stands: when it started, its last check and how many checks in a row failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Plan {
-    first: SystemTime,
+    started: SystemTime,
+    /// Below [`FIRST_SPREAD`].
+    first_jitter: Duration,
     last_check: Option<SystemTime>,
     fails: u32,
     /// This cycle's daily spread, rolled once per check so a wake never moves the check.
@@ -90,7 +94,8 @@ impl Plan {
     /// The plan of a companion that started at `now`; `first_jitter` below [`FIRST_SPREAD`].
     pub fn new(now: SystemTime, first_jitter: Duration) -> Self {
         Plan {
-            first: now + FIRST_DELAY + first_jitter,
+            started: now,
+            first_jitter,
             last_check: None,
             fails: 0,
             jitter: Duration::ZERO,
@@ -99,19 +104,25 @@ impl Plan {
     }
 
     /// When the next check is due. `last_ok`: `update-state.json`'s, which a check by hand also moves.
-    pub fn due(&self, last_ok: Option<SystemTime>, now: SystemTime) -> SystemTime {
+    ///
+    /// A CLOCK SET BACK: every time stored as past that is now in the future (the start, the last check) is
+    /// moved to `now` and KEPT there, so the target is reckoned by the new clock and stops moving; a put-off is
+    /// cut to the longest one ([`MAX_SLEEP`]). A `last_ok` in the future is not believed at all: it neither
+    /// moves the daily check nor ends a back-off.
+    pub fn due(&mut self, last_ok: Option<SystemTime>, now: SystemTime) -> SystemTime {
+        self.started = self.started.min(now);
+        self.last_check = self.last_check.map(|at| at.min(now));
+        self.not_before = self.not_before.map(|nb| nb.min(now + MAX_SLEEP));
+        let last_ok = last_ok.filter(|ok| *ok <= now);
         let planned = match self.last_check {
-            None => self.first,
+            None => self.started + FIRST_DELAY + self.first_jitter,
             Some(at) => {
                 let ok_since = last_ok.is_some_and(|ok| ok > at);
-                // Never later than now: a clock set back (or a `last_ok` stamped ahead) must not hold the
-                // check off for as long.
                 if self.fails > 0 && !ok_since {
-                    at.min(now) + back_off(self.fails)
+                    at + back_off(self.fails)
                 } else {
                     // Our own check is the floor: one that ended well without writing the file.
-                    let anchor = last_ok.map_or(at, |ok| ok.max(at)).min(now);
-                    anchor + DAILY + self.jitter
+                    last_ok.map_or(at, |ok| ok.max(at)) + DAILY + self.jitter
                 }
             }
         };
@@ -186,23 +197,25 @@ pub fn sessions_idle(dir: &Path, now: SystemTime) -> bool {
     true
 }
 
-/// THE SCHEDULE: sleep until due, look at the gate, check, plan the next one. Returns when the host says the
-/// companion is ending.
+/// THE SCHEDULE: sleep toward the due time (at most [`MAX_SLEEP`] at a time), and at each wake reckon it
+/// again by the wall clock and the file (a check by hand, a clock set back); once due, look at the gate,
+/// check, plan the next one. Returns when the host says the companion is ending.
 pub fn run(paths: &StatePaths, host: &mut dyn Host) {
     let start = host.now();
     let mut plan = Plan::new(start, host.jitter(FIRST_SPREAD));
     loop {
-        let due = plan.due(last_ok(paths), host.now());
-        if !sleep_until(host, due) {
-            return;
-        }
-        // The file may have moved meanwhile (a check by hand): asked again before anything runs.
         let now = host.now();
-        if plan.due(last_ok(paths), now) > now {
+        let due = plan.due(last_ok(paths), now);
+        if let Ok(left) = due.duration_since(now)
+            && !left.is_zero()
+        {
+            if host.sleep(left.min(MAX_SLEEP)) {
+                return;
+            }
             continue;
         }
         match gate(paths, now) {
-            // The flag is read again at the next wake the cap brings anyway.
+            // The flag is read again at the next wake.
             Err(Skip::Off) => plan.put_off(now + MAX_SLEEP),
             Err(Skip::Busy) => plan.put_off(now + QUIET),
             Ok(()) => {
@@ -210,20 +223,6 @@ pub fn run(paths: &StatePaths, host: &mut dyn Host) {
                 let jitter = host.jitter(DAILY_SPREAD);
                 plan.checked(host.now(), ok, jitter);
             }
-        }
-    }
-}
-
-/// Sleep until `due`, at most [`MAX_SLEEP`] at a time, comparing the wall clock at each wake. `false` when the
-/// companion is ending.
-fn sleep_until(host: &mut dyn Host, due: SystemTime) -> bool {
-    loop {
-        let left = match due.duration_since(host.now()) {
-            Ok(left) if !left.is_zero() => left,
-            _ => return true,
-        };
-        if host.sleep(left.min(MAX_SLEEP)) {
-            return false;
         }
     }
 }
@@ -277,17 +276,48 @@ pub fn scheduled(env: &impl EnvLookup, has_source: bool) -> bool {
     has_source && !self_update::env_off(env)
 }
 
-/// The variables the check must not inherit: every `NOMO_*` test seam (`NOMO_SKIP_WATCHDOG` would make the
-/// update skip restarting Nomo Desktop), and the state folder, which is set again explicitly. Kept: the
-/// developer's update seam (only a developer's build reads it, and without it that build has no source) and
-/// the rest of the login session's environment (the proxy, `SystemRoot`), which the restarted Nomo Desktop
-/// and its helper inherit in turn. Windows names are case-insensitive, so the match is too.
+/// The test seams and per-process markers the engine reads (`base/seams.rs` and the few read elsewhere), by
+/// name; every `NOMO_TEST_*` and `*_TEST_*` name is one too ([`seam_vars`]). A test checks that every name
+/// `base/seams.rs` reads is denied.
+const SEAMS: [&str; 19] = [
+    // base/seams.rs
+    "NOMO_POLL_MS",
+    "NOMO_IDLE_GRACE_MS",
+    "NOMO_HOLD_POLL_MS",
+    "NOMO_TIME_SCALE",
+    "NOMO_NO_SERVICES",
+    "NOMO_CODEX_REQUIREMENTS_PATH",
+    "NOMO_SKIP_WATCHDOG",
+    "NOMO_OUTBOX",
+    "NOMO_NOTIFY_DEFER_MS",
+    // read elsewhere
+    "NOMO_APPROVE_ENTRY_CAP_MS",
+    "NOMO_APPROVE_HOLD_DEADLINE_MS",
+    "NOMO_AGY_BIN",
+    "NOMO_AGY_SYNC",
+    "NOMO_DEVIN_CONFIG",
+    "NOMO_WORKER_URL",
+    "NOMO_DEV_UPKEEP",
+    "NOMO_CQ_DB",
+    "NOMO_CQ_IDS",
+    "NOMO_HOOK_PPID",
+];
+
+/// The variables the check must not inherit: the test seams (a DENY-list, [`SEAMS`] plus every `NOMO_TEST_*`
+/// and `*_TEST_*`: `NOMO_SKIP_WATCHDOG` would make the update skip restarting Nomo Desktop), and the state
+/// folder, which is set again explicitly. Everything else passes, the user's own settings included:
+/// `NOMO_ALLOW_ELEVATED` (an account that always runs elevated, the built-in Administrator or a remote `WinRM` session, would fail
+/// every check without it), the developer's update seam, the proxy, `SystemRoot`; the restarted Nomo Desktop
+/// and its helper inherit them in turn. Windows names are case-insensitive, so the match is too.
 pub fn seam_vars(names: impl Iterator<Item = OsString>) -> Vec<OsString> {
     names
         .filter(|name| {
             name.to_str().is_some_and(|n| {
                 let upper = n.to_ascii_uppercase();
-                upper.starts_with("NOMO_") && upper != self_update::MANIFEST_URL_VAR
+                upper.starts_with("NOMO_TEST_")
+                    || (upper.starts_with("NOMO_") && upper.contains("_TEST_"))
+                    || upper == "NOMO_CC_DIR"
+                    || SEAMS.contains(&upper.as_str())
             })
         })
         .collect()

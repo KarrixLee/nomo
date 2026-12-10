@@ -1006,7 +1006,8 @@ fn switch(paths: &StatePaths, on: bool, env: &impl EnvLookup) -> io::Result<Stri
     if auto_update_off(paths, env) == Some(Off::Env) {
         let _ = write!(
             line,
-            " But {OFF_VAR} is set, which keeps them off until you remove it."
+            " But {OFF_VAR} is set here: Nomo Desktop reads it when it starts, so while it is set for your \
+             account they stay off, and removing it takes effect from the next sign-in."
         );
     }
     Ok(line)
@@ -1056,7 +1057,9 @@ fn describe(
     match off {
         Some(Off::Flag) => problems
             .push("automatic updates are off (`nomo update --on` turns them back on)".to_owned()),
-        Some(Off::Env) => problems.push(format!("automatic updates are off ({OFF_VAR} is set)")),
+        Some(Off::Env) => problems.push(format!(
+            "automatic updates are off ({OFF_VAR} is set; a change to it takes effect from the next sign-in)"
+        )),
         None => {}
     }
     if needs_repair {
@@ -1157,7 +1160,8 @@ pub fn main(args: &[String]) -> i32 {
             "Automatic updates are off; this check ran because you asked (`nomo update --on` turns them back on).",
         ),
         Some(Off::Env) => print(&format!(
-            "Automatic updates are off ({OFF_VAR} is set); this check ran because you asked."
+            "Automatic updates are off ({OFF_VAR} is set; a change to it takes effect from the next sign-in); \
+             this check ran because you asked."
         )),
         None => {}
     }
