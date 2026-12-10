@@ -115,5 +115,8 @@ spec("BS-WDB-423", "a helper stopped mid activity cycle hands the pidfile back o
   expect(r).toMatchObject({ exitCode: 0, stdout: "", stderr: "" });
   expect(sb.trace("panic")).toEqual([]);
   expect(sb.file("activity-days.json").exists).toBe(true);
-  expect(statSync(sb.path("activity-days.json")).mtimeMs).toBeLessThanOrEqual(releasedAt);
+  // Same clock, same precision: `releasedAt` is Date.now() (wall clock, floored to whole ms) taken after the
+  // watcher saw the release; mtimeMs is that wall clock with sub-ms digits. A write in the same millisecond
+  // (…576.029 vs …576) is "at or before" at 1 ms resolution, so floor the mtime. Not a wider bound.
+  expect(Math.floor(statSync(sb.path("activity-days.json")).mtimeMs)).toBeLessThanOrEqual(releasedAt);
 });

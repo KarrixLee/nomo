@@ -680,14 +680,22 @@ async function activityFlow(t: Trees) {
   try {
     m.install(OLD, ["claude"]);
     const now = Date.now();
+    // A row that a check names by its Tokyo date gets turns at a fixed Tokyo time on that date, never at
+    // "now − N h": run between 00:00 and ~00:30 JST, s2's now−2d−1h and now−2d−30min fell on the day before d2
+    // and the check found no row (48578217771). Tokyo has no DST, so +09:00 is exact; 12:00 on a day ≥ 1 back is
+    // always past, and in UTC it is the same calendar date (03:00), so rollout folders match too.
+    const tokyoDay = (ago: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo" }).format(now - ago * DAY);
+    const onDay = (ago: number, hhmm: string) => Date.parse(`${tokyoDay(ago)}T${hhmm}:00+09:00`);
     const usage = (o: number) => ({ input_tokens: 3, output_tokens: o, cache_creation_input_tokens: 7, cache_read_input_tokens: 11 });
     const turn = (s: string, ts: number, n: number) => [
       { type: "user", userType: "external", sessionId: s, uuid: `${s}-u${n}`, timestamp: new Date(ts).toISOString(), message: { role: "user", content: "Fix it" } },
       { type: "assistant", sessionId: s, requestId: `${s}-r${n}`, timestamp: new Date(ts + 1000).toISOString(), message: { id: `${s}-m${n}`, model: "claude-test-1", usage: usage(10 + n) } },
     ];
     // Hot days (today, 2 and 9 days ago) and days that freeze (60 and 100 days ago), all read on the first scan.
+    // Today's turns stay relative (no fixed hour today is always past); no check names today's row.
     for (const [s, ago] of [["s0", 0], ["s2", 2], ["s9", 9], ["s60", 60], ["s100", 100]] as const) {
-      sb.write(`~/.claude/projects/p/${s}.jsonl`, [...turn(s, now - ago * DAY - 3_600_000, 1), ...turn(s, now - ago * DAY - 1_800_000, 2)].map((l) => JSON.stringify(l)).join("\n") + "\n");
+      const [t1, t2] = ago === 0 ? [now - 3_600_000, now - 1_800_000] : [onDay(ago, "12:00"), onDay(ago, "12:30")];
+      sb.write(`~/.claude/projects/p/${s}.jsonl`, [...turn(s, t1, 1), ...turn(s, t2, 2)].map((l) => JSON.stringify(l)).join("\n") + "\n");
     }
     const codexThread = (created: number, id: string, turnId: string, total: number) => [
       { timestamp: new Date(created).toISOString(), type: "session_meta", payload: { id } },
@@ -696,7 +704,7 @@ async function activityFlow(t: Trees) {
       { timestamp: new Date(created + 2000).toISOString(), type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: total }, last_token_usage: { input_tokens: total, cached_input_tokens: 0, output_tokens: 0 } } } },
     ];
     mkdirSync(sb.codexHome, { recursive: true });
-    sb.codexRollout("019abcde-0000-7000-8000-00000000c0de", codexThread(now - DAY, "019abcde-0000-7000-8000-00000000c0de", "turn-plain", 70), new Date(now - DAY));
+    sb.codexRollout("019abcde-0000-7000-8000-00000000c0de", codexThread(onDay(1, "12:00"), "019abcde-0000-7000-8000-00000000c0de", "turn-plain", 70), new Date(onDay(1, "12:00")));
 
     const r1 = await m.slash(OLD, m.claudeRoot(OLD), "reset");
     const days0 = sb.file("activity-days.json");
@@ -706,11 +714,12 @@ async function activityFlow(t: Trees) {
     // the way such a 2.5.4 wrote it; the rollout now sits on disk, readable by the new engine.
     const st = days0.json();
     const thId = "019abcde-0000-7000-8000-000000000400";
-    const thDay = new Intl.DateTimeFormat("en-CA", { timeZone: st.tz }).format(now - 3 * DAY);
+    const thAt = onDay(3, "12:00");
+    const thDay = new Intl.DateTimeFormat("en-CA", { timeZone: st.tz }).format(thAt);
     st.days.push({ d: thDay, a: "codex", s: 1, t: 1, b: Buffer.alloc(36).toString("base64"), u: { "gpt-5": { i: 500, o: 0, cw: 0, cr: 0 } }, k: [h12(`cx:th:${thId}`), h12("cx:t:turn-th")], ss: [h12(thId)], ko: {} });
     sb.write("activity-days.json", JSON.stringify(st));
-    const zst = (zlib as unknown as { zstdCompressSync: (b: Buffer) => Buffer }).zstdCompressSync(Buffer.from(codexThread(now - 3 * DAY, thId, "turn-th", 500).map((l) => JSON.stringify(l)).join("\n") + "\n"));
-    const d3 = new Date(now - 3 * DAY).toISOString();
+    const zst = (zlib as unknown as { zstdCompressSync: (b: Buffer) => Buffer }).zstdCompressSync(Buffer.from(codexThread(thAt, thId, "turn-th", 500).map((l) => JSON.stringify(l)).join("\n") + "\n"));
+    const d3 = new Date(thAt).toISOString();
     sb.write(`${sb.codexHome}/sessions/${d3.slice(0, 4)}/${d3.slice(5, 7)}/${d3.slice(8, 10)}/rollout-${d3.slice(0, 19).replace(/:/g, "-")}-${thId}.jsonl.zst`, zst);
 
     const beforeText = sb.file("activity-days.json").text;
@@ -750,10 +759,10 @@ async function activityFlow(t: Trees) {
       summary ? { tz: summary.tz, days: summary.days.length, v: full!.headers["x-cc-version"] } : "no upload");
     // New work after the update counts exactly once: one more turn on a hot day (2 days ago).
     const s2 = sb.path("~/.claude/projects/p/s2.jsonl");
-    writeFileSync(s2, readFileSync(s2, "utf8") + turn("s2", now - 2 * DAY - 600_000, 3).map((l) => JSON.stringify(l)).join("\n") + "\n");
+    writeFileSync(s2, readFileSync(s2, "utf8") + turn("s2", onDay(2, "12:45"), 3).map((l) => JSON.stringify(l)).join("\n") + "\n");
     const r3 = await m.slash(V, m.claudeRoot(V), "reset");
     const again = JSON.parse(sb.file("activity-days.json").text);
-    const d2 = new Intl.DateTimeFormat("en-CA", { timeZone: before.tz }).format(now - 2 * DAY);
+    const d2 = new Intl.DateTimeFormat("en-CA", { timeZone: before.tz }).format(onDay(2, "12:00"));
     const changedRows = again.days.filter((r: any) => sum(r) !== sum(amap.get(key(r)) ?? {})).map((r: any) => ({ row: key(r), t: `${(amap.get(key(r)) as any)?.t}→${r.t}`, u: r.u }));
     const row2 = again.days.find((r: any) => r.d === d2 && r.a === "claude");
     const was2 = amap.get(`${d2}|claude`) as any;
