@@ -8,7 +8,6 @@ use crate::desktop::update_manifest::DEV_TEST_KEY;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use base64::Engine as _;
-use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::sync::mpsc;
@@ -224,6 +223,7 @@ impl Computer {
             install,
             skip_start: true,
             elevated: false,
+            background: false,
             now: "2026-12-21T00:00:00Z".parse().unwrap(),
         }
     }
@@ -364,6 +364,9 @@ fn a_verified_update_installs_under_the_signed_stamp() {
     assert_eq!(state["tries"], 0);
     assert!(state["tried_version"].is_null(), "{state}");
     assert_eq!(state["last_result"], "updated");
+    assert_eq!(state["last_update"], "2026-12-21T00:00:00Z");
+    // The scheduler's anchor for the next daily check.
+    assert_eq!(last_ok(&pc.paths), Some(pc.job(true).now));
     let lines = pc.trace();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(
@@ -844,4 +847,114 @@ fn a_killed_runs_downloads_are_deleted_later() {
     let next = run_dir(&pc.paths).unwrap();
     assert!(!killed.exists(), "a killed run's folder is emptied");
     assert!(fresh.exists() && next.exists(), "fresh ones stay");
+}
+
+/// `--off` writes the flag and `--on` removes it; `NOMO_DISABLE_AUTOUPDATE` (anything but empty or `0`) is off
+/// too, and `--on` says it still is.
+#[test]
+fn the_off_switch_is_the_flag_or_the_variable() {
+    let pc = computer("selfupd-off");
+    let no_env = |_: &str| None;
+    let set = |value: &'static str| move |name: &str| (name == OFF_VAR).then(|| value.to_owned());
+    assert_eq!(auto_update_off(&pc.paths, &no_env), None);
+    let line = switch(&pc.paths, false, &no_env).unwrap();
+    assert!(line.contains("`nomo update` still"), "{line}");
+    assert!(pc.paths.no_auto_update().exists());
+    assert_eq!(auto_update_off(&pc.paths, &no_env), Some(Off::Flag));
+    let line = switch(&pc.paths, true, &no_env).unwrap();
+    assert!(!line.contains(OFF_VAR), "{line}");
+    assert!(!pc.paths.no_auto_update().exists());
+    assert_eq!(auto_update_off(&pc.paths, &set("1")), Some(Off::Env));
+    assert_eq!(auto_update_off(&pc.paths, &set("true")), Some(Off::Env));
+    assert_eq!(auto_update_off(&pc.paths, &set("0")), None);
+    assert_eq!(auto_update_off(&pc.paths, &set("")), None);
+    let line = switch(&pc.paths, true, &set("1")).unwrap();
+    assert!(line.contains(OFF_VAR), "{line}");
+}
+
+/// A scheduled run says so in its one trace line.
+#[test]
+fn a_background_run_is_marked_in_its_trace_line() {
+    let pc = computer("selfupd-bg");
+    let job = Job {
+        background: true,
+        ..pc.job(true)
+    };
+    assert_eq!(run(None, &job).outcome, Outcome::NotConfigured);
+    let lines = pc.trace();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["result"], "not-configured");
+    assert_eq!(lines[0]["background"], true);
+    assert_eq!(Outcome::Off.exit_code(), 0);
+}
+
+/// `nomo status`'s Updates row: the facts on one line, every problem on a second.
+#[test]
+fn status_says_what_was_verified_and_installed_and_what_is_wrong() {
+    let read = |json: &str| serde_json::from_str::<State>(json).unwrap();
+    let fresh = State::default();
+    assert_eq!(
+        describe(Ok(&fresh), false, None, true),
+        ("no update info verified yet".to_owned(), None)
+    );
+    assert_eq!(
+        describe(Ok(&fresh), false, None, false).0,
+        "automatic updates are not set up in this build yet (`npx nomo-ai` updates Nomo)"
+    );
+    let good = read(
+        r#"{"highest_version":"2.5.10","highest_issued":"2026-12-20T03:00:00Z","last_ok":"2026-12-22T01:02:03Z","last_update":"2026-12-21T00:00:00Z"}"#,
+    );
+    assert_eq!(
+        describe(Ok(&good), false, None, true),
+        (
+            "update info verified 2026-12-22 · updated to 2.5.10 on 2026-12-21".to_owned(),
+            None
+        )
+    );
+    // A run that ended well before any file was verified (nothing published yet) verified nothing.
+    let none_yet = read(r#"{"last_ok":"2026-12-22T01:02:03Z","last_result":"no-info"}"#);
+    assert_eq!(
+        describe(Ok(&none_yet), false, None, true).0,
+        "no update info verified yet"
+    );
+
+    let bad = read(
+        r#"{"highest_issued":"2026-12-20T03:00:00Z","last_ok":"2026-12-22T01:02:03Z","bad_version":"2.5.11","tried_version":"2.5.12","tries":2,"fails":3}"#,
+    );
+    assert_eq!(
+        describe(Ok(&bad), true, Some(Off::Flag), true).1.as_deref(),
+        Some(
+            "automatic updates are off (`nomo update --on` turns them back on); the install folder needs \
+             repair: run `npx nomo-ai`; 2.5.11 did not start after installing, so it is skipped; gave up on \
+             2.5.12 after 2 tries (a newer version will be tried)"
+        )
+    );
+    let failing = read(r#"{"fails":1}"#);
+    assert_eq!(
+        describe(Ok(&failing), false, Some(Off::Env), true)
+            .1
+            .as_deref(),
+        Some(
+            "automatic updates are off (NOMO_DISABLE_AUTOUPDATE is set); the last check failed \
+             (`nomo update --check` shows why)"
+        )
+    );
+    assert_eq!(
+        describe(Ok(&read(r#"{"fails":4}"#)), false, None, true)
+            .1
+            .as_deref(),
+        Some("the last 4 checks failed (`nomo update --check` shows why)")
+    );
+    assert_eq!(
+        describe(
+            Err("update-state.json is damaged (x); delete it to start over"),
+            false,
+            None,
+            true
+        ),
+        (
+            "no update info verified yet".to_owned(),
+            Some("update-state.json is damaged (x); delete it to start over".to_owned())
+        )
+    );
 }

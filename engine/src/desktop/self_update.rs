@@ -1,8 +1,8 @@
 //! `nomo update` (NOM-368, PR 2): Nomo Desktop updates itself on Windows.
 //! Fetch the owner's signed update file, decide, download both programs, install them with the same step a
 //! plugin update uses (`update::apply`: under `setup.lock`, each copy hash-checked inside the install folder,
-//! the new engine's `--version`, the health check, the roll-back). The scheduler that runs this daily is PR 3;
-//! the signing script PR 4.
+//! the new engine's `--version`, the health check, the roll-back). The installed Nomo Desktop runs it about
+//! daily as `nomo update --background` (`update_schedule`, PR 3); the signing script is PR 4.
 //!
 //! THE ORDER IS THE SECURITY:
 //! 1. No source: a release build whose owner key is still a placeholder, or a developer's build without
@@ -44,6 +44,7 @@
 //! Downloads land in the private state folder, not beside the install folder: `update::apply` copies (it never
 //! renames a source in), so the same volume buys nothing, and the state folder is the guarded, owner-only one.
 
+use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -89,7 +90,40 @@ const FILE_STALL: Duration = Duration::from_secs(60);
 /// The longest `why` kept in `update-state.json` (the trace has the whole text).
 const RESULT_LIMIT: usize = 300;
 
-const USAGE: &str = "usage: nomo update [--check]\n  (none)    check for a newer Nomo Desktop and install it now\n  --check   check only; install nothing";
+const USAGE: &str = "usage: nomo update [--check|--off|--on]\n  (none)    check for a newer Nomo Desktop and install it now\n  --check   check only; install nothing\n  --off     stop Nomo Desktop's automatic checks (`nomo update` still works)\n  --on      let Nomo Desktop check again";
+
+/// Nomo Desktop's scheduled run (`update_schedule`): a run by hand, quiet. Exit 0 means the next check is the
+/// daily one, anything else backs off.
+pub const BACKGROUND: &str = "--background";
+
+/// `NOMO_DISABLE_AUTOUPDATE=1` stops the automatic checks, as `nomo update --off` does.
+pub const OFF_VAR: &str = "NOMO_DISABLE_AUTOUPDATE";
+
+/// Is [`OFF_VAR`] set (see [`auto_update_off`])?
+pub fn env_off(env: &impl EnvLookup) -> bool {
+    env(OFF_VAR).is_some_and(|v| !matches!(v.trim(), "" | "0"))
+}
+
+/// Why the automatic checks are off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Off {
+    /// [`OFF_VAR`] is set.
+    Env,
+    /// `nomo update --off` (the `no-auto-update` flag).
+    Flag,
+}
+
+/// Are the automatic checks off? [`OFF_VAR`] counts when set to anything but empty or `0`: a person who set it
+/// at all meant "off". Only automatic checks: `nomo update` by hand still runs (it is the person asking).
+pub fn auto_update_off(paths: &StatePaths, env: &impl EnvLookup) -> Option<Off> {
+    if env_off(env) {
+        Some(Off::Env)
+    } else if fsx::flag_exists(&paths.no_auto_update()) {
+        Some(Off::Flag)
+    } else {
+        None
+    }
+}
 
 /// Where update files come from and which keys may sign them. Only [`Source::from_env`] makes one outside the
 /// tests.
@@ -170,6 +204,10 @@ impl Source {
 
 /// One `nomo update` run's facts.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts of one run, each read in one place; no two make a state machine"
+)]
 pub struct Job<'a> {
     /// The install folder (`%LOCALAPPDATA%\Programs\Nomo Desktop`).
     pub dir: &'a Path,
@@ -182,6 +220,8 @@ pub struct Job<'a> {
     pub skip_start: bool,
     /// Would Nomo Desktop and the helper start elevated (`install::starts_elevated`)?
     pub elevated: bool,
+    /// Nomo Desktop's scheduled run ([`BACKGROUND`]), for the trace.
+    pub background: bool,
     pub now: Timestamp,
 }
 
@@ -213,6 +253,9 @@ pub enum Outcome {
     },
     /// Why, for the person and the trace. The old pair is in place unless the message says otherwise.
     Failed(String),
+    /// `--background` while the automatic checks are off (turned off after the scheduler looked): nothing
+    /// checked.
+    Off,
 }
 
 impl Outcome {
@@ -229,6 +272,7 @@ impl Outcome {
             Outcome::GaveUp { .. } => "gave-up",
             Outcome::Updated { .. } => "updated",
             Outcome::Failed(_) => "failed",
+            Outcome::Off => "off",
         }
     }
 
@@ -296,6 +340,7 @@ impl Outcome {
                 format!("Nomo updated to {version}.{then}")
             }
             Outcome::Failed(why) => format!("Update failed: {why}"),
+            Outcome::Off => "Automatic updates are off; nothing was checked.".to_owned(),
         }
     }
 
@@ -743,6 +788,8 @@ struct State {
     not_up: u32,
     last_check: Option<String>,
     last_ok: Option<String>,
+    /// When the last install succeeded (the version is `highest_version`), for `nomo status`.
+    last_update: Option<String>,
     fails: u32,
     last_result: Option<String>,
     /// A newer engine's fields, written back as they were (dropped only if keeping them would push the file
@@ -842,6 +889,9 @@ impl State {
             self.fails = 0;
             self.last_ok = Some(now.clone());
         }
+        if matches!(outcome, Outcome::Updated { .. }) {
+            self.last_update = Some(now.clone());
+        }
         self.last_check = Some(now);
         self.last_result = Some(result_text(outcome));
     }
@@ -874,7 +924,7 @@ fn result_text(outcome: &Outcome) -> String {
     format!("{result}: {}", why.get(..end).unwrap_or_default())
 }
 
-/// `{event:"self-update",result,from,to?,stale?,desktop?,why?,state?}`: one line per run, no ids.
+/// `{event:"self-update",result,from,to?,stale?,desktop?,why?,state?,background?}`: one line per run, no ids.
 fn trace(job: &Job<'_>, to: Option<Version>, outcome: &Outcome, state_error: Option<&str>) {
     #[derive(Serialize)]
     struct Line<'a> {
@@ -891,6 +941,8 @@ fn trace(job: &Job<'_>, to: Option<Version>, outcome: &Outcome, state_error: Opt
         why: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         state: Option<&'a str>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        background: bool,
     }
     let (stale, desktop) = match outcome {
         Outcome::UpToDate { stale } | Outcome::Available { stale, .. } => (*stale, None),
@@ -908,15 +960,20 @@ fn trace(job: &Job<'_>, to: Option<Version>, outcome: &Outcome, state_error: Opt
             desktop,
             why: outcome.why(),
             state: state_error,
+            background: job.background,
         },
     );
 }
 
 /// `%LOCALAPPDATA%\Programs\Nomo Desktop`; none off Windows.
-fn install_dir() -> Option<PathBuf> {
+#[cfg_attr(
+    not(windows),
+    expect(unused_variables, reason = "only Windows has the install folder")
+)]
+fn install_dir(env: &impl EnvLookup) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        install::windows_install_dir(&crate::base::paths::process_env)
+        install::windows_install_dir(env)
     }
     #[cfg(not(windows))]
     {
@@ -924,28 +981,152 @@ fn install_dir() -> Option<PathBuf> {
     }
 }
 
-/// `nomo update [--check]`.
+/// When a check last ended well (`last_ok`): the anchor of Nomo Desktop's next daily check, so a `nomo update`
+/// run by hand moves it too. `None` when there is none or the file cannot be read.
+pub fn last_ok(paths: &StatePaths) -> Option<Timestamp> {
+    let (state, _) = State::read(paths).ok()?;
+    state.last_ok?.parse().ok()
+}
+
+/// `nomo update --off` / `--on`: the `no-auto-update` flag. The line to print.
+///
+/// # Errors
+///
+/// `--off` when the flag cannot be written: nothing is claimed then.
+fn switch(paths: &StatePaths, on: bool, env: &impl EnvLookup) -> io::Result<String> {
+    let flag = paths.no_auto_update();
+    if !on {
+        fsx::atomic_write(&flag, b"", Some(fsx::MODE_OWNER_ONLY))?;
+        return Ok("Automatic updates are off: Nomo Desktop will not check for updates. `nomo update` still \
+                   checks when you run it; `nomo update --on` turns them back on."
+            .to_owned());
+    }
+    fsx::remove_if_present(&flag);
+    let mut line = "Automatic updates are on: Nomo Desktop checks about once a day.".to_owned();
+    if auto_update_off(paths, env) == Some(Off::Env) {
+        let _ = write!(
+            line,
+            " But {OFF_VAR} is set, which keeps them off until you remove it."
+        );
+    }
+    Ok(line)
+}
+
+/// `nomo status`'s Updates row where Nomo Desktop is installed (Windows): what was last verified and
+/// installed, then the problem, if any. `None` elsewhere.
+pub fn status(paths: &StatePaths, env: &impl EnvLookup) -> Option<(String, Option<String>)> {
+    let installed = installed_version(&install_dir(env)?);
+    if installed == Err(Outcome::NotInstalled) {
+        return None;
+    }
+    let state = State::read(paths).map(|(state, _)| state);
+    Some(describe(
+        state.as_ref().map_err(String::as_str),
+        installed.is_err(),
+        auto_update_off(paths, env),
+        Source::from_env(env).is_some(),
+    ))
+}
+
+/// [`status`]'s two parts: one line of facts, and one of problems. Dates are UTC days.
+fn describe(
+    state: Result<&State, &str>,
+    needs_repair: bool,
+    off: Option<Off>,
+    configured: bool,
+) -> (String, Option<String>) {
+    fn day(at: Option<&str>) -> Option<&str> {
+        at.and_then(|t| t.get(..10))
+    }
+    let fresh = State::default();
+    let s = state.unwrap_or(&fresh);
+    let mut facts = if !configured {
+        "automatic updates are not set up in this build yet (`npx nomo-ai` updates Nomo)".to_owned()
+    } else if let Some(verified) = day(s.last_ok.as_deref()).filter(|_| s.highest_issued.is_some())
+    {
+        // `last_ok` with a verified file on record: only a run that verified one ends well then.
+        format!("update info verified {verified}")
+    } else {
+        "no update info verified yet".to_owned()
+    };
+    if let (Some(version), Some(on)) = (&s.highest_version, day(s.last_update.as_deref())) {
+        let _ = write!(facts, " · updated to {version} on {on}");
+    }
+    let mut problems = Vec::new();
+    match off {
+        Some(Off::Flag) => problems
+            .push("automatic updates are off (`nomo update --on` turns them back on)".to_owned()),
+        Some(Off::Env) => problems.push(format!("automatic updates are off ({OFF_VAR} is set)")),
+        None => {}
+    }
+    if needs_repair {
+        problems.push("the install folder needs repair: run `npx nomo-ai`".to_owned());
+    }
+    if let Err(why) = state {
+        problems.push(why.to_owned());
+    }
+    if let Some(bad) = &s.bad_version {
+        problems.push(format!(
+            "{bad} did not start after installing, so it is skipped"
+        ));
+    }
+    match &s.tried_version {
+        Some(version) if s.tries >= MAX_ATTEMPTS => problems.push(format!(
+            "gave up on {version} after {MAX_ATTEMPTS} tries (a newer version will be tried)"
+        )),
+        _ if s.fails > 0 => problems.push(format!(
+            "the last {} failed (`nomo update --check` shows why)",
+            if s.fails == 1 {
+                "check".to_owned()
+            } else {
+                format!("{} checks", s.fails)
+            }
+        )),
+        _ => {}
+    }
+    (facts, (!problems.is_empty()).then(|| problems.join("; ")))
+}
+
+/// `nomo update [--check|--off|--on|--background]`.
 pub fn main(args: &[String]) -> i32 {
     use crate::base::paths::process_env;
-    let print = crate::commands::print;
-    let install = match args {
-        [] => true,
-        [only] if only == "--check" => false,
+    let paths = StatePaths::from_env(&process_env);
+    let (install, background) = match args {
+        [] => (true, false),
+        [only] if only == "--check" => (false, false),
+        [only] if only == BACKGROUND => (true, true),
+        [only] if only == "--off" || only == "--on" => {
+            return match switch(&paths, only == "--on", &process_env) {
+                Ok(line) => {
+                    crate::commands::print(&line);
+                    0
+                }
+                Err(e) => {
+                    crate::commands::print(&format!("Could not turn automatic updates off: {e}"));
+                    1
+                }
+            };
+        }
         [only] if only == "-h" || only == "--help" => {
-            print(USAGE);
+            crate::commands::print(USAGE);
             return 0;
         }
         _ => {
-            print(USAGE);
+            crate::commands::print(USAGE);
             return 2;
         }
     };
+    // `--background`: Nomo Desktop reads only the exit code (and the trace line).
+    let print = |line: &str| {
+        if !background {
+            crate::commands::print(line);
+        }
+    };
     let running = Version::running();
-    let Some(dir) = install_dir() else {
+    let Some(dir) = install_dir(&process_env) else {
         print(&Outcome::NotInstalled.line(running));
         return 0;
     };
-    let paths = StatePaths::from_env(&process_env);
     let job = Job {
         dir: &dir,
         paths: &paths,
@@ -953,13 +1134,32 @@ pub fn main(args: &[String]) -> i32 {
         install,
         skip_start: crate::base::seams::Seams::from_env(&process_env).skip_helper,
         elevated: install::starts_elevated(&process_env),
+        background,
         now: Timestamp::now(),
     };
-    let source = Source::from_env(&process_env);
-    let ran = run(source.as_ref(), &job);
+    let off = auto_update_off(&paths, &process_env);
+    let ran = if background && off.is_some() {
+        let outcome = Outcome::Off;
+        trace(&job, None, &outcome, None);
+        Ran {
+            outcome,
+            state_error: None,
+        }
+    } else {
+        run(Source::from_env(&process_env).as_ref(), &job)
+    };
     print(&ran.outcome.line(running));
     if let Some(e) = &ran.state_error {
         print(&format!("Note: {e}; the next check may repeat this one."));
+    }
+    match off {
+        Some(Off::Flag) => print(
+            "Automatic updates are off; this check ran because you asked (`nomo update --on` turns them back on).",
+        ),
+        Some(Off::Env) => print(&format!(
+            "Automatic updates are off ({OFF_VAR} is set); this check ran because you asked."
+        )),
+        None => {}
     }
     ran.outcome.exit_code()
 }

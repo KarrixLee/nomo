@@ -308,6 +308,12 @@ fn helper_program() -> std::io::Result<(std::path::PathBuf, &'static str)> {
 ///
 /// The spawn's I/O error.
 pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<std::process::Child> {
+    detached_command(program, args).spawn()
+}
+
+/// [`spawn_detached`]'s command, not yet started, for a caller that also trims the child's environment (Nomo
+/// Desktop's update check, `desktop::update_schedule`).
+pub fn detached_command(program: &Path, args: &[&str]) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     command
         .args(args)
@@ -330,7 +336,7 @@ pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<std::pro
             command.current_dir(dir);
         }
     }
-    command.spawn()
+    command
 }
 
 // ---- the helper's own side of the pidfile (`claimSingleInstance`, `isRightfulWatchdogOwner`,
