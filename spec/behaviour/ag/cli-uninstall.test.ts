@@ -18,7 +18,7 @@ spec("BS-AG-83", "installer: --uninstall without an agent is a usage error, even
   expect(dry.stdout).toContain("dry run — nothing will be removed\n\n");
 });
 
-spec("BS-AG-84", "installer: Claude Code and Codex uninstalls are the hosts' own; the command is printed and nothing runs", INSTALLER, async (sb) => {
+spec("BS-AG-84", "installer: Claude Code and Codex uninstalls are the hosts' own; the command is printed (Claude Code's under the key it lists Nomo by) and nothing runs", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   sb.fakeBin("codex");
@@ -29,6 +29,11 @@ spec("BS-AG-84", "installer: Claude Code and Codex uninstalls are the hosts' own
   expect(r.stdout).toContain("OpenAI Codex\n  not covered by nomo-ai — remove it with:\n    codex plugin remove nomo@nomo\n");
   expect(r.stdout).not.toContain("$ claude");
   expect([sb.fakeCalls("claude"), sb.fakeCalls("codex")]).toEqual([[], []]);
+
+  // Claude Code lists Nomo under another marketplace name: the command names that key.
+  sb.write("~/.claude/plugins/installed_plugins.json", { version: 2, plugins: { "nomo-cc@mine": [{ scope: "user" }] } });
+  const mine = await cli.run(["--uninstall", "--claude"]);
+  expect(mine.stdout).toContain("Claude Code\n  not covered by nomo-ai — remove it with:\n    claude plugin uninstall nomo-cc@mine\n");
 });
 
 spec("BS-AG-85", "installer: --uninstall --antigravity runs the antigravity leg's --uninstall in-process (no checkout needed)", INSTALLER, async (sb) => {

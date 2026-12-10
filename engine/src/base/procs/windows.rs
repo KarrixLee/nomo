@@ -331,6 +331,23 @@ pub(super) fn all_command_lines() -> Vec<(Pid, String)> {
         .collect()
 }
 
+/// The program file (`GetModuleFileNameEx`'s path) of every process whose image can be read, from one full
+/// refresh: never a hook's (setup's uninstall finds what runs from the install folder with it).
+pub(super) fn all_exe_paths() -> Vec<(Pid, PathBuf)> {
+    let Ok(mut sys) = System::new() else {
+        return Vec::new();
+    };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        false,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+    );
+    sys.processes()
+        .iter()
+        .filter_map(|(pid, p)| Some((our_pid(*pid), p.exe()?.to_path_buf())))
+        .collect()
+}
+
 /// Empty: no Windows process has a controlling terminal ([`Proc::tty`] is always `None`).
 pub(super) fn terminal_command_lines() -> Vec<(Pid, String)> {
     Vec::new()

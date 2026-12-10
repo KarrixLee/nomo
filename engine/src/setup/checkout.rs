@@ -117,6 +117,7 @@ impl Ctx {
                 self.dim(&format!("{co} already exists ({at}) — pinning to {r}"))
             ));
             if let Some(error) = git(&["fetch", "--depth", "1", "origin", r])
+                .or_else(|| self.engines_aside("FETCH_HEAD"))
                 .or_else(|| git(&["checkout", "--detach", "FETCH_HEAD"]))
             {
                 return Err(Failure::new(
@@ -139,7 +140,15 @@ impl Ctx {
                 "  {}",
                 self.dim(&format!("{co} already exists ({at}) — updating"))
             ));
-            if let Some(error) = git(&["pull", "--ff-only"]) {
+            // Windows: fetch, the engines moved aside, then the same fast-forward `pull --ff-only` makes.
+            let pulled = if cfg!(windows) {
+                git(&["fetch"])
+                    .or_else(|| self.engines_aside("@{upstream}"))
+                    .or_else(|| git(&["merge", "--ff-only", "@{upstream}"]))
+            } else {
+                git(&["pull", "--ff-only"])
+            };
+            if let Some(error) = pulled {
                 return Err(Failure::new(
                     error,
                     format!(
@@ -149,6 +158,24 @@ impl Ctx {
             }
         }
         Ok(())
+    }
+
+    /// Windows, before git moves `~/.nomo` to `target`: every `plugin/bin/*.exe` that changes moved out of the way
+    /// (`opencode_update`'s move-aside), as the OpenCode updater does. With no Nomo Desktop installed, an OpenCode
+    /// bridge runs the checkout's own engine, and Windows cannot overwrite a running `.exe`. `None` when done, off
+    /// Windows and in a dry run; else what to tell the user.
+    fn engines_aside(&self, target: &str) -> Option<String> {
+        if !cfg!(windows) || self.dry {
+            return None;
+        }
+        crate::commands::opencode_update::move_running_exes_aside(&self.checkout, target)
+            .err()
+            .map(|e| match e {
+                crate::commands::opencode_update::AsideError::InUse(why) => {
+                    format!("{why}; quit OpenCode (its Nomo bridge runs that engine), then re-run")
+                }
+                crate::commands::opencode_update::AsideError::Other(why) => why,
+            })
     }
 
     fn clone_fresh(&self) -> Result<(), Failure> {

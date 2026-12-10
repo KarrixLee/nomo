@@ -646,21 +646,46 @@ pub struct NomoPlugin {
     pub enabled: bool,
 }
 
-/// Is Nomo's plugin installed in Claude Code? Read from what Claude Code reads: a `nomo-cc@<marketplace>` key
-/// in `plugins/installed_plugins.json` (what `claude plugin install` adds and `claude plugin uninstall`
-/// removes), never the plugin cache, whose folder outlives an uninstall (it gets an `.orphaned_at` file).
-/// Claude Code's folders: `<home>/.claude`, then each `CLAUDE_CONFIG_DIR` entry (`config_dir`, as
-/// [`crate::activity::claude::claude_roots`]). An enabled one wins over one turned off. THE ONE PLACE for this rule: setup's "already
-/// installed" and the Windows self-updater's deferral to the plugin ask it.
-pub fn nomo_plugin(home: &str, config_dir: Option<&str>) -> Option<NomoPlugin> {
+/// Is Nomo's plugin installed in Claude Code for the user? Read from what Claude Code reads: a `nomo-cc@<marketplace>`
+/// key in `installed_plugins.json` (what `claude plugin install` adds and `claude plugin uninstall` removes)
+/// with a user-scope (or managed) entry, never the plugin cache, whose folder outlives an uninstall (it gets an
+/// `.orphaned_at` file). A key whose entries are all project or local scope (`{"scope":"local","projectPath":…}`)
+/// is Nomo in one project only: its hooks never run elsewhere, so it is not installed for the user. A version 1
+/// file (one object per key, from before scopes) is the user's.
+///
+/// THE folder Claude Code uses, as its docs say (code.claude.com/docs/en/env-vars, /settings): `CLAUDE_CONFIG_DIR`
+/// when set (one folder, used INSTEAD of `~/.claude`), else `<home>/.claude`; its `settings.json` holds
+/// `enabledPlugins`, and its `plugins` folder holds the registry unless `CLAUDE_CODE_PLUGIN_CACHE_DIR` moves that
+/// root. The one place for this rule: setup's "already installed", "update" and "uninstall" lines ask it.
+pub fn nomo_plugin(home: &str, env: &impl crate::base::paths::EnvLookup) -> Option<NomoPlugin> {
+    /// One install of a plugin (version 2): only its scope is read.
     #[derive(Deserialize)]
-    #[expect(
-        clippy::zero_sized_map_values,
-        reason = "only the plugin names are read; each entry's value is skipped unparsed"
-    )]
+    struct Install {
+        #[serde(default)]
+        scope: Option<String>,
+    }
+    /// The file's own `version` says the shape: 2 and later, a list of installs per key; before it (no
+    /// `version`, or 1), one object per key, a user install.
+    #[derive(Deserialize)]
     struct Installed {
         #[serde(default)]
-        plugins: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+        version: Option<u64>,
+        #[serde(default)]
+        plugins: std::collections::BTreeMap<String, serde_json::Value>,
+    }
+    impl Installed {
+        /// For the user: a user-scope install, or a managed one (the organisation's policy enables it in every
+        /// project the user opens, code.claude.com/docs/en/plugins/loading). A version 2 entry that is not a
+        /// list of installs is no install at all.
+        fn for_the_user(&self, installs: serde_json::Value) -> bool {
+            if self.version.unwrap_or(1) < 2 {
+                return true;
+            }
+            serde_json::from_value::<Vec<Install>>(installs).is_ok_and(|all| {
+                all.iter()
+                    .any(|i| matches!(i.scope.as_deref(), Some("user" | "managed")))
+            })
+        }
     }
     /// `enabledPlugins` only; a value is `true`, `false` or whatever a later Claude Code writes there.
     #[derive(Deserialize)]
@@ -669,44 +694,38 @@ pub fn nomo_plugin(home: &str, config_dir: Option<&str>) -> Option<NomoPlugin> {
         enabled: std::collections::BTreeMap<String, serde_json::Value>,
     }
     const LIMIT: usize = 4 * 1024 * 1024;
-    let dirs = std::iter::once(format!("{home}/.claude")).chain(
-        config_dir
-            .unwrap_or_default()
-            .split(',')
-            .map(js_trim)
-            .filter(|d| !d.is_empty())
-            .map(str::to_owned),
-    );
+    let set = |name: &str| {
+        env(name)
+            .map(|v| js_trim(&v).to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let config = set("CLAUDE_CONFIG_DIR").unwrap_or_else(|| format!("{home}/.claude"));
+    let config = Path::new(&config);
+    let plugins = set("CLAUDE_CODE_PLUGIN_CACHE_DIR")
+        .map_or_else(|| config.join("plugins"), std::path::PathBuf::from);
+    let mut installed = fsx::read_limited_following(&plugins.join("installed_plugins.json"), LIMIT)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Installed>(&t).ok())?;
+    let settings = fsx::read_limited_following(&config.join("settings.json"), LIMIT)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Settings>(&t).ok());
     let mut turned_off = None;
-    for dir in dirs {
-        let dir = Path::new(&dir);
-        let Some(installed) =
-            fsx::read_limited_following(&dir.join("plugins/installed_plugins.json"), LIMIT)
-                .ok()
-                .and_then(|t| serde_json::from_str::<Installed>(&t).ok())
-        else {
+    let plugins = std::mem::take(&mut installed.plugins);
+    for (key, installs) in plugins {
+        if !key.starts_with("nomo-cc@") || !installed.for_the_user(installs) {
             continue;
-        };
-        let settings = fsx::read_limited_following(&dir.join("settings.json"), LIMIT)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Settings>(&t).ok());
-        for key in installed
-            .plugins
-            .into_keys()
-            .filter(|k| k.starts_with("nomo-cc@"))
-        {
-            let off = settings
-                .as_ref()
-                .and_then(|s| s.enabled.get(&key))
-                .is_some_and(|v| *v == serde_json::Value::Bool(false));
-            if !off {
-                return Some(NomoPlugin { key, enabled: true });
-            }
-            turned_off.get_or_insert(NomoPlugin {
-                key,
-                enabled: false,
-            });
         }
+        let off = settings
+            .as_ref()
+            .and_then(|s| s.enabled.get(&key))
+            .is_some_and(|v| *v == serde_json::Value::Bool(false));
+        if !off {
+            return Some(NomoPlugin { key, enabled: true });
+        }
+        turned_off.get_or_insert(NomoPlugin {
+            key,
+            enabled: false,
+        });
     }
     turned_off
 }
@@ -715,6 +734,10 @@ pub fn nomo_plugin(home: &str, config_dir: Option<&str>) -> Option<NomoPlugin> {
 mod nomo_plugin_tests {
     use super::{NomoPlugin, nomo_plugin};
     use crate::base::fsx::testdir::TestDir;
+
+    fn unset(_: &str) -> Option<String> {
+        None
+    }
 
     #[test]
     fn installed_means_claude_codes_own_registry_not_the_cache() {
@@ -730,10 +753,10 @@ mod nomo_plugin_tests {
         .unwrap();
         std::fs::write(
             claude.join("plugins/installed_plugins.json"),
-            r#"{"version":2,"plugins":{"other@x":[{}]}}"#,
+            r#"{"version":2,"plugins":{"other@x":[{"scope":"user"}]}}"#,
         )
         .unwrap();
-        assert_eq!(nomo_plugin(&home, None), None);
+        assert_eq!(nomo_plugin(&home, &unset), None);
 
         std::fs::write(
             claude.join("plugins/installed_plugins.json"),
@@ -744,27 +767,114 @@ mod nomo_plugin_tests {
             key: "nomo-cc@nomo".to_owned(),
             enabled: true,
         });
-        assert_eq!(nomo_plugin(&home, None), on);
+        assert_eq!(nomo_plugin(&home, &unset), on);
         std::fs::write(
             claude.join("settings.json"),
             r#"{"enabledPlugins":{"nomo-cc@nomo":false}}"#,
         )
         .unwrap();
-        let off = nomo_plugin(&home, None);
+        let off = nomo_plugin(&home, &unset);
         assert_eq!(off.as_ref().map(|p| p.enabled), Some(false));
+    }
 
-        // Another config folder with it on wins over the one turned off.
-        let other = dir.path().join("work");
-        std::fs::create_dir_all(other.join("plugins")).unwrap();
+    /// Only a user-scope install counts: Nomo installed in one project (`local` with its `projectPath`, or
+    /// `project`) runs nowhere else. The shape is a real version 2 file's; a version 1 file (an object per key)
+    /// predates scopes and is the user's.
+    #[test]
+    fn only_a_user_scope_install_is_installed_for_the_user() {
+        let dir = TestDir::new("ccplugin-scope");
+        let home = dir.path().to_string_lossy().into_owned();
+        let registry = dir.path().join(".claude/plugins/installed_plugins.json");
+        std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
+        let key = |text: &str| {
+            std::fs::write(&registry, text).unwrap();
+            nomo_plugin(&home, &unset).map(|p| p.key)
+        };
+        assert_eq!(
+            key(
+                r#"{"version":2,"plugins":{"nomo-cc@nomo":[{"scope":"local","projectPath":"/Users/me/ask","installPath":"x","version":"2.5.8"},{"scope":"project","projectPath":"/w"}]}}"#
+            ),
+            None
+        );
+        assert_eq!(key(r#"{"version":2,"plugins":{"nomo-cc@nomo":[]}}"#), None);
+        assert_eq!(
+            key(
+                r#"{"version":2,"plugins":{"nomo-cc@nomo":[{"scope":"local","projectPath":"/Users/me/ask"},{"scope":"user","version":"2.5.8"}]}}"#
+            ),
+            Some("nomo-cc@nomo".to_owned())
+        );
+        assert_eq!(
+            key(
+                r#"{"version":1,"plugins":{"nomo-cc@mine":{"version":"2.5.0","installedAt":"x"}}}"#
+            ),
+            Some("nomo-cc@mine".to_owned())
+        );
+        // An organisation's install counts; a version 2 entry of the wrong shape is no install.
+        assert_eq!(
+            key(r#"{"version":2,"plugins":{"nomo-cc@org":[{"scope":"managed"}]}}"#),
+            Some("nomo-cc@org".to_owned())
+        );
+        assert_eq!(
+            key(r#"{"version":2,"plugins":{"nomo-cc@nomo":{"scope":"user"}}}"#),
+            None
+        );
+        assert_eq!(
+            key(r#"{"version":2,"plugins":{"nomo-cc@nomo":[{"scope":"user"},7]}}"#),
+            None
+        );
+    }
+
+    /// `CLAUDE_CONFIG_DIR` is the folder Claude Code uses INSTEAD of `~/.claude` (its docs): Nomo in `~/.claude`
+    /// alone is not installed then, Nomo there is, and its own `settings.json` says whether it is on.
+    /// `CLAUDE_CODE_PLUGIN_CACHE_DIR` moves only the plugins root.
+    #[test]
+    fn claude_config_dir_replaces_the_home_folder() {
+        let dir = TestDir::new("ccplugin-config-dir");
+        let home = dir.path().to_string_lossy().into_owned();
+        let write = |root: &std::path::Path, key: &str| {
+            std::fs::create_dir_all(root.join("plugins")).unwrap();
+            std::fs::write(
+                root.join("plugins/installed_plugins.json"),
+                format!(r#"{{"version":2,"plugins":{{"{key}":[{{"scope":"user"}}]}}}}"#),
+            )
+            .unwrap();
+        };
+        write(&dir.path().join(".claude"), "nomo-cc@nomo");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let work_text = work.to_string_lossy().into_owned();
+        let env = |name: &str| (name == "CLAUDE_CONFIG_DIR").then(|| format!(" {work_text} "));
+        assert_eq!(nomo_plugin(&home, &env), None);
+
+        write(&work, "nomo-cc@mine");
         std::fs::write(
-            other.join("plugins/installed_plugins.json"),
-            r#"{"plugins":{"nomo-cc@mine":[]}}"#,
+            work.join("settings.json"),
+            r#"{"enabledPlugins":{"nomo-cc@mine":false}}"#,
         )
         .unwrap();
-        let config = format!(" , {}", other.to_string_lossy());
         assert_eq!(
-            nomo_plugin(&home, Some(&config)).map(|p| (p.key, p.enabled)),
-            Some(("nomo-cc@mine".to_owned(), true))
+            nomo_plugin(&home, &env).map(|p| (p.key, p.enabled)),
+            Some(("nomo-cc@mine".to_owned(), false))
+        );
+        let empty = |name: &str| (name == "CLAUDE_CONFIG_DIR").then(String::new);
+        assert_eq!(
+            nomo_plugin(&home, &empty).map(|p| p.key),
+            Some("nomo-cc@nomo".to_owned()),
+            "set but empty: ~/.claude"
+        );
+
+        // The variable names the plugins root itself (not its parent): the registry is right in it.
+        write(&dir.path().join("moved"), "nomo-cc@moved");
+        let roots_text = dir
+            .path()
+            .join("moved/plugins")
+            .to_string_lossy()
+            .into_owned();
+        let moved =
+            |name: &str| (name == "CLAUDE_CODE_PLUGIN_CACHE_DIR").then(|| roots_text.clone());
+        assert_eq!(
+            nomo_plugin(&home, &moved).map(|p| p.key),
+            Some("nomo-cc@moved".to_owned())
         );
     }
 }

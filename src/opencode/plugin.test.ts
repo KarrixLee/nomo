@@ -9,6 +9,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProcessHygiene, isolatedTestEnv } from "../test/process-hygiene";
+import { installedIsCurrent } from "./bridge";
 
 const { spawnTestProcess } = createProcessHygiene();
 const driver = join(import.meta.dir, "../test/opencode-plugin-driver.ts");
@@ -269,4 +270,21 @@ describe("OpenCode 2.x through setup()", () => {
     expect(timeouts(log)).toEqual([]);
     expect(sends(log).slice(0, 2)).toEqual(["send start working", "send done done"]);
   }, 30000);
+});
+
+// Windows: the bridge runs Nomo Desktop's installed engine only when it is not older than this plugin (an
+// OpenCode-only user has nothing that would update an older one), by the install folder's build stamp.
+describe("the installed engine on Windows", () => {
+  test("is chosen only when its build stamp is at least this plugin's version", () => {
+    expect(installedIsCurrent("2.5.8 20261210.1", "2.5.8")).toBe(true);
+    expect(installedIsCurrent("2.6.0 x\n", "2.5.8")).toBe(true);
+    expect(installedIsCurrent("2.5.10 x", "2.5.9")).toBe(true); // numbers, not text
+    expect(installedIsCurrent("2.5.7 x", "2.5.8")).toBe(false);
+    expect(installedIsCurrent("2.5 x", "2.5.1")).toBe(false);
+    expect(installedIsCurrent(undefined, "2.5.8")).toBe(false); // no stamp: not a finished install
+    expect(installedIsCurrent("garbage", "2.5.8")).toBe(false);
+    expect(installedIsCurrent("2.5.8+codex.1 x", "2.5.8")).toBe(true);
+    expect(installedIsCurrent("2.5.8 x", "0.0.0-dev")).toBe(true);
+    expect(installedIsCurrent("0.0.1 x", "not a version")).toBe(true); // an unreadable own version: as before
+  });
 });
