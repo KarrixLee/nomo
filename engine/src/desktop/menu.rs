@@ -40,6 +40,9 @@ pub enum Login {
     /// `StartupApproved\Run`). Shown, never switched back on by Nomo: the user switches it on where they
     /// switched it off.
     TurnedOffInOs,
+    /// Nothing to switch (Windows: this copy runs outside the install folder, or the registry cannot be read).
+    /// Not in the menu.
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,15 +54,22 @@ pub struct Facts {
 }
 
 /// Start at login from Nomo's record (`report`, what the companion saw at its last sync) and what the OS says
-/// right now (`os`): the user may have switched the item off in Task Manager since that sync, and the menu
-/// shows it at once. On macOS until NOM-341 `os` is always `Unsupported`, so the record alone decides.
-pub fn login_shown(report: Report, os: OsState) -> Login {
+/// right now (`os`, and `switched_off`: [`LoginItemOs::switched_off`]): the user may have switched the item off
+/// in Task Manager since that sync, and the menu shows it at once. "Turned off in Windows Settings" only when
+/// the OS's own switch says off; an item that is simply gone (deleted in regedit, by a cleaner) is plain off,
+/// and a click adds it back ([`set_login`]). On macOS until NOM-341 `os` is always `Unsupported`, so the record
+/// alone decides; on Windows `Unsupported` means no item is possible here.
+pub fn login_shown(report: Report, os: OsState, switched_off: bool) -> Login {
     match (report, os) {
-        (Report::OptedOut, _) => Login::Off,
+        (_, OsState::Unsupported) if cfg!(windows) => Login::Unavailable,
         // Switched back on in the OS since the record said off.
         (Report::TurnedOffInOs, OsState::On) => Login::On,
-        // Nomo added it and the OS reads it off now: the record is only behind.
-        (Report::TurnedOffInOs, _) | (Report::On, OsState::Off) => Login::TurnedOffInOs,
+        // Nomo added it and the OS's switch reads off now: the record is only behind.
+        (Report::TurnedOffInOs | Report::On, OsState::Off) if switched_off => Login::TurnedOffInOs,
+        // Turned off in Nomo; or gone, or naming another program, without the OS's switch saying off.
+        (Report::OptedOut, _) | (Report::TurnedOffInOs | Report::On, OsState::Off) => Login::Off,
+        // macOS: the record alone.
+        (Report::TurnedOffInOs, _) => Login::TurnedOffInOs,
         // Never added yet (unpaired, before the first sync) is still wanted.
         (Report::On | Report::NeedsApproval | Report::Unknown, _) => Login::On,
     }
@@ -67,13 +77,6 @@ pub fn login_shown(report: Report, os: OsState) -> Login {
 
 /// Read the facts now. `os`: the companion's own view of its login item (Windows: the Run key).
 pub fn read(paths: &StatePaths, now: UnixMillis, os: &dyn LoginItemOs) -> Facts {
-    let link = if config::load_config(paths).is_none() {
-        Link::NotPaired
-    } else if super::helper_alive(paths) && !outbox_stuck(paths, now) {
-        Link::Connected
-    } else {
-        Link::Reconnecting
-    };
     let approvals = if tier::is_free_mode(paths, now) {
         Approvals::FreePlan
     } else if tier::local_approvals(paths) == tier::Approvals::On {
@@ -82,10 +85,21 @@ pub fn read(paths: &StatePaths, now: UnixMillis, os: &dyn LoginItemOs) -> Facts 
         Approvals::Paused
     };
     Facts {
-        link,
+        link: link(paths, now),
         usage_on: !fsx::flag_exists(&paths.no_usage()),
         approvals,
-        login: login_shown(login_item::report(paths), os.state()),
+        login: login_shown(login_item::report(paths), os.state(), os.switched_off()),
+    }
+}
+
+/// Only the phone link (the glyph's state): all a doorbell ring needs where the menu is not rebuilt.
+pub fn link(paths: &StatePaths, now: UnixMillis) -> Link {
+    if config::load_config(paths).is_none() {
+        Link::NotPaired
+    } else if super::helper_alive(paths) && !outbox_stuck(paths, now) {
+        Link::Connected
+    } else {
+        Link::Reconnecting
     }
 }
 
@@ -193,20 +207,21 @@ pub fn entries(view: View) -> Vec<Entry> {
         item("pair", "Pair with iPhone…", idle)
     };
     // Turned off in the OS: shown, not clickable (Nomo never switches it back on there).
-    let login = Entry::Item(match facts.login {
-        Login::TurnedOffInOs => Item {
+    let login = match facts.login {
+        Login::TurnedOffInOs => Some(Item {
             id: "login",
             text: LOGIN_TURNED_OFF_TEXT,
             enabled: false,
             checked: Some(false),
-        },
-        on_or_off => Item {
+        }),
+        Login::Unavailable => None,
+        on_or_off => Some(Item {
             id: "login",
             text: LOGIN_TEXT,
             enabled: true,
             checked: Some(on_or_off == Login::On),
-        },
-    });
+        }),
+    };
     let mut entries = vec![
         item("status", status, false),
         Entry::Separator,
@@ -229,9 +244,9 @@ pub fn entries(view: View) -> Vec<Entry> {
             false,
         ));
     }
+    entries.push(Entry::Separator);
+    entries.extend(login.map(Entry::Item));
     entries.extend([
-        Entry::Separator,
-        login,
         item("help", "Help", true),
         Entry::Separator,
         item("quit", "Quit Nomo Desktop", true),
@@ -245,6 +260,12 @@ pub fn entries(view: View) -> Vec<Entry> {
 /// it off stops it too, and the helper idles out as it does without a companion (NOM-339). On macOS it stays
 /// until Quit, like any menu bar app.
 ///
+/// Turning it on where the item is simply gone (deleted by something other than Nomo, or naming another
+/// program; the OS's own switch not off) is the user asking for it back: Nomo forgets its record of the
+/// item, so the sync adds it again. Task Manager's switch lives apart from the value (`StartupApproved`), so
+/// an "off" there still applies to the value added back. An item Nomo itself took off the list is put back
+/// as the sync always does (still switched off, `login-item-switch`).
+///
 /// # Errors
 ///
 /// Writing the opt-out failed (nothing else changed).
@@ -255,6 +276,11 @@ pub fn set_login(
     os: &mut dyn LoginItemOs,
 ) -> std::io::Result<bool> {
     login_item::set_wanted(paths, on)?;
+    let gone = os.state() == OsState::Off && !os.switched_off();
+    if on && gone && !paths.login_item_switch().exists() {
+        login_item::forget_added(paths);
+        login_item::forget_turned_off(paths);
+    }
     login_item::sync(paths, paired, os);
     Ok(!on && cfg!(windows))
 }
@@ -385,35 +411,57 @@ mod mapping {
     #[test]
     fn task_managers_switch_shows_and_wins_over_a_stale_record() {
         use OsState::{NeedsApproval, Off, On, Unsupported};
-        for os in [On, Off, NeedsApproval, Unsupported] {
-            assert_eq!(login_shown(Report::OptedOut, os), Login::Off, "{os:?}");
+        for os in [On, Off, NeedsApproval] {
+            assert_eq!(
+                login_shown(Report::OptedOut, os, false),
+                Login::Off,
+                "{os:?}"
+            );
         }
-        assert_eq!(login_shown(Report::On, On), Login::On);
-        assert_eq!(login_shown(Report::On, Unsupported), Login::On, "macOS");
+        assert_eq!(login_shown(Report::On, On, false), Login::On);
         assert_eq!(
-            login_shown(Report::On, Off),
+            login_shown(Report::On, Off, true),
             Login::TurnedOffInOs,
             "switched off in Task Manager since the last sync"
         );
         assert_eq!(
-            login_shown(Report::TurnedOffInOs, Off),
+            login_shown(Report::TurnedOffInOs, Off, true),
             Login::TurnedOffInOs
         );
+        for report in [Report::On, Report::TurnedOffInOs] {
+            assert_eq!(
+                login_shown(report, Off, false),
+                Login::Off,
+                "gone, not by the user's switch: plain off ({report:?})"
+            );
+        }
         assert_eq!(
-            login_shown(Report::TurnedOffInOs, Unsupported),
-            Login::TurnedOffInOs
-        );
-        assert_eq!(
-            login_shown(Report::TurnedOffInOs, On),
+            login_shown(Report::TurnedOffInOs, On, false),
             Login::On,
             "switched back on there"
         );
         assert_eq!(
-            login_shown(Report::Unknown, Off),
+            login_shown(Report::Unknown, Off, false),
             Login::On,
             "not added yet"
         );
-        assert_eq!(login_shown(Report::NeedsApproval, NeedsApproval), Login::On);
+        assert_eq!(
+            login_shown(Report::NeedsApproval, NeedsApproval, false),
+            Login::On
+        );
+        // Unsupported: no item possible on Windows (hidden); on macOS until NOM-341 the record decides.
+        for (report, mac) in [
+            (Report::OptedOut, Login::Off),
+            (Report::On, Login::On),
+            (Report::TurnedOffInOs, Login::TurnedOffInOs),
+        ] {
+            let want = if cfg!(windows) {
+                Login::Unavailable
+            } else {
+                mac
+            };
+            assert_eq!(login_shown(report, Unsupported, false), want, "{report:?}");
+        }
     }
 
     #[test]
@@ -488,6 +536,17 @@ mod mapping {
         )
         .unwrap();
         assert!(!login.enabled, "Nomo never switches it back on there");
+        assert!(
+            find(
+                view(Facts {
+                    login: Login::Unavailable,
+                    ..FACTS
+                }),
+                "login"
+            )
+            .is_none(),
+            "nothing to switch: not in the menu"
+        );
         assert_eq!(login.checked, Some(false));
         let settings = if cfg!(windows) {
             "Windows Settings"

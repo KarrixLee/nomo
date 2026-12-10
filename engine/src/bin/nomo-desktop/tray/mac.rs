@@ -12,6 +12,8 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 /// macOS keeps the menu live: a menu replaced while it is open stays as it was until it closes.
 pub const REBUILD_MENU_ON_RING: bool = true;
+/// The tooltip says the link state.
+pub const TOOLTIP_FOLLOWS_LINK: bool = true;
 
 /// `AppKit`'s app, made on the main thread.
 pub struct Platform {
@@ -62,6 +64,15 @@ pub fn login_item() -> Box<dyn LoginItemOs> {
 /// Nothing to add: macOS remembers the status item by the app.
 pub fn identify(builder: TrayIconBuilder) -> TrayIconBuilder {
     builder
+}
+
+/// A status item that was made is shown.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same call as Windows' check, which can fail"
+)]
+pub fn shown(_icon: &TrayIcon, _glyph: Option<Icon>) -> Result<(), String> {
+    Ok(())
 }
 
 pub fn with_glyph(builder: TrayIconBuilder, glyph: Icon) -> TrayIconBuilder {

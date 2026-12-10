@@ -72,7 +72,7 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   result for your phone like the activity summary. agy reads its own sign-in inside its own process: Nomo
   never reads it, nor the Antigravity app's process or token. The child runs locked down: a cleared
   environment, a private folder, a time limit and a size limit. `/nomo-cc:usage off`, `nomo usage off`
-  (`npx nomo-ai usage off` on Windows) or Nomo Desktop's menu (macOS) turns it off.
+  (`npx nomo-ai usage off` on Windows) or Nomo Desktop's menu (macOS, Windows) turns it off.
   [Usage limits](#what-leaves-your-computer)
 - **Local files are owner-only.** Pairing keys and session records live in `~/.config/cc-status/`,
   written `0600` in a `0700` folder. Nomo uses that folder only when it is a real folder (never a link)
@@ -929,7 +929,9 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   same files they do; the commands it starts run with no console window. Quit closes the icon and Nomo
   Desktop only; the watchdog goes back to stopping when idle. On Windows, turning "Start with Windows" off
   removes the `Run` value and closes Nomo Desktop too. If you turned it off in Task Manager, the menu says
-  "turned off in Windows Settings" and Nomo never switches it back on. Windows 11 puts a new tray icon among
+  "turned off in Windows Settings" and Nomo never switches it back on; a `Run` value deleted some other way
+  (regedit, a cleaner) reads plain off, and ticking it adds it back (Task Manager's own switch still
+  applies). A copy running outside the install folder has no "Start with Windows" item. Windows 11 puts a new tray icon among
   the hidden icons, and no program can promote it (Nomo never writes the undocumented `IsPromoted` value):
   click ^ by the clock, or turn it on in Settings > Personalization > Taskbar > Other system tray icons.
   The icon's two `.ico` files are copied into the state folder (`tray-connected.ico`,

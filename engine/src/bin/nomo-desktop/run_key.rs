@@ -120,6 +120,11 @@ impl LoginItemOs for RunKey {
         }
     }
 
+    /// Listed, and Task Manager's switch reads off; a value deleted in regedit or by a cleaner is not.
+    fn switched_off(&self) -> bool {
+        matches!(self.read(self.run), Ok(Some(_))) && !self.user_switch_on()
+    }
+
     fn register(&mut self) -> io::Result<()> {
         // Already ours, exactly: nothing is written (a `reset` re-sync of a listed item touches no key).
         if self.names_this_exe() {
@@ -421,7 +426,8 @@ mod tests {
             };
             approved.set_raw_value(name, &value).unwrap();
         };
-        let shown = |key: &RunKey| login_shown(login_item::report(&paths), key.state());
+        let shown =
+            |key: &RunKey| login_shown(login_item::report(&paths), key.state(), key.switched_off());
 
         login_item::sync(&paths, true, &mut key);
         assert_eq!(shown(&key), Login::On);
@@ -448,6 +454,40 @@ mod tests {
         assert!(set_login(&paths, false, true, &mut key).unwrap());
         assert_eq!(key.read(MENU_RUN).unwrap(), None);
         assert_eq!(shown(&key), Login::Off);
+
+        // On again from the menu; then the value is deleted in regedit (Task Manager's switch on): plain off,
+        // never "turned off in Windows Settings", never added back by a sync, and back on a click.
+        assert!(!set_login(&paths, true, true, &mut key).unwrap());
+        assert_eq!(shown(&key), Login::On);
+        let delete_run_value = || {
+            RegKey::predef(HKEY_CURRENT_USER)
+                .open_subkey_with_flags(MENU_RUN, KEY_SET_VALUE)
+                .and_then(|run| run.delete_value(name))
+                .unwrap();
+        };
+        delete_run_value();
+        assert_eq!(shown(&key), Login::Off, "gone, not switched off");
+        login_item::sync(&paths, true, &mut key);
+        assert_eq!(
+            key.read(MENU_RUN).unwrap(),
+            None,
+            "a sync never adds it back"
+        );
+        assert_eq!(shown(&key), Login::Off);
+        assert!(!set_login(&paths, true, true, &mut key).unwrap());
+        assert!(
+            key.read(MENU_RUN).unwrap().is_some(),
+            "the click adds it back"
+        );
+        assert_eq!(shown(&key), Login::On);
+
+        // Switched off in Task Manager, then the value deleted: Task Manager's "off" outlives the value, so
+        // the click adds it back still switched off.
+        switch(3);
+        delete_run_value();
+        assert_eq!(shown(&key), Login::Off);
+        assert!(!set_login(&paths, true, true, &mut key).unwrap());
+        assert_eq!(shown(&key), Login::TurnedOffInOs);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

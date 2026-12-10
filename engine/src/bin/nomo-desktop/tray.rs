@@ -6,8 +6,9 @@
 //! ([`os::on_main`]), and Quit drops the icon there before the process ends. The menu text is English only,
 //! and every action is also a `nomo` command, so nothing here is the only way to do anything.
 //!
-//! The menu is rebuilt from [`menu::read`] when it opens and after each action, and the glyph whenever the state
-//! folder changes (its doorbell), each only when the facts changed. No timer: between those, nothing runs.
+//! The menu is rebuilt from [`menu::read`] when it opens (only when the facts changed) and after each action
+//! (always: muda flips a check item's tick on click, and an action that failed changes no fact), and the glyph
+//! whenever the state folder changes (its doorbell). No timer: between those, nothing runs.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -56,14 +57,27 @@ struct Tray {
     _doorbell: Option<FolderWatch>,
 }
 
-/// What a refresh rebuilds.
+/// Why a refresh runs; [`rebuild_menu`] says what it rebuilds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refresh {
-    /// The glyph and the tooltip, plus the menu where it is safe to replace while it is open
-    /// ([`os::REBUILD_MENU_ON_RING`]).
+    /// The state folder changed: the glyph and the tooltip, plus the menu where it is safe to replace while it
+    /// is open ([`os::REBUILD_MENU_ON_RING`]).
     Ring,
-    /// Everything: the menu is closed (about to open, or an action just ran).
-    All,
+    /// The menu is about to open.
+    Opening,
+    /// An action just ran (the menu is closed).
+    Acted,
+}
+
+/// Replace the menu now? `changed`: its facts differ from what it shows.
+fn rebuild_menu(what: Refresh, changed: bool) -> bool {
+    match what {
+        // muda has already flipped the clicked item's tick; an action that failed (or was refused) changes no
+        // fact, and only a rebuild puts the tick back.
+        Refresh::Acted => true,
+        Refresh::Opening => changed,
+        Refresh::Ring => changed && os::REBUILD_MENU_ON_RING,
+    }
 }
 
 thread_local! {
@@ -84,20 +98,12 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
         busy: None,
         reset_failed: false,
     };
-    let mut builder = os::identify(TrayIconBuilder::new());
-    // Without a glyph the icon still shows (empty) and its menu still works; the trace says why.
-    match os::glyph(&paths, view.facts.link) {
-        Ok(glyph) => builder = os::with_glyph(builder, glyph),
-        Err(why) => note(&trace, "glyph-failed", &why),
-    }
-    let icon = match builder
-        .with_tooltip(tooltip(view.facts.link))
-        .with_menu(Box::new(build_menu(view)))
-        .build()
-    {
-        Ok(icon) => icon,
-        Err(e) => return note(&trace, "no-icon", &e.to_string()),
+    let Some(icon) = show_icon(&paths, view, &trace) else {
+        return;
     };
+    // From here a quit from another thread goes through this thread's loop, which takes the icon down first.
+    #[cfg(windows)]
+    os::icon_up();
     let doorbell = FolderWatch::new(paths.root(), Files::FolderOnly, || {
         os::on_main(|| refresh(Refresh::Ring));
     });
@@ -121,7 +127,7 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
             ..
         } = event
         {
-            refresh(Refresh::All);
+            refresh(Refresh::Opening);
         }
     }));
     // After the menu closes, on the main thread.
@@ -132,19 +138,80 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
     platform.run();
 }
 
-/// Read the facts again; rebuild the glyph, the tooltip and (per `what`) the menu when they changed.
+/// Make the icon and check that the shell shows it. Windows can drop an icon and still report success
+/// (tray-icon 0.28 ignores a failed `NIM_ADD`, e.g. after an unclean exit left the GUID's entry behind):
+/// [`os::shown`] asks the shell. Not shown: once more with the GUID (dropping the first icon deletes it by its
+/// GUID, which may clear the dead entry), then without it, so the user at least gets an icon (its taskbar
+/// setting then does not follow it). Each refusal is a `no-icon` trace line. On macOS one build.
+fn show_icon(paths: &StatePaths, view: View, trace: &TraceFile) -> Option<TrayIcon> {
+    /// With the GUID (where [`os::identify`] adds one), again, then without.
+    const ATTEMPTS: [bool; 3] = [true, true, false];
+    // Without a glyph the icon still shows (empty) and its menu still works; the trace says why.
+    let glyph = match os::glyph(paths, view.facts.link) {
+        Ok(glyph) => Some(glyph),
+        Err(why) => {
+            note(trace, "glyph-failed", &why);
+            None
+        }
+    };
+    for (n, identified) in ATTEMPTS.into_iter().enumerate() {
+        let mut builder = TrayIconBuilder::new();
+        if identified {
+            builder = os::identify(builder);
+        }
+        // `Icon` is a shared handle: a clone is the same loaded image.
+        if let Some(glyph) = glyph.clone() {
+            builder = os::with_glyph(builder, glyph);
+        }
+        let icon = match builder
+            .with_tooltip(tooltip(view.facts.link))
+            .with_menu(Box::new(build_menu(view)))
+            .build()
+        {
+            Ok(icon) => icon,
+            Err(e) => {
+                note(trace, "no-icon", &e.to_string());
+                return None;
+            }
+        };
+        let Err(why) = os::shown(&icon, glyph.clone()) else {
+            return Some(icon);
+        };
+        let last = n + 1 == ATTEMPTS.len();
+        let then = if last {
+            "kept: Explorer adds it when the taskbar (re)starts"
+        } else {
+            "trying again"
+        };
+        note(trace, "no-icon", &format!("not shown ({why}), {then}"));
+        if last {
+            return Some(icon);
+        }
+        // Dropped before the next one is added: `NIM_DELETE` first.
+        drop(icon);
+    }
+    None
+}
+
+/// Read the facts again; rebuild the glyph, the tooltip and (per [`rebuild_menu`]) the menu.
 fn refresh(what: Refresh) {
     with_tray(|tray| {
-        let view = View {
-            facts: menu::read(&tray.paths, Clock::real().now(), tray.login.as_ref()),
-            busy: tray.busy,
-            reset_failed: tray.reset_failed,
+        let now = Clock::real().now();
+        let link = if what == Refresh::Ring && !os::REBUILD_MENU_ON_RING {
+            // Only the glyph follows a ring here: only the link is read (no registry, no menu facts).
+            menu::link(&tray.paths, now)
+        } else {
+            let view = View {
+                facts: menu::read(&tray.paths, now, tray.login.as_ref()),
+                busy: tray.busy,
+                reset_failed: tray.reset_failed,
+            };
+            if rebuild_menu(what, tray.shown != view) {
+                tray.icon.set_menu(Some(Box::new(build_menu(view))));
+                tray.shown = view;
+            }
+            view.facts.link
         };
-        if (what == Refresh::All || os::REBUILD_MENU_ON_RING) && tray.shown != view {
-            tray.icon.set_menu(Some(Box::new(build_menu(view))));
-            tray.shown = view;
-        }
-        let link = view.facts.link;
         if tray.shown_link == link {
             return;
         }
@@ -155,7 +222,9 @@ fn refresh(what: Refresh) {
         if let Err(why) = set {
             note(&tray.trace, "glyph-failed", &why);
         }
-        let _ = tray.icon.set_tooltip(Some(tooltip(link)));
+        if os::TOOLTIP_FOLLOWS_LINK {
+            let _ = tray.icon.set_tooltip(Some(tooltip(link)));
+        }
         tray.shown_link = link;
     });
 }
@@ -202,8 +271,8 @@ fn act(id: &str) {
                 };
                 nomo::hold::approvals::apply(paths, switch).map(drop)
             }
-            // Never offered while turned off in the OS ([`menu::entries`]).
-            "login" if facts.login != Login::TurnedOffInOs => {
+            // Never offered while turned off in the OS, or with nothing to switch ([`menu::entries`]).
+            "login" if matches!(facts.login, Login::On | Login::Off) => {
                 let paired = facts.link != Link::NotPaired;
                 let on = facts.login == Login::Off;
                 menu::set_login(paths, on, paired, tray.login.as_mut()).map(|quit| stop = quit)
@@ -223,7 +292,7 @@ fn act(id: &str) {
     if stop {
         quit();
     }
-    refresh(Refresh::All);
+    refresh(Refresh::Acted);
 }
 
 /// Run `nomo <steps>` one after another (each only if the one before succeeded), off the main thread, with
@@ -314,7 +383,11 @@ fn native(item: menu::Item) -> Box<dyn IsMenuItem> {
     }
 }
 
+/// The tooltip: the link state where it can follow it ([`os::TOOLTIP_FOLLOWS_LINK`]), else the name.
 fn tooltip(link: Link) -> &'static str {
+    if !os::TOOLTIP_FOLLOWS_LINK {
+        return "Nomo Desktop";
+    }
     match link {
         Link::Connected => "Nomo Desktop: connected",
         Link::Reconnecting => "Nomo Desktop: reconnecting",
@@ -338,4 +411,23 @@ fn note(trace: &TraceFile, result: &str, why: &str) {
             why,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// After an action the menu is always rebuilt (a failed click's tick goes back); as it opens only on a
+    /// change; on a ring only where an open menu may be replaced.
+    #[test]
+    fn the_menu_is_rebuilt_after_every_action() {
+        for changed in [false, true] {
+            assert!(rebuild_menu(Refresh::Acted, changed), "{changed}");
+            assert_eq!(rebuild_menu(Refresh::Opening, changed), changed);
+            assert_eq!(
+                rebuild_menu(Refresh::Ring, changed),
+                changed && os::REBUILD_MENU_ON_RING
+            );
+        }
+    }
 }

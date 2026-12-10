@@ -756,7 +756,7 @@ fn the_menus_login_switch_removes_the_item_and_stops_the_companion_on_windows() 
     assert_eq!(login_item::report(&paths), Report::OptedOut);
     assert_eq!(quit, cfg!(windows), "Windows quits; macOS stays until Quit");
     assert_eq!(
-        super::menu::login_shown(login_item::report(&paths), os.state()),
+        super::menu::login_shown(login_item::report(&paths), os.state(), os.switched_off()),
         super::menu::Login::Off
     );
 

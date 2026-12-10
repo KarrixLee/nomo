@@ -22,12 +22,17 @@ use crate::run_key::RunKey;
 /// while it is: only the glyph follows a ring; the menu is rebuilt as it opens and after an action.
 pub const REBUILD_MENU_ON_RING: bool = false;
 
+/// tray-icon 0.28's `set_tooltip` leaves out the icon's GUID, and the shell refuses a call on a GUID icon without
+/// it (`NOTIFYICONDATAW` docs, Troubleshooting 1): the tooltip stays the name; the glyph says the state.
+pub const TOOLTIP_FOLLOWS_LINK: bool = false;
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// The way into the main thread's loop, from any thread.
 static MAIN: OnceLock<UnboundedSender<Job>> = OnceLock::new();
-/// The loop is running (or about to): a job sent now will run.
-static LOOPING: AtomicBool = AtomicBool::new(false);
+/// The icon is up and the loop runs (or is about to): a job sent now will run, and a quit must take the icon
+/// down first.
+static ICON_UP: AtomicBool = AtomicBool::new(false);
 
 /// The loop's end of the channel.
 pub struct Platform {
@@ -44,7 +49,6 @@ impl Platform {
     /// The Win32 message loop, until Quit: it dispatches the icon's and the menu's window messages, and runs
     /// each job sent here in between. Blocked in `GetMessage` while nothing happens (no timer).
     pub fn run(mut self) {
-        LOOPING.store(true, Ordering::SeqCst);
         winmsg_executor::block_on(async move {
             // `MAIN` keeps a sender for the process's life, so this waits forever between jobs.
             while let Some(job) = self.jobs.recv().await {
@@ -61,10 +65,16 @@ pub fn on_main(job: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// The icon exists: from now on [`quit_soon`] goes through the loop (set right after it is made, before the loop
+/// starts; a quit sent in between waits in the channel for it).
+pub fn icon_up() {
+    ICON_UP.store(true, Ordering::SeqCst);
+}
+
 /// Quit from any thread (a newer Nomo Desktop's `companion.stop`): the icon goes on its own thread first, then
-/// the process. With no loop running (no icon) the process just ends.
+/// the process. With no icon the process just ends.
 pub fn quit_soon() {
-    if LOOPING.load(Ordering::SeqCst) {
+    if ICON_UP.load(Ordering::SeqCst) {
         on_main(|| super::quit());
     } else {
         std::process::exit(0);
@@ -87,6 +97,14 @@ pub fn identify(builder: TrayIconBuilder) -> TrayIconBuilder {
     } else {
         builder
     }
+}
+
+/// Is the icon in the notification area? tray-icon returns Ok from `build` even when the shell refused the add,
+/// so this asks the shell: `NIM_MODIFY` (here `set_icon`, which carries the GUID) fails for an icon it does not
+/// have. Re-setting the same glyph changes nothing on screen. (`rect()` is no test: `Shell_NotifyIconGetRect`
+/// documents nothing for an icon in the hidden-icons overflow.)
+pub fn shown(icon: &TrayIcon, glyph: Option<Icon>) -> Result<(), String> {
+    icon.set_icon(glyph).map_err(|e| e.to_string())
 }
 
 pub fn with_glyph(builder: TrayIconBuilder, glyph: Icon) -> TrayIconBuilder {
