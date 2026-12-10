@@ -227,7 +227,12 @@ pub fn apply(
         DesktopStart::Started
     } else {
         // Best-effort: what could not be put back, the next install (or `nomo setup`) replaces.
-        let _ = staged.roll_back();
+        let rolled_back = staged.roll_back().is_ok();
+        // The old one may have quit already, asked by the new one before it was stopped: start it again on
+        // the old pair, so the computer is not left without a Nomo Desktop.
+        if rolled_back && desktop_ran && !super::companion_alive(paths) {
+            let _ = install::start_companion(&staged.installed.companion);
+        }
         return Err(ApplyError::DesktopNotUp);
     };
     let installed = staged.commit();
