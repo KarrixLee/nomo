@@ -132,6 +132,8 @@ export class Sandbox {
   readonly ccDir: string;
   readonly codexHome: string;
   readonly binDir: string;
+  /** The fixed install folders' stand-in (NOMO_TEST_INSTALL_DIRS): not created until a case plants a program. */
+  readonly installBin: string;
   readonly relay: FakeRelay;
   readonly phone: FakePhone;
   readonly pairing: { url: string; pairingId: string; pcSecret: string; e2eKeyB64: string; machineName?: string };
@@ -168,6 +170,7 @@ export class Sandbox {
     this.ccDir = join(this.home, ".config", "cc-status");
     this.codexHome = join(this.home, ".codex"); // not created: an existing ~/.codex means "Codex is installed"
     this.binDir = join(this.root, "bin");
+    this.installBin = join(this.root, "install-bin");
     this.procDir = join(this.root, "procs");
     for (const d of [join(this.ccDir, "sessions"), this.binDir, join(this.root, "tmp"), this.procDir]) mkdirSync(d, { recursive: true });
     chmodSync(this.ccDir, 0o700);
@@ -213,6 +216,10 @@ export class Sandbox {
       // A missing absolute path: no case ever finds the developer's real agy (in /opt/homebrew/bin or
       // /usr/local/bin, which the usage collector also searches). A case that wants an agy names its own.
       NOMO_AGY_BIN: join(this.root, "no-agy"),
+      // Replaces the fixed install folders every program lookup searches after PATH (/opt/homebrew/bin,
+      // /usr/local/bin; engine/src/base/program.rs, NOM-341) with a sandbox folder, empty unless a case plants a
+      // program there: no case ever finds or runs the developer's or the runner's own codex, claude or git.
+      NOMO_TEST_INSTALL_DIRS: this.installBin,
       ...(opts.helper ? {} : { NOMO_SKIP_WATCHDOG: "1" }),
       ...opts.env,
     };

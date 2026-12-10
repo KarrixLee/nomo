@@ -404,6 +404,7 @@ BS-AG-381  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-
 BS-AG-382  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-383  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-384  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
+BS-AG-818  macOS/Linux installer case (POSIX stand-ins); Windows: the install-folder lookup is engine/src/base/program.rs windows_tests::install_folders_are_searched_after_path
 # Agent uninstalls: on Windows a bare `uninstall` removes OpenCode's stub, prints Claude Code's own removal command, then takes Nomo itself out (an OpenCode bridge running the installed engine is ended first; the install folder, the sign-in entry: BS-AG-809, BS-AG-812, BS-AG-813, BS-AG-817); `uninstall --opencode` removes OpenCode's stub (BS-AG-87, BS-AG-813 run there), Claude Code's and Codex's lines print the host's own command (BS-AG-84 runs there), the rest remove nothing.
 BS-AG-42  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there
 BS-AG-83  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there
@@ -492,7 +493,7 @@ BS-WDA-61  Codex is deferred on Windows
 BS-WDB-38  Codex is deferred on Windows
 BS-WDB-51  Codex is deferred on Windows
 
-# ── OpenCode (11)
+# ── OpenCode (10)
 # OpenCode runs on Windows since NOM-334 (its plugin starts the engine's bridge itself; setup: BS-AG-813, BS-AG-814,
 # BS-AG-816). The plugin cases run there through the stand-in OpenCode server; these stay skipped, each for its own reason.
 BS-AG-322  checks that the helper the bridge starts leads its own process group and session (/bin/ps pgid, stat), which Windows processes do not have
@@ -503,7 +504,6 @@ BS-AG-333  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin)
 BS-AG-334  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
 BS-AG-335  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
 BS-AG-336  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
-BS-AG-720  the stand-in OpenCode finds the bridge it kills through CIM here (an idle session has no hold to name it in permission-trace.log), and that query never finished within the case's 10 s wait on windows-latest (picks 48512733029, 48517080283); cause not found (NOM-334 follow-up)
 BS-AG-722  its stand-in bridge is a #!/bin/sh script (NOMO_TEST_OPENCODE_BRIDGE runs `<program> opencode-bridge`), which Windows cannot start
 BS-NEW-2644  its stand-in bridge is a #!/bin/sh script (NOMO_TEST_OPENCODE_BRIDGE runs `<program> opencode-bridge`), which Windows cannot start
 

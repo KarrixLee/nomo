@@ -46,28 +46,15 @@ const USED_SCAN_MAX: usize = 4096;
 pub struct Version(pub u32, pub u32, pub u32);
 
 /// The agy to run: [`find_program`](crate::base::program::find_program)'s search, as the reply feature runs it
-/// (`inbox::agy_binary`). On Unix that is absolute `PATH` entries, then `~/.local/bin` (where agy's installer
-/// puts it) and the other install folders. On Windows it is `agy.exe` on an absolute `PATH` entry, then
-/// `%LOCALAPPDATA%\agy\bin\agy.exe` (where Google's installer puts it; it adds that folder to the user's
-/// `PATH`, but a helper started before the install has the old one). `NOMO_AGY_BIN` (test seam, absolute
-/// only, dev builds only: [`agy_seam`](crate::agents::antigravity::inbox::agy_seam)) replaces the whole
-/// search, so a test never reaches a real agy. `None` when none is a program file ([`is_executable_file`]).
+/// (`inbox::agy_binary`): absolute `PATH` entries, then the install folders, among them `~/.local/bin` (where
+/// agy's installer puts it on Unix) and `%LOCALAPPDATA%\agy\bin` (Google's installer on Windows; it adds that
+/// folder to the user's `PATH`, but a helper started before the install has the old one). `NOMO_AGY_BIN` (test
+/// seam, absolute only, dev builds only: [`agy_seam`](crate::agents::antigravity::inbox::agy_seam)) replaces
+/// the whole search, so a test never reaches a real agy. `None` when none is a program file
+/// ([`is_executable_file`]).
 pub fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let seam = crate::agents::antigravity::inbox::agy_seam(env).is_some();
-    std::iter::once(crate::agents::antigravity::inbox::agy_binary(env))
-        .chain(installer_dir(env).filter(|_| !seam))
-        .find(|p| p.is_absolute() && is_executable_file(p))
-}
-
-/// Unix: none beyond `find_program`'s own install folders.
-#[cfg(unix)]
-fn installer_dir(_env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    None
-}
-
-#[cfg(windows)]
-fn installer_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    env("LOCALAPPDATA").map(|local| Path::new(&local).join(r"agy\bin\agy.exe"))
+    Some(crate::agents::antigravity::inbox::agy_binary(env))
+        .filter(|p| p.is_absolute() && is_executable_file(p))
 }
 
 /// The version `agy --version` printed: the first word that reads as `x.y.z` (a leading `v` allowed).

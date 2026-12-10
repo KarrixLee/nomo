@@ -1,5 +1,5 @@
 //! What one `nomo setup` run knows: its flags, where things live, how it prints, and the plumbing every part
-//! shares (running a program, a read-only git query, PATH lookups).
+//! shares (running a program, a read-only git query, program lookups).
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -8,7 +8,7 @@ use super::agents::{AgentId, Status};
 use super::out::Out;
 use super::style::Style;
 use crate::base::paths::{home_text, process_env};
-use crate::base::program::find_on_path;
+use crate::base::program::find_program;
 use crate::base::version::PLUGIN_VERSION;
 
 pub const REPO: &str = "KarrixLee/nomo";
@@ -158,9 +158,10 @@ impl Ctx {
             .unwrap_or(&super::agents::NO_STATUS)
     }
 
-    /// Is `name` an executable on (an absolute entry of) PATH?
-    pub fn on_path(name: &str) -> bool {
-        find_on_path(name, &process_env).is_ok()
+    /// Is `name` a program [`find_program`] finds (an absolute `PATH` entry, then the install folders: the
+    /// Nomo app and the Windows installer run setup with a minimal `PATH`, NOM-341)? Setup runs the same one.
+    pub fn has_program(name: &str) -> bool {
+        find_program(name, &process_env).is_ok()
     }
 
     pub fn exists(path: &str) -> bool {
@@ -223,7 +224,7 @@ impl Ctx {
         let program = if cmd.contains(['/', '\\']) {
             Ok(std::path::PathBuf::from(cmd))
         } else {
-            find_on_path(cmd, &process_env)
+            find_program(cmd, &process_env)
         };
         let program = match program {
             Ok(p) => p,
@@ -249,7 +250,7 @@ impl Ctx {
     /// A read-only git query inside `~/.nomo`: its trimmed stdout, empty on any failure. Every caller reads
     /// "could not tell" as "not the thing I asked about", the safe reading.
     pub fn git(&self, args: &[&str]) -> String {
-        let Ok(git) = find_on_path("git", &process_env) else {
+        let Ok(git) = find_program("git", &process_env) else {
             return String::new();
         };
         Command::new(git)
