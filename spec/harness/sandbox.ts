@@ -183,14 +183,9 @@ export class Sandbox {
     // Runtimes the launcher may pick, and fakes for tools the engine must never run for real here:
     // `codex` (the helper starts `codex app-server daemon`), `osascript` (focus-terminal), and a `git` that
     // runs the real one for local work but refuses anything that would reach a remote.
-    // (Windows: a hard link, else a copy, named `.exe`; a symbolic link needs a privilege there.)
-    const node = Bun.which("node");
-    if (WINDOWS) {
-      for (const [from, name] of [[process.execPath, "bun.exe"], [node, "node.exe"]] as const) {
-        if (!from) continue;
-        try { linkSync(from, join(this.binDir, name)); } catch { copyFileSync(from, join(this.binDir, name)); }
-      }
-    } else {
+    // (Windows: bun.exe and node.exe sit outside the sandbox, on PATH after its bin; see windowsRuntime.)
+    if (!WINDOWS) {
+      const node = Bun.which("node");
       symlinkSync(process.execPath, join(this.binDir, "bun"));
       if (node) symlinkSync(node, join(this.binDir, "node"));
     }
@@ -792,10 +787,41 @@ function fakeCallRecords(root: string): string[][] {
   return readFileSync(log, "utf8").split("\x1e").filter(Boolean).map((r) => r.split("\x1f"));
 }
 
-/** Windows PATH (`;`): the sandbox bin (bun.exe, node.exe), then the system folders. */
+/** Windows PATH (`;`): the sandbox bin, the shared runtime folder (bun.exe, node.exe), then the system folders. */
 function windowsPath(binDir: string): string {
   const sys = process.env.SystemRoot ?? "C:\\Windows";
-  return [binDir, join(sys, "System32"), sys, join(sys, "System32", "Wbem")].join(";");
+  return [binDir, windowsRuntime(), join(sys, "System32"), sys, join(sys, "System32", "Wbem")].join(";");
+}
+
+/** Windows (NOM-352): one folder per machine and runtime, outside every sandbox, holding bun.exe and node.exe (a
+ *  hard link, else a copy; a symbolic link needs a privilege there). They used to be linked into each sandbox's
+ *  bin, and the windows-latest image's provjobd (not ours) opened the sandbox's node.exe when it ran and held it
+ *  for seconds after node exited, without delete-sharing: close()'s rmSync then failed EBUSY (handle64 at
+ *  teardown, spec-pick run 48009970785). Nothing here is deleted, so nothing races provjobd; the first run from a
+ *  new path was also the slow one there (0.4 s, at times 13 s), now once per machine, not once per case.
+ *  ponytail: kept for good in the temp folder (hard links, no space); one folder per runtime build, named after its
+ *  size and mtime. */
+let runtimeDir: string | undefined;
+function windowsRuntime(): string {
+  if (runtimeDir) return runtimeDir;
+  const node = Bun.which("node");
+  const sources: [from: string, name: string][] = [[process.execPath, "bun.exe"], ...(node ? [[node, "node.exe"] as [string, string]] : [])];
+  const key = sources.map(([p]) => { const st = statSync(p); return `${p}|${st.size}|${st.mtimeMs}`; }).join("|");
+  const dir = join(tmpdir(), "nomo-spec-runtime", Bun.hash(key).toString(36));
+  mkdirSync(dir, { recursive: true });
+  for (const [from, name] of sources) {
+    const to = join(dir, name);
+    if (existsSync(to)) continue;
+    // Staged and renamed into place: parallel test processes never run a half-copied one.
+    const tmp = `${to}.${process.pid}.tmp`;
+    try { linkSync(from, tmp); } catch { copyFileSync(from, tmp); }
+    try { renameSync(tmp, to); } catch (e) {
+      if (!existsSync(to)) throw e; // else another process won the race
+    }
+    // Left behind when another process won (a rename between two links to one file is a no-op on POSIX).
+    try { rmSync(tmp, { force: true }); } catch { /* a link to a runtime provjobd holds: a harmless leftover */ }
+  }
+  return (runtimeDir = dir);
 }
 
 /** What a Windows process needs beyond the POSIX names (Winsock and TLS read SystemRoot), with the profile

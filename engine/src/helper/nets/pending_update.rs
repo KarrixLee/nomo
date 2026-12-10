@@ -82,8 +82,8 @@ pub fn should_pending_update_check(record: &Record) -> bool {
 }
 
 /// The `pending-update` and `reseal` lines: `{event, sessionId, outcome, delivered, op?, lastEvent?,
-/// status?, error?, ms?, backoffMs?}` (no `backoffMs` on a revoke: it never feeds the back-off). `op` and
-/// `lastEvent` echo the re-read record's values verbatim, whatever their type.
+/// status?, error?, ms?, backoffMs?, retryAt?}` (no `backoffMs` on a revoke: it never feeds the back-off).
+/// `op` and `lastEvent` echo the re-read record's values verbatim, whatever their type.
 #[derive(Debug, Serialize)]
 pub(super) struct ResendTrace<'a> {
     event: &'static str,
@@ -103,6 +103,10 @@ pub(super) struct ResendTrace<'a> {
     ms: Option<i64>,
     #[serde(rename = "backoffMs", skip_serializing_if = "Option::is_none")]
     backoff_ms: Option<f64>,
+    /// When the next long send may go (epoch ms), only after a failed one armed the back-off. The line is
+    /// written after the POST, so its `ts` says nothing about when the wait started (NOM-366).
+    #[serde(rename = "retryAt", skip_serializing_if = "Option::is_none")]
+    retry_at: Option<i64>,
 }
 
 impl<'a> ResendTrace<'a> {
@@ -113,6 +117,7 @@ impl<'a> ResendTrace<'a> {
         outcome: PostOutcome,
         detail: &PostDetail,
         backoff_ms: Option<f64>,
+        retry_at: Option<i64>,
     ) -> Self {
         Self {
             event,
@@ -125,6 +130,7 @@ impl<'a> ResendTrace<'a> {
             error: detail.error.map(post::PostError::as_str),
             ms: detail.ms,
             backoff_ms,
+            retry_at,
         }
     }
 }
@@ -137,6 +143,11 @@ pub(super) fn frame_refused(detail: &PostDetail) -> bool {
     detail
         .status
         .is_some_and(|s| (400..500).contains(&s) && !matches!(s, 401 | 403 | 404 | 408 | 410 | 429))
+}
+
+/// When the back-off a failed long send just armed lets the next one go: the shared clock's `nextAt`.
+pub(super) fn armed_retry_at(cx: &Cycle<'_>, outcome: PostOutcome) -> Option<i64> {
+    (outcome == PostOutcome::Failed).then(|| cx.state.resend.get().next_at)
 }
 
 /// Feed a long-timeout send into the shared back-off; a revoke never does (`None`).
@@ -209,6 +220,7 @@ pub async fn correct(
         outcome,
         &detail,
         backoff_ms,
+        armed_retry_at(cx, outcome),
     ));
     match outcome {
         PostOutcome::Revoked => Fix::Revoked,
@@ -307,6 +319,7 @@ mod tests {
             &fresh,
             PostOutcome::Revoked,
             &detail,
+            None,
             None,
         );
         assert_eq!(

@@ -18,7 +18,7 @@ use crate::session::record::{FieldValue, Record};
 
 use super::Fix;
 use super::hold_prune::decision_hold_is_live;
-use super::pending_update::{ResendTrace, note_long_send, resend_allowed};
+use super::pending_update::{ResendTrace, armed_retry_at, note_long_send, resend_allowed};
 use super::snapshot::{read_record_at, record_moved_since, write_record_at};
 use crate::helper::envelope;
 use crate::helper::post::{self, PostOutcome};
@@ -79,7 +79,13 @@ pub async fn reseal_for_pairing(
     let (outcome, detail) = post::post_event(cx, rebuilt, post::SLOW_POST_TIMEOUT).await;
     let backoff_ms = note_long_send(cx, outcome, now);
     cx.env.trace(&ResendTrace::new(
-        "reseal", id, &fresh, outcome, &detail, backoff_ms,
+        "reseal",
+        id,
+        &fresh,
+        outcome,
+        &detail,
+        backoff_ms,
+        armed_retry_at(cx, outcome),
     ));
     match outcome {
         PostOutcome::Revoked => Fix::Revoked,

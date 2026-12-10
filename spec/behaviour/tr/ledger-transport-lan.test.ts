@@ -280,6 +280,7 @@ spec("BS-TR-141", "CC's own file drives state with a Mac-authored blob sealed un
 
   // CC flips to busy: the computed state changes (answered at once), the record does not (frames stays held).
   let framesWoke = 0;
+  const asked = Date.now(); // before the frames poll goes out, so before the helper arms its hold
   const heldFrames = frames(sb, f.seq, 3_000).then((r) => { framesWoke = Date.now(); return r; });
   const heldState = state(sb, first.seq, 5_000);
   await Bun.sleep(150);
@@ -292,7 +293,9 @@ spec("BS-TR-141", "CC's own file drives state with a Mac-authored blob sealed un
   expect(busy.sessions[0].blob).not.toBe(doneBlob);
   expect(await sb.phone.open(busy.sessions[0].blob)).toMatchObject({ status: "working", label: "proj" });
   expect((await heldFrames).frames).toEqual([]);
-  expect(framesWoke - flipped).toBeGreaterThanOrEqual(2_500);
+  // From when the poll was asked, not from the flip: the 150 ms sleep before `flipped` can oversleep on a loaded
+  // runner, and a late `flipped` shrank the gap (NOM-366). A flip that woke the poll would end it within ~150 ms.
+  expect(framesWoke - asked).toBeGreaterThanOrEqual(2_500);
   expect((await frames(sb, 0)).seq).toBe(f.seq); // the two cursors are independent
 
   // A working record and CC idle past the grace: the missed-done corrective, authored and sealed the same way.
