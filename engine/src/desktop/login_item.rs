@@ -41,6 +41,11 @@ pub enum OsState {
 /// The OS side, one implementation per OS in the companion's binary, plus the tests' fake.
 pub trait LoginItemOs {
     fn state(&self) -> OsState;
+    /// Off by the OS's own switch for a listed item (Windows: Task Manager's, `StartupApproved\Run`), as
+    /// against simply gone. Default: every "off" is the user's switch.
+    fn switched_off(&self) -> bool {
+        self.state() == OsState::Off
+    }
     /// # Errors
     ///
     /// The OS refused.

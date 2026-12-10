@@ -2,8 +2,9 @@
 //! helper running and starts it again when it stops ([`nomo::desktop::keeper`]). Quitting it never stops,
 //! signals or unpairs the helper; the helper just goes back to stopping when idle.
 //!
-//! Its own binary, never part of `nomo`: the menu bar icon (NOM-337) links `AppKit`, which every hook start
-//! would pay for (NOM-244). Windows: a GUI-subsystem program, so a start at sign-in opens no console window.
+//! Its own binary, never part of `nomo`: the menu bar icon (NOM-337) links `AppKit`, and the tray icon (NOM-339)
+//! user32/shell32, which every hook start would pay for (NOM-244). Windows: a GUI-subsystem program, so a start
+//! at sign-in opens no console window.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -15,7 +16,7 @@ use nomo::desktop::{self, login_item};
 
 #[cfg(windows)]
 mod run_key;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod tray;
 
 fn main() {
@@ -43,9 +44,10 @@ fn main() {
         Ok(claim) => claim,
         Err(why) => return note(&trace, "not-started", why.as_str()),
     };
-    // Windows: a newer companion asks this one to quit with `companion.stop` (Unix: SIGTERM).
+    // Windows: a newer companion asks this one to quit with `companion.stop` (Unix: SIGTERM). The tray icon
+    // goes first, on its own thread.
     #[cfg(windows)]
-    let _stop_watch = desktop::exit_when_asked_to_stop(&paths);
+    let _stop_watch = desktop::exit_when_asked_to_stop(&paths, tray::quit_soon);
     let Some(engine) = std::env::current_exe()
         .ok()
         .as_deref()
@@ -53,12 +55,13 @@ fn main() {
     else {
         return note(&trace, "not-started", "no-engine-path");
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if !Seams::from_env(&process_env)
         .disabled
         .contains(&nomo::base::seams::Service::Icon)
     {
-        // The keeper blocks in the OS; the main thread belongs to the icon (AppKit's run loop).
+        // The keeper blocks in the OS; the main thread belongs to the icon (AppKit's run loop, the Win32
+        // message loop). The update schedule (Windows) stays the keeper's, as before.
         let keeper = {
             let (paths, engine) = (paths.clone(), engine.clone());
             std::thread::Builder::new()

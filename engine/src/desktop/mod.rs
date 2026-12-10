@@ -1,5 +1,6 @@
 //! Nomo Desktop, the companion program (NOM-338): its names, its lock, and the facts the helper and `status`
-//! read about it. The program itself is `src/bin/nomo-desktop/main.rs` (its menu bar icon: `tray.rs` beside it); what it does all day is [`keeper`].
+//! read about it. The program itself is `src/bin/nomo-desktop/main.rs` (its menu bar and tray icon: `tray.rs`
+//! beside it, one menu for macOS and Windows, [`menu`]); what it does all day is [`keeper`].
 //!
 //! Why a second program, not code in `nomo`: every hook starts `nomo`, and a menu bar icon needs `AppKit`, which
 //! measured 2.2 → 3.45 ms per start just by being linked (NOM-244, `tests/startup_libraries.rs`). Nothing in
@@ -45,6 +46,10 @@ pub mod ids {
     pub const WINDOWS_INSTALL_DIR: &str = r"Programs\Nomo Desktop";
     /// The value name under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (NOM-328).
     pub const WINDOWS_RUN_VALUE: &str = "Nomo Desktop";
+    /// The tray icon's GUID (NOM-339): Windows remembers the user's "show this icon on the taskbar" by it,
+    /// across updates. Windows ties a GUID to the exe's path, so only the companion in the install folder uses
+    /// it (a copy elsewhere would have its icon refused).
+    pub const WINDOWS_TRAY_GUID: u128 = 0x3cf9_3d90_30f1_4db9_911b_6ade_303d_d1d7;
     /// The engine the companion starts the helper with, found beside its own executable.
     pub const ENGINE_BINARY: &str = "nomo";
 }
@@ -315,16 +320,22 @@ fn taken_within(
 
 /// Windows (NOM-328): quit this companion as soon as `companion.stop` names it (a newer one taking over),
 /// seen through the state folder's doorbell. Quitting at once is its whole teardown: it holds a lock and
-/// nothing else, and its helper runs on. Keep the watch for the companion's life; `None` when the folder
-/// cannot be watched (a newer companion then stops it hard after the grace).
+/// nothing else, and its helper runs on. A request seen later calls `quit`, which takes the tray icon down on
+/// its own thread first (NOM-339; a process that just exits leaves a dead icon in the tray until the mouse
+/// passes over it). Keep the watch for the companion's life; `None` when the folder cannot be watched (a newer
+/// companion then stops it hard after the grace).
 #[cfg(windows)]
-pub fn exit_when_asked_to_stop(paths: &StatePaths) -> Option<crate::base::watch::FolderWatch> {
+pub fn exit_when_asked_to_stop(
+    paths: &StatePaths,
+    quit: fn(),
+) -> Option<crate::base::watch::FolderWatch> {
     use crate::base::watch::{Files, FolderWatch};
-    fn quit_if_asked(stop_file: &Path, own: &str) {
-        if ownership::stop_requested(stop_file, own) {
+    fn asked(stop_file: &Path, own: &str) -> bool {
+        let asked = ownership::stop_requested(stop_file, own);
+        if asked {
             ownership::clear_stop_request(stop_file, own);
-            std::process::exit(0);
         }
+        asked
     }
     let stop_file = paths.companion_stop();
     let own = ownership::stop_request_text(Pid::current());
@@ -332,11 +343,15 @@ pub fn exit_when_asked_to_stop(paths: &StatePaths) -> Option<crate::base::watch:
         // The watch thread owns its copy; this thread keeps one for the first look below.
         let (stop_file, own) = (stop_file.clone(), own.clone());
         FolderWatch::new(paths.root(), Files::FolderOnly, move || {
-            quit_if_asked(&stop_file, &own);
+            if asked(&stop_file, &own) {
+                quit();
+            }
         })
     };
-    // A request written before the watch began.
-    quit_if_asked(&stop_file, &own);
+    // A request written before the watch began: no icon yet.
+    if asked(&stop_file, &own) {
+        std::process::exit(0);
+    }
     watch
 }
 

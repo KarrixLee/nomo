@@ -53,6 +53,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-task"
+version = "4.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1259,6 +1265,7 @@ dependencies = [
  "url",
  "winapi-util",
  "windows-sys 0.61.2",
+ "winmsg-executor",
  "winreg",
  "zeroize",
 ]
@@ -2529,6 +2536,16 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "winmsg-executor"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9c1e8d38c0852ea16a800be7e1d54b1c72830cda13e505e3108a2e1fb6832b3"
+dependencies = [
+ "async-task",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "winreg"

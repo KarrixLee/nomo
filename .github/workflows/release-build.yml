@@ -164,7 +164,8 @@ jobs:
           if-no-files-found: error
 
   # The Windows size budget (NOM-320): the exe may be at most the Linux x86_64 file plus 1 MB (1048576 bytes).
-  # Both sizes go to the log and the run summary either way.
+  # Both sizes go to the log and the run summary either way, and Nomo Desktop's beside them (NOM-339: the tray
+  # icon's cost, read against the last release's plugin/bin file; no budget of its own).
   size-budget:
     needs: [linux, windows]
     runs-on: ubuntu-24.04
@@ -175,6 +176,9 @@ jobs:
       - run: |
           (cd artifacts/nomo-linux-x86_64 && sha256sum -c nomo-linux-x86_64.sha256)
           (cd artifacts/nomo-windows-x86_64.exe && sha256sum -c nomo-windows-x86_64.exe.sha256)
+          (cd artifacts/nomo-desktop-windows-x86_64.exe && sha256sum -c nomo-desktop-windows-x86_64.exe.sha256)
+          desktop=$(stat -c %s artifacts/nomo-desktop-windows-x86_64.exe/nomo-desktop-windows-x86_64.exe)
+          echo "nomo-desktop-windows-x86_64.exe $desktop bytes" | tee -a "$GITHUB_STEP_SUMMARY"
           linux=$(stat -c %s artifacts/nomo-linux-x86_64/nomo-linux-x86_64)
           windows=$(stat -c %s artifacts/nomo-windows-x86_64.exe/nomo-windows-x86_64.exe)
           budget=$((linux + 1048576))

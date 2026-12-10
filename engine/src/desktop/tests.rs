@@ -731,3 +731,36 @@ fn the_restored_switch_always_reads_off() {
         assert!(!login_item::startup_approved(Some(&switch)));
     }
 }
+
+/// The menu's "Start at login" (NOM-339): off removes the OS item at once and, on Windows, asks the companion
+/// to quit; on again adds it back. Nothing here ever writes the user's own switch.
+#[test]
+fn the_menus_login_switch_removes_the_item_and_stops_the_companion_on_windows() {
+    let dir = TestDir::new("menu-login");
+    let paths = StatePaths::at(dir.path());
+    let mut os = FakeOs {
+        state: OsState::Off,
+        allow: OsState::On,
+        calls: Vec::new(),
+    };
+    login_item::sync(&paths, true, &mut os);
+    assert_eq!(os.state, OsState::On);
+
+    let quit = super::menu::set_login(&paths, false, true, &mut os).unwrap();
+    assert_eq!(os.calls, ["register", "unregister"]);
+    assert_eq!(
+        os.state,
+        OsState::Off,
+        "the item is gone now, not at the next start"
+    );
+    assert_eq!(login_item::report(&paths), Report::OptedOut);
+    assert_eq!(quit, cfg!(windows), "Windows quits; macOS stays until Quit");
+    assert_eq!(
+        super::menu::login_shown(login_item::report(&paths), os.state(), os.switched_off()),
+        super::menu::Login::Off
+    );
+
+    assert!(!super::menu::set_login(&paths, true, true, &mut os).unwrap());
+    assert_eq!(os.calls, ["register", "unregister", "register"]);
+    assert_eq!(login_item::report(&paths), Report::On);
+}
