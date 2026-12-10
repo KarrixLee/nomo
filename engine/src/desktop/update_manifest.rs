@@ -33,6 +33,8 @@ use base64::Engine as _;
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
+use super::update_keys::MAIN_KEY;
+pub use super::update_keys::{DEV_TEST_KEY, TrustedKey, main_key_is_placeholder, release_keys};
 use crate::base::version::PLUGIN_VERSION;
 
 /// The largest envelope taken (the real one is under 1 KB).
@@ -58,62 +60,18 @@ const SIGNATURE_B64_LEN: usize = 88;
 const SIGNATURE_LEN: usize = 64;
 const MAX_BUILD_LEN: usize = 16;
 
-/// A public key the client trusts: a P-256 point, uncompressed (`0x04 || X || Y`), as `update-key` prints it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TrustedKey {
-    /// For the trace and `status` ("signed by main").
-    pub name: &'static str,
-    pub point: [u8; 65],
-}
-
-// TODO(NOM-368): the owner's real public keys. He makes them with tools/update-key (main, Secure Enclave) and
-// openssl (backup, optional) and pastes the base64 here as bytes. Until then these are all zeros, which is not a
-// point on the curve: nothing verifies, so the updater fails closed. PR 4's release check refuses a release
-// that still carries them.
-const MAIN_KEY: TrustedKey = TrustedKey {
-    name: "main",
-    point: [0; 65],
-};
-const BACKUP_KEY: TrustedKey = TrustedKey {
-    name: "backup",
-    point: [0; 65],
-};
-
-/// Developer builds only (`self_update::Source`, with `NOMO_UPDATE_MANIFEST_URL`): the public half of
-/// `tests/fixtures/update-test-key.pem`, so the specs and a staging device pass can sign files. Release CI fails a binary that carries these bytes (L8).
-pub const DEV_TEST_KEY: TrustedKey = TrustedKey {
-    name: "dev-test",
-    point: [
-        0x04, 0xde, 0x66, 0x48, 0xed, 0x72, 0xdd, 0xd1, 0xf3, 0x8d, 0xc2, 0xd7, 0xbb, 0x38, 0x3b,
-        0xb8, 0xbc, 0x8e, 0x01, 0xda, 0xcf, 0x6e, 0x4b, 0xcd, 0x49, 0xee, 0x6b, 0xfc, 0x8c, 0x02,
-        0x39, 0xf7, 0x5d, 0xe0, 0xe3, 0xa5, 0xea, 0x3a, 0xbc, 0x2c, 0xa7, 0x3c, 0xbf, 0x0b, 0xd5,
-        0x5c, 0xaa, 0xe2, 0xdf, 0x2f, 0xef, 0xdf, 0xc2, 0x39, 0x5f, 0xc2, 0x31, 0x6b, 0xe0, 0xf2,
-        0x23, 0x4c, 0x8a, 0xf1, 0xe8,
-    ],
-};
-
 /// Has the owner's main key replaced its placeholder with a real P-256 point? Until it has, `nomo update` refuses
 /// to run at all ("not configured", no network call): an updater that can never verify anything must not look
 /// like one that checked and found nothing. A mistyped key (not a point on the curve) counts as not configured,
-/// so release CI's `required` check fails it (`nomo --update-keys` says `invalid`).
+/// and release CI's `update keys` step fails it in either mode (`nomo --update-keys` says `invalid`). Nomo
+/// Desktop never calls this: it would link AWS-LC's key parser (NOM-371, `update_keys`).
 pub fn release_keys_configured() -> bool {
     is_p256_point(&MAIN_KEY.point)
-}
-
-/// Is the main key still the all-zero placeholder (`nomo --update-keys`: `placeholder`, not `invalid`)?
-pub fn main_key_is_placeholder() -> bool {
-    MAIN_KEY.point == [0; 65]
 }
 
 /// Does aws-lc-rs take `point` as an uncompressed P-256 public key (on the curve, not the point at infinity)?
 fn is_p256_point(point: &[u8; 65]) -> bool {
     ParsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point).is_ok()
-}
-
-/// The owner's keys alone, whatever the build: what `nomo update` trusts against the real hosts. A developer's
-/// build never sends the test key there (its private half is in this repo).
-pub fn release_keys() -> &'static [TrustedKey] {
-    &[MAIN_KEY, BACKUP_KEY]
 }
 
 /// Why a file was refused. Every case is a failed check (traced, retried with back-off), never an update.

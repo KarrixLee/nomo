@@ -18,7 +18,7 @@ env:
   CARGO_TERM_COLOR: never
   # NOM-368: must a release carry the owner's self-update key? `warn` (2.5.8: the key ceremony may wait, and
   # self-update start in 2.5.9) or `required`. Set it to `required` in the PR that pastes the real public keys
-  # into engine/src/desktop/update_manifest.rs, and never back. See the windows job's `update keys` step and
+  # into engine/src/desktop/update_keys.rs, and never back. See the windows job's `update keys` step and
   # RELEASE.md "Self-update keys".
   NOMO_UPDATE_KEYS: warn
 
@@ -128,6 +128,37 @@ jobs:
           if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$d"; then echo "$d needs the Visual C++ runtime" >&2; exit 1; fi
           tools/check-windows-imports.sh --desktop "$d"
           (cd out-desktop && sha256sum nomo-desktop-windows-x86_64.exe >nomo-desktop-windows-x86_64.exe.sha256 && cat nomo-desktop-windows-x86_64.exe.sha256)
+      # NOM-371: Nomo Desktop links no AWS-LC. Its update schedule only spawns `nomo update`; when it called the
+      # on-curve key check, AWS-LC's whole key parser came along (+662 KB). AWS-LC is linked statically, so the
+      # import table cannot show it. Two checks: the link map engine/build.rs asks link.exe for (every symbol it
+      # kept; AWS-LC's all carry the `aws_lc_<major>_<minor>_<patch>_` prefix, while Rust code merely instantiated
+      # in the aws-lc-rs crate is named `...9aws_lc_rs` and does not count), and AWS-LC's own strings in the exe
+      # ("AWS-LC KEM method", the version text; no other code in the companion says "AWS-LC"). A missing map
+      # fails too: the check never passes by not looking. The size budget (size-budget job) is the backstop.
+      - name: desktop links no AWS-LC
+        id: desktop-no-aws-lc
+        run: |
+          d=out-desktop/nomo-desktop-windows-x86_64.exe
+          map=engine/target/x86_64-pc-windows-msvc/release/nomo-desktop.map
+          test -s "$d" || { echo "$d is missing or empty" >&2; exit 1; }
+          test -s "$map" || { echo "$map is missing or empty (engine/build.rs asks link.exe for it)" >&2; exit 1; }
+          status=0
+          # `|| true`: no match is grep's exit 1, which the job's pipefail would turn into a silent failure.
+          linked=$({ LC_ALL=C grep -a -o -E 'aws_lc_[0-9]+_[0-9]+_[0-9]+_[A-Za-z0-9_]+' "$map" || true; } | sort -u)
+          if [ -n "$linked" ]; then
+            first=$(printf '%s\n' "$linked" | sed -n '1,5p' | tr '\n' ' ')
+            echo "::error title=AWS-LC in Nomo Desktop::$map lists $(printf '%s\n' "$linked" | wc -l | tr -d ' ') AWS-LC symbols (first: $first): something nomo-desktop calls reaches aws-lc-rs (update_manifest, self_update::Source, wire/relay?). Only nomo.exe verifies and downloads (NOM-371)."
+            status=1
+          else
+            echo "$map: no aws_lc_<version>_ symbol"
+          fi
+          if LC_ALL=C grep -a -q 'AWS-LC' "$d"; then
+            echo "::error title=AWS-LC in Nomo Desktop::$d contains AWS-LC strings (NOM-371)."
+            status=1
+          else
+            echo "$d: no AWS-LC string"
+          fi
+          exit "$status"
       # NOM-368: does this build carry the owner's self-update key? While the main key is the all-zero placeholder,
       # `nomo update` answers "not configured" and makes no network call: inert, harmless, and no self-update.
       # NOMO_UPDATE_KEYS (top of this file) decides: `required` fails the build, `warn` puts a warning on the run's
@@ -142,7 +173,7 @@ jobs:
           case "$keys:$NOMO_UPDATE_KEYS" in
             configured:warn | configured:required) echo "update keys: the owner's key is built in" ;;
             placeholder:required)
-              echo "::error title=Placeholder update key::$f still has the all-zero placeholder key, and NOMO_UPDATE_KEYS is required: paste the owner's public keys into engine/src/desktop/update_manifest.rs (RELEASE.md, Self-update keys)"
+              echo "::error title=Placeholder update key::$f still has the all-zero placeholder key, and NOMO_UPDATE_KEYS is required: paste the owner's public keys into engine/src/desktop/update_keys.rs (RELEASE.md, Self-update keys)"
               exit 1 ;;
             placeholder:warn)
               msg="Self-update is off in this build: the update key is still the placeholder, so nomo update answers not configured. Fine for 2.5.8; set NOMO_UPDATE_KEYS to required once the owner's keys are in (RELEASE.md, Self-update keys)."
@@ -165,7 +196,8 @@ jobs:
 
   # The Windows size budget (NOM-320): the exe may be at most the Linux x86_64 file plus 1 MB (1048576 bytes).
   # Both sizes go to the log and the run summary either way, and Nomo Desktop's beside them (NOM-339: the tray
-  # icon's cost, read against the last release's plugin/bin file; no budget of its own).
+  # icon's cost, read against the last release's plugin/bin file). Nomo Desktop's own budget (NOM-371): 1 MiB.
+  # About 0.88 MB with the tray once the update schedule stopped linking AWS-LC and jiff (it had reached 1.70 MB).
   size-budget:
     needs: [linux, windows]
     runs-on: ubuntu-24.04
@@ -178,13 +210,17 @@ jobs:
           (cd artifacts/nomo-windows-x86_64.exe && sha256sum -c nomo-windows-x86_64.exe.sha256)
           (cd artifacts/nomo-desktop-windows-x86_64.exe && sha256sum -c nomo-desktop-windows-x86_64.exe.sha256)
           desktop=$(stat -c %s artifacts/nomo-desktop-windows-x86_64.exe/nomo-desktop-windows-x86_64.exe)
-          echo "nomo-desktop-windows-x86_64.exe $desktop bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          desktop_budget=1048576
+          echo "nomo-desktop-windows-x86_64.exe $desktop bytes; budget $desktop_budget bytes (1 MiB)" | tee -a "$GITHUB_STEP_SUMMARY"
           linux=$(stat -c %s artifacts/nomo-linux-x86_64/nomo-linux-x86_64)
           windows=$(stat -c %s artifacts/nomo-windows-x86_64.exe/nomo-windows-x86_64.exe)
           budget=$((linux + 1048576))
           line="nomo-windows-x86_64.exe $windows bytes; nomo-linux-x86_64 $linux bytes; budget $budget bytes (Linux + 1 MB); difference $((windows - linux)) bytes"
           echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$windows" -le "$budget" || { echo "the Windows exe is over its size budget" >&2; exit 1; }
+          status=0
+          test "$windows" -le "$budget" || { echo "the Windows exe is over its size budget" >&2; status=1; }
+          test "$desktop" -le "$desktop_budget" || { echo "Nomo Desktop is over its size budget (NOM-371: what does it link that only nomo.exe needs?)" >&2; status=1; }
+          exit "$status"
 
   # Both macOS architectures, unsigned, on one runner (tools/sign-macos.sh build). lipo and the signature
   # happen in release.yml's sign job.

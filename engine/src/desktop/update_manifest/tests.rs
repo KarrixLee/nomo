@@ -1,6 +1,7 @@
 //! The update file's checks, adversarial cases first: every way a file can be wrong must be refused.
 
 use super::*;
+use crate::desktop::update_keys::BACKUP_KEY;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 

@@ -8,7 +8,7 @@ set -eu
 status=0
 dev_test_key=04de6648ed72ddd1f38dc2d7bb383bb8bc8e01dacf6e4bcd49ee6bfc8c0239f75de0e3a5ea3abc2ca73cbf0bd55caae2df2fefdfc2395fc2316be0f2234c8af1e8
 for f in "$@"; do
-  # NOM-368 L8: the update test key's public point (update_manifest.rs DEV_TEST_KEY) only a developer's build
+  # NOM-368 L8: the update test key's public point (update_keys.rs DEV_TEST_KEY) only a developer's build
   # may hold: a release binary carrying it could trust files signed with the private half in this repo.
   # perl exits 0 when found, 1 when not; anything else (no perl, unreadable) fails too, never passes quietly.
   found=0
