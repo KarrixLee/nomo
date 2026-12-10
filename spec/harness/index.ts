@@ -123,6 +123,22 @@ function keyPaths(v: unknown, shape: unknown, prefix = ""): string[] {
   return Object.keys(v).flatMap((k) => [`${prefix}${k}`, ...keyPaths(v[k], shape[k], `${prefix}${k}.`)]);
 }
 
+/** A done debt's slow tries (`pending-done` lines with `backoffMs`) keep their back-off, on the helper's own
+ *  clock and with no slack: each failed try says when the next may go (`retryAt`: its sweep's time plus
+ *  `backoffMs`), armed in the sweep that sent it (after the try before it was written, `after` for the first,
+ *  and no later than its own POST began, `ts - ms`), and the next POST never begins earlier. The gap between
+ *  trace lines undercounted the wait by what ran before the earlier POST in its sweep, and by that POST's own
+ *  duration (160 ms read after a 200 ms back-off, NOM-363). */
+export function expectPacedByRetryAt(tries: Record<string, any>[], after?: Record<string, any>): void {
+  const began = (t: Record<string, any>) => t.ts - t.ms;
+  tries.forEach((t, i) => {
+    const armedFrom = t.retryAt - t.backoffMs;
+    const floor = (i > 0 ? tries[i - 1] : after)?.ts ?? -Infinity;
+    expect({ i, armedFrom: armedFrom >= floor && armedFrom <= began(t) }).toEqual({ i, armedFrom: true });
+    if (i > 0) expect({ i, paced: began(t) >= tries[i - 1]!.retryAt }).toEqual({ i, paced: true });
+  });
+}
+
 /** A ts (epoch ms) taken while the case ran: within [from, now]. */
 export function expectRecentMs(ts: unknown, from: number): void {
   expect(typeof ts).toBe("number");

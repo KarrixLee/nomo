@@ -15,7 +15,7 @@ missing — please run the Nomo installer again: bunx nomo-ai --antigravity" and
 ## Step 1 — run it
 
 Run this exact command. It may reach the internet for a few seconds (it tells your phone which
-sessions ended):
+sessions ended), and it can wait up to 30 seconds first if Nomo Desktop or another reset is busy:
 
 ```
 {{nomo-command reset}}
@@ -27,6 +27,9 @@ sessions ended):
   disappear from your phone in a moment. Your phone is still connected."
 - If it printed "No stale sessions to clear": "✅ Nothing was stuck — your sessions look fine. Your
   phone is still connected."
+- If it printed a line starting "Nothing was reset:": show that line to the user exactly as printed
+  (it says what to quit or wait for), then "Your phone is still connected. Once that's done, type
+  /nomo-reset again."
 - Anything else: say in one plain sentence what happened, then "Your phone is still connected."
 
 Do not mention the watchdog or the other technical lines.

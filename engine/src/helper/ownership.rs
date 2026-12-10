@@ -109,13 +109,11 @@ pub enum Holder<'a> {
 /// - otherwise live, with the pidfile's version and build. An unreadable command line of our own uid
 ///   keeps the single-instance guarantee (no evidence of recycling is not evidence of it).
 pub fn holder(pidfile: &Pidfile, my_euid: u32) -> Holder<'_> {
-    let Some(process) = procs::process(pidfile.pid) else {
+    let ours = |p: &procs::Proc| !p.zombie && p.euid == my_euid;
+    let Some((process, command)) = procs::process_and_command_line(pidfile.pid, ours) else {
         return Holder::Absent;
     };
-    if process.zombie || process.euid != my_euid {
-        return Holder::Absent;
-    }
-    if procs::command_line(pidfile.pid).is_some_and(|cmd| !is_helper_command(&cmd)) {
+    if !ours(&process) || command.is_some_and(|cmd| !is_helper_command(&cmd)) {
         return Holder::Absent;
     }
     Holder::Live {

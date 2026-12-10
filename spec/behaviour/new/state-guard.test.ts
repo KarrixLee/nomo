@@ -82,8 +82,12 @@ spec("BS-NEW-128", "D93: a running helper whose state folder is swapped under it
   const helper = await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100" } });
   const cc = sb.path("");
   const copy = join(sb.root, "copy-cc");
-  cpSync(cc, copy, { recursive: true }); // watchdog.pid included: the copy still names this helper
+  // watchdog.pid included: the copy still names this helper. A write's `.tmp` is skipped, as every reader
+  // skips it: the running helper can rename it away mid-copy.
+  cpSync(cc, copy, { recursive: true, filter: (src) => !src.endsWith(".tmp") });
   renameSync(cc, join(sb.root, "started-in"));
+  // The helper's next write (its first usage save) used to make the folder again in this gap, so this rename
+  // failed with ENOTEMPTY: a folder removed under a running entry is never made again (D88, fsx::keep_state_root).
   renameSync(copy, cc);
   // 100 ms sweeps: 5 s is fifty of them. A helper that adopted the copy would linger for its idle grace.
   const exited = await Promise.race([helper.done.then(() => true), Bun.sleep(5000).then(() => false)]);

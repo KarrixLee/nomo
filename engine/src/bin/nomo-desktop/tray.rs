@@ -41,6 +41,9 @@ enum Busy {
 struct View {
     facts: Facts,
     busy: Option<Busy>,
+    /// The menu's last reset did not run (NOM-345: `reset.lock` stayed held, by another reset or by this
+    /// Nomo Desktop's own stuck keeper), until the next reset from the menu.
+    reset_failed: bool,
 }
 
 struct Tray {
@@ -49,6 +52,7 @@ struct Tray {
     engine: PathBuf,
     trace: TraceFile,
     busy: Option<Busy>,
+    reset_failed: bool,
     shown: Option<View>,
     /// Rings [`refresh`] when the state folder changes; lives as long as the icon.
     _doorbell: Option<FolderWatch>,
@@ -69,7 +73,11 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
     // A menu bar app: no Dock icon, no app menu.
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let facts = menu::read(&paths, Clock::real().now());
-    let view = View { facts, busy: None };
+    let view = View {
+        facts,
+        busy: None,
+        reset_failed: false,
+    };
     let mut builder = TrayIconBuilder::new();
     // Without a glyph the item still shows (empty) and its menu still works; the trace says why.
     match glyph(facts.link) {
@@ -93,6 +101,7 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
         engine,
         trace,
         busy: None,
+        reset_failed: false,
         shown: Some(view),
         _doorbell: doorbell,
     }));
@@ -135,6 +144,7 @@ fn refresh() {
         let view = View {
             facts: menu::read(&tray.paths, Clock::real().now()),
             busy: tray.busy,
+            reset_failed: tray.reset_failed,
         };
         if tray.shown == Some(view) {
             return;
@@ -211,7 +221,7 @@ fn act(id: &str) {
 }
 
 /// Run `nomo <steps>` one after another (each only if the one before succeeded), off the main thread, with
-/// the menu saying so until they end.
+/// the menu saying so until they end. A step that fails is traced with its exit code.
 fn start(tray: &mut Tray, busy: Busy, steps: &[&[&str]]) -> std::io::Result<()> {
     if tray.busy.is_some() {
         return Ok(());
@@ -224,16 +234,28 @@ fn start(tray: &mut Tray, busy: Busy, steps: &[&[&str]]) -> std::io::Result<()> 
     std::thread::Builder::new()
         .name("nomo-menu-command".to_owned())
         .spawn(move || {
+            let mut failed = None;
             for step in steps {
-                let ok = quiet(Command::new(&engine).args(&step))
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if !ok {
-                    break;
-                }
+                let why = match quiet(Command::new(&engine).args(&step)).status() {
+                    Ok(status) if status.success() => continue,
+                    Ok(status) => status
+                        .code()
+                        .map_or_else(|| "killed".to_owned(), |code| format!("exit {code}")),
+                    Err(e) => e.kind().to_string(),
+                };
+                failed = Some((step.join(" "), why));
+                break;
             }
-            DispatchQueue::main().exec_async(|| {
-                with_tray(|tray| tray.busy = None);
+            DispatchQueue::main().exec_async(move || {
+                with_tray(|tray| {
+                    tray.busy = None;
+                    if busy == Busy::Resetting {
+                        tray.reset_failed = failed.is_some();
+                    }
+                    if let Some((step, why)) = &failed {
+                        note(&tray.trace, step, why);
+                    }
+                });
                 refresh();
             });
         })?;
@@ -259,7 +281,11 @@ fn quiet(cmd: &mut Command) -> &mut Command {
 }
 
 fn build_menu(view: View) -> Menu {
-    let View { facts, busy } = view;
+    let View {
+        facts,
+        busy,
+        reset_failed,
+    } = view;
     let paired = facts.link != Link::NotPaired;
     let idle = busy.is_none();
     // The coloured dot is text: macOS draws no item images in this menu, and a coloured title would take
@@ -299,15 +325,27 @@ fn build_menu(view: View) -> Menu {
     let unpair = Submenu::new("Unpair", idle);
     let _ = unpair.append(&confirm);
     let reset = MenuItem::with_id("reset", "Reset stuck sessions", idle, None);
+    // Held up by another reset, or by this very Nomo Desktop stuck mid-start: a restart lets go of that.
+    let reset_failed = (reset_failed && idle).then(|| {
+        MenuItem::with_id(
+            "reset-failed",
+            "Reset didn't run (held up): try again, or quit and reopen Nomo Desktop",
+            false,
+            None,
+        )
+    });
     let login = CheckMenuItem::with_id("login", "Start at login", true, facts.start_at_login, None);
     let help = MenuItem::with_id("help", "Help", true, None);
     let quit = MenuItem::with_id("quit", "Quit Nomo Desktop", true, None);
     let sep = || PredefinedMenuItem::separator();
     let (s1, s2, s3, s4) = (sep(), sep(), sep(), sep());
     let link_item: &dyn IsMenuItem = if paired { &unpair } else { &pair };
-    let items: [&dyn IsMenuItem; 12] = [
+    let mut items: Vec<&dyn IsMenuItem> = vec![
         &status, &s1, &usage, &approvals, &s2, link_item, &reset, &s3, &login, &help, &s4, &quit,
     ];
+    if let Some(failed) = &reset_failed {
+        items.insert(7, failed);
+    }
     let menu = Menu::new();
     for item in items {
         // A muda append fails only for an item already in another menu, which these never are.

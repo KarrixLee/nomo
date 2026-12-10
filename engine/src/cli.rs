@@ -230,6 +230,8 @@ fn enter_state_folder(name: &str) -> Result<(), (StatePaths, StateProblem)> {
         Ok(opened) => opened,
         Err(problem) => return Err((paths, problem)),
     };
+    // A folder that is here now is never made again by this process if it goes away (D88).
+    crate::base::fsx::keep_state_root(paths.root());
     install_panic_hook(name);
     paths.record_opened(seams.clock.now(), &opened);
     crate::hook::shim_upkeep::keep_shim_current(&process_env, !opened.is_empty());

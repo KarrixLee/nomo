@@ -36,17 +36,36 @@ const v2ev = (type: string, data: Record<string, unknown>, directory?: string) =
   ({ ev: { type, data, ...(directory ? { location: { directory } } : {}) } });
 const blobsOf = (sb: Sandbox, sid: string): Promise<Record<string, any>[]> => Promise.all(sb.relay.events().filter((e) => e.sessionId === sid).map(async (e) => ({ op: e.op, prio: e.prio, ...(e.blob ? await sb.phone.open(e.blob) : {}) })));
 const attention = async (sb: Sandbox, sid: string) => (await blobsOf(sb, sid)).filter((f) => f.prio === 1).map((f) => `${f.op} ${f.status}`);
+/** A gate the stand-in OpenCode waits at (a `waitFile` step) until the case has seen on the relay what the
+ *  steps before it send, then opens. A repaint (needsAttention, working again) is decided when the plugin's
+ *  send chain reaches it, not when its event arrives: after a fixed sleep, a chain still busy with the start
+ *  POST on a loaded runner was overtaken by the next step, or by dispose, which ends the row, and the frame
+ *  was rightly never sent (BS-AG-295 on macOS, BS-AG-302 on Linux). */
+const gate = (sb: Sandbox, name: string) => {
+  const file = join(sb.root, "tmp", `gate-${name}`);
+  return {
+    step: { waitFile: file },
+    open: async (what: string, seen: () => boolean): Promise<void> => {
+      await sb.waitFor(() => seen() || null, { what });
+      sb.write(file, "");
+    },
+  };
+};
+const raised = (sb: Sandbox, sid: string) => () => sb.relay.events().some((e) => e.sessionId === sid && e.prio === 1);
 
 spec("BS-AG-295", "a subagent's lifecycle is silent and its prompt raises attention on the root row without a hold", { env: FAST }, async (sb) => {
   const [S, C] = ["ses_295", "ses_295c"];
-  await sb.opencode({
+  const shown = gate(sb, "shown");
+  const run = sb.opencode({
     mode: "v1", client: {},
     steps: [
       ...opened(S), ev("session.created", { info: { id: C, parentID: S, title: "child" } }),
       busy(C), ev("session.idle", { sessionID: C }), ev("todo.updated", { sessionID: C, todos: [{ content: "x", status: "pending" }] }),
-      asked("per_c", C), { sleep: 300 },
+      asked("per_c", C), shown.step,
     ],
   });
+  await shown.open("the root row's needsAttention", raised(sb, S));
+  await run;
   expect(sb.relay.events().filter((e) => e.sessionId === C)).toEqual([]);
   expect(sb.relay.find("POST /v1/cc/decision")).toEqual([]);
   expect(await attention(sb, S)).toEqual(["update needsAttention"]);
@@ -55,14 +74,18 @@ spec("BS-AG-295", "a subagent's lifecycle is silent and its prompt raises attent
 spec("BS-AG-317", "a 2.x form is never held: it paints needsAttention, and its reply paints working again", async (sb) => {
   const D = join(sb.root, "work", "api");
   const S = "ses_317";
-  await sb.opencode({
+  const [shown, cleared] = [gate(sb, "shown"), gate(sb, "cleared")];
+  const run = sb.opencode({
     mode: "v2",
     steps: [
       v2ev("session.created", { sessionID: S, title: "T" }, D), v2ev("session.execution.started", { sessionID: S }),
-      v2ev("form.created", { form: { id: "frm_1", sessionID: S, fields: [{ question: "Pick", options: [{ label: "A" }] }] } }), { sleep: 200 },
-      v2ev("form.replied", { id: "frm_1", sessionID: S }), { sleep: 200 },
+      v2ev("form.created", { form: { id: "frm_1", sessionID: S, fields: [{ question: "Pick", options: [{ label: "A" }] }] } }), shown.step,
+      v2ev("form.replied", { id: "frm_1", sessionID: S }), cleared.step,
     ],
   });
+  await shown.open("the form's needsAttention", raised(sb, S));
+  await cleared.open("the row's next frame after the reply", () => sb.relay.events().filter((e) => e.sessionId === S).length >= 3);
+  await run;
   expect(sb.relay.find("POST /v1/cc/decision")).toEqual([]);
   const frames = (await blobsOf(sb, S)).map((f) => `${f.op} ${f.prio} ${f.status}`);
   expect(frames).toEqual(["start 0 working", "update 1 needsAttention", "update 0 working", "end 0 done"]);
@@ -107,7 +130,10 @@ spec("BS-AG-316", "a 2.x permission card carries the project grant and controls,
 spec("BS-AG-310", "with the local no-hold switch on, a permission paints needsAttention and is never sent as a card", { env: FAST }, async (sb) => {
   const S = "ses_310";
   sb.write("no-hold", "");
-  await sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), { sleep: 400 }] });
+  const shown = gate(sb, "shown");
+  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), shown.step] });
+  await shown.open("the needsAttention row", raised(sb, S));
+  await run;
   expect(sb.relay.find("POST /v1/cc/decision")).toEqual([]);
   expect(await attention(sb, S)).toEqual(["update needsAttention"]);
 });
@@ -115,7 +141,10 @@ spec("BS-AG-310", "with the local no-hold switch on, a permission paints needsAt
 spec("BS-AG-304", "a hold the relay did not grant falls back to the plain needsAttention row", { env: FAST }, async (sb) => {
   const S = "ses_304";
   sb.relay.on("POST /v1/cc/decision", { json: { hold: false, reason: "toggle-off" } }); // every ask, re-asks too
-  await sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), { sleep: 400 }] });
+  const shown = gate(sb, "shown");
+  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), asked("per_1", S), shown.step] });
+  await shown.open("the fallback needsAttention row", raised(sb, S));
+  await run;
   const decision = sb.relay.find("POST /v1/cc/decision");
   expect(decision.length).toBeGreaterThan(0);
   const after = sb.relay.find("POST /v1/cc/event").filter((q) => q.n > decision[0]!.n && q.json.prio === 1);

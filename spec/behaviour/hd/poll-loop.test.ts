@@ -99,31 +99,32 @@ spec("BS-HD-33", "each poll's budget is measured (4 s first contact, 2 s floor, 
   for (const h of holds) expect((await h.done).stdout).toBe(ALLOW_LINE);
 
   const lostAfter = (g: RelayRequest) => g.abortedAt! - g.at;
-  const [s1, s2, s3] = pollsOf(sb, slow!);
+  const [s1, s2] = pollsOf(sb, slow!);
   expect(s1!.abortedAt).toBeUndefined();          // 3.3 s fits the 4 s first-contact budget
   expect(lostAfter(s2!)).toBeGreaterThanOrEqual(7_800); // 3 × 3.3 s = 9.9 s, capped at 8 s
   expect(lostAfter(s2!)).toBeLessThan(9_500);
-  const [f1, f2, f3, f4] = pollsOf(sb, fast!);
+  const [f1, , f3] = pollsOf(sb, fast!);
   expect(lostAfter(f1!)).toBeGreaterThanOrEqual(3_800); // first contact: 4 s
   expect(lostAfter(f1!)).toBeLessThan(5_500);
   expect(lostAfter(f3!)).toBeGreaterThanOrEqual(1_800); // healthy round trips: the 2 s floor
   expect(lostAfter(f3!)).toBeLessThan(3_500);
 
   const pidOf = (session: string) => trace(sb, "start").find((t) => t.session_id === session)!.pid;
-  // The pause between one poll's end and the next poll: the interval plus at most the jitter (+ slack for a busy machine).
-  // At most: from the relay's own times, where a late relay only shrinks the gap it sees.
-  const gaps = [s2!.at - (s1!.at + 3_300), s3!.at - s2!.abortedAt!, f2!.at - f1!.abortedAt!, f3!.at - f2!.at, f4!.at - f3!.abortedAt!];
-  for (const gap of gaps) expect(gap).toBeLessThan(interval + jitterMax + 400);
-  // At least: from the hold's own clock (its poll-end line, then its next poll-begin), never the relay's, whose
-  // late wake-ups shrink the gap it sees although the hold waited the full interval (NOM-351).
+  // The pause between one poll's end and the next poll: the interval plus at most the jitter (+ slack for a busy
+  // machine). Both bounds on the hold's own clock: its poll-end line is written before the pause starts and its
+  // next poll-begin right after it ends, just before that GET goes out. The relay's times saw its own late
+  // wake-ups too: an arrival read late stretched a gap, an abort read late shrank one (NOM-351).
   const ownGaps = (pid: number, polls: number) => {
     const ends = trace(sb, "poll-end").filter((t) => t.pid === pid);
     const begins = trace(sb, "poll-begin").filter((t) => t.pid === pid);
     return Array.from({ length: polls - 1 }, (_, k) => begins[k + 1]!.ts - ends[k]!.ts);
   };
-  const floors = [...ownGaps(pidOf("slow"), 3), ...ownGaps(pidOf("fast"), 4)];
-  expect(floors).toHaveLength(5);
-  for (const gap of floors) expect(gap).toBeGreaterThanOrEqual(interval - 10);
+  const gaps = [...ownGaps(pidOf("slow"), 3), ...ownGaps(pidOf("fast"), 4)];
+  expect(gaps).toHaveLength(5);
+  for (const gap of gaps) {
+    expect(gap).toBeGreaterThanOrEqual(interval - 10);
+    expect(gap).toBeLessThan(interval + jitterMax + 400);
+  }
   // The budgets the hold says it used, in order.
   const budgets = (pid: number) => trace(sb, "poll-begin").filter((t) => t.pid === pid).map((t) => t.budgetMs);
   expect(budgets(pidOf("slow")).slice(0, 3)).toEqual([4_000, 8_000, 8_000]);

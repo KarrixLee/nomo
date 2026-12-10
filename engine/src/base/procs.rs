@@ -191,9 +191,34 @@ impl ParentAtStart {
 /// single spaces, control characters escaped the way `ps` escapes them. `None` when the process is gone
 /// or its arguments are unreadable.
 pub fn command_line(pid: Pid) -> Option<String> {
-    platform::command_line(pid)
-        .map(|s| js_trim(&s).to_owned())
+    trimmed(platform::command_line(pid))
+}
+
+/// A command line as [`command_line`] hands it out: trimmed, `None` when nothing is left.
+fn trimmed(line: Option<String>) -> Option<String> {
+    line.map(|s| js_trim(&s).to_owned())
         .filter(|s| !s.is_empty())
+}
+
+/// [`process`], then [`command_line`] when `read_command` accepts the facts (`None` when it does not). The
+/// helper check every hook makes (`helper::ownership::holder`). Two plain calls on Unix; Windows reads both
+/// from ONE process snapshot, as each call costs a whole snapshot there (NOM-349).
+pub fn process_and_command_line(
+    pid: Pid,
+    read_command: impl FnOnce(&Proc) -> bool,
+) -> Option<(Proc, Option<String>)> {
+    #[cfg(unix)]
+    {
+        let facts = process(pid)?;
+        let command = read_command(&facts).then(|| command_line(pid)).flatten();
+        Some((facts, command))
+    }
+    #[cfg(windows)]
+    {
+        let (facts, command) = platform::process_and_command_line(pid)?;
+        let command = read_command(&facts).then(|| trimmed(command)).flatten();
+        Some((facts, command))
+    }
 }
 
 /// The command line of every process (`ps -axo pid=,args=` in one pass), for whole-table matchers such

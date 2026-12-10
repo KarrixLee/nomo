@@ -4,13 +4,14 @@
 // the Antigravity reap/settle guards. Age gates never scale, so records are back-dated instead.
 import { expect } from "bun:test";
 import { chmodSync, rmSync } from "node:fs";
-import { crypto, expectJson, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
+import { crypto, expectJson, expectPacedByRetryAt, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const MIN = 60_000;
 const strike = (n: number, pairingId: string = TEST_PAIRING.pairingId) => JSON.stringify({ pairingId, n });
 const debt = (ts: number) => ({ lastEvent: "done", op: "done", sentDone: true, donePending: true, ts, title: "T" });
 const postsFor = (sb: Sandbox, id: string) => sb.relay.find("POST /v1/cc/event").filter((r) => r.json?.sessionId === id);
+
 const at = () => new Date().toISOString();
 const ev = (type: string, extra: object = {}) => ({ timestamp: at(), type: "event_msg", payload: { type, ...extra } });
 const sealed = (sb: Sandbox, status = "working") =>
@@ -202,12 +203,7 @@ spec("BS-WDB-53", "with a read-only sessions dir the idle reap still stops at 5 
   expect(tries.slice(0, 5).map((t) => t.attempts)).toEqual([0, 1, 2, 3, 4]); // the count held in memory
   const slow = tries.slice(5, 11);
   expect(slow.map((t) => t.backoffMs)).toEqual([1, 2, 4, 8, 12, 12].map((k) => k * POLL));
-  // The spacing between the tries' STARTS, on the helper's own clock: a trace line is written after its POST
-  // returns, so `ts - ms` is when that POST began, and the back-off is armed from the sweep that sent it. Line
-  // times alone undercount the gap by the earlier POST's own duration (a 42 ms POST on a loaded runner read
-  // as a 160 ms gap after a 200 ms back-off, NOM-363).
-  const began = (t: Record<string, any>) => t.ts - t.ms;
-  for (let i = 1; i < slow.length; i++) expect(began(slow[i]!) - began(slow[i - 1]!)).toBeGreaterThanOrEqual(slow[i - 1]!.backoffMs - 20);
+  expectPacedByRetryAt(slow, tries[4]);
   expect(postsFor(sb, "d1").every((r) => r.json.op === "done" && r.headers["x-cc-role"] === "watchdog")).toBe(true);
   expect([reap, owed].map((p) => sb.file(p).text)).toEqual(before);
 });
