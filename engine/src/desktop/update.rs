@@ -58,6 +58,12 @@ pub const MAX_ATTEMPTS: u32 = 2;
 /// The checksums the release ships beside the binaries (`plugin/bin/SHA256SUMS`).
 const SUMS_FILE: &str = "SHA256SUMS";
 
+/// Claude Code's hook launcher on Windows (`plugin/bin/nomo-hook.exe`, NOM-333): a byte copy of the engine that
+/// `SHA256SUMS` does not list (`tools/check-shipped-binaries.sh`), so it is checked against the engine's line.
+/// Its hooks start a helper from it, so this is how a Claude Code hook reaches the update.
+const HOOK_LAUNCHER: &str = "nomo-hook.exe";
+const ENGINE_PUBLISHED: &str = "nomo-windows-x86_64.exe";
+
 /// In the state folder: touched when a busy run writes its trace line. Hooks that want a helper while an
 /// install holds the lock (the health wait, a long `nomo setup`) each start a `desktop-update` that finds it
 /// busy; at most one line per [`BUSY_TRACE_EVERY`] keeps them from filling the trace.
@@ -424,6 +430,11 @@ fn shipped(sums: &str, file: &Path) -> Result<String, String> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("an unnamed file")?;
+    let name = if name == HOOK_LAUNCHER {
+        ENGINE_PUBLISHED
+    } else {
+        name
+    };
     let want = listed(sums, name).ok_or_else(|| format!("{SUMS_FILE} does not list {name}"))?;
     let got = sha256_of(file).map_err(|e| format!("{name}: {e}"))?;
     if got.eq_ignore_ascii_case(want) {
@@ -946,6 +957,30 @@ mod tests {
         let lines = trace_lines(&paths);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[1]["result"], "kept");
+    }
+
+    /// Claude Code's hooks run `bin/nomo-hook.exe` (NOM-333), which `SHA256SUMS` does not list: checked against
+    /// the engine's line, so its update installs; a launcher with other bytes is never copied.
+    #[test]
+    fn the_claude_code_hook_launcher_updates_too() {
+        let tmp = TestDir::new("update-launcher");
+        let (paths, dir) = installed_old(&tmp);
+        let launcher =
+            plugin(&tmp, "engine new", Some("desktop new"), true).with_file_name(HOOK_LAUNCHER);
+        write(&launcher, "engine from another build");
+        let Outcome::NotShipped(why) = run_settled(&dir, &launcher, NEW, &paths) else {
+            panic!("a launcher SHA256SUMS does not match was installed");
+        };
+        assert!(why.contains("is not the file"), "{why}");
+        write(&launcher, "engine new");
+        assert_eq!(
+            run_settled(&dir, &launcher, NEW, &paths),
+            Outcome::Updated(DesktopStart::Skipped)
+        );
+        assert_eq!(
+            std::fs::read_to_string(Installed::at(&dir).engine).unwrap(),
+            "engine new"
+        );
     }
 
     /// A newer version, or the same version, in the folder is never touched; a pair that is not what the
