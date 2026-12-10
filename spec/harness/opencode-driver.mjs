@@ -16,7 +16,7 @@
 //        · {touch: path} (create the file: tells the case the steps before it were delivered)
 //        · {listeners: label} · {sigint: true}
 //        · {killBridge: true} (SIGKILL this process's `opencode-bridge` child: the plugin's engine dies mid-session;
-//          found with ps, on Windows with CIM, run with the runner's own profile folders from scenario.host)
+//          found with ps, on Windows with CIM)
 //   v2 with `instances: [dir, …]`: ONE server hosting several directories (the 2.x background service), one
 //        `setup(ctx)` per directory, each with its own stream. `{ev, i}` goes to instance i (default 0);
 //        `{dispose: i}` runs that instance's cleanup now (the others keep the shared bridge).
@@ -127,13 +127,11 @@ for (const step of s.steps ?? []) {
   } else if ("listeners" in step) {
     listeners(step.listeners);
   } else if ("killBridge" in step) {
-    // Windows has no ps: the process table's parent pids come from CIM (as the harness's helpersOf reads it),
-    // in the runner's own profile (scenario.host): in the sandbox's empty one PowerShell builds its module
-    // cache first, which outlasted the case's wait.
+    // Windows has no ps: the process table's parent pids come from CIM (as the harness's helpersOf reads it).
     const ps = process.platform === "win32"
       ? spawnSync(`${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`, ["-NoProfile", "-NonInteractive", "-Command",
         `Get-CimInstance Win32_Process -Filter "ParentProcessId = ${process.pid}" | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)" }`],
-      { encoding: "utf8", env: { ...process.env, ...s.host }, stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }).stdout ?? ""
+      { encoding: "utf8" }).stdout ?? ""
       : spawnSync("/bin/ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8" }).stdout ?? "";
     const pids = ps.split(/\r?\n/).map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean)
       .filter((m) => Number(m[2]) === process.pid && m[3].includes("opencode-bridge")).map((m) => Number(m[1]));
