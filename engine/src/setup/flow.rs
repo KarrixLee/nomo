@@ -136,6 +136,12 @@ impl Ctx {
             " usage",
             "stop or resume sending your usage limits (`usage off`, `usage on`)",
         ));
+        if cfg!(windows) {
+            u.push(self.row(
+                " update",
+                "update Nomo Desktop now (`update --check` only checks)",
+            ));
+        }
         u.push(self.row(
             " uninstall",
             "remove Nomo from the agents you name (see below)",

@@ -78,6 +78,19 @@ const ENTRIES: &[&str] = &[
     "usage",
     // Started by a hook in place of the helper when this build is newer than Windows' installed copy.
     crate::desktop::update::ENTRY,
+    // `nomo update`: Nomo Desktop's signed self-update on a Windows computer with no agent plugin (NOM-368).
+    crate::desktop::self_update::ENTRY,
+];
+
+/// The user commands' entry names ([`user_command`]).
+const USER_COMMANDS: &[&str] = &[
+    "pair",
+    "unpair",
+    "reset",
+    "status-cmd",
+    "opencode-update",
+    "usage",
+    "update",
 ];
 
 /// One of the user commands, by its entry name.
@@ -88,6 +101,7 @@ fn user_command(name: &str, args: &[String]) -> i32 {
         "reset" => crate::commands::reset::main(args),
         "status-cmd" => crate::commands::status::main(args),
         "usage" => crate::commands::usage::main(args),
+        "update" => crate::desktop::self_update::main(args),
         _ => crate::commands::opencode_update::main(args),
     }
 }
@@ -201,14 +215,12 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             0
         }
         // The user commands (M9): interactive, they never read stdin and set their own exit code.
-        Some(name @ ("pair" | "unpair" | "reset" | "status-cmd" | "opencode-update" | "usage")) => {
-            user_command(
-                name,
-                &args
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>(),
-            )
-        }
+        Some(name) if USER_COMMANDS.contains(&name) => user_command(
+            name,
+            &args
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+        ),
         Some(name) if STDIN_ENTRIES.contains(&name) => {
             // Errors are swallowed: a hook exits 0 whatever happens (the hook contract).
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
@@ -253,7 +265,7 @@ fn refuse(
     mut args: impl Iterator<Item = OsString>,
 ) -> i32 {
     let command = match entry {
-        "pair" | "unpair" | "reset" | "status-cmd" | "opencode-update" | "usage" => true,
+        name if USER_COMMANDS.contains(&name) => true,
         "cc-permission" | "codex-permission" => args
             .next()
             .is_some_and(|a| crate::hold::approvals::Switch::parse(a.to_str()).is_some()),

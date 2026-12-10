@@ -93,6 +93,13 @@ pub const DEV_TEST_KEY: TrustedKey = TrustedKey {
     ],
 };
 
+/// Has the owner's main key replaced its placeholder? Until it has, `nomo update` refuses to run at all
+/// ("not configured", no network call): an updater that can never verify anything must not look like one that
+/// checked and found nothing.
+pub fn release_keys_configured() -> bool {
+    MAIN_KEY.point != [0; 65]
+}
+
 /// The keys this build trusts: main and backup, plus the test key in a developer's build.
 pub fn trusted_keys() -> &'static [TrustedKey] {
     if DEV_BUILD {
