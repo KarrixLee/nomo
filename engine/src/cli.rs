@@ -76,6 +76,8 @@ const ENTRIES: &[&str] = &[
     "opencode-update",
     "opencode-bridge",
     "usage",
+    // Started by a hook in place of the helper when this build is newer than Windows' installed copy.
+    crate::desktop::update::ENTRY,
 ];
 
 /// One of the user commands, by its entry name.
@@ -120,6 +122,8 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
         // The OpenCode plugin's engine half (plan 3.9): a long-lived child of the plugin, speaking JSON lines
         // on stdin/stdout until stdin ends.
         Some("opencode-bridge") => crate::opencode_bridge::main(),
+        // Windows: bring the installed copy up to this build, then start the helper from it (desktop/update.rs).
+        Some(crate::desktop::update::ENTRY) => crate::desktop::update::main(),
         Some("setup") => crate::setup::main(args), // the installer (NOM-340), never an ENTRIES entry
         Some("--entries") => {
             write_lines(IMPLEMENTED.iter().copied());

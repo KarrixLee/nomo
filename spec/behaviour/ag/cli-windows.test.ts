@@ -116,14 +116,16 @@ spec("BS-AG-809", "installer on Windows: each copy is checked in the install fol
   ]);
   expect(readdirSync(p.installed).sort()).toEqual(["build-stamp", "nomo-desktop.exe", "nomo.exe"]);
 
-  // The file beside the engine is not the one the bootstrap checked: refused, the installed pair kept (its
-  // build-stamp is not: an install that did not finish reads as another build, desktop/install.rs).
+  // The file beside the engine is not the one the bootstrap checked: refused, the installed pair and its
+  // build-stamp put back (desktop/install.rs `install_staged`).
+  const stampBefore = readFileSync(join(p.installed, "build-stamp"), "utf8");
   writeFileSync(companion, "something put there after the check");
   const swapped = await setup("the release the bootstrap checked");
   expect(swapped.exitCode).toBe(1);
   expect(swapped.stderr).toContain("is not the file that was checked");
   expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe(v2);
   expect(readdirSync(p.installed).some((n) => n.endsWith(".new"))).toBe(false);
+  expect(readFileSync(join(p.installed, "build-stamp"), "utf8")).toBe(stampBefore);
 
   // Hashes that are not two SHA-256s are refused, never read as "unchecked".
   const odd = await sb.exec([p.engine, "setup", "--yes"], { env: { ...p.env, NOMO_AI_SHA256: "not-a-hash" } });
@@ -148,4 +150,56 @@ spec("BS-AG-809", "installer on Windows: each copy is checked in the install fol
   expect(rows(again.stdout)).toEqual([{ agent: "nomo", ok: true, action: "skipped", reason: "nothing to remove" }]);
   // A sign-in entry left behind with the folder gone is still removed (here: left alone, a test run).
   expect(again.stderr).toContain("left the sign-in entry alone (NOMO_SKIP_WATCHDOG=1, a test run)");
+});
+
+spec("BS-AG-811", "Nomo Desktop follows the plugin on Windows: `desktop-update` (what a hook of a newer build starts instead of the helper) replaces an older version's installed copy with the engine and Nomo Desktop beside it, checked against the SHA256SUMS beside them, and traces the builds; the same build is left alone, a newer one is never replaced, and a pair SHA256SUMS does not list is never copied", WINDOWS, async (sb) => {
+  const p = profile(sb);
+  const companion = join(p.cache, "nomo-desktop-windows-x86_64.exe");
+  const stampFile = join(p.installed, "build-stamp");
+  const trace = join(p.env.NOMO_CC_DIR, "session-trace.log");
+  const updates = (result: string) =>
+    existsSync(trace)
+      ? readFileSync(trace, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.event === "desktop-update" && l.result === result)
+      : [];
+  // The release's checksums beside the plugin's pair, as plugin/bin/SHA256SUMS ships them.
+  const sums = () =>
+    writeFileSync(join(p.cache, "SHA256SUMS"), `${sha(readFileSync(p.engine))}  nomo-windows-x86_64.exe\n${sha(readFileSync(companion))}  nomo-desktop-windows-x86_64.exe\n`);
+  const update = () => sb.exec([p.engine, "desktop-update"], { env: p.env });
+  expect((await sb.exec([p.engine, "setup", "--yes"], { env: p.env })).exitCode).toBe(0);
+  const mine = `${(await sb.exec([p.engine, "--version"])).stdout.trim()} ${(await sb.exec([p.engine, "--build-stamp"])).stdout.trim()}`;
+  expect(readFileSync(stampFile, "utf8").trim()).toBe(mine);
+
+  // This very build is installed: nothing to do (one `kept` line).
+  writeFileSync(companion, "Nomo Desktop, the next build");
+  sums();
+  expect((await update()).exitCode).toBe(0);
+  expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe(DESKTOP);
+  expect(updates("kept").length).toBe(1);
+
+  // An older version: a pair SHA256SUMS does not list is never copied.
+  writeFileSync(stampFile, "0.0.1 older");
+  writeFileSync(companion, "a Nomo Desktop from a half-done pull");
+  expect((await update()).exitCode).toBe(0);
+  expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe(DESKTOP);
+  expect(readFileSync(stampFile, "utf8").trim()).toBe("0.0.1 older");
+  expect(updates("failed")).toEqual([expect.objectContaining({ from: "0.0.1 older", to: mine, attempt: 1 })]);
+
+  // The listed pair: replaced (its retry), nothing left aside, one `updated` line.
+  writeFileSync(companion, "Nomo Desktop, the next build");
+  sums();
+  expect((await update()).exitCode).toBe(0);
+  expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe("Nomo Desktop, the next build");
+  expect(readFileSync(join(p.installed, "nomo.exe")).equals(readFileSync(p.engine))).toBe(true);
+  expect(readFileSync(stampFile, "utf8").trim()).toBe(mine);
+  expect(readdirSync(p.installed).sort()).toEqual(["build-stamp", "nomo-desktop.exe", "nomo.exe"]);
+  expect(updates("updated")).toEqual([expect.objectContaining({ from: "0.0.1 older", to: mine, attempt: 2, desktop: "skipped" })]);
+
+  // A newer version installed: never replaced by this older one.
+  writeFileSync(stampFile, "999.0.0 newer");
+  writeFileSync(companion, "an older Nomo Desktop");
+  sums();
+  expect((await update()).exitCode).toBe(0);
+  expect(readFileSync(join(p.installed, "nomo-desktop.exe"), "utf8")).toBe("Nomo Desktop, the next build");
+  expect(readFileSync(stampFile, "utf8").trim()).toBe("999.0.0 newer");
+  expect(updates("updated").length).toBe(1);
 });
