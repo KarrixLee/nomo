@@ -96,20 +96,20 @@ fn facts(pid: Pid, p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> Proc {
     }
 }
 
-/// `pid` read straight from the kernel ([`windows_direct::read`]). Pid 0 is the idle pseudo-process, never a
-/// real one: gone.
+/// `pid` read straight from the kernel ([`windows_direct::read`]), its command line too when `with_command` and
+/// it is our own user's ([`command_of`]). Pid 0 is the idle pseudo-process, never a real one: gone.
 fn read(pid: Pid, with_command: bool) -> Opened {
     if pid.0 == 0 {
         return Opened::Gone;
     }
-    windows_direct::read(pid.0, with_command)
+    windows_direct::read(pid.0, my_owner().filter(|_| with_command))
 }
 
 /// This process's owner (its token's user SID), for "same user as us?" ([`proc_of`]).
 /// Read once per process: a token's user never changes.
 fn my_owner() -> Option<&'static [u8]> {
     static MINE: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
-    MINE.get_or_init(|| match read(Pid::current(), false) {
+    MINE.get_or_init(|| match windows_direct::read(Pid::current().0, None) {
         Opened::Read(facts) => facts.owner,
         Opened::Gone | Opened::Refused => None,
     })
@@ -163,13 +163,11 @@ fn proc_of(pid: Pid, opened: &Opened, mine: Option<&[u8]>) -> Option<Proc> {
 /// The command line of a pid read directly, joined like `ps -o args=` ([`joined_args`]); only for a process of
 /// our own user. The kernel would hand over another user's too (it needs only the limited access right), but
 /// sysinfo's read of the other process's memory never could, and macOS answers only for our own uid: no matcher
-/// ever sees another user's agents.
+/// ever sees another user's agents: [`windows_direct::read`] copies it only for a process [`my_owner`] owns.
 fn command_of(opened: &Opened) -> Option<String> {
     match opened {
-        Opened::Read(facts) if my_owner().is_some() && facts.owner.as_deref() == my_owner() => {
-            joined_args(facts.command.as_deref()?)
-        }
-        Opened::Read(_) | Opened::Gone | Opened::Refused => None,
+        Opened::Read(facts) => joined_args(facts.command.as_deref()?),
+        Opened::Gone | Opened::Refused => None,
     }
 }
 
@@ -302,13 +300,19 @@ pub(super) fn verified_parent(pid: Pid) -> Option<(Pid, UnixSeconds)> {
     (started.0 <= child_started.0).then_some((parent, started))
 }
 
-/// `pid` still runs the process that started at `started`. A pid that refuses even the least access right is
-/// "unknown", so true, as a failed snapshot was: an approval hold is never abandoned on a guess.
+/// `pid` still runs the process that started at `started` ([`runs_since`]).
 pub(super) fn still_running(pid: Pid, started: UnixSeconds) -> bool {
-    match read(pid, false) {
+    runs_since(&read(pid, false), started)
+}
+
+/// A read pid is still the process that started at `started`. One that refuses even the least access right has
+/// no start time to compare, so false, as the snapshot this read replaces gave for a process whose start time it
+/// could not read: a dead approval parent's pid handed to a SYSTEM process must withdraw the card, not hold it
+/// to its deadline.
+fn runs_since(opened: &Opened, started: UnixSeconds) -> bool {
+    match opened {
         Opened::Read(facts) => facts.created.and_then(started_at_ticks) == Some(started),
-        Opened::Refused => true,
-        Opened::Gone => false,
+        Opened::Refused | Opened::Gone => false,
     }
 }
 
@@ -553,6 +557,32 @@ mod tests {
             assert_eq!(trimmed_command_line(pid), None);
             assert!(!terminate(pid));
         }
+    }
+
+    #[test]
+    fn only_a_read_start_that_matches_still_runs() {
+        let started = UnixSeconds(1_800_000_000);
+        let ticks = |secs: u64| Some((secs + 11_644_473_600) * 10_000_000);
+        let read_at = |created| {
+            Opened::Read(windows_direct::Facts {
+                parent: 8,
+                created,
+                owner: None,
+                command: None,
+            })
+        };
+        assert!(runs_since(&read_at(ticks(1_800_000_000)), started));
+        assert!(
+            !runs_since(&read_at(ticks(1_800_000_001)), started),
+            "a reused pid"
+        );
+        assert!(
+            !runs_since(&read_at(None), started),
+            "no start time to match"
+        );
+        // A dead approval parent's pid now held by a SYSTEM process that refuses us: gone, never held open.
+        assert!(!runs_since(&Opened::Refused, started));
+        assert!(!runs_since(&Opened::Gone, started));
     }
 
     /// Poll `f` for up to 5 s (a spawn or an exit reaches the process table a moment late).

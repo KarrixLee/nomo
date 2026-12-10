@@ -61,7 +61,8 @@ pub(super) struct Facts {
     pub(super) created: Option<u64>,
     /// Its owner: the bytes of its token's user SID; `None` when the token cannot be opened (another user's).
     pub(super) owner: Option<Vec<u8>>,
-    /// Its command line as the kernel keeps it, UTF-16, when it was asked for and could be read.
+    /// Its command line as the kernel keeps it, UTF-16, when it was asked for, the process has the owner given
+    /// and the text could be read.
     pub(super) command: Option<Vec<u16>>,
 }
 
@@ -75,9 +76,15 @@ const COMMAND_FIRST_WORDS: usize = 512;
 const TOKEN_USER_WORDS: usize =
     (size_of::<TOKEN_USER>() + SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u64>());
 
-/// Read `pid` directly (see the module notes). `with_command`: read its command line too.
+/// Read `pid` directly (see the module notes). `command_if_owner`: our own owner SID, to read the command line
+/// too, of a process that SID owns only (another user's text is never copied into this process).
 #[expect(unsafe_code, reason = "the audited one-pid read, NOM-374")]
-pub(super) fn read(pid: u32, with_command: bool) -> Opened {
+pub(super) fn read(pid: u32, command_if_owner: Option<&[u8]>) -> Opened {
+    // Every Windows pid is a multiple of 4, and the kernel ignores a pid's two low bits when it opens one, so
+    // pid 4n + 1 would open 4n, and a refusal could not say which pid refused: no such pid, so gone.
+    if !pid.is_multiple_of(4) {
+        return Opened::Gone;
+    }
     // SAFETY: `OpenProcess` takes three plain values and reads or writes no memory of ours. The handle it
     // returns, when not null, is owned by the `OwnedHandle` built from it next.
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -109,13 +116,12 @@ pub(super) fn read(pid: u32, with_command: bool) -> Opened {
             std::ptr::null_mut(),
         )
     };
-    // The kernel ignores a pid's two low bits when it opens one, so pid 4n + 1 opens 4n: only the pid asked
-    // for counts.
     if status < 0 {
         return Opened::Refused;
     }
-    // An exited process that a handle someone holds keeps in existence is gone, as it is to the process-table
-    // snapshot this read replaces (a hard stop's "is it still running?" depends on that).
+    // Only the pid asked for counts (see the low-bits note above). An exited process that a handle someone
+    // holds keeps in existence is gone, as it is to the process-table snapshot this read replaces (a hard
+    // stop's "is it still running?" depends on that).
     if usize::try_from(pid).ok() != Some(basic.UniqueProcessId)
         || basic.ExitStatus != STATUS_PENDING
     {
@@ -168,7 +174,7 @@ pub(super) fn read(pid: u32, with_command: bool) -> Opened {
         })
         .flatten();
 
-    let command = with_command
+    let command = (command_if_owner.is_some() && owner.as_deref() == command_if_owner)
         .then(|| {
             let mut buf = vec![0u64; COMMAND_FIRST_WORDS];
             for _ in 0..2 {
@@ -272,6 +278,7 @@ fn unicode_string(buf: &[u64], written: u32) -> Option<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Foundation::STATUS_ACCESS_DENIED;
 
     /// A `UNICODE_STRING` answer laid out in a word buffer as the kernel lays it out: the struct, then its text.
     fn answer(text: &str) -> (Vec<u64>, u32) {
@@ -309,6 +316,57 @@ mod tests {
         let mut buf = buf;
         buf[1] = buf[1].wrapping_add(4096);
         assert_eq!(unicode_string(&buf, written), None);
+    }
+
+    #[test]
+    fn a_unicode_string_answer_with_a_bad_pointer_or_length_is_refused() {
+        let (mut buf, written) = answer("exe a");
+        // A text pointer below the buffer: refused, no wrap-around.
+        let at = buf[1];
+        buf[1] = at.wrapping_sub(64);
+        assert_eq!(unicode_string(&buf, written), None);
+        buf[1] = 0;
+        assert_eq!(unicode_string(&buf, written), None);
+        // An odd byte length: the trailing half unit is dropped, never read as a whole one.
+        buf[1] = at;
+        buf[0] = (buf[0] & !0xFFFF) | 9;
+        assert_eq!(
+            unicode_string(&buf, written).map(|t| String::from_utf16(&t).unwrap()),
+            Some("exe ".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_larger_buffer_only_for_a_short_answer_within_the_cap() {
+        let max = u32::try_from(COMMAND_MAX_BYTES).unwrap();
+        let grown =
+            larger_buffer(STATUS_INFO_LENGTH_MISMATCH, 10_000, COMMAND_FIRST_WORDS).unwrap();
+        assert_eq!(grown.len(), 1_250);
+        assert!(larger_buffer(STATUS_BUFFER_TOO_SMALL, max, COMMAND_FIRST_WORDS).is_some());
+        assert!(larger_buffer(STATUS_BUFFER_OVERFLOW, max, COMMAND_FIRST_WORDS).is_some());
+        assert_eq!(
+            larger_buffer(STATUS_INFO_LENGTH_MISMATCH, max + 1, COMMAND_FIRST_WORDS),
+            None,
+            "over the cap"
+        );
+        assert_eq!(
+            larger_buffer(STATUS_INFO_LENGTH_MISMATCH, u32::MAX, COMMAND_FIRST_WORDS),
+            None
+        );
+        assert_eq!(
+            larger_buffer(STATUS_INFO_LENGTH_MISMATCH, 4_096, COMMAND_FIRST_WORDS),
+            None,
+            "fits already"
+        );
+        assert_eq!(
+            larger_buffer(STATUS_INFO_LENGTH_MISMATCH, 100, COMMAND_FIRST_WORDS),
+            None
+        );
+        // Not "too small", so no second try whatever size it names.
+        assert_eq!(
+            larger_buffer(STATUS_ACCESS_DENIED, 10_000, COMMAND_FIRST_WORDS),
+            None
+        );
     }
 
     #[test]

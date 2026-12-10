@@ -183,7 +183,8 @@ impl ParentAtStart {
     }
 
     /// The parent has gone away since [`ParentAtStart::read`]: its pid no longer runs a process that
-    /// started when it did. A pid that refuses to be read is "unknown", never gone.
+    /// started when it did. A pid that refuses to be read has no start time to match, so it is gone: a SYSTEM
+    /// process that took a dead parent's pid never keeps a hold open.
     #[cfg(windows)]
     pub fn gone(&self) -> bool {
         self.started_at

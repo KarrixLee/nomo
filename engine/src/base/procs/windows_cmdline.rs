@@ -15,64 +15,69 @@
 //! - after a quote, every third quote in an unbroken run is a literal `"` and leaves quote mode (`"a""b"` reads
 //!   `a"b`, now outside quotes), and a run that closed and reopened ends outside quotes.
 
+const SPACE: u16 = 0x20;
+const TAB: u16 = 0x09;
+const QUOTE: u16 = 0x22;
+const BACKSLASH: u16 = 0x5C;
+
 /// Space and tab, the only separators `CommandLineToArgvW` knows.
-fn is_blank(c: char) -> bool {
-    c == ' ' || c == '\t'
+fn is_blank(u: u16) -> bool {
+    u == SPACE || u == TAB
 }
 
 /// The command line in `raw` (UTF-16, up to its first NUL) as its arguments joined by single spaces; `None` when
 /// it is empty (`CommandLineToArgvW` would answer with OUR program's path, which says nothing about the process).
-/// Unpaired surrogates read as U+FFFD, as sysinfo's per-argument `to_string_lossy` gave them: no separator is
-/// ever part of a surrogate pair, so decoding the whole line first is the same.
+/// The split runs on the UTF-16 units, as shell32's does, and each argument is decoded on its own afterwards,
+/// unpaired surrogates as U+FFFD, as sysinfo's per-argument `to_string_lossy` gave them: a `"` the split removes
+/// can join two surrogate halves into one character (`x a\u{D83D}"\u{DE00}` reads `x a😀`).
 pub(super) fn joined_args(raw: &[u16]) -> Option<String> {
     let end = raw.iter().position(|u| *u == 0).unwrap_or(raw.len());
-    let line = String::from_utf16_lossy(raw.get(..end)?);
-    let mut chars = line.chars().peekable();
-    chars.peek()?;
-    let mut out = String::with_capacity(line.len());
-    if chars.next_if_eq(&'"').is_some() {
-        out.extend(chars.by_ref().take_while(|c| *c != '"'));
+    let mut units = raw.get(..end)?.iter().copied().peekable();
+    units.peek()?;
+    let mut name = Vec::new();
+    if units.next_if_eq(&QUOTE).is_some() {
+        name.extend(units.by_ref().take_while(|u| *u != QUOTE));
     } else {
-        while let Some(c) = chars.next_if(|c| !is_blank(*c)) {
-            out.push(c);
+        while let Some(u) = units.next_if(|u| !is_blank(*u)) {
+            name.push(u);
         }
     }
-    while chars.next_if(|c| is_blank(*c)).is_some() {}
-    if chars.peek().is_none() {
-        return Some(out);
+    let mut args = vec![name];
+    while units.next_if(|u| is_blank(*u)).is_some() {}
+    if units.peek().is_some() {
+        args.push(Vec::new());
     }
-    out.push(' ');
     // `quotes`: 0 outside quotes, 1 inside, 2 just closed (a third quote in the same run is a literal one).
-    // `backslashes`: how many backslashes `out` ends with since the last other character.
+    // `backslashes`: how many backslashes the argument ends with since the last other unit.
     let (mut quotes, mut backslashes) = (0u8, 0usize);
-    while let Some(c) = chars.next() {
-        match c {
-            c if is_blank(c) && quotes == 0 => {
+    while let Some(u) = units.next() {
+        let Some(arg) = args.last_mut() else { break };
+        match u {
+            u if is_blank(u) && quotes == 0 => {
                 backslashes = 0;
-                while chars.next_if(|c| is_blank(*c)).is_some() {}
-                if chars.peek().is_some() {
-                    out.push(' ');
+                while units.next_if(|u| is_blank(*u)).is_some() {}
+                if units.peek().is_some() {
+                    args.push(Vec::new());
                 }
             }
-            '\\' => {
-                out.push('\\');
+            BACKSLASH => {
+                arg.push(BACKSLASH);
                 backslashes += 1;
             }
-            '"' => {
-                // Each backslash is one byte, so cutting `drop` bytes removes exactly that many of them.
+            QUOTE => {
                 let escaped = backslashes % 2 == 1;
                 let drop = backslashes / 2 + usize::from(escaped);
-                out.truncate(out.len().saturating_sub(drop));
+                arg.truncate(arg.len().saturating_sub(drop));
                 if escaped {
-                    out.push('"');
+                    arg.push(QUOTE);
                 } else {
                     quotes += 1;
                 }
                 backslashes = 0;
-                while chars.next_if_eq(&'"').is_some() {
+                while units.next_if_eq(&QUOTE).is_some() {
                     quotes += 1;
                     if quotes == 3 {
-                        out.push('"');
+                        arg.push(QUOTE);
                         quotes = 0;
                     }
                 }
@@ -80,13 +85,14 @@ pub(super) fn joined_args(raw: &[u16]) -> Option<String> {
                     quotes = 0;
                 }
             }
-            c => {
-                out.push(c);
+            u => {
+                arg.push(u);
                 backslashes = 0;
             }
         }
     }
-    Some(out)
+    let args: Vec<String> = args.iter().map(|a| String::from_utf16_lossy(a)).collect();
+    Some(args.join(" "))
 }
 
 #[cfg(test)]
@@ -168,6 +174,9 @@ mod tests {
         );
         let lone = [0x65, 0x20, 0xD800, 0x20, 0x66];
         assert_eq!(joined_args(&lone).as_deref(), Some("e \u{FFFD} f"));
+        // A removed quote between two surrogate halves joins them, as shell32's split on UTF-16 units does.
+        let halves = [0x78, 0x20, 0x61, 0xD83D, 0x22, 0xDE00];
+        assert_eq!(joined_args(&halves).as_deref(), Some("x a\u{1F600}"));
         assert_eq!(
             split("exe ünï cødé 日本").as_deref(),
             Some("exe ünï cødé 日本")
