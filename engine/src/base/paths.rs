@@ -347,6 +347,12 @@ impl StatePaths {
     pub fn login_item_switch(&self) -> PathBuf {
         self.file("login-item-switch")
     }
+    /// Windows: Nomo Desktop's tray glyph `tray-<state>.ico` (`connected`, `disconnected`), a copy of the one
+    /// built into it, written when missing or different (NOM-339): Windows picks the frame for the screen's
+    /// scaling only when it loads an icon from a file.
+    pub fn tray_glyph(&self, state: &str) -> PathBuf {
+        self.file(&format!("tray-{state}.ico"))
+    }
     pub fn cursor_ignored_dir(&self) -> PathBuf {
         self.file("cursor-ignored")
     }

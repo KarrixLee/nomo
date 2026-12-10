@@ -341,8 +341,8 @@ agy does not report them. Your phone's pull-to-refresh can ask for one fresh rea
 `usage-refresh` command. It is checked like every phone command (your phone's seal, under 2 minutes old,
 never replayed), names no session, does nothing else, and is honored at most once a minute.
 Your agent's usage command (`/nomo-cc:usage off`, `$nomo-usage off`, `/nomo-usage off`, `/nomo:usage off`),
-`nomo usage off` (on Windows, which has no short command or menu yet: `npx nomo-ai usage off`), or Nomo
-Desktop's "Send usage from this computer" (macOS menu bar) turns all of this off; each writes the
+`nomo usage off` (on Windows, which has no short command yet: `npx nomo-ai usage off`), or Nomo
+Desktop's "Send usage from this computer" (macOS menu bar, Windows tray) turns all of this off; each writes the
 same `no-usage` file (`touch ~/.config/cc-status/no-usage` still works). A running watchdog notices the
 change within one loop: one last sealed upload with an empty list then tells your phone this computer no
 longer reports usage, and turning it back on reads and sends at once. `status` shows the last reading, its source,
@@ -922,11 +922,18 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   the item comes back on).
   Both programs start with no console window. A watchdog is asked to stop through `watchdog.stop`, an older
   Nomo Desktop through `companion.stop`, and either is stopped hard only if it is still running 5 s later.
-  On macOS, Nomo Desktop shows a menu bar icon (no Dock icon, no window, no web view): the link status,
-  usage and approvals switches, pair and unpair, reset, start at login and help. Every item is also a
+  Nomo Desktop shows a menu bar icon on macOS and a tray icon on Windows (no Dock or taskbar button, no
+  window, no web view), with one menu, the same code on both: the link status, usage and approvals
+  switches, pair and unpair, reset, start at login ("Start with Windows") and help. Every item is also a
   command (`pair`, `unpair`, `reset`, `usage`, your agent's approvals command), and the menu writes the
-  same files they do. Quit closes the icon and Nomo Desktop only; the watchdog goes back to stopping when
-  idle.
+  same files they do; the commands it starts run with no console window. Quit closes the icon and Nomo
+  Desktop only; the watchdog goes back to stopping when idle. On Windows, turning "Start with Windows" off
+  removes the `Run` value and closes Nomo Desktop too. If you turned it off in Task Manager, the menu says
+  "turned off in Windows Settings" and Nomo never switches it back on. Windows 11 puts a new tray icon among
+  the hidden icons, and no program can promote it (Nomo never writes the undocumented `IsPromoted` value):
+  click ^ by the clock, or turn it on in Settings > Personalization > Taskbar > Other system tray icons.
+  The icon's two `.ico` files are copied into the state folder (`tray-connected.ico`,
+  `tray-disconnected.ico`), because Windows picks the frame for the screen's scaling only from a file.
 - <a id="lan-fast-path"></a>**LAN fast path.** When the phone is on the same network, the watchdog hosts
   a small HTTP listener so commands and answers arrive in <200 ms instead of riding the next relay
   response (~5–12 s). It is strictly additive: the relay leg runs in parallel and stays canonical, so

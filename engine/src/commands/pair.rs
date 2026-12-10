@@ -456,18 +456,7 @@ pub fn build_pair_url(
 /// file with the default browser), detached and never waited on. `false` on any other platform or a spawn
 /// failure: the caller prints the saved path instead.
 fn open_in_browser(path: &Path) -> bool {
-    // Never a PATH lookup from the user's project folder (plan D86): macOS's `open` and Windows' Explorer
-    // are fixed, `xdg-open` is resolved on an absolute PATH entry.
-    let program = if cfg!(target_os = "macos") {
-        PathBuf::from("/usr/bin/open")
-    } else if cfg!(target_os = "linux") {
-        match crate::base::program::find_program("xdg-open", &crate::base::paths::process_env) {
-            Ok(program) => program,
-            Err(_) => return false,
-        }
-    } else if cfg!(windows) {
-        windows_folder(&crate::base::paths::process_env).join("explorer.exe")
-    } else {
+    let Some(program) = browser_program() else {
         return false;
     };
     std::process::Command::new(program)
@@ -477,6 +466,22 @@ fn open_in_browser(path: &Path) -> bool {
         .stderr(std::process::Stdio::null())
         .spawn()
         .is_ok()
+}
+
+/// The program that opens a file or a URL in the default browser (the pairing page here, Nomo Desktop's Help):
+/// `None` on any other platform, or a Linux without `xdg-open`. Never a PATH lookup from the user's project
+/// folder (plan D86): macOS's `open` and Windows' Explorer are fixed, `xdg-open` is resolved on an absolute
+/// PATH entry.
+pub fn browser_program() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        Some(PathBuf::from("/usr/bin/open"))
+    } else if cfg!(target_os = "linux") {
+        crate::base::program::find_program("xdg-open", &crate::base::paths::process_env).ok()
+    } else if cfg!(windows) {
+        Some(windows_folder(&crate::base::paths::process_env).join("explorer.exe"))
+    } else {
+        None
+    }
 }
 
 /// The Windows folder: `SystemRoot` when it is a full DRIVE path (`X:\` or `X:/`), else its usual place. Never a

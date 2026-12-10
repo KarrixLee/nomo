@@ -42,14 +42,20 @@ impl RunKey {
     /// Our value pointing at another path (an install folder that moved) is pointed at this one, unless the
     /// user switched the item off: it is still the item Nomo added, and left alone it starts nothing.
     pub fn for_installed_companion() -> Option<Self> {
+        let mut key = Self::installed()?;
+        key.repair_stale_path();
+        Some(key)
+    }
+
+    /// [`Self::for_installed_companion`] without the repair, for the tray icon (NOM-339): it reads the item and
+    /// acts only on the user's click; the keeper, which runs the rule, did the repair at start.
+    pub fn installed() -> Option<Self> {
         let exe = std::env::current_exe().ok()?;
         let dir = install::windows_install_dir(&process_env)?;
         if !same_path(exe.parent()?, &dir) {
             return None;
         }
-        let mut key = Self::new(exe, ids::WINDOWS_RUN_VALUE, RUN, APPROVED);
-        key.repair_stale_path();
-        Some(key)
+        Some(Self::new(exe, ids::WINDOWS_RUN_VALUE, RUN, APPROVED))
     }
 
     fn new(exe: PathBuf, value: &str, run: &'static str, approved: &'static str) -> Self {
@@ -184,6 +190,9 @@ mod tests {
     const RESTORE_ROOT: &str = r"Software\Nomo\test-restore";
     const RESTORE_RUN: &str = r"Software\Nomo\test-restore\Run";
     const RESTORE_APPROVED: &str = r"Software\Nomo\test-restore\StartupApproved\Run";
+    const MENU_ROOT: &str = r"Software\Nomo\test-menu";
+    const MENU_RUN: &str = r"Software\Nomo\test-menu\Run";
+    const MENU_APPROVED: &str = r"Software\Nomo\test-menu\StartupApproved\Run";
 
     struct RemoveTestKeys(&'static str);
 
@@ -382,6 +391,63 @@ mod tests {
         approved.delete_value(name).unwrap();
         key.restore_off(Some(&users)).unwrap();
         assert_eq!(switch(&key), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// NOM-339, the tray menu on the real registry API: Task Manager's switch shows at once (before a sync
+    /// records it), nothing Nomo does switches it back on, and the menu's "off" removes the Run value now.
+    #[test]
+    fn the_menu_shows_task_managers_switch_and_its_off_removes_the_run_value() {
+        use nomo::desktop::menu::{Login, login_shown, set_login};
+        let _cleanup = RemoveTestKeys(MENU_ROOT);
+        let dir = std::env::temp_dir().join(format!("nomo-runkey-menu {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("nomo-desktop.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let paths = nomo::base::paths::StatePaths::at(&state);
+        let name = "Nomo Desktop";
+        let mut key = RunKey::new(exe, name, MENU_RUN, MENU_APPROVED);
+        let (approved, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(MENU_APPROVED)
+            .unwrap();
+        let switch = |first: u8| {
+            let mut bytes = vec![0_u8; 12];
+            bytes[0] = first;
+            let value = RegValue {
+                bytes: bytes.into(),
+                vtype: RegType::REG_BINARY,
+            };
+            approved.set_raw_value(name, &value).unwrap();
+        };
+        let shown = |key: &RunKey| login_shown(login_item::report(&paths), key.state());
+
+        login_item::sync(&paths, true, &mut key);
+        assert_eq!(shown(&key), Login::On);
+        switch(3);
+        assert_eq!(
+            login_item::report(&paths),
+            login_item::Report::On,
+            "the record is behind"
+        );
+        assert_eq!(shown(&key), Login::TurnedOffInOs, "shown at once");
+        login_item::sync(&paths, true, &mut key);
+        assert_eq!(
+            key.read(MENU_APPROVED)
+                .unwrap()
+                .and_then(|s| s.first().copied()),
+            Some(3),
+            "never switched back on"
+        );
+        assert_eq!(shown(&key), Login::TurnedOffInOs);
+
+        // Switched on again in Task Manager; then off from the menu: the value goes, and the companion quits.
+        switch(2);
+        assert_eq!(shown(&key), Login::On);
+        assert!(set_login(&paths, false, true, &mut key).unwrap());
+        assert_eq!(key.read(MENU_RUN).unwrap(), None);
+        assert_eq!(shown(&key), Login::Off);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

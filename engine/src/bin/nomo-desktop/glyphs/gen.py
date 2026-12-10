@@ -121,8 +121,24 @@ def mac(connected):
             f'<g clip-path="url(#edge)">{shapes}'
             f'<circle cx="{CX}" cy="{CY}" r="{BLOB}" fill="#000" mask="url(#m)"/></g></svg>')
 
+# Windows tray .ico (NOM-339): one PNG frame per size, so Windows picks the exact one for 100% to 400% scaling
+# (16 = 100%, 20 = 125%, 24 = 150%, 32 = 200%, 40 = 250%, 48 = 300%, 64 = 400%). Frames rendered by rsvg-convert,
+# the renderer of the approved 9 Dec files (these match them pixel for pixel), packed with the stdlib.
+ICO_SIZES = [16, 20, 24, 32, 40, 48, 64]
+
+def ico(svg):
+    import struct, subprocess
+    frames = [subprocess.run(["rsvg-convert", "-w", str(n), "-h", str(n), str(svg)],
+                             check=True, capture_output=True).stdout for n in ICO_SIZES]
+    out, offset = [struct.pack("<HHH", 0, 1, len(frames))], 6 + 16 * len(frames)
+    for n, png in zip(ICO_SIZES, frames):
+        out.append(struct.pack("<BBBBHHII", n, n, 0, 0, 1, 32, len(png), offset))
+        offset += len(png)
+    return b"".join(out + frames)
+
 for c in (True, False):
     s = "connected" if c else "disconnected"
     (OUT/f"mac-{s}.svg").write_text(mac(c))
     (OUT/f"win-{s}.svg").write_text(win(c))
+    (OUT/f"tray-{s}.ico").write_bytes(ico(OUT/f"win-{s}.svg"))
 print("ok")
