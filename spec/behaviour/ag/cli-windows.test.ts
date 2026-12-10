@@ -20,7 +20,8 @@ const WINDOWS = { ...INSTALLER, platforms: ["win32" as const] };
 const DESKTOP = "a stand-in Nomo Desktop (never started: NOMO_SKIP_WATCHDOG=1)";
 const sha = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
 
-/** A profile `<root>\김 철수` with Claude Code's and Antigravity's folders, and this build's engine copied into
+/** A profile `<root>\김 철수` with Antigravity's folder (no Claude Code: a `~/.claude` without claude.exe is a
+ *  detected agent whose leg fails, as on macOS; the Claude cases plant `fakeClaude`), and this build's engine copied into
  *  `%LOCALAPPDATA%\nomo-ai\<a folder with a space>\` with a stand-in Nomo Desktop beside it, as the bootstrap
  *  leaves them. */
 function profile(sb: Sandbox, opts: { companion?: boolean; cache?: string } = {}) {
@@ -28,7 +29,6 @@ function profile(sb: Sandbox, opts: { companion?: boolean; cache?: string } = {}
   const local = join(home, "AppData", "Local");
   const cache = join(local, "nomo-ai", opts.cache ?? "cache 캐시");
   mkdirSync(cache, { recursive: true });
-  mkdirSync(join(home, ".claude"), { recursive: true });
   mkdirSync(join(home, ".gemini", "config"), { recursive: true });
   const engine = join(cache, "nomo-windows-x86_64.exe");
   copyFileSync(rustBinary(), engine);
