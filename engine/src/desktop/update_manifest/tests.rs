@@ -25,15 +25,26 @@ fn key_of(signer: &EcdsaKeyPair, name: &'static str) -> TrustedKey {
     }
 }
 
-fn envelope(signer: &EcdsaKeyPair, json: &str) -> Vec<u8> {
-    let sig = signer.sign(&SystemRandom::new(), json.as_bytes()).unwrap();
+/// An envelope carrying `signature` in front of `json`.
+fn with_signature(signature: &[u8], json: &str) -> Vec<u8> {
     let mut out = format!(
         "{MAGIC}{}\n",
-        base64::engine::general_purpose::STANDARD.encode(sig.as_ref())
+        base64::engine::general_purpose::STANDARD.encode(signature)
     )
     .into_bytes();
     out.extend_from_slice(json.as_bytes());
     out
+}
+
+/// `json` wrapped as v1, with a signature over whatever `message` is.
+fn wrap(signer: &EcdsaKeyPair, message: &[u8], json: &str) -> Vec<u8> {
+    let sig = signer.sign(&SystemRandom::new(), message).unwrap();
+    with_signature(sig.as_ref(), json)
+}
+
+/// A correct envelope: the signature covers the format tag and the JSON.
+fn envelope(signer: &EcdsaKeyPair, json: &str) -> Vec<u8> {
+    wrap(signer, &[SIGNED_TAG, json.as_bytes()].concat(), json)
 }
 
 const E: &str = "2ae1b6a4f2c8e1d5f4a7b3c9d0e8f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8";
@@ -104,6 +115,116 @@ fn any_changed_byte_breaks_the_signature() {
     let mut longer = good;
     longer.push(b' ');
     assert_eq!(open(&longer, &keys), Err(Refusal::BadSignature));
+}
+
+#[test]
+fn the_signature_covers_the_format_tag() {
+    let signer = test_signer();
+    let keys = [key_of(&signer, "t")];
+    let json = good_json();
+    // Signed over the JSON alone, or for a future format, then wrapped as v1: refused.
+    let rewrapped = [
+        json.as_bytes().to_vec(),
+        [b"nomo-update-v2\n".as_slice(), json.as_bytes()].concat(),
+        [b"nomo-update-v1 ".as_slice(), json.as_bytes()].concat(),
+    ];
+    for signed in rewrapped {
+        assert_eq!(
+            open(&wrap(&signer, &signed, &json), &keys),
+            Err(Refusal::BadSignature),
+            "{}",
+            String::from_utf8_lossy(&signed)
+        );
+    }
+    assert!(open(&envelope(&signer, &json), &keys).is_ok());
+}
+
+/// The P-256 group order `n`.
+const N: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
+];
+
+/// `r || s` to `r || (n - s)`: the other valid signature anyone can make from one, without the key.
+fn negate_s(signature: &[u8]) -> Vec<u8> {
+    let (r, s) = signature.split_at(32);
+    let mut twin = [0u8; 32];
+    let mut borrow = 0u8;
+    for i in (0..32).rev() {
+        let (d, b1) = N[i].overflowing_sub(s[i]);
+        let (d, b2) = d.overflowing_sub(borrow);
+        twin[i] = d;
+        borrow = u8::from(b1 || b2);
+    }
+    [r, &twin].concat()
+}
+
+#[test]
+fn a_high_s_signature_is_accepted() {
+    // Regression guard: CryptoKit (the Secure Enclave key) makes a high-S signature about half the time.
+    // Enforcing low S would refuse half the owner's real files, so both twins must open. (n is odd, so of
+    // `s` and `n - s` exactly one is above n/2.) This malleability is why `nomo update` must never key
+    // anything on the signature bytes (module docs).
+    let signer = test_signer();
+    let keys = [key_of(&signer, "t")];
+    let json = good_json();
+    let sig = signer
+        .sign(
+            &SystemRandom::new(),
+            &[SIGNED_TAG, json.as_bytes()].concat(),
+        )
+        .unwrap();
+    let twin = negate_s(sig.as_ref());
+    assert_ne!(twin.as_slice(), sig.as_ref());
+    assert_eq!(negate_s(&twin).as_slice(), sig.as_ref());
+    for signature in [sig.as_ref(), twin.as_slice()] {
+        let m = open(&with_signature(signature, &json), &keys).unwrap();
+        assert_eq!(m.version, v("2.5.9"));
+    }
+}
+
+#[test]
+fn an_envelope_of_exactly_the_limit_opens_and_one_byte_more_does_not() {
+    let signer = test_signer();
+    let keys = [key_of(&signer, "t")];
+    let good = good_json();
+    let header = MAGIC.len() + SIGNATURE_B64_LEN + 1;
+    let room = MAX_ENVELOPE - header - good.len();
+    // Whitespace after the object is valid JSON, and signed like any other byte.
+    let padded = |extra: usize| format!("{good}{}", " ".repeat(extra));
+    let at_limit = envelope(&signer, &padded(room));
+    assert_eq!(at_limit.len(), MAX_ENVELOPE);
+    assert!(open(&at_limit, &keys).is_ok());
+    let over = envelope(&signer, &padded(room + 1));
+    assert_eq!(over.len(), MAX_ENVELOPE + 1);
+    assert_eq!(open(&over, &keys), Err(Refusal::TooLarge));
+}
+
+#[test]
+fn crlf_inside_the_json_is_signed_like_any_other_byte() {
+    let signer = test_signer();
+    let keys = [key_of(&signer, "t")];
+    let good = good_json();
+    let crlf = good.replace(",\"", ",\r\n\"");
+    let lf = good.replace(",\"", ",\n\"");
+    assert_ne!(crlf, good);
+    // Signed with CRLF line ends: JSON whitespace, so it opens.
+    assert!(open(&envelope(&signer, &crlf), &keys).is_ok());
+    assert!(open(&envelope(&signer, &lf), &keys).is_ok());
+    // A checkout or editor that changed the line ends after signing changed signed bytes.
+    let converted = |signed_as: &str, served_as: &str| {
+        let env = envelope(&signer, signed_as);
+        let at = env.iter().position(|&b| b == b'\n').unwrap();
+        [&env[..=at], served_as.as_bytes()].concat()
+    };
+    assert_eq!(
+        open(&converted(&lf, &crlf), &keys),
+        Err(Refusal::BadSignature)
+    );
+    assert_eq!(
+        open(&converted(&crlf, &lf), &keys),
+        Err(Refusal::BadSignature)
+    );
 }
 
 #[test]
@@ -270,7 +391,30 @@ fn every_field_is_held_to_its_rule() {
         ),
     ];
     for (json, field) in &cases {
+        assert_ne!(json, &good, "case changed nothing");
         assert_eq!(opened(json), Err(Refusal::BadField(field)), "{json}");
+    }
+    // Times: exactly `YYYY-MM-DDTHH:MM:SSZ`, and a real instant. One spelling per instant, so no fractions,
+    // no lowercase, no leap second (jiff would read `:60` as `:59`).
+    for time in [
+        "2026-12-20T03:00:00z",
+        "2026-12-20t03:00:00Z",
+        "2026-12-20 03:00:00Z",
+        "2026-12-20T03:00:00.000Z",
+        "2026-12-20T03:00:00.5Z",
+        "2026-12-20T03:00Z",
+        "2026-12-20T3:00:00Z",
+        "+02026-12-20T03:00:00Z",
+        "2026-12-20T03:00:00Z ",
+        "20261220T030000Z",
+        "2026-13-20T03:00:00Z",
+        "2026-02-30T03:00:00Z",
+        "2026-12-20T24:00:00Z",
+        "2026-12-20T03:00:60Z",
+        "\u{ff12}026-12-20T03:00:00Z",
+    ] {
+        let json = good.replacen("2026-12-20T03:00:00Z", time, 1);
+        assert_eq!(opened(&json), Err(Refusal::BadField("issued")), "{time}");
     }
     // The largest size taken.
     assert!(opened(&good.replacen(r#""size":7"#, r#""size":67108864"#, 1)).is_ok());

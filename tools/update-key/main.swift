@@ -6,7 +6,8 @@
 // else. Not a Keychain item: a persistent Keychain key needs an app signed with a keychain entitlement, and this
 // is a tool the owner builds himself.
 //
-// The backup key is an ordinary P-256 key kept offline (a USB stick), encrypted by openssl. `sign-backup` and
+// The backup key is an ordinary P-256 key, encrypted by openssl and stored off this Mac (a 1Password Document,
+// its passphrase on paper). `sign-backup` and
 // `public-backup` read it, decrypted, on stdin (`openssl pkcs8 -in update-backup.p8 | update-key sign-backup …`),
 // so the same envelope comes out of either key.
 //
@@ -23,6 +24,7 @@
 //
 // The envelope is what the engine reads (engine/src/desktop/update_manifest.rs):
 //   "nomo-update-v1 " + base64(64-byte P-256 ECDSA signature, r||s) + "\n" + the exact JSON bytes
+// The signature covers "nomo-update-v1\n" + the JSON (not the JSON alone), so it can only ever mean format v1.
 // Public keys print as base64 of the 65-byte uncompressed point (0x04 || X || Y), the form the engine compiles in.
 
 import CryptoKit
@@ -30,6 +32,10 @@ import Foundation
 import LocalAuthentication
 
 let magic = "nomo-update-v1 "
+let signedTag = Data("nomo-update-v1\n".utf8)
+
+/// What a signature covers: the format tag, then the JSON.
+func signed(_ json: Data) -> Data { signedTag + json }
 let maxJSON = 16 * 1024 - 128
 
 func fail(_ message: String) -> Never {
@@ -109,7 +115,7 @@ case ("sign", 4):
     let json = jsonToSign(args[2])
     let key = enclaveKey(args[1], reason: "sign a Nomo update")
     do {
-        writeNew(args[3], envelope(try key.signature(for: json).rawRepresentation, json))
+        writeNew(args[3], envelope(try key.signature(for: signed(json)).rawRepresentation, json))
     } catch {
         fail("signing failed (Touch ID cancelled?): \(error)")
     }
@@ -118,7 +124,7 @@ case ("public-backup", 1):
 case ("sign-backup", 3):
     let json = jsonToSign(args[1])
     do {
-        writeNew(args[2], envelope(try backupKey().signature(for: json).rawRepresentation, json))
+        writeNew(args[2], envelope(try backupKey().signature(for: signed(json)).rawRepresentation, json))
     } catch {
         fail("signing failed: \(error)")
     }
@@ -127,13 +133,13 @@ case ("verify", 3):
     guard let newline = data.firstIndex(of: UInt8(ascii: "\n")),
           let line = String(data: data[..<newline], encoding: .utf8),
           line.hasPrefix(magic),
-          let raw = Data(base64Encoded: line.dropFirst(magic.count).trimmingCharacters(in: .whitespaces)),
+          let raw = Data(base64Encoded: line.dropFirst(magic.count).trimmingCharacters(in: .whitespacesAndNewlines)),
           let signature = try? P256.Signing.ECDSASignature(rawRepresentation: raw),
           let keyBytes = Data(base64Encoded: args[2]),
           let key = try? P256.Signing.PublicKey(x963Representation: keyBytes)
     else { fail("not an envelope, or not a public key") }
     let json = data[data.index(after: newline)...]
-    guard key.isValidSignature(signature, for: json) else { fail("signature does NOT verify") }
+    guard key.isValidSignature(signature, for: signed(Data(json))) else { fail("signature does NOT verify") }
     print("ok: signature verifies")
 default:
     fail("usage: update-key create|public <key-file> | sign <key-file> <json> <out> | public-backup | sign-backup <json> <out> | verify <envelope> <public-key-base64>")

@@ -5,7 +5,7 @@
 //! either may be wrong. The owner signs only a published release (merged into `main`, tagged, on npm) after
 //! checking its binaries are the ones CI committed (`tools/sign-update.sh`), so a signature vouches for
 //! CI-built binaries the owner cross-checked. The main key lives in his Mac's Secure Enclave (Touch ID per
-//! signature, `tools/update-key`); a backup key is kept offline. Both are P-256 (ECDSA, SHA-256, the 64-byte
+//! signature, `tools/update-key`); an optional backup key is stored encrypted. Both are P-256 (ECDSA, SHA-256, the 64-byte
 //! `r || s` signature CryptoKit makes), verified by aws-lc-rs, which is already linked as the TLS provider.
 //!
 //! THE ENVELOPE, one file per platform (`update/v1/windows-x86_64.signed`):
@@ -15,10 +15,18 @@
 //! <the exact JSON bytes the signature covers>
 //! ```
 //!
+//! The signature covers `"nomo-update-v1\n"` followed by the JSON, not the JSON alone, so a file signed for a
+//! future format can never be re-wrapped and read as v1.
+//!
 //! The JSON is parsed only after a trusted key's signature verifies, into structs that refuse unknown and
 //! duplicate keys. A new field or platform therefore needs a new path (`v2`), never a change old clients would
 //! refuse. No URL text is ever taken from the file: [`Manifest::file_url`] builds it from the parsed version's
 //! integers, a signed choice between two built-in hosts, and a fixed file name.
+//!
+//! FOR `nomo update` (PR 2): never dedupe, cache or remember a file by its bytes or its signature. ECDSA
+//! signatures are malleable: anyone can turn a valid signature into a second valid one (`s` to `n - s`)
+//! without the key, so the same signed file can arrive as different bytes. Use the parsed `issued` and
+//! `version` only, as [`decide`] does.
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::Engine as _;
@@ -44,6 +52,8 @@ pub const PRODUCT: &str = "nomo-desktop-windows-x86_64";
 pub const ISSUED_SKEW: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 const MAGIC: &str = "nomo-update-v1 ";
+/// What the signature covers before the JSON: the format, so a signature can only ever mean v1.
+const SIGNED_TAG: &[u8] = b"nomo-update-v1\n";
 /// Base64 of 64 bytes, padded.
 const SIGNATURE_B64_LEN: usize = 88;
 const SIGNATURE_LEN: usize = 64;
@@ -58,7 +68,7 @@ pub struct TrustedKey {
 }
 
 // TODO(NOM-368): the owner's real public keys. He makes them with tools/update-key (main, Secure Enclave) and
-// openssl (backup, offline) and pastes the base64 here as bytes. Until then these are all zeros, which is not a
+// openssl (backup, optional) and pastes the base64 here as bytes. Until then these are all zeros, which is not a
 // point on the curve: nothing verifies, so the updater fails closed. PR 4's release check refuses a release
 // that still carries them.
 const MAIN_KEY: TrustedKey = TrustedKey {
@@ -241,16 +251,17 @@ pub fn open(envelope: &[u8], keys: &[TrustedKey]) -> Result<Manifest, Refusal> {
     let (line, json) = envelope.split_at(newline);
     let json = json.get(1..).unwrap_or_default();
     let signature = signature_from(line)?;
+    let signed = [SIGNED_TAG, json].concat();
     let signed_by = keys
         .iter()
         .find(|key| {
             UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &key.point[..])
-                .verify(json, &signature)
+                .verify(&signed, &signature)
                 .is_ok()
         })
         .ok_or(Refusal::BadSignature)?
         .name;
-    parse_verified_json(json, signed_by)
+    parse_signed_json(json, signed_by)
 }
 
 /// The signature line: the magic, then exactly 88 characters of standard base64 decoding to 64 bytes.
@@ -292,12 +303,23 @@ struct RawFile<'a> {
     size: u64,
 }
 
-/// Parse JSON that a trusted key signed ([`open`] is the only caller in the engine; public for the fuzz target).
+/// The fuzz target's way past the signature (random bytes never carry one). It exists only in a fuzz build
+/// (`cargo fuzz` sets `--cfg fuzzing`), so no engine code can ever parse a file without checking it.
+///
+/// # Errors
+///
+/// As [`open`], after the signature.
+#[cfg(fuzzing)]
+pub fn parse_verified_json(json: &[u8]) -> Result<Manifest, Refusal> {
+    parse_signed_json(json, "fuzz")
+}
+
+/// Parse JSON that a trusted key signed. Only [`open`] calls it, after the signature verified.
 ///
 /// # Errors
 ///
 /// [`Refusal::BadJson`] for the wrong shape, [`Refusal::BadField`] for a value outside its rule.
-pub fn parse_verified_json(json: &[u8], signed_by: &'static str) -> Result<Manifest, Refusal> {
+fn parse_signed_json(json: &[u8], signed_by: &'static str) -> Result<Manifest, Refusal> {
     let raw: RawManifest<'_> = serde_json::from_slice(json).map_err(|_| Refusal::BadJson)?;
     if raw.schema != 1 {
         return Err(Refusal::BadField("schema"));
@@ -331,12 +353,20 @@ pub fn parse_verified_json(json: &[u8], signed_by: &'static str) -> Result<Manif
     })
 }
 
-/// RFC 3339 in UTC, written with `Z` (no offsets: one spelling per instant).
+/// Exactly `YYYY-MM-DDTHH:MM:SSZ`: UTC, whole seconds, capital `T` and `Z`, no offset. One spelling per
+/// instant, so the shape is checked byte by byte before jiff reads the numbers. The seconds' first digit is
+/// 0 to 5: jiff would read a leap second `:60` as `:59`, a second spelling.
 fn utc_time(text: &str) -> Option<Timestamp> {
-    if !text.ends_with('Z') || text.len() > 32 {
-        return None;
-    }
-    text.parse().ok()
+    let shape = text.len() == 20
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            17 => (b'0'..=b'5').contains(&b),
+            19 => b == b'Z',
+            _ => b.is_ascii_digit(),
+        });
+    shape.then(|| text.parse().ok()).flatten()
 }
 
 fn file_spec(raw: &RawFile<'_>) -> Option<FileSpec> {

@@ -307,6 +307,8 @@ tokio = { version = "1", default-features = false, features = ["test-util"] }
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
+# `cargo fuzz` builds with `--cfg fuzzing`; only update_manifest's fuzz-only entry point uses it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [lints.clippy]
 # Error handling: a hook must never crash or fail loudly, so errors are values, handled on purpose.
