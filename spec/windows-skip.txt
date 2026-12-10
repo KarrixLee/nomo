@@ -492,11 +492,10 @@ BS-WDA-61  Codex is deferred on Windows
 BS-WDB-38  Codex is deferred on Windows
 BS-WDB-51  Codex is deferred on Windows
 
-# ── OpenCode (14)
+# ── OpenCode (11)
 # OpenCode runs on Windows since NOM-334 (its plugin starts the engine's bridge itself; setup: BS-AG-813, BS-AG-814,
 # BS-AG-816). The plugin cases run there through the stand-in OpenCode server; these stay skipped, each for its own reason.
 BS-AG-322  checks that the helper the bridge starts leads its own process group and session (/bin/ps pgid, stat), which Windows processes do not have
-BS-AG-324  unverified on Windows: in the pick run 48512733029 the 2.x idle guard started no helper in a NOMO_CC_DIR outside HOME within 15 s; the cause is not found yet (NOM-334 follow-up)
 BS-AG-325  the 2.x window watcher counts windows with lsof, which Windows lacks (no count: rows are kept, by design); its lsof stand-ins are #!/bin/sh scripts
 BS-AG-326  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
 BS-AG-327  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
@@ -504,8 +503,7 @@ BS-AG-333  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin)
 BS-AG-334  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
 BS-AG-335  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
 BS-AG-336  /nomo-update through a #!/bin/sh stand-in engine and git (sb.fakeBin); Windows' updater runs for real in BS-AG-814 and BS-AG-816
-BS-AG-707  the stand-in OpenCode's killBridge step (CIM query for its bridge child, then kill) never finished within the case's 10 s wait on windows-latest (picks 48512733029, 48517080283, also with the runner's own profile folders); cause not found yet (NOM-334 follow-up)
-BS-AG-720  the stand-in OpenCode's killBridge step (CIM query for its bridge child, then kill) never finished within the case's 10 s wait on windows-latest (picks 48512733029, 48517080283, also with the runner's own profile folders); cause not found yet (NOM-334 follow-up)
+BS-AG-720  the stand-in OpenCode finds the bridge it kills through CIM here (an idle session has no hold to name it in permission-trace.log), and that query never finished within the case's 10 s wait on windows-latest (picks 48512733029, 48517080283); cause not found (NOM-334 follow-up)
 BS-AG-722  its stand-in bridge is a #!/bin/sh script (NOMO_TEST_OPENCODE_BRIDGE runs `<program> opencode-bridge`), which Windows cannot start
 BS-NEW-2644  its stand-in bridge is a #!/bin/sh script (NOMO_TEST_OPENCODE_BRIDGE runs `<program> opencode-bridge`), which Windows cannot start
 

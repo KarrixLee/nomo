@@ -170,7 +170,12 @@ impl Ctx {
         }
         crate::commands::opencode_update::move_running_exes_aside(&self.checkout, target)
             .err()
-            .map(|e| format!("{e}; quit OpenCode (its Nomo bridge runs that engine), then re-run"))
+            .map(|e| match e {
+                crate::commands::opencode_update::AsideError::InUse(why) => {
+                    format!("{why}; quit OpenCode (its Nomo bridge runs that engine), then re-run")
+                }
+                crate::commands::opencode_update::AsideError::Other(why) => why,
+            })
     }
 
     fn clone_fresh(&self) -> Result<(), Failure> {

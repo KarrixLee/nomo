@@ -400,6 +400,53 @@ fn print_hint(hint: &str) {
     }
 }
 
+/// Why [`move_changed_exes_aside`] stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AsideError {
+    /// A program holds an engine (in use, a sharing violation): quitting it (OpenCode) helps.
+    InUse(String),
+    /// Anything else: no git folder, no upstream to compare with, a copy that failed.
+    Other(String),
+}
+
+impl std::fmt::Display for AsideError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InUse(why) | Self::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+/// A path git names (always `/`-separated) that is one of the engines: `plugin/bin/<name>.exe`, nothing deeper.
+/// A backslash is refused too: a tree made on Unix can name `plugin/bin/..\..\x.exe`, one file there, which
+/// Windows reads as a path out of the folder.
+fn is_engine(name: &str) -> bool {
+    name.strip_prefix("plugin/bin/").is_some_and(|base| {
+        !base.contains(['/', '\\'])
+            && Path::new(base)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    })
+}
+
+/// What a failed move aside of `name` means: `None` to go on without it when the rename cannot cross drives
+/// (`ERROR_NOT_SAME_DEVICE`: the git folder, a `.git` file pointing elsewhere or a worktree, is on another one).
+/// Git then replaces the file itself, which fails only if something really runs it, as every update did
+/// before the move aside existed.
+fn aside_failure(name: &str, e: &std::io::Error) -> Option<AsideError> {
+    if e.kind() == std::io::ErrorKind::CrossesDevices {
+        None
+    } else if cfg!(windows) && fsx::is_in_use(e) {
+        Some(AsideError::InUse(format!(
+            "{name} is in use and could not be moved aside ({e})"
+        )))
+    } else {
+        Some(AsideError::Other(format!(
+            "{name} could not be moved aside ({e})"
+        )))
+    }
+}
+
 /// Where [`move_changed_exes_aside`] puts the files it moves: inside the git folder, so they are never
 /// untracked files of the checkout (whose next update would refuse it as dirty).
 const ASIDE_DIR: &str = "nomo-old";
@@ -415,15 +462,16 @@ const ASIDE_DIR: &str = "nomo-old";
 ///
 /// # Errors
 ///
-/// What could not be moved, by name. Nothing is half done: a file whose copy could not go back in is
-/// renamed back from aside.
-fn move_changed_exes_aside(root: &str, target: &str, git: &Git<'_>) -> Result<(), String> {
+/// What could not be moved, by name ([`AsideError`]). Nothing is half done: a file whose copy could not go
+/// back in is renamed back from aside. A file that cannot be moved to another drive is left to git
+/// ([`aside_failure`]).
+fn move_changed_exes_aside(root: &str, target: &str, git: &Git<'_>) -> Result<(), AsideError> {
     let git_dir = git(root, &["rev-parse", "--absolute-git-dir"]);
     if git_dir.status != 0 || git_dir.stdout.is_empty() {
-        return Err(format!(
+        return Err(AsideError::Other(format!(
             "could not find its git folder{}",
             git_why(&git_dir.stderr)
-        ));
+        )));
     }
     let aside_dir = Path::new(&git_dir.stdout).join(ASIDE_DIR);
     if let Ok(entries) = std::fs::read_dir(&aside_dir) {
@@ -439,23 +487,16 @@ fn move_changed_exes_aside(root: &str, target: &str, git: &Git<'_>) -> Result<()
         &["diff", "--name-only", "--no-renames", "-z", "HEAD", target],
     );
     if changed.status != 0 {
-        return Err(format!(
+        return Err(AsideError::Other(format!(
             "could not list what changes{}",
             git_why(&changed.stderr)
-        ));
+        )));
     }
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let rename = |from: &Path, to: &Path| fsx::retry_while_in_use(|| std::fs::rename(from, to));
-    let engines = changed.stdout.split('\0').filter(|n| {
-        n.strip_prefix("plugin/bin/").is_some_and(|base| {
-            !base.contains('/')
-                && Path::new(base)
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-        })
-    });
+    let engines = changed.stdout.split('\0').filter(|n| is_engine(n));
     for (n, name) in engines.enumerate() {
         let file = Path::new(root).join(name);
         let Some(base) = file.file_name().map(|b| b.to_string_lossy().into_owned()) else {
@@ -464,37 +505,32 @@ fn move_changed_exes_aside(root: &str, target: &str, git: &Git<'_>) -> Result<()
         if !file.is_file() {
             continue;
         }
-        std::fs::create_dir_all(&aside_dir).map_err(|e| format!("{}: {e}", aside_dir.display()))?;
+        std::fs::create_dir_all(&aside_dir)
+            .map_err(|e| AsideError::Other(format!("{}: {e}", aside_dir.display())))?;
         let aside = aside_dir.join(format!("{base}.old-{}-{nanos}-{n}", std::process::id()));
         let mut fresh = file.as_os_str().to_owned();
         fresh.push(".nomo-new");
         let fresh = std::path::PathBuf::from(fresh);
         if let Err(e) = std::fs::copy(&file, &fresh) {
             let _ = std::fs::remove_file(&fresh);
-            return Err(format!("{name}: {e}"));
+            return Err(AsideError::Other(format!("{name}: {e}")));
         }
         if let Err(e) = rename(&file, &aside) {
             let _ = std::fs::remove_file(&fresh);
-            // ERROR_NOT_SAME_DEVICE: a rename cannot cross drives, and the git folder (a `.git` file pointing
-            // elsewhere, a worktree) is on another one.
-            return Err(if cfg!(windows) && e.raw_os_error() == Some(17) {
-                format!(
-                    "its git folder {} is on another drive than {root}, so {name} cannot be moved aside while it runs",
-                    git_dir.stdout
-                )
-            } else {
-                format!("{name} is in use and could not be moved aside ({e})")
-            });
+            match aside_failure(name, &e) {
+                Some(stop) => return Err(stop),
+                None => continue,
+            }
         }
         if let Err(e) = rename(&fresh, &file) {
             let back = rename(&aside, &file);
             let _ = std::fs::remove_file(&fresh);
-            return Err(match back {
+            return Err(AsideError::Other(match back {
                 Ok(()) => format!("{name}: {e}"),
                 Err(again) => format!(
                     "{name} is MISSING ({e}; {again}), restore it: git -C {root} checkout -- {name}"
                 ),
-            });
+            }));
         }
     }
     Ok(())
@@ -506,7 +542,7 @@ fn move_changed_exes_aside(root: &str, target: &str, git: &Git<'_>) -> Result<()
 /// # Errors
 ///
 /// As [`move_changed_exes_aside`].
-pub fn move_running_exes_aside(root: &str, target: &str) -> Result<(), String> {
+pub fn move_running_exes_aside(root: &str, target: &str) -> Result<(), AsideError> {
     move_changed_exes_aside(root, target, &real_git)
 }
 
@@ -540,8 +576,13 @@ fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
         && let Err(e) = move_changed_exes_aside(&root, &upstream, git)
     {
         print(&format!("Nomo could not update {root} — {e}"));
+        let first = if matches!(e, AsideError::InUse(_)) {
+            "quit OpenCode, then "
+        } else {
+            ""
+        };
         print(&format!(
-            "→ quit OpenCode, then run it by hand: git -C {root} merge --ff-only {upstream}"
+            "→ {first}run it by hand: git -C {root} merge --ff-only {upstream}"
         ));
         return 1;
     }
@@ -635,6 +676,39 @@ mod tests {
     use crate::base::fsx::testdir::TestDir;
     use std::collections::HashMap;
 
+    #[test]
+    fn only_a_top_level_engine_is_moved_aside() {
+        assert!(is_engine("plugin/bin/nomo-windows-x86_64.exe"));
+        assert!(is_engine("plugin/bin/Engine.EXE"));
+        assert!(!is_engine("plugin/bin/nomo-darwin"));
+        assert!(!is_engine("plugin/tools/other.exe"));
+        assert!(!is_engine("plugin/bin/sub/x.exe"));
+        assert!(!is_engine("plugin/bin/..\\..\\x.exe"));
+        assert!(!is_engine("plugin/bin/"));
+    }
+
+    #[test]
+    fn a_move_to_another_drive_is_left_to_git_and_only_a_held_file_says_in_use() {
+        let cross = std::io::Error::from(std::io::ErrorKind::CrossesDevices);
+        assert_eq!(aside_failure("plugin/bin/a.exe", &cross), None);
+        let other = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(matches!(
+            aside_failure("plugin/bin/a.exe", &other),
+            Some(AsideError::Other(_))
+        ));
+        #[cfg(windows)]
+        {
+            // What Windows itself says: ERROR_NOT_SAME_DEVICE, ERROR_SHARING_VIOLATION.
+            assert_eq!(
+                aside_failure("a.exe", &std::io::Error::from_raw_os_error(17)),
+                None
+            );
+            assert!(matches!(
+                aside_failure("a.exe", &std::io::Error::from_raw_os_error(32)),
+                Some(AsideError::InUse(_))
+            ));
+        }
+    }
     #[test]
     fn manifest_version_reads_like_json_parse() {
         assert_eq!(

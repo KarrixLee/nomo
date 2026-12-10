@@ -382,8 +382,9 @@ fn is_record(name: &str) -> bool {
 /// Delete Nomo's programs in `dir` before anything else: the engine and its moved-aside, cut-off and temp
 /// copies first (what an OpenCode bridge runs), then Nomo Desktop's (stopped already). A running program
 /// cannot be deleted on Windows, so each failure ends what runs from `dir` (`end_programs`) and tries again.
-/// When the engine cannot go, nothing at all was touched; the stamp always stays for later, so a folder left
-/// here reads to a hook as it did before.
+/// When the engine cannot go, nothing at all was touched. When a later one cannot, the engine is gone already,
+/// so no install is seen any more ([`install::installed`] wants both programs) and the next uninstall finishes
+/// the rest. Either way the stamp stays for later, so a folder left here reads to a hook as it did before.
 fn remove_programs(dir: &Path, mut end_programs: impl FnMut()) -> std::io::Result<()> {
     let gone = |r: std::io::Result<()>| match r {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -482,8 +483,9 @@ fn stop_running(dir: &Path) -> Result<usize, String> {
 
 /// This user's processes running a program of ours from `dir` (`install::is_ours`: the engine, Nomo Desktop, a
 /// copy an update moved aside), by the image Windows loaded, never this process. The folder is compared by
-/// identity, so another spelling of it (case, a short 8.3 name) still counts; another user's process is in
-/// the table too, but ending it fails, and the delete that follows says so.
+/// identity, so another spelling of it (case, a short 8.3 name) still counts. Another user's process, or one
+/// started as administrator, is not found at all (its image cannot be read, so sysinfo gives no path): the
+/// delete that follows then fails with "access denied" (5), and the error names what to quit.
 #[cfg(windows)]
 fn programs_in(dir: &Path) -> Vec<crate::base::procs::Pid> {
     use crate::base::fsx::dir_id;

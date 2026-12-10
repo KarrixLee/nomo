@@ -648,7 +648,7 @@ pub struct NomoPlugin {
 
 /// Is Nomo's plugin installed in Claude Code for the user? Read from what Claude Code reads: a `nomo-cc@<marketplace>`
 /// key in `installed_plugins.json` (what `claude plugin install` adds and `claude plugin uninstall` removes)
-/// with a user-scope entry, never the plugin cache, whose folder outlives an uninstall (it gets an
+/// with a user-scope (or managed) entry, never the plugin cache, whose folder outlives an uninstall (it gets an
 /// `.orphaned_at` file). A key whose entries are all project or local scope (`{"scope":"local","projectPath":…}`)
 /// is Nomo in one project only: its hooks never run elsewhere, so it is not installed for the user. A version 1
 /// file (one object per key, from before scopes) is the user's.
@@ -664,25 +664,28 @@ pub fn nomo_plugin(home: &str, env: &impl crate::base::paths::EnvLookup) -> Opti
         #[serde(default)]
         scope: Option<String>,
     }
-    /// A key's value: version 2's list of installs, else (version 1's one object) a user install.
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Installs {
-        Scoped(Vec<Install>),
-        Unscoped(serde::de::IgnoredAny),
-    }
-    impl Installs {
-        fn for_the_user(&self) -> bool {
-            match self {
-                Self::Scoped(all) => all.iter().any(|i| i.scope.as_deref() == Some("user")),
-                Self::Unscoped(_) => true,
-            }
-        }
-    }
+    /// The file's own `version` says the shape: 2 and later, a list of installs per key; before it (no
+    /// `version`, or 1), one object per key, a user install.
     #[derive(Deserialize)]
     struct Installed {
         #[serde(default)]
-        plugins: std::collections::BTreeMap<String, Installs>,
+        version: Option<u64>,
+        #[serde(default)]
+        plugins: std::collections::BTreeMap<String, serde_json::Value>,
+    }
+    impl Installed {
+        /// For the user: a user-scope install, or a managed one (the organisation's policy enables it in every
+        /// project the user opens, code.claude.com/docs/en/plugins/loading). A version 2 entry that is not a
+        /// list of installs is no install at all.
+        fn for_the_user(&self, installs: serde_json::Value) -> bool {
+            if self.version.unwrap_or(1) < 2 {
+                return true;
+            }
+            serde_json::from_value::<Vec<Install>>(installs).is_ok_and(|all| {
+                all.iter()
+                    .any(|i| matches!(i.scope.as_deref(), Some("user" | "managed")))
+            })
+        }
     }
     /// `enabledPlugins` only; a value is `true`, `false` or whatever a later Claude Code writes there.
     #[derive(Deserialize)]
@@ -700,15 +703,16 @@ pub fn nomo_plugin(home: &str, env: &impl crate::base::paths::EnvLookup) -> Opti
     let config = Path::new(&config);
     let plugins = set("CLAUDE_CODE_PLUGIN_CACHE_DIR")
         .map_or_else(|| config.join("plugins"), std::path::PathBuf::from);
-    let installed = fsx::read_limited_following(&plugins.join("installed_plugins.json"), LIMIT)
+    let mut installed = fsx::read_limited_following(&plugins.join("installed_plugins.json"), LIMIT)
         .ok()
         .and_then(|t| serde_json::from_str::<Installed>(&t).ok())?;
     let settings = fsx::read_limited_following(&config.join("settings.json"), LIMIT)
         .ok()
         .and_then(|t| serde_json::from_str::<Settings>(&t).ok());
     let mut turned_off = None;
-    for (key, installs) in installed.plugins {
-        if !key.starts_with("nomo-cc@") || !installs.for_the_user() {
+    let plugins = std::mem::take(&mut installed.plugins);
+    for (key, installs) in plugins {
+        if !key.starts_with("nomo-cc@") || !installed.for_the_user(installs) {
             continue;
         }
         let off = settings
@@ -804,6 +808,19 @@ mod nomo_plugin_tests {
                 r#"{"version":1,"plugins":{"nomo-cc@mine":{"version":"2.5.0","installedAt":"x"}}}"#
             ),
             Some("nomo-cc@mine".to_owned())
+        );
+        // An organisation's install counts; a version 2 entry of the wrong shape is no install.
+        assert_eq!(
+            key(r#"{"version":2,"plugins":{"nomo-cc@org":[{"scope":"managed"}]}}"#),
+            Some("nomo-cc@org".to_owned())
+        );
+        assert_eq!(
+            key(r#"{"version":2,"plugins":{"nomo-cc@nomo":{"scope":"user"}}}"#),
+            None
+        );
+        assert_eq!(
+            key(r#"{"version":2,"plugins":{"nomo-cc@nomo":[{"scope":"user"},7]}}"#),
+            None
         );
     }
 
