@@ -219,28 +219,29 @@ fn codex_marketplace_source_type(home: &str, name: &str) -> Option<String> {
     None
 }
 
-/// The program setup runs as Claude Code: `claude` when PATH has one it can start (on Windows a `.exe`,
-/// never npm's `claude.cmd`, which needs cmd.exe), else, on Windows, the native exe npm installed behind that
-/// `claude.cmd` ([`npm_native_claude`]), by its absolute path. `Err(true)`: there is a `claude.cmd` but no
-/// native exe behind it.
+/// The program setup runs as Claude Code: `claude` when [`find_program`](crate::base::program::find_program)
+/// finds one it can start (on Windows a `.exe`, never npm's `claude.cmd`, which needs cmd.exe), else, on
+/// Windows, the native exe npm installed behind that `claude.cmd` ([`npm_native_claude`]), by its absolute
+/// path. `Err(true)`: there is a `claude.cmd` but no native exe behind it.
 fn claude_program(env: &impl crate::base::paths::EnvLookup) -> Result<String, bool> {
-    if crate::base::program::find_on_path("claude", env).is_ok() {
+    if crate::base::program::find_program("claude", env).is_ok() {
         return Ok("claude".to_owned());
     }
     if !cfg!(windows) {
         return Err(false);
     }
-    npm_native_claude(&env("PATH").unwrap_or_default())
+    npm_native_claude(crate::base::program::search_dirs(env))
 }
 
 /// npm's global layout on Windows: `<prefix>\claude.cmd` beside
 /// `<prefix>\node_modules\@anthropic-ai\claude-code\bin\claude.exe`, the package's `bin` since 2.1.113
 /// (before, `cli.js`, which needs node). Only a file that starts as a Windows program does (`MZ`): until the
 /// package's postinstall copies the native build over it, that path holds a 500-byte shell-text
-/// placeholder. ABSOLUTE `PATH` entries only, as `find_program`.
-fn npm_native_claude(path: &str) -> Result<String, bool> {
+/// placeholder. In `dirs` ([`search_dirs`](crate::base::program::search_dirs): `PATH`, then `%APPDATA%\npm`
+/// among the install folders).
+fn npm_native_claude(dirs: Vec<std::path::PathBuf>) -> Result<String, bool> {
     let mut shim = false;
-    for dir in std::env::split_paths(path).filter(|d| d.is_absolute()) {
+    for dir in dirs {
         if !dir.join("claude.cmd").is_file() {
             continue;
         }
@@ -281,20 +282,20 @@ impl Ctx {
                 claude_program(&process_env) != Err(false)
                     || Self::exists(&format!("{home}/.claude"))
             }
-            AgentId::Codex => Self::on_path("codex") || Self::exists(&format!("{home}/.codex")),
+            AgentId::Codex => Self::has_program("codex") || Self::exists(&format!("{home}/.codex")),
             AgentId::OpenCode => {
-                Self::on_path("opencode") || self.config_home().join("opencode").exists()
+                Self::has_program("opencode") || self.config_home().join("opencode").exists()
             }
             AgentId::Cursor => {
-                Self::on_path("cursor-agent")
-                    || Self::on_path("cursor")
+                Self::has_program("cursor-agent")
+                    || Self::has_program("cursor")
                     || Self::exists(&cursor_home(&process_env))
             }
             AgentId::Antigravity => {
-                Self::on_path("agy") || Self::exists(&format!("{home}/.gemini/config"))
+                Self::has_program("agy") || Self::exists(&format!("{home}/.gemini/config"))
             }
             AgentId::Devin => {
-                Self::on_path("devin") || Self::exists(&format!("{home}/.config/devin"))
+                Self::has_program("devin") || Self::exists(&format!("{home}/.config/devin"))
             }
         }
     }
@@ -701,7 +702,7 @@ impl Ctx {
                 .map(|l| l.trim().to_owned());
             return Ok(Done::AlreadyInstalled { update });
         }
-        if !Self::on_path("codex") {
+        if !Self::has_program("codex") {
             return Err(Failure::new(
                 "`codex` is not on PATH",
                 format!(
@@ -928,15 +929,10 @@ mod tests {
         .unwrap();
         std::fs::write(npm.join("claude.cmd"), "@echo off\r\n").unwrap();
         std::fs::write(exe(&npm), b"MZ\x90\x00").unwrap();
-        let path = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap().into_string().unwrap();
-        assert_eq!(npm_native_claude(&path(&[&none])), Err(false));
-        assert_eq!(npm_native_claude(&path(&[&none, &shim_only])), Err(true));
+        assert_eq!(npm_native_claude(vec![none.clone()]), Err(false));
+        assert_eq!(npm_native_claude(vec![none, shim_only.clone()]), Err(true));
         let found = exe(&npm).to_string_lossy().into_owned();
-        assert_eq!(npm_native_claude(&path(&[&shim_only, &npm])), Ok(found));
-        assert_eq!(
-            npm_native_claude(&path(&[Path::new("relative")])),
-            Err(false)
-        );
+        assert_eq!(npm_native_claude(vec![shim_only, npm]), Ok(found));
     }
 
     /// The exec-form floor: below 2.1.139 warns, from it on (and anything that is not a version) does not.

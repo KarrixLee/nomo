@@ -779,9 +779,14 @@ real installs never set it, and anything that can set your agent's environment c
   or node. OpenCode's plugin runs inside OpenCode and talks to the engine over a pipe.
 - **Your project's files are never loaded or run.** Hooks run with your project as working folder. The
   engine reads no config from it, and the working folder is left alone. Every program the engine runs
-  (`codex`, `osascript`, `herdr`, `git`, `agy`, `xdg-open`) is looked up only in the absolute folders of
-  your `PATH`, never through an empty or relative entry, so a program planted in a repository is never
-  started; the watchdog also moves into its own state folder the moment it starts.
+  (`codex`, `osascript`, `herdr`, `git`, `agy`, `xdg-open`, and the agents and `git` that `nomo setup`
+  runs) is looked up only in the absolute folders of your `PATH`, then in the usual install folders, which
+  are the system's or your own (macOS and Linux: `~/.local/bin`, `~/.bun/bin`, `~/.npm-global/bin`,
+  `/opt/homebrew/bin`, `/usr/local/bin`; Windows: `%USERPROFILE%\.local\bin`, `%USERPROFILE%\.bun\bin`,
+  `%LOCALAPPDATA%\agy\bin`, `%APPDATA%\npm`), never through an empty or relative entry, so a program planted
+  in a repository is never started. The install folders are there for an app started from Finder or the
+  Start menu, or an installer, whose `PATH` is minimal. The watchdog also moves into its own state folder the
+  moment it starts.
 - **Only installed copies run.** The version-stable hook shim runs the copy that last ran, or the newest
   installed copy in the Claude Code / Codex plugin cache — never code from a marketplace you added but
   did not install. The engine keeps the shim and its stamp current on each start, writing only when
@@ -1188,6 +1193,7 @@ no real install sets them:
 | `NOMO_TEST_UID=<uid>` | the state-folder owner checks compare against `<uid>` instead of the process's own uid: the engine's whole-folder guard (the state dir, `sessions/`, `cursor-ignored/`) and the outbox's (`outbox/`, `outbox-locks/`) |
 | `NOMO_DEV_UPKEEP=1` | a developer's engine build keeps the hook shim current (it skips that otherwise) |
 | `NOMO_TEST_PROC_TAG=<tag>` | process-table scans (Codex discovery and locate, herdr clients) see only processes whose command line starts with `<tag>`, tag removed |
+| `NOMO_TEST_INSTALL_DIRS=<dirs>` | a developer's build searches these `PATH`-style folders (absolute only, empty for none) instead of `/opt/homebrew/bin` and `/usr/local/bin` after `PATH` and the folders in your home; a release build ignores it |
 
 The scaling switches only shorten waits; request timeouts and age limits (24 h, 30 min, 6 h, the 2 s POST timeout) never change.
 

@@ -585,7 +585,7 @@ impl Ctx {
         });
         let mut found: Vec<(String, String)> = from_bootstrap.into_iter().collect();
         if !found.iter().any(|(name, _)| name == "bun")
-            && Ctx::on_path("bun")
+            && Ctx::has_program("bun")
             && let Some(v) = probe_version("bun")
         {
             found.push(("bun".to_owned(), v));
@@ -666,13 +666,14 @@ fn in_ci() -> bool {
 /// How long [`probe_version`] waits for an answer.
 const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// `<program> --version`, trimmed, when it is on PATH (or `program` is a path) and answers within
-/// [`VERSION_WAIT`]: one that hangs is killed and reads as "no version", never a setup that waits forever.
+/// `<program> --version`, trimmed, when [`find_program`](crate::base::program::find_program) finds it (or
+/// `program` is a path) and answers within [`VERSION_WAIT`]: one that hangs is killed and reads as "no
+/// version", never a setup that waits forever.
 pub(super) fn probe_version(program: &str) -> Option<String> {
     let path = if program.contains(['/', '\\']) {
         std::path::PathBuf::from(program)
     } else {
-        crate::base::program::find_on_path(program, &process_env).ok()?
+        crate::base::program::find_program(program, &process_env).ok()?
     };
     let mut child = std::process::Command::new(path)
         .arg("--version")
@@ -1018,7 +1019,7 @@ fn install(ctx: &mut Ctx, args: &Args, mut picked: Vec<AgentId>, explicit: bool)
             });
         }
         ctx.err("\nnomo-ai: found no Claude Code, Codex, OpenCode, Cursor, Antigravity or Devin install on this machine.");
-        ctx.err("  Looked for `claude`, `codex`, `opencode`, `cursor-agent`, `agy` on PATH and ~/.claude, ~/.codex, ~/.config/opencode, ~/.cursor, ~/.gemini/config.");
+        ctx.err("  Looked for `claude`, `codex`, `opencode`, `cursor-agent`, `agy` on PATH and in the usual install folders, and ~/.claude, ~/.codex, ~/.config/opencode, ~/.cursor, ~/.gemini/config.");
         ctx.err("  Name one anyway with --claude / --codex / --opencode / --cursor / --antigravity / --devin, or --all.");
         return 1;
     }
