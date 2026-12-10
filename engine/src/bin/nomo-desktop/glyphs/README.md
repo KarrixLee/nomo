@@ -1,3 +1,6 @@
-Nomo Desktop's menu bar glyphs (NOM-337): `tray.rs` embeds the two `menubar-*@2x.png`; the SVGs are their source. Under `src/` so the build stamp covers them.
-Regenerate from this folder: `uv run python gen.py` (writes `mac-*.svg` and `win-*.svg`), then
-`for s in connected disconnected; do rsvg-convert -w 32 -h 32 mac-$s.svg -o menubar-$s@2x.png; done` (16 px 1x and Windows .ico: NOM-339).
+Nomo Desktop's menu bar and tray glyphs (NOM-337 macOS, NOM-339 Windows), approved 9 Dec 2026: `tray/mac.rs` embeds the two
+`menubar-*@2x.png` (one-colour templates macOS tints), `tray/windows.rs` the two `tray-*.ico` (colour, glass finish, 16 to 64 px
+frames for 100% to 400% scaling). The SVGs are their source. Under `src/` so the build stamp covers them.
+Regenerate from this folder: `uv run python gen.py` (writes `mac-*.svg`, `win-*.svg` and, through `rsvg-convert`, the
+`tray-*.ico`), then `for s in connected disconnected; do rsvg-convert -w 32 -h 32 mac-$s.svg -o menubar-$s@2x.png; done`.
+The `.ico` frames match the approved files in NOM-337's attachment pixel for pixel (only the PNG encoding inside differs).

@@ -93,6 +93,16 @@ fn main() {
             println!("cargo:rustc-link-arg-bin=nomo=/DELAYLOAD:{dll}");
         }
         println!("cargo:rustc-link-arg-bin=nomo=delayimp.lib");
+        // Nomo Desktop only (NOM-339): its manifest makes it per-monitor DPI aware, so Windows hands its tray
+        // icon the glyph frame for the screen's scaling (24 px at 150%, 32 px at 200%) instead of stretching the
+        // 16 px one, and draws its menu sharp. link.exe embeds it itself: no resource compiler, no crate.
+        let manifest = Path::new(&target("CARGO_MANIFEST_DIR"))
+            .join("src/bin/nomo-desktop/nomo-desktop.manifest");
+        println!("cargo:rustc-link-arg-bin=nomo-desktop=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=nomo-desktop=/MANIFESTINPUT:{}",
+            manifest.display()
+        );
     }
 
     let mut files = Vec::new();

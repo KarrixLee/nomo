@@ -210,13 +210,6 @@ libproc = { version = "0.15", default-features = false }
 # included: +1.25 ms per hook (+3.3 ms in Low Power Mode) for a watcher only the helper runs.
 # Its one dependency, `kqueue-sys`, is the FFI declarations; `libc` and `bitflags` are already in the tree.
 kqueue = { version = "=1.2.1", default-features = false }
-# Nomo Desktop's menu bar icon and menu (NOM-337), ONLY in the `nomo-desktop` binary: `nomo` never names them,
-# so they are never linked into it and no hook pays AppKit's start-up (tests/startup_libraries.rs, the
-# release workflow's otool check). tray-icon + muda (re-exported as `tray_icon::menu`) are the Tauri project's
-# native status item and NSMenu wrappers (MIT/Apache-2.0); no tao/winit, no webview. Their unsafe Objective-C
-# stays inside them. The prior-art measurement (NOM-337): +207 KB and ~12 MB idle footprint with 0 CPU, for
-# the companion only. Windows joins this cfg with its message loop in NOM-339.
-tray-icon = { version = "0.28", default-features = false }
 # The two AppKit calls tray-icon leaves to its host: the accessory activation policy (no Dock icon) and the
 # app's run loop on the main thread (`NSApplication::run`). Both are safe in objc2-app-kit; tray-icon already
 # depends on both crates, so this adds features, not crates.
@@ -229,6 +222,18 @@ dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 # tray-icon wants raw RGBA. tray-icon already links this exact crate on macOS (it re-encodes the RGBA as a
 # PNG for NSImage), so naming it adds no crate and no feature; the PNG stays the one reviewable source.
 png = { version = "0.18", default-features = false }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+# Nomo Desktop's menu bar / tray icon and menu (NOM-337 macOS, NOM-339 Windows), ONLY in the `nomo-desktop`
+# binary: `nomo` never names them, so they are never linked into it and no hook pays AppKit's start-up
+# (tests/startup_libraries.rs, the release workflow's otool check) or user32/shell32's on Windows
+# (tools/check-windows-imports.sh keeps those off nomo.exe). tray-icon + muda (re-exported as
+# `tray_icon::menu`) are the Tauri project's native status item / notification icon and NSMenu / HMENU
+# wrappers (MIT/Apache-2.0); no tao/winit, no webview. Their unsafe Objective-C and Win32 stays inside them. On
+# Windows they need no feature: they link the windows-sys 0.61 already in the tree, and tray-icon re-adds the
+# icon itself when Explorer restarts (`TaskbarCreated`). The prior-art measurement (NOM-337): +207 KB and
+# ~12 MB idle footprint with 0 CPU on macOS, for the companion only.
+tray-icon = { version = "0.28", default-features = false }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # The folder doorbell everywhere but macOS (base/watch.rs): inotify on Linux, which is safe to use and reports
@@ -292,6 +297,14 @@ winreg = { version = "=0.56.0", default-features = false }
 # and the caller would hang. The windows-sys 0.61 that tokio/mio/winreg already link: no new crate, one
 # feature they enable already. Goes with `Command::inherit_handles(false)` at the Rust 1.101 bump.
 windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation"] }
+# Nomo Desktop's Win32 message loop (NOM-339), on the thread that owns the tray icon: tray-icon and muda leave
+# the loop to their host, and `GetMessage`/`DispatchMessage` are `unsafe` FFI in windows-sys (and in winsafe,
+# whose `DispatchMessage` is `unsafe fn`). This crate runs that loop inside itself behind a safe `block_on`,
+# and wakes it from other threads (the state folder's doorbell, a finished `nomo pair`) with a posted message:
+# no timer, no polling, and ours stays `deny(unsafe_code)`. Not tao/winit (a whole windowing stack for one
+# loop). MIT OR Apache-2.0; ~600 lines over the windows-sys 0.61 already in the tree, plus async-task (smol-rs,
+# MIT OR Apache-2.0, no dependencies). Only the companion calls it. Pinned EXACTLY: it holds the FFI.
+winmsg-executor = { version = "=0.3.2", default-features = false }
 
 [dev-dependencies]
 # Tests only: paused time (`start_paused`) pins the Codex bridge's 2 s and 15 s deadlines exactly without
