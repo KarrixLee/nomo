@@ -303,19 +303,29 @@ pub fn apply(
     // THE FIRST HEALTH CHECK, before anything is started from the new pair: the new engine runs and is the
     // version the stamp names (a pair signed or listed by mistake is caught here, not by a user).
     let version = stamp.split_once(' ').map_or(stamp, |(version, _)| version);
-    if let Err(why) = engine_reports(&staged.installed.engine, version, VERSION_WAIT) {
+    let check = paths.root().join(VERSION_CHECK_DIR);
+    if let Err(why) = engine_reports(&staged.installed.engine, version, VERSION_WAIT, &check) {
         let roll_back = staged.roll_back().err().map(|e| e.to_string());
+        // A swapped pair's Nomo Desktop, run as `nomo.exe --version`, takes the slot over before it is killed.
+        restart_old_desktop(
+            desktop_ran,
+            roll_back.as_deref(),
+            &staged.installed.companion,
+            paths,
+        );
         return Err(ApplyError::NotRunnable { why, roll_back });
     }
     if desktop_ran
         && let Err(why) = start_desktop_checked(&staged.installed.companion, stamp, paths)
     {
         let roll_back = staged.roll_back().err().map(|e| e.to_string());
-        // The old one may have quit already, asked by the new one before it was stopped: start it again on
-        // the old pair, so the computer is not left without a Nomo Desktop.
-        if roll_back.is_none() && !super::companion_alive(paths) {
-            let _ = install::start_companion(&staged.installed.companion);
-        }
+        // The old one may have quit already, asked by the new one before it was stopped.
+        restart_old_desktop(
+            desktop_ran,
+            roll_back.as_deref(),
+            &staged.installed.companion,
+            paths,
+        );
         return Err(ApplyError::DesktopNotUp { why, roll_back });
     }
     let installed = staged.commit(stamp).map_err(ApplyError::Install)?;
@@ -329,68 +339,71 @@ pub fn apply(
     Ok((installed, DesktopStart::NotRunning))
 }
 
-/// How long a new engine may take to answer `--version`: its first start, which an antivirus may scan first
-/// (the ~5 s `install::start_companion_checked` allows), with room to spare.
-const VERSION_WAIT: Duration = Duration::from_secs(15);
+/// After a roll-back: Nomo Desktop ran before the install and none runs now (the new pair's quit it, or took
+/// its slot and was stopped), so the old one starts again on the old pair. Not when the roll-back failed:
+/// then the folder holds no pair to start.
+fn restart_old_desktop(
+    desktop_ran: bool,
+    roll_back: Option<&str>,
+    companion: &Path,
+    paths: &StatePaths,
+) {
+    if desktop_ran && roll_back.is_none() && !super::companion_alive(paths) {
+        let _ = install::start_companion(companion);
+    }
+}
 
-/// Does `engine --version` print exactly `want` within `limit`? Started by its full path, no shell, no window
-/// (Windows: `CREATE_NO_WINDOW`), output capped. A reader thread takes the output, so the wait is one
-/// `recv_timeout`, not a poll; an engine that does not answer in time is killed.
+/// How long a new engine may take to answer `--version` and exit: its first start, which an antivirus may scan
+/// first (the ~5 s `install::start_companion_checked` allows), with room to spare.
+const VERSION_WAIT: Duration = Duration::from_secs(15);
+/// In the state folder: the `--version` check's private working and temp folder, deleted after it.
+const VERSION_CHECK_DIR: &str = "version-check";
+
+/// Does `engine --version` print exactly `want` and exit 0, all within `limit`? Run by the usage collector's
+/// locked-down runner (`usage::sandbox::run_sandboxed`): full path, no shell, a cleared environment, no
+/// window, output capped, and the whole run (output AND exit) under the one deadline, after which everything
+/// it started is killed (Windows: its job object). `tmp` is its private folder, deleted after.
 ///
 /// # Errors
 ///
 /// Why it is not that version, for the trace.
-fn engine_reports(engine: &Path, want: &str, limit: Duration) -> Result<(), String> {
-    use std::io::Read as _;
-    let mut command = std::process::Command::new(engine);
-    command
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .env_remove(crate::setup::windows::HASHES_VAR);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("--version could not start: {e}"))?;
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("--version: no output pipe".to_owned());
+fn engine_reports(engine: &Path, want: &str, limit: Duration, tmp: &Path) -> Result<(), String> {
+    use crate::usage::sandbox::{ChildSpec, RunError, run_sandboxed};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("--version: no runtime: {e}"))?;
+    let spec = ChildSpec {
+        program: engine,
+        args: &["--version"],
+        env: &[],
+        timeout: limit,
     };
-    let (sent, got) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let read = stdout.take(256).read_to_end(&mut out).map(|_| out);
-        let _ = sent.send(read);
-    });
-    let answer = got.recv_timeout(limit);
-    if answer.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait();
-    let printed = match answer {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => return Err(format!("--version: {e}")),
-        Err(_) => {
+    let ran = runtime.block_on(run_sandboxed(
+        &spec,
+        tmp,
+        &crate::base::paths::process_env,
+        &|_| {},
+    ));
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(tmp);
+    let out = match ran {
+        Ok(out) => out,
+        Err(RunError::Spawn(kind)) => return Err(format!("--version could not start: {kind}")),
+        Err(RunError::Timeout) => {
             return Err(format!(
-                "--version did not answer within {} ms",
+                "--version did not finish within {} ms",
                 limit.as_millis()
             ));
         }
+        Err(e) => return Err(format!("--version: {e}")),
     };
-    let printed = String::from_utf8_lossy(&printed);
+    let printed = String::from_utf8_lossy(&out.stdout);
     let printed = printed.trim();
-    match status {
-        Ok(status) if status.success() && printed == want => Ok(()),
-        Ok(status) if status.success() => Err(format!("--version says {printed:?}, not {want}")),
-        Ok(status) => Err(format!("--version exited ({status})")),
-        Err(e) => Err(format!("--version: {e}")),
+    match out.code {
+        Some(0) if printed == want => Ok(()),
+        Some(0) => Err(format!("--version says {printed:?}, not {want}")),
+        code => Err(format!("--version exited ({code:?})")),
     }
 }
 
@@ -919,8 +932,8 @@ mod tests {
     }
 
     /// The first health check: the new engine must print exactly the version being installed. Another version,
-    /// a failing one, or one that never answers (killed at the wait) fails it. Unix only: the stand-in engine is
-    /// a shell script.
+    /// a failing one, one that never answers, and one that answers, closes its output and then hangs (each
+    /// killed at the limit) fail it. Unix only: the stand-in engine is a shell script.
     #[cfg(unix)]
     #[test]
     fn the_new_engine_must_answer_version_with_the_stamped_one() {
@@ -936,7 +949,7 @@ mod tests {
         // handle (Linux ETXTBSY): asked again then.
         let ask = |path: &Path, want: &str, wait: Duration| {
             for _ in 0..50 {
-                match engine_reports(path, want, wait) {
+                match engine_reports(path, want, wait, &tmp.path().join("check")) {
                     Err(why) if why.contains("busy") => {
                         std::thread::sleep(Duration::from_millis(20));
                     }
@@ -952,14 +965,24 @@ mod tests {
         let failing = engine("failing", "echo 2.5.10; exit 3");
         let why = ask(&failing, "2.5.10", Duration::from_secs(10)).unwrap_err();
         assert!(why.contains("exited"), "{why}");
-        let hung = engine("hung", "exec sleep 30");
-        let started = Instant::now();
-        let why = ask(&hung, "2.5.10", Duration::from_millis(300)).unwrap_err();
-        assert!(why.contains("did not answer"), "{why}");
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "killed at the wait"
-        );
+        for (name, body) in [
+            ("hung", "exec sleep 30"),
+            ("closes-then-hangs", "echo 2.5.10; exec >&-; exec sleep 30"),
+            (
+                "too-long-then-hangs",
+                "head -c 300000 /dev/zero | tr '\\0' x; exec >&-; exec sleep 30",
+            ),
+        ] {
+            let hung = engine(name, body);
+            let started = Instant::now();
+            let why = ask(&hung, "2.5.10", Duration::from_millis(500)).unwrap_err();
+            assert!(why.contains("did not finish"), "{name}: {why}");
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{name}: killed at the limit"
+            );
+        }
+        assert!(!tmp.path().join("check").exists(), "its folder is deleted");
         let why = ask(
             &tmp.path().join("missing"),
             "2.5.10",
@@ -967,6 +990,44 @@ mod tests {
         )
         .unwrap_err();
         assert!(why.contains("could not start"), "{why}");
+    }
+
+    /// After a roll-back, the old Nomo Desktop starts again when it ran before and none runs now; never when
+    /// it did not run, nor when the roll-back failed. Unix only: the stand-in Nomo Desktop is a shell script
+    /// that leaves a mark.
+    #[cfg(unix)]
+    #[test]
+    fn a_roll_back_restarts_the_old_desktop_that_ran() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = TestDir::new("update-restart");
+        let paths = StatePaths::at(tmp.path().join("state"));
+        std::fs::create_dir_all(paths.root()).unwrap();
+        let mark = tmp.path().join("started");
+        let companion = tmp.path().join("desktop");
+        std::fs::write(
+            &companion,
+            format!("#!/bin/sh\necho x >> '{}'\n", mark.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&companion, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = |desktop_ran: bool, roll_back: Option<&str>| {
+            let _ = std::fs::remove_file(&mark);
+            restart_old_desktop(desktop_ran, roll_back, &companion, &paths);
+            // The start is detached: its mark lands within moments.
+            for _ in 0..100 {
+                if mark.exists() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        assert!(started(true, None));
+        assert!(!started(false, None), "it did not run before");
+        assert!(
+            !started(true, Some("could not put back")),
+            "no pair to start"
+        );
     }
 
     #[test]

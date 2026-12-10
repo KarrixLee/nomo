@@ -232,7 +232,7 @@ impl Computer {
     /// at that moment holds a copy of our lock until the child execs (as `update`'s tests).
     fn ran(&self, source: &Source, install: bool) -> Ran {
         for _ in 0..50 {
-            match run(Some(source), None, &self.job(install)) {
+            match run(Some(source), &self.job(install)) {
                 Ran {
                     outcome: Outcome::Busy,
                     ..
@@ -530,8 +530,9 @@ fn a_redirect_to_another_host_is_not_followed() {
 }
 
 /// Where update files come from. A release build: nothing while the owner key is a placeholder, the seam
-/// ignored, and the test key never trusted. A developer's build: nothing without the seam (never the real
-/// hosts), and with it only that URL, only the test key. No source: the run stops before anything.
+/// never read, the test key never trusted. A developer's build: nothing without the seam (the update file never
+/// comes from the real hosts), and with it only that URL, only the test key. No source: the run stops before
+/// anything.
 #[test]
 fn the_source_is_the_release_or_a_developers_seam_never_both() {
     let seam = |name: &str| (name == MANIFEST_URL_VAR).then(|| "http://127.0.0.1:9/u".to_owned());
@@ -540,18 +541,17 @@ fn the_source_is_the_release_or_a_developers_seam_never_both() {
         !manifest::release_keys_configured(),
         "the owner's key landed: this test and PR 4's release check change with it"
     );
-    assert!(
-        Source::from_env(false, &seam).is_none(),
-        "the seam is ignored"
-    );
-    assert!(Source::from_env(false, &none).is_none());
+    // The build's own choice: tests build as a release unless `NOMO_DEV_BUILD=1` is set.
+    let expected = if crate::hook::shim_upkeep::DEV_BUILD {
+        Some(vec!["http://127.0.0.1:9/u".to_owned()])
+    } else {
+        None
+    };
+    assert_eq!(Source::from_env(&seam).map(|s| s.urls), expected);
+    assert!(Source::release(false).is_none());
     assert!(!manifest::release_keys().contains(&DEV_TEST_KEY));
-    assert!(
-        Source::from_env(true, &none).is_none(),
-        "a developer's build never asks the real hosts"
-    );
-    // Once the owner's key is in: the real hosts, HTTPS only, the owner's keys only, the seam still ignored.
-    let release = Source::pick(false, true, &seam).unwrap();
+    // Once the owner's key is in: the real hosts, HTTPS only, the owner's keys only.
+    let release = Source::release(true).unwrap();
     assert_eq!(
         release.urls,
         manifest::MANIFEST_URLS.map(str::to_owned).to_vec()
@@ -559,84 +559,28 @@ fn the_source_is_the_release_or_a_developers_seam_never_both() {
     assert_eq!(release.keys, manifest::release_keys());
     assert!(!release.keys.contains(&DEV_TEST_KEY));
     assert!(!release.allow_http);
-    let dev = Source::from_env(true, &seam).unwrap();
+    assert!(Source::developer(&none).is_none());
+    let dev = Source::developer(&seam).unwrap();
     assert_eq!(dev.urls, ["http://127.0.0.1:9/u".to_owned()]);
     assert_eq!(dev.keys, [DEV_TEST_KEY]);
 
     let pc = computer("selfupd-placeholder");
-    assert_eq!(
-        run(None, None, &pc.job(true)).outcome,
-        Outcome::NotConfigured
-    );
+    assert_eq!(run(None, &pc.job(true)).outcome, Outcome::NotConfigured);
     assert!(!pc.paths.root().join(STATE_FILE).exists());
     pc.assert_untouched();
 }
 
-/// Claude Code's Nomo plugin registered and enabled: its own updates own the install folder; nothing is
-/// fetched, and the reason is in the trace and the state.
+/// A newer engine's field in `update-state.json` survives this one's write, so an older engine never erases
+/// it.
 #[test]
-fn a_claude_code_plugin_defers_to_its_own_updates() {
-    let pc = computer("selfupd-plugin");
-    let (src, hits) = host(good_host(&good()));
-    let reason = "Claude Code's Nomo plugin (nomo-cc@nomo)";
-    // The note is skipped while the lock is busy (another test's fork can hold a copy): asked again then.
-    for _ in 0..50 {
-        assert_eq!(
-            run(Some(&src), Some(reason), &pc.job(true)).outcome,
-            Outcome::Deferred(format!("{reason} is installed and enabled"))
-        );
-        if pc.paths.root().join(STATE_FILE).exists() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(paths_asked(&hits), Vec::<String>::new());
-    pc.assert_untouched();
-    assert_eq!(
-        pc.state()["last_result"],
-        format!("deferred: {reason} is installed and enabled")
-    );
-    assert!(
-        pc.trace().last().unwrap()["why"]
-            .as_str()
-            .unwrap()
-            .contains("nomo-cc@nomo")
-    );
-}
-
-/// The agents whose own updates own the install folder: Claude Code's registered plugin, then OpenCode's
-/// stub. Nothing else (a Codex cache, an empty home) defers. Each check itself: `setup::installed`.
-#[test]
-fn claude_code_or_opencode_own_the_updates() {
-    let tmp = TestDir::new("selfupd-owner");
-    let home = tmp.path().join("home");
-    let env = {
-        let home = home.to_string_lossy().into_owned();
-        move |name: &str| matches!(name, "HOME" | "USERPROFILE").then(|| home.clone())
-    };
-    std::fs::create_dir_all(home.join(".codex/plugins/cache/nomo")).unwrap();
-    assert_eq!(update_owner(&env), None);
-    let opencode = home.join(".config/opencode/plugins");
-    std::fs::create_dir_all(&opencode).unwrap();
-    std::fs::write(
-        opencode.join("nomo.js"),
-        "// nomo-opencode-install
-",
-    )
-    .unwrap();
-    let found = update_owner(&env).unwrap();
-    assert!(found.starts_with("OpenCode's Nomo plugin ("), "{found}");
-    let claude = home.join(".claude/plugins");
-    std::fs::create_dir_all(&claude).unwrap();
-    std::fs::write(
-        claude.join("installed_plugins.json"),
-        r#"{"plugins":{"nomo-cc@nomo":[]}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        update_owner(&env).as_deref(),
-        Some("Claude Code's Nomo plugin (nomo-cc@nomo)")
-    );
+fn a_newer_engines_state_fields_are_kept() {
+    let pc = computer("selfupd-extra");
+    pc.write_state(r#"{"highest_issued":"2026-12-01T00:00:00Z","floor_v2":{"min":"2.6.0"}}"#);
+    let (src, _hits) = host(good_host(&good()));
+    assert!(matches!(pc.run(&src, false), Outcome::Available { .. }));
+    let state = pc.state();
+    assert_eq!(state["floor_v2"], serde_json::json!({"min": "2.6.0"}));
+    assert_eq!(state["highest_issued"], ISSUED);
 }
 
 /// The install fails part way (Nomo Desktop's copy cannot be written): the engine already placed goes back,
@@ -859,7 +803,7 @@ fn repair_not_installed_and_elevated_stop_before_the_network() {
         elevated: true,
         ..pc.job(true)
     };
-    let why = failed(run(Some(&src), None, &job).outcome);
+    let why = failed(run(Some(&src), &job).outcome);
     assert!(why.contains("elevated"), "{why}");
     assert_eq!(paths_asked(&hits), Vec::<String>::new());
     pc.assert_untouched();
@@ -872,7 +816,7 @@ fn the_network_runs_unlocked_in_a_folder_of_its_own() {
     let pc = computer("selfupd-unlocked");
     let held = update::install_lock(&pc.paths).unwrap();
     let (src, hits) = host(good_host(&good()));
-    assert_eq!(run(Some(&src), None, &pc.job(true)).outcome, Outcome::Busy);
+    assert_eq!(run(Some(&src), &pc.job(true)).outcome, Outcome::Busy);
     assert_eq!(paths_asked(&hits).len(), 3, "downloaded without the lock");
     drop(held);
     pc.assert_untouched();

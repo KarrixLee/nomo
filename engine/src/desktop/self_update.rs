@@ -1,4 +1,4 @@
-//! `nomo update` (NOM-368, PR 2): Nomo Desktop updates itself on a Windows computer with no agent plugin.
+//! `nomo update` (NOM-368, PR 2): Nomo Desktop updates itself on Windows.
 //! Fetch the owner's signed update file, decide, download both programs, install them with the same step a
 //! plugin update uses (`update::apply`: under `setup.lock`, each copy hash-checked inside the install folder,
 //! the new engine's `--version`, the health check, the roll-back). The scheduler that runs this daily is PR 3;
@@ -7,14 +7,11 @@
 //! THE ORDER IS THE SECURITY:
 //! 1. No source: a release build whose owner key is still a placeholder, or a developer's build without
 //!    `NOMO_UPDATE_MANIFEST_URL` ([`Source::from_env`]). Refused before any network call. A developer's build
-//!    never asks the real hosts and a release build never trusts the test key (its private half is in this
-//!    repo).
-//! 2. Claude Code's Nomo plugin is registered and enabled, or OpenCode's Nomo stub is installed: that plugin's
-//!    engine brings the install folder up to date (`update::run`, NOM-367); defer, and say why
-//!    ([`update_owner`]).
-//! 3. No install stamp: nothing installed, or a folder an install or roll-back left without one ("repair").
+//!    never fetches the UPDATE FILE from the real hosts (the programs it offers still come from the signed
+//!    host), and a release build never trusts the test key (its private half is in this repo).
+//! 2. No install stamp: nothing installed, or a folder an install or roll-back left without one ("repair").
 //!    An elevated process is refused here too, before any download (as `update::run`).
-//! 4. UNLOCKED: the update file from nomo.gg, then raw GitHub (`MANIFEST_URLS`), at most `MAX_ENVELOPE` bytes,
+//! 3. UNLOCKED: the update file from nomo.gg, then raw GitHub (`MANIFEST_URLS`), at most `MAX_ENVELOPE` bytes,
 //!    no redirect followed (the engine client has redirects off). Its signature is checked before its JSON is
 //!    read (`update_manifest::open`), then `decide` against the floor (the running build, the installed one,
 //!    the highest ever installed, a version that failed) and the newest `issued` verified. Every refusal tries
@@ -23,17 +20,26 @@
 //!    only from the signed version's integers, the signed host enum and a fixed name (`Manifest::file_url`),
 //!    capped at its signed size, hashed while it streams; a size or SHA-256 that is not the signed one deletes
 //!    it. `setup.lock` is not held for any of this: a slow download never blocks `nomo setup`.
-//! 5. LOCKED: `setup.lock`, then the state and the install stamp read AGAIN and the decision made again (another
+//! 4. LOCKED: `setup.lock`, then the state and the install stamp read AGAIN and the decision made again (another
 //!    install may have finished meanwhile). The try is recorded BEFORE the install folder changes, so a run
 //!    killed half way counts; a version gets [`update::MAX_ATTEMPTS`] tries, then waits for a newer one. Then
 //!    `update::apply` copies each program into the install folder and checks its SHA-256 there again before the
-//!    rename (a file swapped after step 4 is refused). The stamp is the signed `<version> <build>`.
+//!    rename (a file swapped after step 3 is refused). The stamp is the signed `<version> <build>`.
+//!
+//! NO DEFERRAL TO AN AGENT PLUGIN: this runs beside them. It would wait only for a plugin that updates itself,
+//! and none does by default on Windows: Claude Code updates a third-party marketplace's plugins only when the
+//! user turned auto-update on for it ("Off by default: every other marketplace, including ... third-party
+//! marketplaces", <https://code.claude.com/docs/en/discover-plugins>, "Keep plugins updated"); OpenCode's
+//! checkout moves only on `/nomo-update` or `bunx nomo-ai` (`commands/opencode_update.rs`); the Codex, Devin
+//! and Cursor hooks never run the Windows engine. Running both is safe: `update::run` and this take
+//! `setup.lock`, and `update::run` replaces the install folder only with a newer version (`update::decide`),
+//! so a plugin never takes Nomo Desktop back down.
 //!
 //! WHAT IS REMEMBERED (`update-state.json`, written atomically under the lock): parsed versions, `issued`, the
 //! tries, never the file's bytes or its signature (ECDSA signatures are malleable, see `update_manifest`). A
 //! file that is there but unreadable refuses the update instead of starting over: the replay floor must not
-//! reset by itself. Unknown fields are accepted and dropped at the next write (a newer engine's fields must
-//! not stop an older one; this file is only ever read by this module).
+//! reset by itself. Unknown fields are kept as they are at every write ([`State`]'s `extra`): an older engine
+//! never erases a newer one's field (a newer floor, say), and never refuses to run over one.
 //!
 //! Downloads land in the private state folder, not beside the install folder: `update::apply` copies (it never
 //! renames a source in), so the same volume buys nothing, and the state folder is the guarded, owner-only one.
@@ -55,7 +61,6 @@ use crate::base::clock::Clock;
 use crate::base::fsx;
 use crate::base::paths::{EnvLookup, StatePaths};
 use crate::base::trace::TraceFile;
-use crate::setup::installed;
 use crate::wire::relay::{DownloadError, RelayClient};
 
 /// The entry `nomo update` runs (`cli.rs`, `setup::commands`).
@@ -103,29 +108,38 @@ pub struct Source {
 }
 
 impl Source {
-    /// A release build (`dev_build` false): the real hosts and the owner's keys only, or `None` while the main
-    /// key is a placeholder; [`MANIFEST_URL_VAR`] is ignored. A developer's build: only [`MANIFEST_URL_VAR`]'s
-    /// URL with only the test key, or `None` without it, so a developer's build never asks the real hosts.
-    pub fn from_env(dev_build: bool, env: &impl EnvLookup) -> Option<Self> {
-        Self::pick(dev_build, manifest::release_keys_configured(), env)
+    /// This build's source, chosen by the `DEV_BUILD` constant itself, so a release binary holds neither the
+    /// seam's code nor the test key: [`Source::release`] in a release build, [`Source::developer`] in a
+    /// developer's.
+    pub fn from_env(env: &impl EnvLookup) -> Option<Self> {
+        if crate::hook::shim_upkeep::DEV_BUILD {
+            Self::developer(env)
+        } else {
+            Self::release(manifest::release_keys_configured())
+        }
     }
 
-    /// [`Source::from_env`] with "is the owner's key in yet" passed in (the tests see a release source today).
-    fn pick(dev_build: bool, keys_configured: bool, env: &impl EnvLookup) -> Option<Self> {
-        let (urls, keys, allow_http) = if dev_build {
-            let url = env(MANIFEST_URL_VAR).filter(|u| !u.is_empty())?;
-            (vec![url], &[manifest::DEV_TEST_KEY][..], true)
-        } else {
-            if !keys_configured {
-                return None;
-            }
+    /// The real hosts and the owner's keys only, HTTPS only; `None` while the main key is a placeholder
+    /// (`keys_configured`). [`MANIFEST_URL_VAR`] is never read.
+    fn release(keys_configured: bool) -> Option<Self> {
+        keys_configured.then(|| {
             let urls = manifest::MANIFEST_URLS
                 .iter()
                 .map(|u| (*u).to_owned())
                 .collect();
-            (urls, manifest::release_keys(), false)
-        };
-        Some(Source {
+            Self::new(urls, manifest::release_keys(), false)
+        })
+    }
+
+    /// Only [`MANIFEST_URL_VAR`]'s URL (a staging file, `http://` allowed for a local server), with only the
+    /// test key; `None` without it, so a developer's build never fetches the update file from the real hosts.
+    fn developer(env: &impl EnvLookup) -> Option<Self> {
+        let url = env(MANIFEST_URL_VAR).filter(|u| !u.is_empty())?;
+        Some(Self::new(vec![url], &[manifest::DEV_TEST_KEY], true))
+    }
+
+    fn new(urls: Vec<String>, keys: &'static [TrustedKey], allow_http: bool) -> Self {
+        Source {
             urls,
             keys,
             allow_http,
@@ -133,7 +147,7 @@ impl Source {
             file_stall: FILE_STALL,
             #[cfg(test)]
             files_origin: None,
-        })
+        }
     }
 
     #[cfg_attr(
@@ -177,8 +191,6 @@ pub enum Outcome {
     /// No source: the release key is a placeholder (or a developer's build without its seam). Nothing was
     /// checked, no network call.
     NotConfigured,
-    /// An agent plugin's updates own the install folder (why).
-    Deferred(String),
     /// No install folder: nothing to update.
     NotInstalled,
     /// An install folder with no stamp: an install or roll-back did not finish.
@@ -207,7 +219,6 @@ impl Outcome {
     fn result(&self) -> &'static str {
         match self {
             Outcome::NotConfigured => "not-configured",
-            Outcome::Deferred(_) => "deferred",
             Outcome::NotInstalled => "not-installed",
             Outcome::NeedsRepair => "needs-repair",
             Outcome::DevBuild => "dev-build",
@@ -223,7 +234,7 @@ impl Outcome {
 
     fn why(&self) -> Option<&str> {
         match self {
-            Outcome::Deferred(why) | Outcome::Failed(why) => Some(why),
+            Outcome::Failed(why) => Some(why),
             _ => None,
         }
     }
@@ -243,9 +254,6 @@ impl Outcome {
                 "Self-update is not set up in this build yet (no release signing key), so \
                  nothing was checked. Run `npx nomo-ai` to update Nomo."
                     .to_owned()
-            }
-            Outcome::Deferred(why) => {
-                format!("{why}: its updates keep Nomo Desktop up to date, so nothing was checked.")
             }
             Outcome::NotInstalled => {
                 "Nomo Desktop is not installed on this computer, so there is nothing to \
@@ -307,11 +315,11 @@ pub struct Ran {
     pub state_error: Option<String>,
 }
 
-/// THE RUN. `source`: [`Source::from_env`]. `plugin`: [`update_owner`]. Traces one `self-update` line,
+/// THE RUN. `source`: [`Source::from_env`]. Traces one `self-update` line,
 /// whatever the end.
-pub fn run(source: Option<&Source>, plugin: Option<&str>, job: &Job<'_>) -> Ran {
+pub fn run(source: Option<&Source>, job: &Job<'_>) -> Ran {
     let mut to = None;
-    let (outcome, state_error) = run_untraced(source, plugin, job, &mut to);
+    let (outcome, state_error) = run_untraced(source, job, &mut to);
     trace(job, to, &outcome, state_error.as_deref());
     Ran {
         outcome,
@@ -321,19 +329,12 @@ pub fn run(source: Option<&Source>, plugin: Option<&str>, job: &Job<'_>) -> Ran 
 
 fn run_untraced(
     source: Option<&Source>,
-    plugin: Option<&str>,
     job: &Job<'_>,
     to: &mut Option<Version>,
 ) -> (Outcome, Option<String>) {
     let Some(source) = source else {
         return (Outcome::NotConfigured, None);
     };
-    if let Some(plugin) = plugin {
-        // Said in the state too, so `status` can tell why this computer never updates by itself.
-        let outcome = Outcome::Deferred(format!("{plugin} is installed and enabled"));
-        let state_error = note_only(job, &outcome);
-        return (outcome, state_error);
-    }
     let Some(running) = job.running else {
         return (Outcome::DevBuild, None);
     };
@@ -488,19 +489,6 @@ fn installed_version(dir: &Path) -> Result<Option<Version>, Outcome> {
 /// The running build's version, raised to the installed one's when that is newer.
 fn floor(running: Version, installed: Option<Version>) -> Version {
     installed.map_or(running, |i| i.max(running))
-}
-
-/// A deferred run: only `last_check` and `last_result` are written, under the lock when it is free (busy:
-/// skipped, the next run says the same). Returns why the state could not be written.
-fn note_only(job: &Job<'_>, outcome: &Outcome) -> Option<String> {
-    let _lock = update::install_lock(job.paths).ok()?;
-    let (mut state, _) = State::read(job.paths).ok()?;
-    state.last_check = Some(job.now.to_string());
-    state.last_result = Some(result_text(outcome));
-    state
-        .write(job.paths)
-        .err()
-        .map(|e| format!("{STATE_FILE} could not be written: {e}"))
 }
 
 /// The network: one current-thread runtime and the engine's one HTTP client (TLS by rustls, certificates
@@ -740,8 +728,7 @@ impl io::Write for Hashing {
     }
 }
 
-/// `update-state.json`. Every field optional on read; unknown ones are dropped at the next write (see the
-/// module docs).
+/// `update-state.json`. Every field optional on read; unknown ones are kept (see the module docs).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
@@ -758,6 +745,10 @@ struct State {
     last_ok: Option<String>,
     fails: u32,
     last_result: Option<String>,
+    /// A newer engine's fields, written back as they were (dropped only if keeping them would push the file
+    /// past [`STATE_LIMIT`], which no read would accept).
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Far above the real file (~400 bytes).
@@ -855,8 +846,12 @@ impl State {
         self.last_result = Some(result_text(outcome));
     }
 
-    fn write(&self, paths: &StatePaths) -> io::Result<()> {
-        let text = serde_json::to_vec(self).map_err(io::Error::other)?;
+    fn write(&mut self, paths: &StatePaths) -> io::Result<()> {
+        let mut text = serde_json::to_vec(self).map_err(io::Error::other)?;
+        if text.len() > STATE_LIMIT {
+            self.extra.clear();
+            text = serde_json::to_vec(self).map_err(io::Error::other)?;
+        }
         fsx::atomic_write(
             &paths.root().join(STATE_FILE),
             &text,
@@ -917,25 +912,6 @@ fn trace(job: &Job<'_>, to: Option<Version>, outcome: &Outcome, state_error: Opt
     );
 }
 
-/// Does an agent plugin's own update path own the install folder? Then `nomo update` defers. Only the agents
-/// whose Nomo engine runs on Windows and reaches `update::run` (through `helper_program`):
-/// - Claude Code: its hooks run the plugin's `bin/nomo-hook.exe` (NOM-333);
-/// - OpenCode: its bridge engine (NOM-331).
-///
-/// Not Codex, Devin or Cursor: their Nomo hooks are POSIX shell that look for a macOS or Linux engine
-/// (`plugin/hooks/codex-hooks.json`, the Devin and Cursor hooks), so on Windows they never reach `update::run`;
-/// deferring to them would leave the computer with no updates at all. Evidence only, never a guess from a
-/// folder ([`installed`]).
-///
-/// Returns what was found, for the output, trace and state.
-pub fn update_owner(env: &impl EnvLookup) -> Option<String> {
-    installed::claude_code_plugin(env)
-        .map(|name| format!("Claude Code's Nomo plugin ({name})"))
-        .or_else(|| {
-            installed::opencode_stub(env).map(|stub| format!("OpenCode's Nomo plugin ({stub})"))
-        })
-}
-
 /// `%LOCALAPPDATA%\Programs\Nomo Desktop`; none off Windows.
 fn install_dir() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -979,8 +955,8 @@ pub fn main(args: &[String]) -> i32 {
         elevated: install::starts_elevated(&process_env),
         now: Timestamp::now(),
     };
-    let source = Source::from_env(crate::hook::shim_upkeep::DEV_BUILD, &process_env);
-    let ran = run(source.as_ref(), update_owner(&process_env).as_deref(), &job);
+    let source = Source::from_env(&process_env);
+    let ran = run(source.as_ref(), &job);
     print(&ran.outcome.line(running));
     if let Some(e) = &ran.state_error {
         print(&format!("Note: {e}; the next check may repeat this one."));
