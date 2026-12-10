@@ -131,8 +131,9 @@ jobs:
       # NOM-368: does this build carry the owner's self-update key? While the main key is the all-zero placeholder,
       # `nomo update` answers "not configured" and makes no network call: inert, harmless, and no self-update.
       # NOMO_UPDATE_KEYS (top of this file) decides: `required` fails the build, `warn` puts a warning on the run's
-      # summary page. Anything else fails. The engine prints a word, not an exit code (an engine without the flag
-      # exits 0 in silence). test/release-flow.test.ts runs this step against stand-in engines.
+      # summary page. Anything else fails, `invalid` (a main key that is not a P-256 point: a mistyped paste) in
+      # either mode. The engine prints a word, not an exit code (an engine without the flag exits 0 in silence).
+      # test/release-flow.test.ts runs this step against stand-in engines.
       - name: update keys
         id: update-keys
         run: |
@@ -148,7 +149,7 @@ jobs:
               echo "::warning title=Self-update is off::$msg"
               printf '> [!WARNING]\n> %s\n' "$msg" >>"$GITHUB_STEP_SUMMARY" ;;
             *)
-              echo "::error title=Update keys check::$f --update-keys said '$keys', NOMO_UPDATE_KEYS is '$NOMO_UPDATE_KEYS' (want configured or placeholder, and warn or required)"
+              echo "::error title=Update keys check::$f --update-keys said '$keys', NOMO_UPDATE_KEYS is '$NOMO_UPDATE_KEYS' (want configured or placeholder, and warn or required; invalid means the pasted main key is not a P-256 point)"
               exit 1 ;;
           esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

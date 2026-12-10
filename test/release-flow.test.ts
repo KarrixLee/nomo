@@ -345,6 +345,16 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     return evalIf(wf.jobs.gate!.if, github, { marker: { outputs: { go } } });
   }
 
+  test("NOM-368 M4: the commit job attests the five binaries (action pinned by commit) before it commits them", () => {
+    const commit = wf.jobs.commit as unknown as { permissions: Record<string, string>; steps: { name?: string; uses?: string; with?: Record<string, string> }[] };
+    expect(commit.permissions).toEqual({ contents: "write", "id-token": "write", attestations: "write" });
+    const names = commit.steps.map((s) => s.name ?? s.uses ?? "");
+    const at = commit.steps.findIndex((s) => s.uses?.startsWith("actions/attest-build-provenance@"));
+    expect(commit.steps[at]!.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
+    expect(commit.steps[at]!.with!["subject-path"]!.trim().split("\n").sort()).toEqual(NAMES.map((n) => `plugin/bin/${n}`).sort());
+    expect(at).toBeGreaterThan(names.indexOf("SHA256SUMS and BUILD_STAMP"));
+    expect(at).toBeLessThan(names.indexOf("commit"));
+  });
   test("gate needs the marker job, and every later job needs gate", () => {
     expect(wf.jobs.gate!.needs).toBe("marker");
     expect(wf.jobs.build!.needs).toBe("gate");
@@ -403,8 +413,9 @@ describe("NOM-368: release-build.yml's `update keys` step refuses the placeholde
     expect([warn.code, warn.out.includes("::warning title=Self-update is off::")]).toEqual([0, true]);
     expect(warn.summary).toContain("> [!WARNING]\n> Self-update is off in this build");
   });
-  test("an engine without the flag, or a switch that is neither `warn` nor `required`, fails", async () => {
+  test("an engine without the flag, a mistyped key (`invalid`), or a switch that is neither `warn` nor `required`, fails", async () => {
     expect((await run(null, "warn")).code).toBe(1);
+    for (const mode of ["warn", "required"]) expect((await run("invalid", mode)).code).toBe(1);
     expect((await run("configured", "")).code).toBe(1);
     expect((await run("placeholder", "Required")).code).toBe(1);
   });

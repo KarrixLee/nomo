@@ -106,16 +106,20 @@ fn user_command(name: &str, args: &[String]) -> i32 {
     }
 }
 
-/// What `--update-keys` prints for release-build.yml's `update keys` step (NOM-368): `placeholder` while the
-/// owner's main key is still all zeros (`nomo update` is then inert: "not configured"), else `configured`.
-/// A word, not an exit code: an engine without this flag exits 0 in silence and must not read as configured.
+/// What `--update-keys` prints for release-build.yml's `update keys` step (NOM-368): `configured` for a real P-256
+/// main key, `placeholder` while it is still all zeros, `invalid` for anything else (a mistyped key). Without
+/// `configured`, `nomo update` is inert ("not configured"). A word, not an exit code: an engine without this
+/// flag exits 0 in silence and must not read as configured.
 fn print_update_keys() -> i32 {
-    let configured = crate::desktop::update_manifest::release_keys_configured();
-    write_lines(std::iter::once(if configured {
+    use crate::desktop::update_manifest::{main_key_is_placeholder, release_keys_configured};
+    let word = if release_keys_configured() {
         "configured"
-    } else {
+    } else if main_key_is_placeholder() {
         "placeholder"
-    }));
+    } else {
+        "invalid"
+    };
+    write_lines(std::iter::once(word));
     0
 }
 
