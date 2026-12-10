@@ -91,12 +91,8 @@ pub fn login_item() -> Box<dyn LoginItemOs> {
 
 /// The installed companion's icon carries its GUID, so the user's choice to show it on the taskbar survives
 /// updates. Windows ties a GUID to the exe's path: a copy anywhere else goes without.
-pub fn identify(builder: TrayIconBuilder) -> TrayIconBuilder {
-    if RunKey::installed().is_some() {
-        builder.with_guid(ids::WINDOWS_TRAY_GUID)
-    } else {
-        builder
-    }
+pub fn guid() -> Option<u128> {
+    RunKey::installed().map(|_| ids::WINDOWS_TRAY_GUID)
 }
 
 /// Is the icon in the notification area? tray-icon returns Ok from `build` even when the shell refused the add,

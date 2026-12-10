@@ -13,6 +13,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use nomo::base::clock::Clock;
 use nomo::base::paths::StatePaths;
@@ -26,7 +27,7 @@ use serde::Serialize;
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
-use tray_icon::{MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{Icon, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[cfg(target_os = "macos")]
 #[path = "tray/mac.rs"]
@@ -39,6 +40,10 @@ mod os;
 pub use os::quit_soon;
 
 const HELP_URL: &str = "https://docs.nomo.gg/sessions/troubleshooting";
+
+/// How long an icon with a GUID that the shell has not taken waits for the taskbar (at sign-in the Run key can
+/// start Nomo Desktop before it exists) before it goes without its GUID.
+const TASKBAR_GRACE: Duration = Duration::from_secs(45);
 
 struct Tray {
     icon: TrayIcon,
@@ -80,6 +85,31 @@ fn rebuild_menu(what: Refresh, changed: bool) -> bool {
     }
 }
 
+/// What to do about an icon the shell did not take ([`os::shown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unshown {
+    /// Drop it and make it again (dropping deletes it by its GUID, which may clear a dead owner's entry).
+    TryAgain,
+    /// Keep it: tray-icon adds it again, GUID and all, when the taskbar appears (`TaskbarCreated`). Check once
+    /// more after [`TASKBAR_GRACE`].
+    WaitForTaskbar,
+    /// Still not shown after the wait: make it without the GUID, so the user at least gets an icon (its
+    /// taskbar setting then does not follow it).
+    FallBack,
+    /// Nothing else to try (no GUID): tray-icon adds it when the taskbar appears.
+    Keep,
+}
+
+/// `check`: 0 and 1 at start, 2 after [`TASKBAR_GRACE`]; `guid`: the icon carries one.
+fn unshown(check: u8, guid: bool) -> Unshown {
+    match (check, guid) {
+        (0, _) => Unshown::TryAgain,
+        (1, true) => Unshown::WaitForTaskbar,
+        (_, true) => Unshown::FallBack,
+        (_, false) => Unshown::Keep,
+    }
+}
+
 thread_local! {
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
 }
@@ -98,7 +128,7 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
         busy: None,
         reset_failed: false,
     };
-    let Some(icon) = show_icon(&paths, view, &trace) else {
+    let Some((icon, waiting)) = show_icon(&paths, view, &trace) else {
         return;
     };
     // From here a quit from another thread goes through this thread's loop, which takes the icon down first.
@@ -119,6 +149,15 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
         shown_link: view.facts.link,
         _doorbell: doorbell,
     }));
+    // One check, once, through this thread's loop (a quit before it ends the process, thread and all).
+    if waiting {
+        let _ = std::thread::Builder::new()
+            .name("nomo-tray-recheck".to_owned())
+            .spawn(|| {
+                std::thread::sleep(TASKBAR_GRACE);
+                os::on_main(recheck);
+            });
+    }
     // Fresh facts as the menu opens: this runs on the main thread before the menu shows (the press comes
     // before the release that opens it).
     TrayIconEvent::set_event_handler(Some(|event| {
@@ -139,13 +178,10 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
 }
 
 /// Make the icon and check that the shell shows it. Windows can drop an icon and still report success
-/// (tray-icon 0.28 ignores a failed `NIM_ADD`, e.g. after an unclean exit left the GUID's entry behind):
-/// [`os::shown`] asks the shell. Not shown: once more with the GUID (dropping the first icon deletes it by its
-/// GUID, which may clear the dead entry), then without it, so the user at least gets an icon (its taskbar
-/// setting then does not follow it). Each refusal is a `no-icon` trace line. On macOS one build.
-fn show_icon(paths: &StatePaths, view: View, trace: &TraceFile) -> Option<TrayIcon> {
-    /// With the GUID (where [`os::identify`] adds one), again, then without.
-    const ATTEMPTS: [bool; 3] = [true, true, false];
+/// (tray-icon 0.28 ignores a failed `NIM_ADD`: no taskbar yet at sign-in, or the GUID's entry left behind by
+/// an unclean exit): [`os::shown`] asks the shell, and [`unshown`] says what follows. Each refusal is a
+/// `no-icon` trace line. True with the icon: it waits for the taskbar ([`recheck`]). On macOS one build.
+fn show_icon(paths: &StatePaths, view: View, trace: &TraceFile) -> Option<(TrayIcon, bool)> {
     // Without a glyph the icon still shows (empty) and its menu still works; the trace says why.
     let glyph = match os::glyph(paths, view.facts.link) {
         Ok(glyph) => Some(glyph),
@@ -154,20 +190,9 @@ fn show_icon(paths: &StatePaths, view: View, trace: &TraceFile) -> Option<TrayIc
             None
         }
     };
-    for (n, identified) in ATTEMPTS.into_iter().enumerate() {
-        let mut builder = TrayIconBuilder::new();
-        if identified {
-            builder = os::identify(builder);
-        }
-        // `Icon` is a shared handle: a clone is the same loaded image.
-        if let Some(glyph) = glyph.clone() {
-            builder = os::with_glyph(builder, glyph);
-        }
-        let icon = match builder
-            .with_tooltip(tooltip(view.facts.link))
-            .with_menu(Box::new(build_menu(view)))
-            .build()
-        {
+    let guid = os::guid();
+    for check in 0.. {
+        let icon = match build_icon(guid, glyph.as_ref(), view) {
             Ok(icon) => icon,
             Err(e) => {
                 note(trace, "no-icon", &e.to_string());
@@ -175,22 +200,66 @@ fn show_icon(paths: &StatePaths, view: View, trace: &TraceFile) -> Option<TrayIc
             }
         };
         let Err(why) = os::shown(&icon, glyph.clone()) else {
-            return Some(icon);
+            return Some((icon, false));
         };
-        let last = n + 1 == ATTEMPTS.len();
-        let then = if last {
-            "kept: Explorer adds it when the taskbar (re)starts"
-        } else {
-            "trying again"
+        let (then, kept) = match unshown(check, guid.is_some()) {
+            Unshown::TryAgain => ("trying again", None),
+            Unshown::WaitForTaskbar => ("kept GUID, waiting for the taskbar", Some(true)),
+            Unshown::Keep | Unshown::FallBack => ("kept, waiting for the taskbar", Some(false)),
         };
         note(trace, "no-icon", &format!("not shown ({why}), {then}"));
-        if last {
-            return Some(icon);
+        if let Some(waiting) = kept {
+            return Some((icon, waiting));
         }
         // Dropped before the next one is added: `NIM_DELETE` first.
         drop(icon);
     }
     None
+}
+
+/// The one check [`TASKBAR_GRACE`] after a start the shell did not take: shown by now (the taskbar came), or
+/// made again without the GUID.
+fn recheck() {
+    with_tray(|tray| {
+        let glyph = os::glyph(&tray.paths, tray.shown_link).ok();
+        let Err(why) = os::shown(&tray.icon, glyph.clone()) else {
+            return note(&tray.trace, "shown-late", "the taskbar took it");
+        };
+        if unshown(2, os::guid().is_some()) != Unshown::FallBack {
+            return;
+        }
+        match build_icon(None, glyph.as_ref(), tray.shown) {
+            Ok(icon) => {
+                // The GUID icon goes as this one takes its place.
+                tray.icon = icon;
+                note(
+                    &tray.trace,
+                    "no-icon",
+                    &format!("still not shown ({why}), fell back without GUID"),
+                );
+            }
+            Err(e) => note(
+                &tray.trace,
+                "no-icon",
+                &format!("fall back without GUID: {e}"),
+            ),
+        }
+    });
+}
+
+/// One icon for `view`, with `guid` when given. `Icon` is a shared handle: a clone is the same loaded image.
+fn build_icon(guid: Option<u128>, glyph: Option<&Icon>, view: View) -> tray_icon::Result<TrayIcon> {
+    let mut builder = TrayIconBuilder::new();
+    if let Some(guid) = guid {
+        builder = builder.with_guid(guid);
+    }
+    if let Some(glyph) = glyph {
+        builder = os::with_glyph(builder, glyph.clone());
+    }
+    builder
+        .with_tooltip(tooltip(view.facts.link))
+        .with_menu(Box::new(build_menu(view)))
+        .build()
 }
 
 /// Read the facts again; rebuild the glyph, the tooltip and (per [`rebuild_menu`]) the menu.
@@ -429,5 +498,17 @@ mod tests {
                 changed && os::REBUILD_MENU_ON_RING
             );
         }
+    }
+
+    /// An icon the shell did not take: once more, then kept with its GUID for the taskbar (sign-in), and only
+    /// after the wait without it. Without a GUID there is nothing else to try.
+    #[test]
+    fn an_icon_waits_for_the_taskbar_before_it_drops_its_guid() {
+        assert_eq!(unshown(0, true), Unshown::TryAgain);
+        assert_eq!(unshown(1, true), Unshown::WaitForTaskbar);
+        assert_eq!(unshown(2, true), Unshown::FallBack);
+        assert_eq!(unshown(0, false), Unshown::TryAgain);
+        assert_eq!(unshown(1, false), Unshown::Keep);
+        assert_eq!(unshown(2, false), Unshown::Keep);
     }
 }

@@ -61,9 +61,9 @@ pub fn login_item() -> Box<dyn LoginItemOs> {
     Box::new(Unsupported)
 }
 
-/// Nothing to add: macOS remembers the status item by the app.
-pub fn identify(builder: TrayIconBuilder) -> TrayIconBuilder {
-    builder
+/// No GUID: macOS remembers the status item by the app.
+pub fn guid() -> Option<u128> {
+    None
 }
 
 /// A status item that was made is shown.
