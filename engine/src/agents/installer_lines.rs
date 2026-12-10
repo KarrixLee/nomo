@@ -31,6 +31,8 @@ impl Installer {
 /// The platform pick every hook line starts with (plan 4.1, NOM-245): shell built-ins only, no fork. macOS
 /// takes the universal nomo-darwin; Linux reads `uname -m`'s answer from /proc/sys/kernel/arch (6.1+); on an
 /// older kernel the name stays `nomo-linux-`, which never exists, and the line takes its run.sh clause.
+/// Claude Code's launcher (`engine/nomo-hook.sh`, NOM-333) carries the same pick without the trailing `; `;
+/// `test/hook-shim.test.ts` keeps the two in step. Never edit this text: lines already written must still match.
 pub const PICK: &str = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
 const DIRECT_PICK: &str = PICK;
 

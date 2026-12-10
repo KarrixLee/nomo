@@ -6,7 +6,7 @@ import { expect } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
-import { ran, shell, standinRoot } from "../ag/launch-kit";
+import { launcherOnly, ran, shell, standinRoot } from "../ag/launch-kit";
 
 const prompt = (sid: string) => ({ session_id: sid, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
 const events = (sb: Sandbox, sid: string) => sb.relay.find("POST /v1/cc/event").filter((q) => q.json?.sessionId === sid);
@@ -127,27 +127,32 @@ function shellSync(cmd: string): void {
   if (r.exitCode !== 0) throw new Error(`${cmd}: ${r.stderr}`);
 }
 
-type Manifest = { hooks: Record<string, { hooks: { command: string }[] }[]> };
+type Manifest = { hooks: Record<string, { hooks: { command: string; args?: string[] }[] }[]> };
 
 spec("BS-NEW-285", "NOM-266: a hook line whose plugin root is gone never execs a shim it does not own: a shim that resolves to another user's executable is skipped (exit 0, nothing run), and one of ours still runs", async (sb) => {
   // /usr/bin/touch is root's: run as the shim it would create a file named after the entry in the cwd.
   const work = join(sb.root, "work");
   mkdirSync(work, { recursive: true });
+  // Claude Code spawns its launcher (exec form, NOM-333): a root deleted whole fails to start there, so the
+  // way its shim fallback is reached is a root whose engine and run.sh are gone.
+  const emptied = launcherOnly(sb, join(sb.root, "emptied"));
   for (const file of ["hooks.json", "codex-hooks.json"]) {
     const manifest = JSON.parse(readFileSync(join(PLUGIN, "hooks", file), "utf8")) as Manifest;
     for (const [event, [block]] of Object.entries(manifest.hooks)) {
-      const command = block!.hooks[0]!.command;
-      const entry = /exec "\$NOMOS" ([a-z-]+)/.exec(command)![1]!;
-      const env = { PLUGIN_ROOT: join(sb.root, "gone"), CLAUDE_PLUGIN_ROOT: join(sb.root, "gone") };
+      const { command, args } = block!.hooks[0]!;
+      const entry = args?.[0] ?? /exec "\$NOMOS" ([a-z-]+)/.exec(command)![1]!;
+      const env = { PLUGIN_ROOT: join(sb.root, "gone"), CLAUDE_PLUGIN_ROOT: emptied };
+      const run = (o: Parameters<Sandbox["exec"]>[1]) =>
+        args ? sb.exec([command.replaceAll("${CLAUDE_PLUGIN_ROOT}", emptied), ...args], o) : shell(sb, command, o);
       rmTree(sb.path("hook-shim.sh"));
       symlinkSync("/usr/bin/touch", sb.path("hook-shim.sh"));
-      const foreign = await shell(sb, command, { env, cwd: work, stdin: "{}" });
+      const foreign = await run({ env, cwd: work, stdin: "{}" });
       expect([file, event, foreign.exitCode, foreign.stdout, foreign.stderr]).toEqual([file, event, 0, "", ""]);
       expect([file, event, existsSync(join(work, entry))]).toEqual([file, event, false]);
       // Control: our own executable at the same name runs.
       rmTree(sb.path("hook-shim.sh"));
       writeFileSync(sb.path("hook-shim.sh"), `#!/bin/sh\ntouch '${work}/'"$1"\n`, { mode: 0o700 });
-      expect([file, event, (await shell(sb, command, { env, cwd: work, stdin: "{}" })).exitCode]).toEqual([file, event, 0]);
+      expect([file, event, (await run({ env, cwd: work, stdin: "{}" })).exitCode]).toEqual([file, event, 0]);
       expect([file, event, existsSync(join(work, entry))]).toEqual([file, event, true]);
       rmTree(join(work, entry));
     }

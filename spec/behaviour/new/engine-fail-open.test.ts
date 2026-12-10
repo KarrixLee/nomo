@@ -8,7 +8,7 @@
 import { expect } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, setupArgv, spec } from "../../harness";
+import { claudeHookArgv, PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, setupArgv, spec } from "../../harness";
 import { SHIM_REV, shell } from "../ag/launch-kit";
 
 type Manifest = { hooks: Record<string, { hooks: { command: string }[] }[]> };
@@ -66,8 +66,9 @@ spec("BS-NEW-250", "a corrupt or wrong-architecture engine binary: every hook li
   const claude = { session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, cwd: "/tmp/p", transcript_path: "" };
   const devin = { hook_event_name: "PreToolUse", session_id: "brawny-shirt", tool_name: "ask_user_question", tool_input: {} };
   const paths: { name: string; argv?: string[]; command?: string; env?: Record<string, string>; stdin: unknown }[] = [
-    { name: "claude PreToolUse", command: line(join(PLUGIN, "hooks", "hooks.json"), "PreToolUse"), env: { CLAUDE_PLUGIN_ROOT: root }, stdin: claude },
-    { name: "claude PermissionRequest", command: line(join(PLUGIN, "hooks", "hooks.json"), "PermissionRequest"), env: { CLAUDE_PLUGIN_ROOT: root }, stdin: { ...claude, hook_event_name: "PermissionRequest" } },
+    // Claude Code's hooks are exec form (NOM-333): the launcher bin/nomo-hook, spawned with no shell.
+    { name: "claude PreToolUse", argv: claudeHookArgv("PreToolUse", root), env: { CLAUDE_PLUGIN_ROOT: root }, stdin: claude },
+    { name: "claude PermissionRequest", argv: claudeHookArgv("PermissionRequest", root), env: { CLAUDE_PLUGIN_ROOT: root }, stdin: { ...claude, hook_event_name: "PermissionRequest" } },
     { name: "codex PreToolUse", command: line(join(PLUGIN, "hooks", "codex-hooks.json"), "PreToolUse"), env: { PLUGIN_ROOT: root }, stdin: { ...claude, turn_id: "u1" } },
     { name: "devin plugin status", command: devinRoot.UserPromptSubmit![0]!.hooks[0]!.command, env: { DEVIN_PLUGIN_ROOT: repo }, stdin: { ...devin, hook_event_name: "UserPromptSubmit", prompt: "hi" } },
     { name: "devin plugin approve", command: devinRoot.PreToolUse![0]!.hooks[0]!.command, env: { DEVIN_PLUGIN_ROOT: repo }, stdin: devin },
@@ -102,9 +103,8 @@ spec("BS-NEW-250", "a corrupt or wrong-architecture engine binary: every hook li
   // The real engine back: the line delivers, and keeps delivering once it no longer asks first.
   plant(bin, good);
   const prompt = (id: string) => ({ session_id: id, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
-  const claudePrompt = line(join(PLUGIN, "hooks", "hooks.json"), "UserPromptSubmit");
   for (const id of ["g1", "g2"]) {
-    const r = await shell(sb, claudePrompt, { env: { CLAUDE_PLUGIN_ROOT: root }, stdin: prompt(id) });
+    const r = await sb.exec(claudeHookArgv("UserPromptSubmit", root), { env: { CLAUDE_PLUGIN_ROOT: root }, stdin: prompt(id) });
     expect([id, r.exitCode, r.stdout, r.stderr]).toEqual([id, 0, "", ""]);
   }
   expect(sb.relay.events().map((e) => e.sessionId)).toEqual(["g1", "g2"]);

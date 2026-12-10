@@ -132,6 +132,9 @@ function prepare(): Trees {
   mkdirSync(join(neu, "plugin", "bin"));
   cpSync(bin, join(neu, "plugin", "bin", BIN_NAME));
   chmodSync(join(neu, "plugin", "bin", BIN_NAME), 0o755);
+  // Claude Code's hook launcher (NOM-333), as the release workflow ships it.
+  cpSync(join(REPO, "engine", "nomo-hook.sh"), join(neu, "plugin", "bin", "nomo-hook"));
+  chmodSync(join(neu, "plugin", "bin", "nomo-hook"), 0o755);
   for (const m of [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "antigravity-plugin/plugin.json"]) {
     const p = join(neu, "plugin", m);
     writeFileSync(p, readFileSync(p, "utf8").replace(/"version": "[0-9.]+"/, `"version": "${version}"`));
@@ -172,10 +175,13 @@ class Machine {
     if (what.includes("codex")) rmSync(this.codexRoot(v), { recursive: true, force: true });
   }
 
-  /** A hook line from a version's manifest (read from the tree, so it outlives a deleted root). */
+  /** A hook line from a version's manifest (read from the tree, so it outlives a deleted root). An exec-form
+   *  hook (Claude Code since NOM-333: the command plus `args`, no shell) comes back as the shell line that
+   *  execs the same argv, so every caller can keep running it through /bin/sh. */
   line(v: string, host: "claude" | "codex", event: string): string {
     const m = JSON.parse(readFileSync(join(this.tree(v), "plugin", "hooks", host === "claude" ? "hooks.json" : "codex-hooks.json"), "utf8"));
-    return m.hooks[event][0].hooks[0].command;
+    const { command, args } = m.hooks[event][0].hooks[0] as { command: string; args?: string[] };
+    return args ? `exec "${command}"${args.map((a) => ` '${a}'`).join("")}` : command;
   }
   /** A slash command's n-th code block (the command the agent runs), from a version's commands/*.md. */
   slashCmd(v: string, name: string, n = 0): string {

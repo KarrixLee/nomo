@@ -83,14 +83,13 @@ describe("Claude Code hook manifest (NOM-67 coverage)", () => {
   test("every newly mapped event is registered on the status entry — and on nothing that can decide", async () => {
     const path = join(PLUGIN, "hooks/hooks.json");
     const manifest = JSON.parse(await readFile(path, "utf8")) as {
-      hooks: Record<string, Array<{ matcher?: string; hooks?: Array<{ command?: string }> }>>;
+      hooks: Record<string, Array<{ matcher?: string; hooks?: Array<{ args?: string[] }> }>>;
     };
     for (const event of ["StopFailure", "PostToolUseFailure", "PreCompact", "PostCompact", "Elicitation", "ElicitationResult"]) {
       expect(manifest.hooks[event]).toHaveLength(1);
-      const command = manifest.hooks[event][0].hooks?.[0]?.command ?? "";
-      expect(`${event}: ${command}`).toContain("dist/cc-status.mjs");
+      // Exec form (NOM-333): the entry is the launcher's one argument.
       // cc-status prints NOTHING, so it can never answer an elicitation or block a compaction.
-      expect(`${event}: ${command}`).not.toContain("cc-permission");
+      expect(`${event}: ${manifest.hooks[event][0].hooks?.[0]?.args}`).toBe(`${event}: cc-status`);
     }
     expect(manifest.hooks.PostToolUseFailure[0].matcher).toBe("*");
     // Elicitation and PreCompact run BEFORE something the user is waiting on (the MCP dialog, the
@@ -101,7 +100,7 @@ describe("Claude Code hook manifest (NOM-67 coverage)", () => {
     }
     // The permission entry stays wired to PermissionRequest alone.
     const deciders = Object.entries(manifest.hooks)
-      .filter(([, groups]) => groups.some((g) => g.hooks?.some((h) => h.command?.includes("cc-permission"))))
+      .filter(([, groups]) => groups.some((g) => g.hooks?.some((h) => h.args?.includes("cc-permission"))))
       .map(([event]) => event);
     expect(deciders).toEqual(["PermissionRequest"]);
   });
