@@ -18,15 +18,18 @@ spec("BS-HD-55", "reconnects back off from 5 s doubling to a 300 s cap, park aft
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,activity,presence", NOMO_TIME_SCALE: String(scale), NOMO_POLL_MS: String(sweepMs) } });
 
   const spawns = () => (existsSync(spawnLog) ? readFileSync(spawnLog, "utf8").split("\n").filter(Boolean).map(Number) : []);
-  await sb.waitFor(() => spawns().length >= 12 || null, { what: "the re-armed 12th attempt", timeoutMs: 40_000 });
+  // The 12th spawn is the helper's re-arm. start() gives the client a fresh back-off from its base (as
+  // TypeScript's did), so the 13th follows the 12th's failure after one base delay: waiting for it proves the
+  // resume. (The case used to stop at 12 and count calls a moment later, by when the 13th had often begun.)
+  await sb.waitFor(() => spawns().length >= 13 || null, { what: "the resumed cycle's first reconnect (13th spawn)", timeoutMs: 40_000 });
   const at = spawns();
   // When the helper saw each attempt fail: its own trace line, written after it armed the next back-off. One
   // per failure, worded by whichever the transport saw first: "stdout ended" or "exited with code 1".
   const failedAt = sb.trace("bridge").filter((t) => String(t.msg).startsWith("Codex app-server proxy ")).map((t) => t.ts as number);
-  expect(failedAt.length).toBeGreaterThanOrEqual(11);
+  expect(failedAt.length).toBeGreaterThanOrEqual(12);
   // Each failure line falls between its own spawn and the next (both stamps floored to the ms), so a missed or
   // extra line cannot shift the pairs below and let a ceiling pass against the wrong failure.
-  for (let n = 0; n <= 10; n++) {
+  for (let n = 0; n <= 11; n++) {
     expect({ n, aligned: at[n]! <= failedAt[n]! && failedAt[n]! < at[n + 1]! }).toEqual({ n, aligned: true });
   }
   const gaps = at.slice(1).map((t, i) => t - at[i]!);
@@ -41,5 +44,13 @@ spec("BS-HD-55", "reconnects back off from 5 s doubling to a 300 s cap, park aft
   }
   // Then nothing until the helper re-arms the parked client on a later sweep.
   expect(gaps[10]!).toBeGreaterThan(cap * 2);
-  expect(sb.fakeCalls("codex").filter((a) => a.join(" ") === "app-server proxy")).toHaveLength(at.length);
+  // The re-armed attempt failed: ONE reconnect, after the base delay again (a re-arm racing a reconnect would
+  // show here as a second spawn inside it).
+  expect({ atLeast: gaps[11]! >= base - 5, bounded: at[12]! - failedAt[11]! < base + 600 }).toEqual({ atLeast: true, bounded: true });
+  // Every proxy the helper ran was stamped, and nothing else was. The resumed client keeps spawning, and the
+  // shim logs a call before it stamps it, so the call log is read on both sides of the stamp count.
+  const proxies = () => sb.fakeCalls("codex").filter((a) => a.join(" ") === "app-server proxy").length;
+  const called = proxies();
+  const stamped = await sb.waitFor(() => { const n = spawns().length; return n >= called ? n : null; }, { what: "a stamp for every logged proxy call" });
+  expect(proxies()).toBeGreaterThanOrEqual(stamped);
 });
