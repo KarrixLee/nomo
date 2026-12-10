@@ -45,7 +45,7 @@ spec("BS-AG-43", "installer: --help prints usage on stdout without a banner; an 
   expect(bad.stdout).toBe("");
 });
 
-spec("BS-AG-44", "installer: --global is a legacy no-op and --claude -y runs the two marketplace commands", INSTALLER, async (sb) => {
+spec("BS-AG-44", "installer: --global is a legacy no-op and --claude -y runs the marketplace commands: add, update (an old `nomo` marketplace would install an old plugin), install", INSTALLER, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   sb.fakeBin("npm");
@@ -55,6 +55,7 @@ spec("BS-AG-44", "installer: --global is a legacy no-op and --claude -y runs the
   expect(r.stderr).not.toContain("unknown argument");
   expect(sb.fakeCalls("claude")).toEqual([
     ["plugin", "marketplace", "add", "KarrixLee/nomo"],
+    ["plugin", "marketplace", "update", "nomo"],
     ["plugin", "install", "nomo-cc@nomo", "-y"],
   ]);
 });
@@ -164,7 +165,7 @@ spec("BS-AG-52", "installer: --dry-run prints the plan and every command it woul
 
   expect(r.exitCode).toBe(0);
   expect(r.stdout).toContain(
-    "\n  1. [*] Claude Code\n         claude plugin marketplace add KarrixLee/nomo\n         claude plugin install nomo-cc@nomo -y\n" +
+    "\n  1. [*] Claude Code\n         claude plugin marketplace add KarrixLee/nomo\n         claude plugin marketplace update nomo\n         claude plugin install nomo-cc@nomo -y\n" +
     "  2. [ ] OpenAI Codex  (not detected)\n  3. [*] OpenCode  (not detected)\n",
   );
   expect(r.stdout).toContain("dry run — nothing will be written\n\n");

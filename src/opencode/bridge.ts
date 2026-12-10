@@ -21,7 +21,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The bridge protocol this plugin speaks (engine/src/opencode_bridge/proto.rs PROTOCOLS). A bridge that does
@@ -118,8 +118,9 @@ function engineName(): string | undefined {
  *    sits in between (NOM-245): `<root>/bin/nomo-<platform> opencode-bridge`.
  *  - When that binary is missing or not executable, the launcher every hook used:
  *    `<root>/scripts/run.sh <root>/dist/opencode-bridge.mjs`, which finds the engine by `uname` or says
- *    there is none for this system. Never on Windows, where a `.sh` cannot start: the engine's path stands,
- *    and a missing one fails the spawn, which is a dead bridge like any other (fail-open). */
+ *    there is none for this system. Never on Windows, where a `.sh` cannot start: the engine's path stands
+ *    (the installed copy first, `windowsEngine`), and a missing one fails the spawn, which is a dead bridge
+ *    like any other (fail-open). */
 function bridgeArgv(): string[] {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
   if (forced) return [forced, "opencode-bridge"];
@@ -128,13 +129,27 @@ function bridgeArgv(): string[] {
   const name = engineName();
   if (name) {
     const bin = join(root, "bin", name);
-    if (process.platform === "win32") return [bin, "opencode-bridge"];
+    if (process.platform === "win32") return [windowsEngine(bin), "opencode-bridge"];
     try {
       accessSync(bin, constants.X_OK);
       if (statSync(bin).isFile()) return [bin, "opencode-bridge"];
     } catch { /* missing or not executable: the old launcher below */ }
   }
   return [join(root, "scripts", "run.sh"), join(dist, "opencode-bridge.mjs")];
+}
+
+/** Windows: the engine Nomo Desktop's install folder holds (`%LOCALAPPDATA%\Programs\Nomo Desktop\nomo.exe`,
+ *  engine/src/desktop/install.rs), as the helper runs (NOM-328), else `bin` (this root's own). Windows cannot
+ *  replace a running .exe, and a bridge runs as long as OpenCode: running `~/.nomo`'s file would stand in the
+ *  way of every update of that checkout. Hooks of a newer build bring the installed copy up to date
+ *  (engine/src/desktop/update.rs), and PROTO guards a copy of another version. */
+function windowsEngine(bin: string): string {
+  const local = process.env.LOCALAPPDATA;
+  if (local && isAbsolute(local)) {
+    const installed = join(local, "Programs", "Nomo Desktop", "nomo.exe");
+    if (existsSync(installed)) return installed;
+  }
+  return bin;
 }
 
 class BridgeProcess implements Bridge {

@@ -406,22 +406,63 @@ pub const OPENCODE_STUB_URL: &str = "file:///";
 
 /// The absolute `<plugin-root>/dist/opencode.js` an installed stub re-exports: the first line that is
 /// exactly `export { default } from "<target>";` (`/^export \{ default \} from "(.+)";$/m`). On Windows the
-/// [`OPENCODE_STUB_URL`] in front is dropped, leaving the path the installer wrote (`C:/…`, never
-/// percent-encoded).
-pub fn opencode_stub_target(text: &str) -> Option<&str> {
+/// [`OPENCODE_STUB_URL`] in front is dropped and the URL's two escapes undone (`%25` and `%23`, the `%` and
+/// `#` [`opencode_stub_url`] encodes), leaving the path the installer wrote (`C:/…`).
+pub fn opencode_stub_target(text: &str) -> Option<std::borrow::Cow<'_, str>> {
     text.split(crate::base::jsstr::is_js_line_terminator)
         .find_map(|line| {
             let target = line
                 .strip_prefix("export { default } from \"")?
                 .strip_suffix("\";")?;
-            let target = if cfg!(windows) {
-                target.strip_prefix(OPENCODE_STUB_URL).unwrap_or(target)
-            } else {
-                target
-            };
             // `.+` is greedy and `.` matches `"`, so the target is everything between the fixed ends.
-            (!target.is_empty()).then_some(target)
+            if target.is_empty() {
+                return None;
+            }
+            if !cfg!(windows) {
+                return Some(std::borrow::Cow::Borrowed(target));
+            }
+            match target.strip_prefix(OPENCODE_STUB_URL) {
+                Some(path) if !path.is_empty() => Some(url_unescape(path)),
+                Some(_) => None,
+                None => Some(std::borrow::Cow::Borrowed(target)),
+            }
         })
+}
+
+/// The Windows stub's target for `bundle` (`C:/…/dist/opencode.js`): [`OPENCODE_STUB_URL`], then the path
+/// with `%` and `#` percent-encoded (a URL reads them as an escape and a fragment). Spaces and other letters
+/// stay as they are: Node and Bun take them raw. `?` (a query) cannot be in a Windows path at all.
+pub fn opencode_stub_url(bundle: &str) -> String {
+    format!(
+        "{OPENCODE_STUB_URL}{}",
+        bundle.replace('%', "%25").replace('#', "%23")
+    )
+}
+
+/// [`opencode_stub_url`]'s two escapes undone, left to right; any other `%` stays as written.
+fn url_unescape(path: &str) -> std::borrow::Cow<'_, str> {
+    if !path.contains('%') {
+        return std::borrow::Cow::Borrowed(path);
+    }
+    let mut out = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(at) = rest.find('%') {
+        out.push_str(rest.get(..at).unwrap_or_default());
+        let after = rest.get(at + 1..).unwrap_or_default();
+        let code = after.get(..2).unwrap_or_default();
+        if code == "25" {
+            out.push('%');
+            rest = after.get(2..).unwrap_or_default();
+        } else if code == "23" {
+            out.push('#');
+            rest = after.get(2..).unwrap_or_default();
+        } else {
+            out.push('%');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
 }
 
 /// Does a `git remote get-url origin` output name EXACTLY our repository? Anchored at both ends, the
@@ -857,7 +898,8 @@ mod tests {
     #[test]
     fn stub_target_and_remote() {
         assert_eq!(
-            opencode_stub_target("// x\nexport { default } from \"/p/dist/opencode.js\";\n"),
+            opencode_stub_target("// x\nexport { default } from \"/p/dist/opencode.js\";\n")
+                .as_deref(),
             Some("/p/dist/opencode.js")
         );
         assert_eq!(opencode_stub_target("export { default } from \"\";"), None);
@@ -1019,17 +1061,21 @@ mod tests {
         );
 
         let line = "export { default } from \"/p/dist/opencode.js\";";
-        assert_eq!(opencode_stub_target(line), Some("/p/dist/opencode.js"));
+        assert_eq!(
+            opencode_stub_target(line).as_deref(),
+            Some("/p/dist/opencode.js")
+        );
         // Multiline: the matching line may sit anywhere; the first match wins.
         assert_eq!(
             opencode_stub_target(&format!(
                 "// a\n{line}\nexport {{ default }} from \"/q.js\";\n"
-            )),
+            ))
+            .as_deref(),
             Some("/p/dist/opencode.js")
         );
         // `.+` is greedy over `"`.
         assert_eq!(
-            opencode_stub_target("export { default } from \"a\"b\";"),
+            opencode_stub_target("export { default } from \"a\"b\";").as_deref(),
             Some("a\"b")
         );
         // Anchored at both ends of the line.
@@ -1053,18 +1099,27 @@ mod tests {
         let path = "C:/Users/김 철수/.nomo/plugin/dist/opencode.js";
         let stub =
             format!("// nomo-opencode-install\nexport {{ default }} from \"file:///{path}\";\n");
-        assert_eq!(opencode_stub_target(&stub), Some(path));
+        assert_eq!(opencode_stub_target(&stub).as_deref(), Some(path));
         assert_eq!(
-            crate::commands::opencode_update::accepted_target(&stub),
+            crate::commands::opencode_update::accepted_target(&stub).as_deref(),
             Some(path)
         );
         assert_eq!(
-            opencode_stub_target(&format!("export {{ default }} from \"{path}\";")),
+            opencode_stub_target(&format!("export {{ default }} from \"{path}\";")).as_deref(),
             Some(path)
         );
         assert_eq!(
             opencode_stub_target("export { default } from \"file:///\";"),
             None
         );
+        // `%` and `#` go through the URL encoded and come back as written (`%2523` is a literal `%23`).
+        let odd = "C:/Users/a%23b #1 50%/.nomo/plugin/dist/opencode.js";
+        let url = opencode_stub_url(odd);
+        assert_eq!(
+            url,
+            "file:///C:/Users/a%2523b %231 50%25/.nomo/plugin/dist/opencode.js"
+        );
+        let stub = format!("export {{ default }} from \"{url}\";");
+        assert_eq!(opencode_stub_target(&stub).as_deref(), Some(odd));
     }
 }

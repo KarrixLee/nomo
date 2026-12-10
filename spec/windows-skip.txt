@@ -342,7 +342,7 @@ BS-NEW-108  launcher / shim has no Windows pick yet
 BS-NEW-287  launcher / shim has no Windows pick yet
 
 # ── nomo-ai installer (62)
-# The macOS/Linux installer cases: POSIX stand-ins (sh fakes for claude and git, a ~/.nomo clone) and the Cursor, Antigravity and Devin legs, which are not on Windows. Windows' own installer cases: BS-AG-807, BS-AG-808 and BS-AG-809 (Nomo itself), BS-AG-812 (Claude Code, NOM-333) and BS-AG-813 (OpenCode, NOM-334).
+# The macOS/Linux installer cases: POSIX stand-ins (sh fakes for claude and git, a ~/.nomo clone) and the Cursor, Antigravity and Devin legs, which are not on Windows. Windows' own installer cases: BS-AG-807, BS-AG-808 and BS-AG-809 (Nomo itself), BS-AG-812 and BS-AG-815 (Claude Code, NOM-333), BS-AG-813 and BS-AG-814 (OpenCode, NOM-334).
 BS-AG-44  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-47  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-48  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813

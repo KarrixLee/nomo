@@ -1,6 +1,6 @@
 // AG: Detection and installed state (preflight) in `nomo setup` (engine/src/setup/agents.rs).
 import { expect } from "bun:test";
-import { realpathSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { type Sandbox, spec } from "../../harness";
 import { fakeEngine, INSTALLER, installer } from "./cli-kit";
@@ -72,10 +72,16 @@ spec("BS-AG-63", "installer: Devin installed as a native plugin needs nothing he
   expect(viaConfig.stdout).toContain(`already installed — updates ${sb.home}/.nomo, then refreshes config.json\n`);
 });
 
-spec("BS-AG-64", "installer: Claude Code already installed shows the update command, runs nothing, and the list says to run it", INSTALLER, async (sb) => {
+spec("BS-AG-64", "installer: Claude Code already installed (in its own installed_plugins.json, under any marketplace name) shows the update command, runs nothing, and the list says to run it; a cache folder an uninstall left behind is not installed", INSTALLER, async (sb) => {
   const cli = installer(sb);
-  sb.write("~/.claude/plugins/cache/anyname/nomo-cc/.keep", "");
   sb.fakeBin("claude");
+  // What `claude plugin uninstall` leaves: the cache folder, marked orphaned. Not installed: the leg runs.
+  sb.write("~/.claude/plugins/cache/anyname/nomo-cc/2.5.8/.orphaned_at", "1765000000000");
+  const left = await cli.run(["--claude", "-y", "--no-global"]);
+  expect(left.stdout).toContain("  $ claude plugin install nomo-cc@nomo -y\n");
+  rmSync(join(sb.root, "fake-calls.log"), { force: true });
+
+  sb.write("~/.claude/plugins/installed_plugins.json", { version: 2, plugins: { "nomo-cc@anyname": [{ scope: "user" }] } });
   const r = await cli.run(["--claude", "-y", "--no-global"]);
 
   expect(r.exitCode).toBe(0);

@@ -1065,12 +1065,16 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   runs only that `.exe` (no shell, no `.cmd`, no git; behind a proxy, `%SystemRoot%\System32\curl.exe` by its
   full path). A `LOCALAPPDATA` that is missing or not a full path (`C:\…` or `\\server\share\…`) is refused
   before anything is downloaded, and `XDG_CACHE_HOME` is ignored there. `nomo setup` sets up Claude Code
-  through `claude.exe`'s own `plugin marketplace add` and `plugin install` (only a `.exe` is ever started, so
-  npm's `claude.cmd` is not; Claude Code older than 2.1.139 gets a warning, because it drops the hooks'
-  exec-form `args` and Nomo stays silent there) and OpenCode (the `~/.nomo` checkout through `git.exe`, then a
-  stub in `%USERPROFILE%\.config\opencode\plugins`, or `%XDG_CONFIG_HOME%\opencode\plugins`, that re-exports
-  the checkout's bundle by a `file:///C:/…` URL, the only absolute form Node's ESM loader takes on Windows; no
-  `/nomo-*` commands there, `npx nomo-ai pair|status|…` stand in). It prints one line for every other agent
+  through `claude.exe`'s own `plugin marketplace add`, `marketplace update` and `plugin install` (only a
+  `.exe` is ever started: npm's `claude.cmd` never is, the native `claude.exe` npm puts behind it in
+  `node_modules\@anthropic-ai\claude-code\bin` is; Claude Code older than 2.1.139 gets a warning, because it
+  drops the hooks' exec-form `args` and Nomo stays silent there) and OpenCode (the `~/.nomo` checkout through
+  `git.exe`, then a stub in `%USERPROFILE%\.config\opencode\plugins`, or `%XDG_CONFIG_HOME%\opencode\plugins`,
+  that re-exports the checkout's bundle by a `file:///C:/…` URL, the only absolute form Node's ESM loader takes
+  on Windows, with `%` and `#` encoded; no `/nomo-*` commands there, `npx nomo-ai pair|status|…` stand in).
+  OpenCode's bridge runs the engine in the install folder, as the helper does, so nothing runs `~/.nomo`'s
+  file; an update of that checkout first moves each `.exe` it changes into the git folder (Windows can rename
+  a running file but not replace it), so a bridge started from it before Nomo was installed never blocks one. It prints one line for every other agent
   ("not on Windows yet"; Antigravity: usage limits only), copies both programs into the install folder
   under `%LOCALAPPDATA%\Programs`, checking each copy there against the hash the bootstrap verified
   (`NOMO_AI_SHA256`; a file that does not match is refused and the old pair kept), starts Nomo Desktop there
@@ -1079,8 +1083,10 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   elevated, out of reach of a normal uninstall), and `pair` and `reset` start no Nomo Desktop there; over SSH,
   or with UAC off, there is no other kind, so it goes ahead. An account that always runs as administrator (the
   built-in Administrator on EC2, Azure or Windows Server; WinRM or PowerShell remoting) sets
-  `NOMO_ALLOW_ELEVATED=1` to go ahead anyway. `nomo-ai uninstall` stops Nomo Desktop and the helper, removes the sign-in entry (in-process, no
-  `reg.exe`) and the install folder; the pairing stays (`unpair` ends it). `nomo-ai uninstall --opencode`
+  `NOMO_ALLOW_ELEVATED=1` to go ahead anyway. `nomo-ai uninstall` removes OpenCode's stub, prints Claude
+  Code's own `claude plugin uninstall nomo-cc@nomo` when Claude Code lists Nomo, stops Nomo Desktop and the
+  helper, removes the sign-in entry (in-process, no `reg.exe`) and the install folder; the pairing stays
+  (`unpair` ends it). `nomo-ai uninstall --opencode`
   removes OpenCode's stub, and `--claude` prints Claude Code's own `claude plugin uninstall nomo-cc@nomo`. The checked download in
   `%LOCALAPPDATA%\nomo-ai` (about 20 MB, the program uninstall itself runs from) stays; delete that folder by
   hand if you want it gone. `nomo setup pair|status|reset|unpair` run the installed

@@ -250,7 +250,7 @@ async function runOcApproval(request, o) {
 // src/opencode/bridge.ts
 import { spawn } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 var PROTO = 1;
 var LINE_MAX = 1024 * 1024;
@@ -279,7 +279,7 @@ function bridgeArgv() {
   if (name) {
     const bin = join(root, "bin", name);
     if (process.platform === "win32")
-      return [bin, "opencode-bridge"];
+      return [windowsEngine(bin), "opencode-bridge"];
     try {
       accessSync(bin, constants.X_OK);
       if (statSync(bin).isFile())
@@ -287,6 +287,15 @@ function bridgeArgv() {
     } catch {}
   }
   return [join(root, "scripts", "run.sh"), join(dist, "opencode-bridge.mjs")];
+}
+function windowsEngine(bin) {
+  const local = process.env.LOCALAPPDATA;
+  if (local && isAbsolute(local)) {
+    const installed = join(local, "Programs", "Nomo Desktop", "nomo.exe");
+    if (existsSync(installed))
+      return installed;
+  }
+  return bin;
 }
 
 class BridgeProcess {

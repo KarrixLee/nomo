@@ -1716,7 +1716,7 @@ fn opencode_report<E: EnvLookup>(
     let target = stub.as_deref().and_then(opencode_stub_target);
     let mut problems = Vec::new();
     if let Some(target) = target
-        && !fsx::flag_exists(Path::new(target))
+        && !fsx::flag_exists(Path::new(&*target))
     {
         problems.push(Problem {
             what: format!(

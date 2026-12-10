@@ -338,7 +338,9 @@ impl Ctx {
     /// OpenCode's install is files `nomo setup opencode-install` generated: nothing to hand back to a host CLI
     /// and no checkout needed. Removes ONLY files carrying the installer's ownership proof (the stub must
     /// re-export a Nomo `dist/opencode.js` or carry the marker; a command file must carry the marker).
-    fn uninstall_opencode(&self) -> Option<String> {
+    /// Nomo's stub and its `/nomo-*` command files in OpenCode's config folder (each checked for Nomo's
+    /// mark), and that folder.
+    fn opencode_targets(&self) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
         // Joined, never formatted with `/`: the printed paths are the platform's own (Windows: `\`).
         let dir = self.config_home().join("opencode");
         let mine = |path: &std::path::Path, proofs: &[&str]| {
@@ -368,6 +370,16 @@ impl Ctx {
                 targets.push(file);
             }
         }
+        (dir, targets)
+    }
+
+    /// Anything of Nomo's in OpenCode's config folder ([`Self::opencode_targets`]).
+    fn has_opencode_stub(&self) -> bool {
+        !self.opencode_targets().1.is_empty()
+    }
+
+    fn uninstall_opencode(&self) -> Option<String> {
+        let (dir, targets) = self.opencode_targets();
         if targets.is_empty() {
             self.say(&format!(
                 "  {}",
@@ -640,16 +652,38 @@ fn in_ci() -> bool {
     process_env("CI").is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
 }
 
-/// `<program> --version`, trimmed, when it is on PATH and answers within reason.
+/// How long [`probe_version`] waits for an answer.
+const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `<program> --version`, trimmed, when it is on PATH (or `program` is a path) and answers within
+/// [`VERSION_WAIT`]: one that hangs is killed and reads as "no version", never a setup that waits forever.
 pub(super) fn probe_version(program: &str) -> Option<String> {
-    let path = crate::base::program::find_on_path(program, &process_env).ok()?;
-    let out = std::process::Command::new(path)
+    let path = if program.contains(['/', '\\']) {
+        std::path::PathBuf::from(program)
+    } else {
+        crate::base::program::find_on_path(program, &process_env).ok()?
+    };
+    let mut child = std::process::Command::new(path)
         .arg("--version")
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    let v = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut stdout, &mut out);
+            let _ = tx.send(out);
+        });
+    }
+    let answer = rx.recv_timeout(VERSION_WAIT);
+    if answer.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    let v = String::from_utf8_lossy(&answer.ok()?).trim().to_owned();
     (!v.is_empty()).then_some(v)
 }
 
@@ -806,7 +840,8 @@ fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
         ALL.into_iter().filter(|a| picked.contains(a)).collect()
     };
     let legs: Vec<AgentId> = agents.iter().copied().filter(|a| a.on_windows()).collect();
-    ctx.preflight(&legs, !picked.is_empty());
+    // No picker on Windows: OpenCode's updater (a `git fetch`) is asked only when its leg runs.
+    ctx.preflight(&legs, true);
     if ctx.git_ref.is_some() && !legs.is_empty() {
         ctx.ref_caveat(&legs);
     }
@@ -834,6 +869,10 @@ fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
         }
         ctx.say("");
     }
+    let mut removal_failed = false;
+    if args.uninstall {
+        removal_failed = uninstall_agents_windows(ctx);
+    }
     let outcome = nomo_step(ctx, args.uninstall);
     report_failures(ctx, &failures);
     if let Err(e) = outcome {
@@ -853,7 +892,24 @@ fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
         }
         ctx.summary(&done, ctx.runner, was_paired);
     }
-    i32::from(!failures.is_empty())
+    i32::from(!failures.is_empty() || removal_failed)
+}
+
+/// A bare `uninstall` on Windows, before Nomo itself: what the agents would otherwise keep starting. OpenCode's
+/// stub, only one of Nomo's (the same in-process removal as `uninstall --opencode`), when there is one; and for
+/// Claude Code, when Claude Code lists Nomo's plugin, its own removal command, printed and not run, as
+/// `uninstall --claude` does everywhere: the plugin is in the user's Claude Code, which removes it (a running
+/// Claude Code keeps its hooks until it restarts anyway). Pairing stays, as on macOS (`unpair` removes it).
+/// True when the OpenCode removal failed.
+fn uninstall_agents_windows(ctx: &Ctx) -> bool {
+    let mut failed = false;
+    if ctx.has_opencode_stub() {
+        failed |= ctx.uninstall_one(AgentId::OpenCode);
+    }
+    if ctx.status(AgentId::Claude).installed.yes() {
+        ctx.uninstall_one(AgentId::Claude);
+    }
+    failed
 }
 
 /// Nomo itself on Windows, under its heading: into the install folder (or out of it), with its `--json` row.

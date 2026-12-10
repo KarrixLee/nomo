@@ -210,6 +210,55 @@ fn codex_marketplace_source_type(home: &str, name: &str) -> Option<String> {
     None
 }
 
+/// The program setup runs as Claude Code: `claude` when PATH has one it can start (on Windows a `.exe`,
+/// never npm's `claude.cmd`, which needs cmd.exe), else, on Windows, the native exe npm installed behind that
+/// `claude.cmd` ([`npm_native_claude`]), by its absolute path. `Err(true)`: there is a `claude.cmd` but no
+/// native exe behind it.
+fn claude_program(env: &impl crate::base::paths::EnvLookup) -> Result<String, bool> {
+    if crate::base::program::find_on_path("claude", env).is_ok() {
+        return Ok("claude".to_owned());
+    }
+    if !cfg!(windows) {
+        return Err(false);
+    }
+    npm_native_claude(&env("PATH").unwrap_or_default())
+}
+
+/// npm's global layout on Windows: `<prefix>\claude.cmd` beside
+/// `<prefix>\node_modules\@anthropic-ai\claude-code\bin\claude.exe`, the package's `bin` since 2.1.113
+/// (before, `cli.js`, which needs node). Only a file that starts as a Windows program does (`MZ`): until the
+/// package's postinstall copies the native build over it, that path holds a 500-byte shell-text
+/// placeholder. ABSOLUTE `PATH` entries only, as `find_program`.
+fn npm_native_claude(path: &str) -> Result<String, bool> {
+    let mut shim = false;
+    for dir in std::env::split_paths(path).filter(|d| d.is_absolute()) {
+        if !dir.join("claude.cmd").is_file() {
+            continue;
+        }
+        shim = true;
+        let exe = [
+            "node_modules",
+            "@anthropic-ai",
+            "claude-code",
+            "bin",
+            "claude.exe",
+        ]
+        .iter()
+        .fold(dir, |p, part| p.join(part));
+        let native = std::fs::File::open(&exe).and_then(|mut f| {
+            let mut head = [0_u8; 2];
+            std::io::Read::read_exact(&mut f, &mut head).map(|()| head)
+        });
+        if exe.is_file()
+            && native.is_ok_and(|head| &head == b"MZ")
+            && let Some(text) = exe.to_str()
+        {
+            return Ok(text.to_owned());
+        }
+    }
+    Err(shim)
+}
+
 fn file_contains(path: &str, needle: &str) -> bool {
     super::read_text(path).is_some_and(|t| t.contains(needle))
 }
@@ -218,7 +267,11 @@ impl Ctx {
     pub fn detect(&self, agent: AgentId) -> bool {
         let home = &self.home;
         match agent {
-            AgentId::Claude => Self::on_path("claude") || Self::exists(&format!("{home}/.claude")),
+            // An npm `claude.cmd` with no native exe behind it counts: its leg then says what to do.
+            AgentId::Claude => {
+                claude_program(&process_env) != Err(false)
+                    || Self::exists(&format!("{home}/.claude"))
+            }
             AgentId::Codex => Self::on_path("codex") || Self::exists(&format!("{home}/.codex")),
             AgentId::OpenCode => {
                 Self::on_path("opencode") || self.config_home().join("opencode").exists()
@@ -241,8 +294,13 @@ impl Ctx {
         let home = &self.home;
         let yes = |b: bool| if b { Installed::Yes } else { Installed::No };
         match agent {
-            AgentId::Claude => host_has_nomo(&format!("{home}/.claude/plugins/cache"), "nomo-cc")
-                .map_or(Installed::No, Installed::Marketplace),
+            // Claude Code's own registry, not its cache (a cache folder outlives `claude plugin uninstall`).
+            AgentId::Claude => crate::agents::claude::nomo_plugin(
+                home,
+                process_env("CLAUDE_CONFIG_DIR").as_deref(),
+            )
+            .and_then(|p| p.key.split_once('@').map(|(_, mp)| mp.to_owned()))
+            .map_or(Installed::No, Installed::Marketplace),
             AgentId::Codex => host_has_nomo(&format!("{home}/.codex/plugins/cache"), "nomo")
                 .map_or(Installed::No, Installed::Marketplace),
             // Updatable: the checkout has its engine, whose `opencode-update` knows how. An older ~/.nomo takes
@@ -330,6 +388,7 @@ impl Ctx {
         let lines = match agent {
             AgentId::Claude => vec![
                 format!("claude plugin marketplace add {REPO}"),
+                "claude plugin marketplace update nomo".to_owned(),
                 "claude plugin install nomo-cc@nomo -y".to_owned(),
             ],
             AgentId::Codex => vec![
@@ -543,7 +602,10 @@ impl Ctx {
     /// launcher then runs `cc-status`, so status keeps working; on Windows `nomo-hook.exe` starts with no entry
     /// and Nomo stays silent. Said there, never blocking: an unknown version says nothing.
     fn claude_version_note(&self) {
-        let Some(version) = super::flow::probe_version("claude") else {
+        let Ok(program) = claude_program(&process_env) else {
+            return;
+        };
+        let Some(version) = super::flow::probe_version(&program) else {
             return;
         };
         if predates_exec_form(&version) {
@@ -568,32 +630,41 @@ impl Ctx {
         }
         let by_hand =
             format!("    /plugin marketplace add {REPO}\n    /plugin install nomo-cc@nomo");
-        if !Self::on_path("claude") {
-            // Windows: only a `claude.exe` counts. npm's `claude.cmd` needs cmd.exe, which Nomo never starts.
-            let missing = if cfg!(windows) {
-                "no claude.exe on PATH (a claude.cmd is never run: it needs a command shell)"
-            } else {
-                "`claude` is not on PATH"
-            };
-            return Err(Failure::new(
-                missing,
-                format!("Install the Claude Code CLI, or from inside Claude Code run:\n{by_hand}"),
-            ));
-        }
-        // -y on install: REQUIRED whenever stdin/stdout is not a TTY, which is exactly the CI shape.
-        let fail = self
-            .run(
-                "claude",
-                &strings(&["plugin", "marketplace", "add", REPO]),
-                RunOpts::default(),
-            )
-            .or_else(|| {
-                self.run(
-                    "claude",
-                    &strings(&["plugin", "install", "nomo-cc@nomo", "-y"]),
-                    RunOpts::default(),
-                )
-            });
+        let program = match claude_program(&process_env) {
+            Ok(program) => program,
+            // Windows: npm's `claude.cmd` needs cmd.exe, which Nomo never starts; its native exe is used instead.
+            Err(true) => {
+                return Err(Failure::new(
+                    "npm's claude.cmd is on PATH, but no native claude.exe behind it (Nomo never runs a .cmd: it needs a command shell)",
+                    format!(
+                        "Update Claude Code (npm install -g @anthropic-ai/claude-code@latest: 2.1.113 and newer\nship claude.exe; a postinstall that did not run leaves a placeholder), or from inside\nClaude Code run:\n{by_hand}"
+                    ),
+                ));
+            }
+            Err(false) => {
+                let missing = if cfg!(windows) {
+                    "no claude.exe on PATH"
+                } else {
+                    "`claude` is not on PATH"
+                };
+                return Err(Failure::new(
+                    missing,
+                    format!(
+                        "Install the Claude Code CLI, or from inside Claude Code run:\n{by_hand}"
+                    ),
+                ));
+            }
+        };
+        // `marketplace update`: `add` keeps a marketplace already added at whatever it last fetched, so without
+        // it an old `nomo` marketplace installs an old plugin. -y on install: REQUIRED whenever stdin/stdout is
+        // not a TTY, which is exactly the CI shape.
+        let fail = [
+            strings(&["plugin", "marketplace", "add", REPO]),
+            strings(&["plugin", "marketplace", "update", "nomo"]),
+            strings(&["plugin", "install", "nomo-cc@nomo", "-y"]),
+        ]
+        .iter()
+        .find_map(|args| self.run(&program, args, RunOpts::default()));
         match fail {
             Some(error) => Err(Failure::new(
                 error,
@@ -810,6 +881,47 @@ mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
     use std::fs;
+
+    /// npm's layout (BS-AG-815 runs it on Windows): the native exe behind a `claude.cmd`, never the placeholder
+    /// the package ships before its postinstall, and a `claude.cmd` alone says so.
+    #[test]
+    fn npms_native_claude_is_found_behind_its_cmd_shim() {
+        let dir = TestDir::new("npm-claude");
+        let none = dir.path().join("none");
+        let shim_only = dir.path().join("shim only");
+        let npm = dir.path().join("npm");
+        for d in [&none, &shim_only, &npm] {
+            std::fs::create_dir_all(d.join("node_modules/@anthropic-ai/claude-code/bin")).unwrap();
+        }
+        let exe = |d: &Path| {
+            [
+                "node_modules",
+                "@anthropic-ai",
+                "claude-code",
+                "bin",
+                "claude.exe",
+            ]
+            .iter()
+            .fold(d.to_path_buf(), |p, part| p.join(part))
+        };
+        std::fs::write(shim_only.join("claude.cmd"), "@echo off\r\n").unwrap();
+        std::fs::write(
+            exe(&shim_only),
+            "echo \"Error: claude native binary not installed.\" >&2\n",
+        )
+        .unwrap();
+        std::fs::write(npm.join("claude.cmd"), "@echo off\r\n").unwrap();
+        std::fs::write(exe(&npm), b"MZ\x90\x00").unwrap();
+        let path = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap().into_string().unwrap();
+        assert_eq!(npm_native_claude(&path(&[&none])), Err(false));
+        assert_eq!(npm_native_claude(&path(&[&none, &shim_only])), Err(true));
+        let found = exe(&npm).to_string_lossy().into_owned();
+        assert_eq!(npm_native_claude(&path(&[&shim_only, &npm])), Ok(found));
+        assert_eq!(
+            npm_native_claude(&path(&[Path::new("relative")])),
+            Err(false)
+        );
+    }
 
     /// The exec-form floor: below 2.1.139 warns, from it on (and anything that is not a version) does not.
     #[test]

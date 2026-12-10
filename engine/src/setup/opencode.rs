@@ -29,7 +29,7 @@ use std::path::Path;
 
 use super::out::Out;
 use crate::base::jsstr::is_js_line_terminator;
-use crate::base::paths::{OPENCODE_STUB_URL, home_text, node, opencode_stub_target, process_env};
+use crate::base::paths::{home_text, node, opencode_stub_target, opencode_stub_url, process_env};
 
 /// Carried by every file this writes, so a re-run can tell "mine, refresh it" from "someone else's nomo.js".
 /// Never change it without a migration.
@@ -120,12 +120,17 @@ fn run(leg: &Leg, root: &str, project: bool) -> Result<(), i32> {
     if root.is_empty() {
         return leg.fail("could not resolve the plugin root from this program's location");
     }
+    if cfg!(windows) && is_unc(root) {
+        return leg.fail(&format!(
+            "the plugin folder is on a network share ({root}), which the OpenCode stub cannot name — put ~/.nomo on a local drive"
+        ));
+    }
     // Windows: `C:/…` with `/` (the canonical `\\?\C:\…` the root comes as, made plain), as the URL needs it.
     let root = &js_root(root, cfg!(windows));
     // The stub is a JS string literal after a `//` comment and the commands are baked shell: a path holding a
     // quote, a backslash or a line break (JavaScript's four, U+2028/U+2029 included: either ends the comment
     // and runs the rest) would produce a file that parses as something else, so refuse rather than generate it.
-    // In the Windows file URL `%`, `#` and `?` mean something else too.
+    // In the Windows file URL `?` means something else too (`%` and `#` are encoded).
     if unquotable(root, cfg!(windows)) {
         return leg.fail(&format!(
             "the plugin path contains a character or line break that cannot be quoted safely: {root}"
@@ -177,13 +182,24 @@ fn js_root(root: &str, windows: bool) -> String {
     }
 }
 
-/// A root the stub (or a baked command) cannot hold as written. On Windows (`windows`) also what a file URL
-/// reads differently (`%` an escape, `#` a fragment, `?` a query); they are refused, never encoded, so the
-/// stub reads back as the path it was written from.
+/// A Windows network path: `\\server\share\…`, or its verbatim form `\\?\UNC\server\share\…` (what
+/// `canonicalize` returns for one). [`js_root`] makes only drive paths plain.
+fn is_unc(root: &str) -> bool {
+    match root.strip_prefix(r"\\?\") {
+        Some(rest) => rest
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\")),
+        None => root.starts_with(r"\\") || root.starts_with("//"),
+    }
+}
+
+/// A root the stub (or a baked command) cannot hold as written. On Windows (`windows`) also `?`, a URL's
+/// query, which Bun's loader does not take back even encoded (and no Windows file name holds); `%` and `#`
+/// are encoded instead ([`opencode_stub_url`]).
 fn unquotable(root: &str, windows: bool) -> bool {
     root.contains(['"', '\\', '$', '`'])
         || root.contains(is_js_line_terminator)
-        || (windows && root.contains(['%', '#', '?']))
+        || (windows && root.contains('?'))
 }
 
 /// The folder this runs in, as the old script's `$PWD`: the shell keeps an inherited `PWD` (its symlinks
@@ -216,7 +232,7 @@ fn write_stub(leg: &Leg, root: &str, bundle: &str, config_dir: &str) -> Result<S
             "wrote {stub} but could not read the export target back out of it"
         ));
     };
-    if !Path::new(resolved).is_file() {
+    if !Path::new(&*resolved).is_file() {
         return leg.fail(&format!(
             "{stub} points at {resolved}, which does not exist"
         ));
@@ -248,8 +264,9 @@ fn write_stub(leg: &Leg, root: &str, bundle: &str, config_dir: &str) -> Result<S
 fn stub_text(root: &str, bundle: &str, windows: bool) -> String {
     if windows {
         format!(
-            "// {MARK} — regenerate with {} --opencode\nexport {{ default }} from \"{OPENCODE_STUB_URL}{bundle}\";\n",
-            crate::commands::NOMO_AI
+            "// {MARK} — regenerate with {} --opencode\nexport {{ default }} from \"{}\";\n",
+            crate::commands::NOMO_AI,
+            opencode_stub_url(bundle)
         )
     } else {
         format!(
@@ -322,7 +339,7 @@ mod tests {
     /// The Windows stub re-exports a file URL of the `/` root, under the marker; refused there: what a URL reads
     /// differently. A profile with a space and Korean letters is fine (the URL parser encodes them itself).
     #[test]
-    fn the_windows_stub_is_a_file_url_and_refuses_url_characters() {
+    fn the_windows_stub_is_a_file_url_with_percent_and_hash_encoded() {
         let root = "C:/Users/김 철수/.nomo/plugin";
         let text = stub_text(root, &format!("{root}/dist/opencode.js"), true);
         assert!(
@@ -333,11 +350,38 @@ mod tests {
             "\nexport { default } from \"file:///C:/Users/김 철수/.nomo/plugin/dist/opencode.js\";\n"
         ));
         assert!(!unquotable(root, true));
-        for bad in ["C:/a%20b", "C:/a#b", "C:/a?b", "C:\\a", "C:/a\"b"] {
+        for bad in ["C:/a?b", "C:\\a", "C:/a\"b"] {
             assert!(unquotable(bad, true), "{bad}");
         }
+        // `%` and `#` are encoded, not refused.
+        let odd = "C:/Users/a#1 50%/.nomo/plugin";
+        assert!(!unquotable(odd, true));
+        assert!(
+            stub_text(odd, &format!("{odd}/dist/opencode.js"), true).ends_with(
+                "from \"file:///C:/Users/a%231 50%25/.nomo/plugin/dist/opencode.js\";\n"
+            )
+        );
         // Elsewhere `%`, `#` and `?` stay allowed, as they always were.
         assert!(!unquotable("/h/a#b%c?d", false));
+    }
+
+    #[test]
+    fn network_roots_are_told_apart_from_drive_roots() {
+        for unc in [
+            r"\\?\UNC\srv\share\u\.nomo\plugin",
+            r"\\?\unc\srv\s",
+            r"\\srv\share\x",
+            "//srv/share/x",
+        ] {
+            assert!(is_unc(unc), "{unc}");
+        }
+        for local in [
+            r"\\?\C:\Users\u\.nomo\plugin",
+            "C:/Users/u",
+            "/home/u/.nomo/plugin",
+        ] {
+            assert!(!is_unc(local), "{local}");
+        }
     }
 
     /// The canonical root Windows hands over (`\\?\C:\…`) becomes Node's plain `C:/…`.
