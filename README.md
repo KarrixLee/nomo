@@ -871,48 +871,50 @@ section is what runs and how it is kept safe.
 
 - **Two programs, per user.** `nomo.exe` (the engine: the helper, the commands) and `nomo-desktop.exe`
   (Nomo Desktop) live in `%LOCALAPPDATA%\Programs\Nomo Desktop`. No administrator rights, no service, no
-  driver. From an Administrator terminal the installer refuses before changing anything
-  ([Installer](#installer-nomo-setup)). Claude Code's hooks run `bin/nomo-hook.exe`, the same engine, with
-  no shell ([Claude Code hooks](#claude-code-hooks)). Nothing Nomo starts goes through `cmd.exe` or
-  PowerShell.
-- **State folder privacy.** Windows has no `0600`/`0700`, so Nomo changes no access list. It uses the state
-  folder only inside your user folder, whose access list Windows limits to your account, SYSTEM and the
-  Administrators group, and only when no folder on the way is a symbolic link, a junction or any other
-  reparse point. Every file there is opened as itself, never through a link
-  ([State folder guard](#files-on-your-computer)).
-- **The sign-in start entry.** While paired, Nomo Desktop writes one value, `Nomo Desktop`, under
+  driver. From an Administrator terminal the installer refuses before changing anything, with the
+  exceptions under [Installer](#installer-nomo-setup). Claude Code's hooks run `bin/nomo-hook.exe`, the
+  same engine, with no shell ([Claude Code hooks](#claude-code-hooks)). Nothing Nomo starts goes through
+  `cmd.exe` or PowerShell.
+- **State folder privacy.** Windows has no `0600`/`0700` modes. Nomo changes no access list either: it
+  relies on the one Windows already gives your user folder (your account, SYSTEM and the Administrators
+  group). It uses the state folder only inside your user folder, and only when no folder on the way is a
+  symbolic link, a junction or any other reparse point. Every file there is opened as itself, never
+  through a link ([State folder guard](#files-on-your-computer)).
+- **The sign-in entry.** While paired, Nomo Desktop writes one value, `Nomo Desktop`, under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, in-process (no `reg.exe`). Its data is the quoted
   path of `nomo-desktop.exe` and nothing else. Windows keeps the on/off switch for it apart, under
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`. Turn it off in Task Manager
-  > Startup apps (or Settings > Apps > Startup) and Nomo never switches it back on. Nomo writes that switch
-  only to put an item back switched off, after an unpair or uninstall had removed it while you had it off.
-  "Start with Windows" in the tray menu removes the value and closes Nomo Desktop; unpairing and
-  `npx nomo-ai uninstall` remove it too. Details: [How it works](#how-it-works) (the Nomo Desktop part of
-  "Liveness watchdog").
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`. Turn it off in Task
+  Manager (Startup apps on Windows 11, Startup on Windows 10) or in Settings > Apps > Startup, and Nomo never
+  switches it back on. Nomo writes that switch only to put an item back switched off, after an unpair or
+  uninstall had removed it while you had it off; uninstall deletes it along with the value. Turning
+  "Start with Windows" off in the tray menu removes the value and closes Nomo Desktop. Unpairing and
+  `npx nomo-ai uninstall` remove the value too. Details: [How it works](#how-it-works) (the Nomo Desktop
+  part of "Liveness watchdog").
 - **Nomo Desktop and its tray icon.** Nomo Desktop keeps the helper running while paired and shows a tray
   icon with the same menu as the macOS menu bar icon (link status, usage and approvals switches, pair and
-  unpair, reset, "Start with Windows", help). No window, no web view, no taskbar button. Every menu item
-  is also a command and writes the same files. Quit closes Nomo Desktop only and keeps the pairing.
-- **Self-update** (`nomo update`, NOM-368). Nomo Desktop updates itself only from a file signed by the
-  owner's key (ECDSA P-256). The public keys are compiled into
+  unpair, reset, "Start with Windows", help). No window, no web view, no taskbar button. Every action
+  (pair, unpair, reset, usage, approvals) is also a command and writes the same files. Quit closes Nomo
+  Desktop only and keeps the pairing.
+- **Self-update** (`npx nomo-ai update`, NOM-368). Nomo Desktop updates itself only from a file signed by
+  the owner's key (ECDSA P-256). The public keys are compiled into
   [`engine/src/desktop/update_keys.rs`](engine/src/desktop/update_keys.rs) (`MAIN_KEY`, `BACKUP_KEY`).
-  **While they are all-zero placeholders, self-update is off**: `nomo update` says "not configured" and
-  makes no network call. With real keys, Nomo Desktop checks a few minutes after it starts, then about once
-  a day, only while no session is busy. It fetches the signed file from `nomo.gg`, then
-  `raw.githubusercontent.com`, follows no redirect, and checks the signature before reading the file. It
-  refuses an older signed file than one it already verified. Each program it offers is installed only
-  after its size and SHA-256 match the signed ones. The requests carry no Nomo header, id or pairing data
-  ([Network](#network)). To stop the automatic checks: `npx nomo-ai update --off` (`--on` undoes it), or
-  set `NOMO_DISABLE_AUTOUPDATE=1` (read from the next sign-in). Running `npx nomo-ai update` by hand still
-  works. Signing steps: [`RELEASE.md`](RELEASE.md#self-update-keys).
+  **While they are all-zero placeholders, self-update is off**: `npx nomo-ai update` says self-update is
+  not set up yet and makes no network call. With real keys, Nomo Desktop checks 5 to 30 minutes after it
+  starts, then about once a day, only while no session is busy. It fetches the signed file from
+  `nomo.gg`, then `raw.githubusercontent.com`, follows no redirect, and checks the signature before
+  reading the file. It refuses an older signed file than one it already verified. Each program it offers
+  is installed only after its size and SHA-256 match the signed ones. The requests carry no Nomo header,
+  id or pairing data ([Network](#network)). To stop the automatic checks: `npx nomo-ai update --off`
+  (`--on` undoes it), or set `NOMO_DISABLE_AUTOUPDATE=1` (read from the next sign-in). Running
+  `npx nomo-ai update` by hand still works. Signing steps: [`RELEASE.md`](RELEASE.md#self-update-keys).
 - **Unsigned for now** (NOM-329). The two `.exe` files carry no Authenticode signature yet; a code-signing
-  certificate comes later. `npx nomo-ai` downloads them with Node, so they carry no "downloaded from the
-  internet" mark and SmartScreen usually stays quiet. Defender, another antivirus or Smart App Control may
-  still flag or block a new unsigned program. Check the files as below; never turn your antivirus off for
-  Nomo.
+  certificate comes later. `npx nomo-ai` downloads them with Node (or Windows' own curl), so they carry no
+  "downloaded from the internet" mark and SmartScreen usually stays quiet. Defender, another antivirus or
+  Smart App Control may still flag or block a new unsigned program. Check the files as below; never turn
+  your antivirus off for Nomo.
 - **WSL.** A plugin inside WSL is the Linux plugin and pairs as its own computer.
 
-#### Check a Windows file
+### Check a Windows file
 
 The bootstrap only runs the files whose SHA-256 matches the `SHA256SUMS` in the npm package
 ([Installer](#installer-nomo-setup)). To check them yourself, in PowerShell:
@@ -924,7 +926,8 @@ Get-FileHash nomo.exe, nomo-desktop.exe -Algorithm SHA256
 
 Compare the hashes with `plugin/bin/SHA256SUMS` at the release tag on GitHub
 (`https://github.com/KarrixLee/nomo/blob/v<version>/plugin/bin/SHA256SUMS`): `nomo.exe` is
-`nomo-windows-x86_64.exe` there, `nomo-desktop.exe` is `nomo-desktop-windows-x86_64.exe`.
+`nomo-windows-x86_64.exe` there, `nomo-desktop.exe` is `nomo-desktop-windows-x86_64.exe`. The `Engine`
+line of `npx nomo-ai status` shows the installed `<version>`.
 
 That ties the files to the list, not the list to the build. To check that GitHub's release workflow built
 a file from the release branch, verify its build provenance attestation with the GitHub CLI (signed in):
@@ -936,8 +939,8 @@ gh attestation verify nomo.exe --repo KarrixLee/nomo \
 ```
 
 The same command checks `nomo-desktop.exe`, Claude Code's `bin/nomo-hook.exe` (a copy of the engine) and
-the macOS and Linux engines. `--cert-identity` names the exact workflow file and branch (`--signer-workflow`
-would match a prefix only). A file the workflow did not build has no attestation, and the command fails.
+the macOS and Linux engines. `--cert-identity` names the exact workflow file and branch. A file the
+workflow did not build has no attestation, and the command fails.
 
 ## How it works
 
