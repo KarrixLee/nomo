@@ -3,6 +3,11 @@
 # and commits them (five binaries, SHA256SUMS, BUILD_STAMP, and Claude Code's hook launcher pair, NOM-333) to the
 # same release/<version> branch with `git add -f` (plugin/bin/ is ignored everywhere else). The Windows exe
 # (NOM-320) ships unsigned until NOM-324 (see the TODO(NOM-324) before the commit job).
+# Nomo Desktop for macOS (NOM-341): the sign job also signs, notarises and staples Nomo Desktop.app (with the
+# signed nomo-darwin inside) and a .dmg holding it, and zips the app. Those two are too big for git (about
+# 11 MB each, the zip carrying nomo-darwin a second time): only their SHA-256s are committed
+# (plugin/bin/nomo-desktop-macos.sha256); the files are attested and kept as this run's `nomo-desktop-macos`
+# artifact, which the owner attaches to the GitHub release at publish time (RELEASE.md).
 #
 #   gate ──> build (release-build.yml) ──> sign [environment: release] ──> commit [contents: write]
 #
@@ -19,8 +24,8 @@
 # - Build and sign are separate jobs on separate runners (review F2, NOM-231). gate and build run every
 #   cargo command, with no secret and no environment. sign has the secrets and runs no cargo, no package
 #   manager, no build tool: it downloads the unsigned files, checks their SHA-256, and runs only lipo,
-#   codesign, notarytool and the repo's two shell scripts. The secrets exist in one step's env, the
-#   keychain only around codesign, and an always() step deletes the keychain and key files.
+#   codesign, notarytool, stapler, ditto, hdiutil and the repo's two shell scripts. The secrets exist in one
+#   step's env, the keychain only around codesign, and an always() step deletes the keychain and key files.
 # - Third-party actions are pinned by commit. Only commit has a write token; every other checkout drops
 #   its token (persist-credentials: false). ci.yml's release-guard job keeps these rules.
 name: release
@@ -97,8 +102,9 @@ jobs:
       contents: read
     uses: ./.github/workflows/release-build.yml
 
-  # lipo, Developer ID signature with hardened runtime, notarisation. The only job that can read the
-  # signing secrets, and it never runs cargo or any build tool.
+  # lipo, Developer ID signature with hardened runtime, notarisation; for Nomo Desktop.app also stapling, the
+  # zip and the dmg (NOM-341). The only job that can read the signing secrets, and it never runs cargo or any
+  # build tool.
   # Two legs, one per macOS runner kind, so a capacity shortage on one does not stop a release: on
   # 2 Dec 2026 GitHub twice found no arm64 macOS runner for this job ("capacity constraints"). Both legs
   # wait on the same environment, so the owner's one approval releases both; each signs the same
@@ -149,6 +155,9 @@ jobs:
           printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode >"$NOTARY_KEY_PATH"
           unset MACOS_CERT_P12_BASE64 NOTARY_KEY_P8_BASE64
           tools/sign-macos.sh sign unsigned/nomo-darwin-arm64 unsigned/nomo-darwin-x86_64 out/nomo-darwin
+          # NOM-341: the app the build job assembled, its inner nomo replaced by the nomo-darwin just signed (never
+          # re-signed), then the app, its notarisation and staple, the zip, the dmg and its own.
+          tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip out/nomo-darwin out
       - name: delete the keychain and key files
         if: ${{ always() }}
         run: |
@@ -163,6 +172,15 @@ jobs:
           test "$("$f" --version)" = "$want"
           if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
           (cd out && shasum -a 256 nomo-darwin >nomo-darwin.sha256 && cat nomo-darwin.sha256)
+          # NOM-341: the app as the zip holds it, and the dmg: intact, stapled, and the nomo inside is the one above.
+          (cd out && shasum -a 256 -c nomo-desktop-macos.sha256)
+          ditto -x -k out/nomo-desktop-macos.zip "$RUNNER_TEMP/app"
+          a="$RUNNER_TEMP/app/Nomo Desktop.app"
+          codesign --verify --deep --strict --verbose=2 "$a"
+          cmp "$a/Contents/MacOS/nomo" "$f"
+          xcrun stapler validate "$a"
+          codesign --verify --strict --verbose=2 out/nomo-desktop-macos.dmg
+          xcrun stapler validate out/nomo-desktop-macos.dmg
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nomo-darwin-signed-on-${{ matrix.leg }}
@@ -176,7 +194,8 @@ jobs:
   # commit's `needs` and take the signed artifact below. Until then the exe ships unsigned.
 
   # The one job with a write token: the five files (the four engines and Nomo Desktop for Windows, NOM-331),
-  # SHA256SUMS, BUILD_STAMP (NOM-368) and the hook launcher pair (NOM-333), committed to this release branch.
+  # SHA256SUMS, BUILD_STAMP (NOM-368), the hook launcher pair (NOM-333) and the Mac app's SHA-256s (NOM-341),
+  # committed to this release branch.
   # A push made with GITHUB_TOKEN starts no workflow, so this never re-triggers anything. Runs no cargo.
   commit:
     needs: [build, sign]
@@ -204,12 +223,18 @@ jobs:
             fi
           done
           [ -d artifacts/nomo-darwin ] || { echo "no sign leg produced a signed nomo-darwin" >&2; exit 1; }
+          # Nomo Desktop for macOS (NOM-341) comes from the same leg: its zip and dmg match their sums, and the
+          # app's nomo is byte for byte the nomo-darwin committed here (one build, one build stamp). The files
+          # are too big for git; their sums are committed, the files attested and uploaded below.
+          (cd artifacts/nomo-darwin && sha256sum -c nomo-desktop-macos.sha256)
           for n in nomo-darwin nomo-linux-x86_64 nomo-linux-aarch64 nomo-windows-x86_64.exe nomo-desktop-windows-x86_64.exe; do
             (cd "artifacts/$n" && sha256sum -c "$n.sha256")
             cp "artifacts/$n/$n" "plugin/bin/$n"
             chmod 755 "plugin/bin/$n"   # +x only: the macOS signature covers the bytes, not the mode
           done
           tools/check-release-binary.sh plugin/bin/nomo-*
+          unzip -p artifacts/nomo-darwin/nomo-desktop-macos.zip 'Nomo Desktop.app/Contents/MacOS/nomo' | cmp - plugin/bin/nomo-darwin
+          cp artifacts/nomo-darwin/nomo-desktop-macos.sha256 plugin/bin/nomo-desktop-macos.sha256
           (cd plugin/bin && sha256sum nomo-darwin nomo-desktop-windows-x86_64.exe nomo-linux-aarch64 nomo-linux-x86_64 nomo-windows-x86_64.exe >SHA256SUMS && cat SHA256SUMS)
           # The build stamp (NOM-368): tools/sign-update.sh signs it into the self-update file's `build`, which
           # `nomo update` stamps the install with. This runner runs the x86_64 engine; its stamp must be the checked-out
@@ -238,10 +263,23 @@ jobs:
             plugin/bin/nomo-linux-aarch64
             plugin/bin/nomo-windows-x86_64.exe
             plugin/bin/nomo-desktop-windows-x86_64.exe
+            artifacts/nomo-darwin/nomo-desktop-macos.zip
+            artifacts/nomo-darwin/nomo-desktop-macos.dmg
+      # NOM-341: the signed app and dmg for the owner to attach to the GitHub release at publish time (RELEASE.md);
+      # `gh attestation verify <file> --repo KarrixLee/nomo` ties each to this run.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-desktop-macos
+          path: |
+            artifacts/nomo-darwin/nomo-desktop-macos.zip
+            artifacts/nomo-darwin/nomo-desktop-macos.dmg
+            artifacts/nomo-darwin/nomo-desktop-macos.sha256
+          if-no-files-found: error
+          retention-days: 90
       - name: commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f plugin/bin/nomo-darwin plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-windows-x86_64.exe plugin/bin/nomo-desktop-windows-x86_64.exe plugin/bin/nomo-hook plugin/bin/nomo-hook.exe plugin/bin/SHA256SUMS plugin/bin/BUILD_STAMP
+          git add -f plugin/bin/nomo-darwin plugin/bin/nomo-linux-x86_64 plugin/bin/nomo-linux-aarch64 plugin/bin/nomo-windows-x86_64.exe plugin/bin/nomo-desktop-windows-x86_64.exe plugin/bin/nomo-hook plugin/bin/nomo-hook.exe plugin/bin/SHA256SUMS plugin/bin/BUILD_STAMP plugin/bin/nomo-desktop-macos.sha256
           git commit -m "release: engine binaries for ${GITHUB_REF_NAME#release/} ($(git rev-parse --short HEAD))"
           git push origin "HEAD:${GITHUB_REF_NAME}"

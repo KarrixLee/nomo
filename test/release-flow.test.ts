@@ -18,6 +18,9 @@ const REPO = join(import.meta.dir, "..");
 const NAMES = ["nomo-darwin", "nomo-desktop-windows-x86_64.exe", "nomo-linux-aarch64", "nomo-linux-x86_64", "nomo-windows-x86_64.exe"];
 /** Claude Code's hook launcher pair (NOM-333): byte copies of engine/nomo-hook.sh and the Windows engine. */
 const LAUNCHERS = ["nomo-hook", "nomo-hook.exe"];
+/** The signed Mac app's downloads (NOM-341): too big for git, so only their sums are committed. */
+const APP_SUMS = "nomo-desktop-macos.sha256";
+const appSums = (dmg = "a".repeat(64), zip = "b".repeat(64)) => `${dmg}  nomo-desktop-macos.dmg\n${zip}  nomo-desktop-macos.zip\n`;
 const VERSION = (JSON.parse(await readFile(join(REPO, "plugin", ".claude-plugin", "plugin.json"), "utf8")) as { version: string }).version;
 
 const dirs: string[] = [];
@@ -83,7 +86,7 @@ const sourceStamp = (d: string) => sh(d, ["perl", join(d, "tools", "source-stamp
 /** What release.yml's commit job does on the checked-out release branch: five binaries, mode 755, the sums,
  *  BUILD_STAMP (NOM-368: the stamp, or `buildStamp`), the hook launcher pair copied from its sources, `git add -f`. `tag` makes each release's bytes differ. Each binary reports the stamp of the source it was
  *  built from (`stamp` stands in for another source). `alsoCommit` slips a file into the same commit. */
-async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; winStamp?: string; buildStamp?: string; noSetup?: boolean; alsoCommit?: [string, string] } = {}): Promise<void> {
+async function releaseCommit(d: string, opts: { version?: string; mode?: number; dev?: boolean; tag?: string; badSum?: boolean; stamp?: string; winStamp?: string; buildStamp?: string; noSetup?: boolean; appSums?: string; alsoCommit?: [string, string] } = {}): Promise<void> {
   await mkdir(join(d, "plugin", "bin"), { recursive: true });
   const stamp = opts.stamp ?? sourceStamp(d);
   for (const n of NAMES) {
@@ -97,7 +100,8 @@ async function releaseCommit(d: string, opts: { version?: string; mode?: number;
   await copyFile(join(d, "engine", "nomo-hook.sh"), join(d, "plugin", "bin", "nomo-hook"));
   await copyFile(join(d, "plugin", "bin", "nomo-windows-x86_64.exe"), join(d, "plugin", "bin", "nomo-hook.exe"));
   for (const n of LAUNCHERS) await chmod(join(d, "plugin", "bin", n), 0o755);
-  git(d, "add", "-f", ...[...NAMES, ...LAUNCHERS].map((n) => `plugin/bin/${n}`), "plugin/bin/SHA256SUMS", "plugin/bin/BUILD_STAMP");
+  await writeFile(join(d, "plugin", "bin", APP_SUMS), opts.appSums ?? appSums());
+  git(d, "add", "-f", ...[...NAMES, ...LAUNCHERS].map((n) => `plugin/bin/${n}`), "plugin/bin/SHA256SUMS", "plugin/bin/BUILD_STAMP", `plugin/bin/${APP_SUMS}`);
   if (opts.alsoCommit) {
     await writeFile(join(d, opts.alsoCommit[0]), opts.alsoCommit[1]);
     git(d, "add", opts.alsoCommit[0]);
@@ -130,7 +134,7 @@ describe("NOM-249: main never ships without the engine binaries (tools/check-shi
     const d = await repo();
     const r = check(d);
     expect(r.code).toBe(1);
-    for (const n of [...NAMES, ...LAUNCHERS, "SHA256SUMS", "BUILD_STAMP"]) expect(r.out).toContain(`plugin/bin/${n} is not committed`);
+    for (const n of [...NAMES, ...LAUNCHERS, "SHA256SUMS", "BUILD_STAMP", APP_SUMS]) expect(r.out).toContain(`plugin/bin/${n} is not committed`);
   });
 
   test("the release commit passes", async () => {
@@ -261,7 +265,27 @@ describe("NOM-266: the binaries belong to the source beside them, and nothing el
     expect(check(old).out).toContain("plugin/bin/BUILD_STAMP is not committed");
   });
 
-  test("any file in plugin/bin beyond the five binaries, the hook launcher pair, SHA256SUMS and BUILD_STAMP fails", async () => {
+  test("NOM-341: the Mac app's sums must be one SHA-256 each for the dmg and the zip", async () => {
+    const broken: [string, string][] = [
+      ["no dmg line", `${"b".repeat(64)}  nomo-desktop-macos.zip\n`],
+      ["a short sum", appSums("abc")],
+      ["another name", appSums().replace("nomo-desktop-macos.zip", "Nomo Desktop.zip")],
+      ["a third file", `${appSums()}${"c".repeat(64)}  extra.pkg\n`],
+      ["empty", ""],
+    ];
+    for (const [what, text] of broken) {
+      const d = await repo();
+      await releaseCommit(d, { appSums: text });
+      const r = check(d);
+      expect([what, r.code, r.out.includes(`plugin/bin/${APP_SUMS} is not one SHA-256 each`)]).toEqual([what, 1, true]);
+    }
+    // Either order passes (shasum writes the order it was given).
+    const d = await repo();
+    await releaseCommit(d, { appSums: appSums().split("\n").reverse().join("\n").trimStart() + "\n" });
+    expect(check(d).code).toBe(0);
+  });
+
+  test("any file in plugin/bin beyond the five binaries, the hook launcher pair, SHA256SUMS, BUILD_STAMP and the app's sums fails", async () => {
     const d = await repo();
     await releaseCommit(d);
     await writeFile(join(d, "plugin", "bin", "helper.dylib"), "x");
@@ -351,7 +375,9 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     const names = commit.steps.map((s) => s.name ?? s.uses ?? "");
     const at = commit.steps.findIndex((s) => s.uses?.startsWith("actions/attest-build-provenance@"));
     expect(commit.steps[at]!.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
-    expect(commit.steps[at]!.with!["subject-path"]!.trim().split("\n").sort()).toEqual(NAMES.map((n) => `plugin/bin/${n}`).sort());
+    // NOM-341: and the Mac app's zip and dmg, from the sign leg the job took (not committed: too big for git).
+    const app = ["artifacts/nomo-darwin/nomo-desktop-macos.dmg", "artifacts/nomo-darwin/nomo-desktop-macos.zip"];
+    expect(commit.steps[at]!.with!["subject-path"]!.trim().split("\n").sort()).toEqual([...NAMES.map((n) => `plugin/bin/${n}`), ...app].sort());
     expect(at).toBeGreaterThan(names.indexOf("SHA256SUMS and BUILD_STAMP"));
     expect(at).toBeLessThan(names.indexOf("commit"));
   });
@@ -375,6 +401,62 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
   });
   test("RELEASE.md's command puts the marker on its own line", () => {
     expect(readFileSync(join(REPO, "RELEASE.md"), "utf8")).toContain('git commit --allow-empty -m "release: build engine binaries" -m "[release-build]"');
+  });
+});
+
+describe("NOM-341: release.yml's commit job takes the Mac app from the sign leg that finished, with that leg's nomo-darwin inside", () => {
+  const wf = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release.yml"), "utf8")) as {
+    jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+  };
+  const step = wf.jobs.commit!.steps.find((s) => s.name === "SHA256SUMS and BUILD_STAMP")!;
+
+  /** The step as the commit job runs it (`bash -e`), on stand-in artifacts: only `legs` signed, and the app zip's
+   *  inner nomo is `inner` (default: that leg's nomo-darwin). `tamper` changes the dmg after its sum was taken. */
+  async function run(legs: string[], opts: { inner?: string; tamper?: boolean } = {}): Promise<{ code: number; out: string; d: string }> {
+    const d = await repo();
+    await copyFile(join(REPO, "tools", "check-release-binary.sh"), join(d, "tools", "check-release-binary.sh"));
+    await mkdir(join(d, "artifacts"));
+    const stamp = sourceStamp(d);
+    const sum = (dir: string, files: string[]) =>
+      sh(dir, ["/bin/sh", "-c", `(command -v sha256sum >/dev/null && sha256sum ${files.join(" ")}) || shasum -a 256 ${files.join(" ")}`]).out;
+    for (const n of NAMES.filter((n) => n !== "nomo-darwin")) {
+      await mkdir(join(d, "artifacts", n));
+      await writeFile(join(d, "artifacts", n, n), engine(VERSION, false, n, stamp));
+      await writeFile(join(d, "artifacts", n, `${n}.sha256`), sum(join(d, "artifacts", n), [n]));
+    }
+    for (const leg of legs) {
+      const a = join(d, "artifacts", `nomo-darwin-signed-on-${leg}`);
+      const macos = join(a, "app", "Nomo Desktop.app", "Contents", "MacOS");
+      await mkdir(macos, { recursive: true });
+      await writeFile(join(a, "nomo-darwin"), engine(VERSION, false, `nomo-darwin ${leg}`, stamp));
+      await writeFile(join(a, "nomo-darwin.sha256"), sum(a, ["nomo-darwin"]));
+      await writeFile(join(macos, "nomo"), opts.inner ?? engine(VERSION, false, `nomo-darwin ${leg}`, stamp));
+      expect(sh(join(a, "app"), ["zip", "-q", "-r", "../nomo-desktop-macos.zip", "Nomo Desktop.app"]).code).toBe(0);
+      await rm(join(a, "app"), { recursive: true });
+      await writeFile(join(a, "nomo-desktop-macos.dmg"), `dmg ${leg}`);
+      await writeFile(join(a, APP_SUMS), sum(a, ["nomo-desktop-macos.zip", "nomo-desktop-macos.dmg"]));
+      if (opts.tamper) await writeFile(join(a, "nomo-desktop-macos.dmg"), "other bytes");
+    }
+    const r = sh(d, ["bash", "--noprofile", "--norc", "-e", "-c", step.run!]);
+    return { ...r, d };
+  }
+
+  test("only the Intel leg signed: its nomo-darwin and its app's sums are taken", async () => {
+    expect(step.run).toBeDefined();
+    const r = await run(["x86_64"]);
+    expect([r.code, r.out]).toEqual([0, expect.stringContaining("signed on the x86_64 runner")]);
+    expect(await readFile(join(r.d, "plugin", "bin", APP_SUMS), "utf8")).toBe(await readFile(join(r.d, "artifacts", "nomo-darwin", APP_SUMS), "utf8"));
+    expect(await readFile(join(r.d, "plugin", "bin", "nomo-darwin"), "utf8")).toContain("nomo-darwin x86_64");
+  });
+  test("both legs signed: the arm64 leg's", async () => {
+    const r = await run(["arm64", "x86_64"]);
+    expect([r.code, r.out.includes("signed on the arm64 runner")]).toEqual([0, true]);
+  });
+  test("an app whose nomo is not the committed nomo-darwin fails", async () => {
+    expect((await run(["arm64"], { inner: "#!/bin/sh\n# another build\n" })).code).not.toBe(0);
+  });
+  test("a dmg or zip that does not match the leg's sums fails", async () => {
+    expect((await run(["arm64"], { tamper: true })).code).not.toBe(0);
   });
 });
 
