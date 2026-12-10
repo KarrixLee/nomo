@@ -563,8 +563,12 @@ real P-256 point), or `invalid` (anything else: a mistyped paste), and the `upda
 - **When the keys land:** set `NOMO_UPDATE_KEYS: required` in the same PR that pastes the public keys, and
   never set it back. That PR also adds a unit test that pins each pasted key's fingerprint (the SHA-256 of
   its 65 bytes, as `update-key public` printed it at the ceremony): "a real point" is not "the owner's
-  point", and the test is what catches a valid key that is not his. Only the main key is checked. The backup key is optional, and an all-zero backup key
-  verifies nothing.
+  point", and the test is what catches a valid key that is not his. Only the main key is checked. The backup
+  key is optional, and an all-zero backup key verifies nothing.
+- **Before the keys exist:** check one real attestation. The first `release/2.5.8` run after #137 attests its
+  binaries; on a clean checkout of that branch, run
+  `gh attestation verify plugin/bin/nomo-windows-x86_64.exe --repo KarrixLee/nomo --cert-identity https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/2.5.8 --source-ref refs/heads/release/2.5.8 --source-digest "$(git rev-parse <binary commit>^)" --deny-self-hosted-runners`.
+  It must pass, so the first real signing does not find a broken attestation step.
 - The test-key check (`tools/check-release-binary.sh`, NOM-368 L8) runs whatever the switch says.
 - When self-update goes live, the privacy page gets its line (nomo-site `website/privacy/index.html`,
   NOM-368 L6): the updater's requests carry no Nomo ids and no pairing data.
@@ -593,23 +597,38 @@ the pin catches a swapped binary, not someone who can rewrite the folder.
      `engine/Cargo.toml` say `<version>`;
    - that the tag is on `origin/main`;
    - that no commit after the newest `release: engine binaries for <version>` commit by the author text
-     `github-actions[bot]` changed `plugin/bin`. Anyone who can push can write that author text, so this
-     alone proves nothing about who built the files;
-   - that both Windows files carry the build provenance attestation the release workflow's commit job makes
-     (`gh attestation verify --signer-workflow KarrixLee/nomo/.github/workflows/release.yml`, on
-     `release/<version>`, from the commit before the binary commit, a GitHub-hosted runner). This is the
-     tie to the workflow. `gh` must be signed in;
+     `github-actions[bot]` changed `plugin/bin`, and that this commit has one parent. Anyone who can push can
+     write that author text, so this alone proves nothing about who built the files;
+   - that both Windows files carry the build provenance attestation the release workflow's commit job makes,
+     with the exact certificate identity
+     `https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/<version>`, built
+     from the binary commit's parent on a GitHub-hosted runner (`gh attestation verify --cert-identity`;
+     `--signer-workflow` would match a prefix only). This is the tie to the workflow. Also, `release.yml`,
+     `release-build.yml` and `tools/check-release-binary.sh` at the tag must be the ones that built the files.
+     `gh` must be signed in, and must sit in a folder only you can write (Homebrew's link is followed to its
+     Cellar file);
    - that the tag's `SHA256SUMS` is the one inside `nomo-ai@<version>` on npm, and both files match it;
-   - that `BUILD_STAMP` is the stamp of the checkout's `engine/` (Rust sources, `Cargo.toml`, `Cargo.lock`,
+   - that `BUILD_STAMP` is the stamp of the tag's `engine/` (from a `git archive` of the tag: Rust sources, `Cargo.toml`, `Cargo.lock`,
      `build.rs`, the toolchain file). Files the engine compiles in from `plugin/` or the repo root are not in
      the stamp; the attestation (it names the commit built) and `shipped-binaries` cover those.
 
    It prints both Windows files' hashes, sizes and the build stamp: read them. Then it asks for **Touch ID
    once: touch the sensor only then.** It signs from the checked values alone, before any code from the
-   tag's `engine/` has run. Only after that does it build a developer's engine from the tag (minutes the
-   first time; set `CARGO_TARGET_DIR` to reuse a build folder), inside `sandbox-exec` with writes denied to
-   `~/.nomo-release-keys`, the nomo-site checkout, this checkout and the signed file. **Any Touch ID or
-   1Password prompt after the signing is not the script: cancel it.** The engine's own parser
+   tag's `engine/` has run. Only after that does it build a developer's engine from the tag, in a fresh
+   build folder each time (a minute or so), inside `sandbox-exec`:
+   - `cargo fetch` of the locked crates runs from outside the tag's tree, so the tag's cargo config and
+     toolchain file are not read. It may write only cargo's crate cache and reach the network, but no Unix
+     socket except name lookups;
+   - the build (the tag's build scripts, proc macros and cargo config) runs `--offline` with no network at
+     all, and may write only its build folder and a temp folder;
+   - the verifier may write only its own state folders, with no network.
+
+   No step may read `~/.nomo-release-keys`, reach the 1Password or `SSH_AUTH_SOCK` agent, or write the keys,
+   the nomo-site checkout, this checkout, its git folder or the signed file. The script probes each sandbox
+   first and stops if a denied write or read gets through. (sandbox-exec's man page calls it deprecated;
+   macOS 27 still enforces it.) The pinned toolchain must be installed (`rustup toolchain install` it if the
+   build says so). Outside the sandbox, every tool runs from `/usr/bin`, and git runs without any hook or
+   fsmonitor. **Any Touch ID or 1Password prompt after the signing is not the script: cancel it.** The engine's own parser
    (`nomo update --verify-file`, developer builds only) reads the signed file back, field by field, and the
    file's SHA-256 must still be the one signed. Last, it writes
    `~/nomo-site/website/update/v1/windows-x86_64.signed` (`NOMO_SITE_DIR` for another checkout). It deploys
