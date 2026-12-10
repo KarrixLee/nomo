@@ -17,6 +17,7 @@ pub mod menu;
 pub mod self_update;
 pub mod update;
 pub mod update_manifest;
+pub mod update_schedule;
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};

@@ -332,6 +332,11 @@ impl StatePaths {
     pub fn no_login_item(&self) -> PathBuf {
         self.file("no-login-item")
     }
+    /// The automatic-update opt-out (zero-byte flag, `nomo update --off`, NOM-368): while it exists Nomo
+    /// Desktop's scheduler starts no check. `nomo update` run by hand still checks.
+    pub fn no_auto_update(&self) -> PathBuf {
+        self.file("no-auto-update")
+    }
     /// The login item Nomo Desktop added, and what the OS said about it at the companion's last look
     /// (`on`, `needs-approval` or `turned-off`). Absent: Nomo has not added one (or removed it itself).
     pub fn login_item(&self) -> PathBuf {
