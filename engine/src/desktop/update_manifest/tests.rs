@@ -1,0 +1,447 @@
+//! The update file's checks, adversarial cases first: every way a file can be wrong must be refused.
+
+use super::*;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+
+/// The fixture's private key (a developer-only test key; its public half is [`DEV_TEST_KEY`]).
+fn test_signer() -> EcdsaKeyPair {
+    let pem = include_str!("../../../tests/fixtures/update-test-key.pem");
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .unwrap();
+    EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &der).unwrap()
+}
+
+fn other_signer() -> EcdsaKeyPair {
+    EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap()
+}
+
+fn key_of(signer: &EcdsaKeyPair, name: &'static str) -> TrustedKey {
+    TrustedKey {
+        name,
+        point: signer.public_key().as_ref().try_into().unwrap(),
+    }
+}
+
+fn envelope(signer: &EcdsaKeyPair, json: &str) -> Vec<u8> {
+    let sig = signer.sign(&SystemRandom::new(), json.as_bytes()).unwrap();
+    let mut out = format!(
+        "{MAGIC}{}\n",
+        base64::engine::general_purpose::STANDARD.encode(sig.as_ref())
+    )
+    .into_bytes();
+    out.extend_from_slice(json.as_bytes());
+    out
+}
+
+const E: &str = "2ae1b6a4f2c8e1d5f4a7b3c9d0e8f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8";
+const D: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+fn json_with(version: &str, issued: &str, expires: &str) -> String {
+    format!(
+        r#"{{"schema":1,"product":"nomo-desktop-windows-x86_64","version":"{version}","build":"1a2b3c","issued":"{issued}","expires":"{expires}","files_host":"github","engine":{{"sha256":"{E}","size":6}},"desktop":{{"sha256":"{D}","size":7}}}}"#
+    )
+}
+
+fn good_json() -> String {
+    json_with("2.5.9", "2026-12-20T03:00:00Z", "2027-06-18T03:00:00Z")
+}
+
+fn opened(json: &str) -> Result<Manifest, Refusal> {
+    let signer = test_signer();
+    open(&envelope(&signer, json), &[key_of(&signer, "t")])
+}
+
+fn ts(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+fn v(text: &str) -> Version {
+    Version::parse(text).unwrap()
+}
+
+#[test]
+fn the_swift_tool_and_the_engine_agree_on_the_format() {
+    // update-sample.signed was written by `tools/update-key sign-backup` (CryptoKit) with the test key: the
+    // same signature encoding the Secure Enclave key makes.
+    let sample = include_bytes!("../../../tests/fixtures/update-sample.signed");
+    let m = open(sample, &[DEV_TEST_KEY]).unwrap();
+    assert_eq!(m.version, v("2.5.9"));
+    assert_eq!(m.signed_by, "dev-test");
+    assert_eq!(m.engine.size, 6);
+    assert_eq!(m.desktop.size, 7);
+    assert_eq!(key_of(&test_signer(), "dev-test"), DEV_TEST_KEY);
+}
+
+#[test]
+fn a_good_file_opens_with_every_field() {
+    let m = opened(&good_json()).unwrap();
+    assert_eq!(m.version, v("2.5.9"));
+    assert_eq!(m.build, "1a2b3c");
+    assert_eq!(m.issued, ts("2026-12-20T03:00:00Z"));
+    assert_eq!(m.expires, ts("2027-06-18T03:00:00Z"));
+    assert_eq!(m.files_host, FilesHost::GitHub);
+    assert_eq!(m.file(FileKind::Engine).sha256, E);
+    assert_eq!(m.file(FileKind::Desktop).sha256, D);
+    assert_eq!(m.signed_by, "t");
+}
+
+#[test]
+fn any_changed_byte_breaks_the_signature() {
+    let signer = test_signer();
+    let keys = [key_of(&signer, "t")];
+    let good = envelope(&signer, &good_json());
+    let at = good.iter().position(|&b| b == b'\n').unwrap();
+    // A byte of the JSON, then a byte of the signature (decoding to another valid signature).
+    for i in [at + 30, at + 140, good.len() - 2, MAGIC.len() + 10] {
+        let mut bad = good.clone();
+        bad[i] = if bad[i] == b'A' { b'B' } else { b'A' };
+        assert_eq!(open(&bad, &keys), Err(Refusal::BadSignature), "byte {i}");
+    }
+    // Bytes added after the signed JSON are part of what is checked.
+    let mut longer = good;
+    longer.push(b' ');
+    assert_eq!(open(&longer, &keys), Err(Refusal::BadSignature));
+}
+
+#[test]
+fn only_a_trusted_key_counts() {
+    let json = good_json();
+    let stranger = other_signer();
+    let signed = envelope(&stranger, &json);
+    assert_eq!(open(&signed, &[DEV_TEST_KEY]), Err(Refusal::BadSignature));
+    assert_eq!(open(&signed, &[]), Err(Refusal::BadSignature));
+    // Either key of a list is enough, and the one that signed is named.
+    let m = open(&signed, &[DEV_TEST_KEY, key_of(&stranger, "backup")]).unwrap();
+    assert_eq!(m.signed_by, "backup");
+}
+
+#[test]
+fn the_placeholder_keys_verify_nothing_and_a_release_build_has_no_test_key() {
+    let signed = envelope(&test_signer(), &good_json());
+    assert_eq!(
+        open(&signed, &[MAIN_KEY, BACKUP_KEY]),
+        Err(Refusal::BadSignature)
+    );
+    assert_eq!(trusted_keys().contains(&DEV_TEST_KEY), DEV_BUILD);
+    assert!(trusted_keys().starts_with(&[MAIN_KEY, BACKUP_KEY]));
+}
+
+#[test]
+fn a_malformed_envelope_is_refused_before_any_key_is_tried() {
+    let signer = test_signer();
+    let keys = [key_of(&signer, "t")];
+    let good = envelope(&signer, &good_json());
+    let at = good.iter().position(|&b| b == b'\n').unwrap();
+    let (line, rest) = good.split_at(at);
+    let with_line = |line: &[u8]| [line, rest].concat();
+
+    assert_eq!(open(b"", &keys), Err(Refusal::NoSignatureLine));
+    assert_eq!(open(line, &keys), Err(Refusal::NoSignatureLine));
+    assert_eq!(
+        open(&vec![b' '; MAX_ENVELOPE + 1], &keys),
+        Err(Refusal::TooLarge)
+    );
+    let b64 = &line[MAGIC.len()..];
+    let cases: Vec<Vec<u8>> = vec![
+        [b"nomo-update-v2 ", b64].concat(),
+        b64.to_vec(),
+        [MAGIC.as_bytes(), &b64[1..]].concat(),
+        [MAGIC.as_bytes(), b64, b"AAAA"].concat(),
+        [MAGIC.as_bytes(), &b64[..40], b" ", &b64[41..]].concat(),
+        [MAGIC.as_bytes(), &b64[..84], b"===="].concat(),
+        [MAGIC.as_bytes(), &b64[..87], b"*"].concat(),
+        [b"nomo-update-v1\t", b64].concat(),
+    ];
+    for bad in cases {
+        assert_eq!(
+            open(&with_line(&bad), &keys),
+            Err(Refusal::BadSignatureLine),
+            "{}",
+            String::from_utf8_lossy(&bad)
+        );
+    }
+    // A CRLF checkout's `\r` and surrounding spaces are trimmed.
+    let crlf = with_line(&[b"  ", line, b" \r"].concat());
+    assert!(open(&crlf, &keys).is_ok());
+}
+
+#[test]
+fn signed_json_of_the_wrong_shape_is_refused() {
+    let good = good_json();
+    let shapes = [
+        // A key twice: serde refuses a duplicate struct field (the second could hide the first).
+        good.replacen(
+            r#""version":"2.5.9""#,
+            r#""version":"2.5.9","version":"9.9.9""#,
+            1,
+        ),
+        good.replacen(r#""size":6"#, r#""size":6,"size":7"#, 1),
+        // An unknown key, at the top or in a file.
+        good.replacen(
+            r#""schema":1"#,
+            r#""schema":1,"url":"https://evil.example/x.exe""#,
+            1,
+        ),
+        good.replacen(r#""size":6"#, r#""size":6,"url":"x""#, 1),
+        // Half a pair.
+        good.replacen(&format!(r#","desktop":{{"sha256":"{D}","size":7}}"#), "", 1),
+        good.replacen(r#"{"sha256":"2ae1"#, r#"{"sha":"2ae1"#, 1),
+        good.replacen(r#""size":7"#, r#""size":null"#, 1),
+        // Wrong types: a string schema, a float size, an escaped string, an array.
+        good.replacen(r#""schema":1"#, r#""schema":"1""#, 1),
+        good.replacen(r#""schema":1"#, r#""schema":1.0"#, 1),
+        good.replacen(r#""size":6"#, r#""size":6.5"#, 1),
+        good.replacen(r#""size":6"#, r#""size":-6"#, 1),
+        // "2.5.9" with its last digit as a JSON escape (built at run time: a backslash-u escape in this source
+        // is easy to lose to an editor).
+        good.replacen("2.5.9", &format!("2.5.{}u0039", '\\'), 1),
+        good.replacen(
+            r#""files_host":"github""#,
+            r#""files_host":"evil.example""#,
+            1,
+        ),
+        good.replacen(r#""files_host":"github""#, r#""files_host":"GitHub""#, 1),
+        format!("[{good}]"),
+        format!("{good}{{}}"),
+        String::new(),
+    ];
+    for (i, json) in shapes.iter().enumerate() {
+        assert_ne!(json, &good, "case {i} changed nothing");
+        assert_eq!(opened(json), Err(Refusal::BadJson), "{json}");
+    }
+}
+
+#[test]
+fn every_field_is_held_to_its_rule() {
+    let good = good_json();
+    let cases = [
+        (good.replacen(r#""schema":1"#, r#""schema":2"#, 1), "schema"),
+        (
+            good.replacen(
+                "nomo-desktop-windows-x86_64",
+                "nomo-desktop-macos-aarch64",
+                1,
+            ),
+            "product",
+        ),
+        (
+            good.replacen(r#""build":"1a2b3c""#, r#""build":"""#, 1),
+            "build",
+        ),
+        (
+            good.replacen(r#""build":"1a2b3c""#, r#""build":"1A2B3C""#, 1),
+            "build",
+        ),
+        (
+            good.replacen(r#""build":"1a2b3c""#, r#""build":"0123456789abcdefg""#, 1),
+            "build",
+        ),
+        (
+            good.replacen(r#""build":"1a2b3c""#, r#""build":"../x""#, 1),
+            "build",
+        ),
+        (good.replacen(E, &E.to_uppercase(), 1), "engine"),
+        (good.replacen(E, &E[1..], 1), "engine"),
+        (good.replacen(E, &format!("{E}0"), 1), "engine"),
+        (good.replacen(D, &D.replace('9', "g"), 1), "desktop"),
+        (good.replacen(r#""size":6"#, r#""size":0"#, 1), "engine"),
+        (
+            good.replacen(r#""size":7"#, r#""size":67108865"#, 1),
+            "desktop",
+        ),
+        (
+            good.replacen("2026-12-20T03:00:00Z", "2026-12-20T03:00:00+09:00", 1),
+            "issued",
+        ),
+        (
+            good.replacen("2026-12-20T03:00:00Z", "yesterday", 1),
+            "issued",
+        ),
+        (
+            good.replacen("2027-06-18T03:00:00Z", "2026-12-20T03:00:00Z", 1),
+            "expires",
+        ),
+        (
+            good.replacen("2027-06-18T03:00:00Z", "2026-12-19T03:00:00Z", 1),
+            "expires",
+        ),
+    ];
+    for (json, field) in &cases {
+        assert_eq!(opened(json), Err(Refusal::BadField(field)), "{json}");
+    }
+    // The largest size taken.
+    assert!(opened(&good.replacen(r#""size":7"#, r#""size":67108864"#, 1)).is_ok());
+}
+
+#[test]
+fn versions_are_three_plain_numbers() {
+    for bad in [
+        "",
+        "2",
+        "2.5",
+        "2.5.9.1",
+        "02.5.9",
+        "2.05.9",
+        "2.5.09",
+        "2.5.65536",
+        "2.5.-1",
+        "2.5.+1",
+        "2.5.9-dev",
+        "2.5.9+1",
+        " 2.5.9",
+        "2.5.9 ",
+        "v2.5.9",
+        "2..9",
+        "2.5.",
+        ".2.5",
+        "2.5.9\n",
+        "0.0.0-dev",
+        "１.2.3",
+        "2.5.000009",
+    ] {
+        assert_eq!(Version::parse(bad), None, "{bad:?}");
+        // A raw newline is not even a JSON string; every other one is a well-formed string refused as a version.
+        let want = if bad.contains('\n') {
+            Refusal::BadJson
+        } else {
+            Refusal::BadField("version")
+        };
+        assert_eq!(
+            opened(&json_with(
+                bad,
+                "2026-12-20T03:00:00Z",
+                "2027-06-18T03:00:00Z"
+            )),
+            Err(want),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        Version::parse("0.0.0"),
+        Some(Version {
+            major: 0,
+            minor: 0,
+            patch: 0
+        })
+    );
+    assert_eq!(v("65535.10.0").major, 65535);
+    assert!(v("2.10.0") > v("2.9.99"), "numbers, not text");
+    assert!(v("3.0.0") > v("2.65535.65535"));
+    assert_eq!(v("2.5.10").to_string(), "2.5.10");
+}
+
+#[test]
+fn urls_come_from_the_integers_and_two_built_in_hosts() {
+    let mut m = opened(&json_with(
+        "2.10.0",
+        "2026-12-20T03:00:00Z",
+        "2027-06-18T03:00:00Z",
+    ))
+    .unwrap();
+    assert_eq!(
+        m.file_url(FileKind::Engine),
+        "https://raw.githubusercontent.com/KarrixLee/nomo/v2.10.0/plugin/bin/nomo-windows-x86_64.exe"
+    );
+    assert_eq!(
+        m.file_url(FileKind::Desktop),
+        "https://raw.githubusercontent.com/KarrixLee/nomo/v2.10.0/plugin/bin/nomo-desktop-windows-x86_64.exe"
+    );
+    m = opened(&good_json().replacen(r#""github""#, r#""nomo.gg""#, 1)).unwrap();
+    assert_eq!(
+        m.file_url(FileKind::Engine),
+        "https://nomo.gg/downloads/v2.5.9/nomo-windows-x86_64.exe"
+    );
+    for url in MANIFEST_URLS {
+        assert!(url.starts_with("https://") && !url.contains('?'), "{url}");
+    }
+}
+
+#[test]
+fn only_a_version_above_every_floor_is_offered() {
+    let m = opened(&good_json()).unwrap();
+    let now = ts("2027-01-01T00:00:00Z");
+    let none = Seen::default();
+    let fresh = Ok(Offer::Update { stale: false });
+    let same = Ok(Offer::UpToDate { stale: false });
+    assert_eq!(decide(&m, v("2.5.8"), &none, now), fresh);
+    assert_eq!(
+        decide(&m, v("2.5.9"), &none, now),
+        same,
+        "already this version"
+    );
+    assert_eq!(
+        decide(&m, v("2.6.0"), &none, now),
+        same,
+        "never a downgrade"
+    );
+    let higher = Seen {
+        highest_version: Some(v("2.5.9")),
+        ..Seen::default()
+    };
+    assert_eq!(
+        decide(&m, v("2.5.8"), &higher, now),
+        same,
+        "already accepted once (an applied version is never fetched again)"
+    );
+    let bad = Seen {
+        bad_version: Some(v("2.5.9")),
+        ..Seen::default()
+    };
+    assert_eq!(
+        decide(&m, v("2.5.8"), &bad, now),
+        same,
+        "failed its health check"
+    );
+    let older_bad = Seen {
+        bad_version: Some(v("2.5.8")),
+        highest_version: Some(v("2.5.7")),
+        ..Seen::default()
+    };
+    assert_eq!(decide(&m, v("2.5.7"), &older_bad, now), fresh);
+}
+
+#[test]
+fn issued_never_goes_backwards_and_is_not_far_ahead() {
+    let m = opened(&good_json()).unwrap();
+    let now = ts("2027-01-01T00:00:00Z");
+    let seen_at = |t: &str| Seen {
+        highest_issued: Some(ts(t)),
+        ..Seen::default()
+    };
+    assert_eq!(
+        decide(&m, v("2.5.8"), &seen_at("2026-12-21T00:00:00Z"), now),
+        Err(Refusal::IssuedWentBack)
+    );
+    assert!(
+        decide(&m, v("2.5.8"), &seen_at("2026-12-20T03:00:00Z"), now).is_ok(),
+        "the same file fetched again"
+    );
+    assert!(decide(&m, v("2.5.8"), &seen_at("2026-12-01T00:00:00Z"), now).is_ok());
+    // Issued 2026-12-20: fine from 2026-12-13T03:00Z (7 days before), refused before that.
+    assert!(decide(&m, v("2.5.8"), &Seen::default(), ts("2026-12-13T03:00:00Z")).is_ok());
+    assert_eq!(
+        decide(&m, v("2.5.8"), &Seen::default(), ts("2026-12-13T02:59:59Z")),
+        Err(Refusal::IssuedInFuture)
+    );
+}
+
+#[test]
+fn an_expired_file_is_stale_but_a_strictly_newer_one_still_installs() {
+    let m = opened(&good_json()).unwrap();
+    let after = ts("2027-06-18T03:00:00Z");
+    assert_eq!(
+        decide(&m, v("2.5.8"), &Seen::default(), after),
+        Ok(Offer::Update { stale: true })
+    );
+    assert_eq!(
+        decide(&m, v("2.5.9"), &Seen::default(), after),
+        Ok(Offer::UpToDate { stale: true })
+    );
+    assert_eq!(
+        decide(&m, v("2.5.8"), &Seen::default(), ts("2027-06-18T02:59:59Z")),
+        Ok(Offer::Update { stale: false })
+    );
+}
