@@ -151,6 +151,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # The unit tests again as a developer's build: some assert DEV_BUILD-dependent rules (NOM-397).
+      - if: runner.os == 'Linux'
+        run: cargo test --locked --lib
+        env:
+          NOMO_DEV_BUILD: "1"
 
   # The engine on Windows (NOM-320): fmt, clippy (-D warnings) and the unit and integration tests for
   # x86_64-pc-windows-msvc, the runner's own host, on every push (public repository: Windows runners are free).
