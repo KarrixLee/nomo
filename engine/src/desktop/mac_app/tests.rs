@@ -16,6 +16,7 @@ pub(crate) fn test_checks() -> Checks {
         adhoc: true,
         open: "/usr/bin/false".to_owned(),
         health_wait: Duration::from_millis(200),
+        two_renames: false,
     }
 }
 
@@ -262,8 +263,8 @@ fn the_production_requirement_refuses_an_ad_hoc_app() {
     assert_eq!(production.health_wait, HEALTH_WAIT);
 }
 
-/// The two-rename swap (a volume that cannot exchange) killed half way: the app is missing and the old one is
-/// parked as `<app>.<pid>.swap`. The next run puts it back (the Stranded case), deletes a parked copy once the
+/// The two-rename forward swap (a volume that cannot exchange) killed half way: the app is missing and the old one
+/// is parked as `<app>.<pid>.swap`. The next run puts it back (the Stranded case), deletes a parked copy once the
 /// app is in place and the work folders of dead runs, and never touches what only looks similar or is a link.
 #[test]
 fn an_interrupted_swap_recovers() {
@@ -276,7 +277,9 @@ fn an_interrupted_swap_recovers() {
         PathBuf::from(p)
     };
     std::fs::rename(&mac.bundle, at(format!(".{me}.swap"))).unwrap();
-    std::fs::create_dir_all(parent.join(format!(".{}.{me}.tmp", ids::MACOS_APP_BUNDLE))).unwrap();
+    // Cut off in the FORWARD swap: the work folder holds only the unpacked new app (no `old.app`).
+    let work = parent.join(format!(".{}.{me}.tmp", ids::MACOS_APP_BUNDLE));
+    stand_in_app(&work.join("new"), "2.5.10", "gg.nomo.desktop");
     std::fs::create_dir_all(parent.join("nomo-update-notes")).unwrap();
     assert!(
         stranded(&mac.bundle),
@@ -304,6 +307,116 @@ fn an_interrupted_swap_recovers() {
     recover(&mac.bundle);
     assert!(elsewhere.join("Contents").is_dir());
     std::fs::remove_file(link).unwrap();
+}
+
+/// NOM-380: the two-rename swap BACK (the new app failed its health check) killed after its first rename: no app
+/// at the path, the failed NEW app parked as `<app>.<pid>.swap`, and the old app in the dead work folder as
+/// `old.app` (where `Work::take_in` put it once the forward swap finished). The next run restores `old.app`, not
+/// the parked copy, and then deletes the parked copy and the work folder.
+#[test]
+fn a_killed_swap_back_restores_the_old_app() {
+    let mac = mac("macapp-killed-back");
+    let parent = mac.bundle.parent().unwrap().to_owned();
+    let me = std::process::id(); // under the lock a folder of this pid is a dead run's (setup::leftovers)
+    let work = parent.join(format!(".{}.{me}.tmp", ids::MACOS_APP_BUNDLE));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::rename(&mac.bundle, work.join("old.app")).unwrap();
+    let build = mac.tmp.path().join("build-new");
+    std::fs::create_dir_all(&build).unwrap();
+    let new = stand_in_app(&build, "2.5.10", "gg.nomo.desktop");
+    let mut parked = mac.bundle.clone().into_os_string();
+    parked.push(format!(".{me}.swap"));
+    std::fs::rename(&new, &parked).unwrap();
+    assert!(stranded(&mac.bundle), "still this install");
+    recover(&mac.bundle);
+    mac.assert_untouched();
+}
+
+/// Several parked copies and no app (several runs killed): the newest (mtime) goes back, whatever the pids' text
+/// order; the rest go once the app is in place.
+#[test]
+fn of_several_parked_copies_the_newest_goes_back() {
+    let mac = mac("macapp-newest");
+    let me = std::process::id();
+    let at = |pid: u32| {
+        let mut p = mac.bundle.clone().into_os_string();
+        p.push(format!(".{pid}.swap"));
+        PathBuf::from(p)
+    };
+    let build = mac.tmp.path().join("build-newer");
+    std::fs::create_dir_all(&build).unwrap();
+    let newer = stand_in_app(&build, "2.5.10", "gg.nomo.desktop");
+    let now = std::time::SystemTime::now();
+    let age = |app: &Path, secs: u64| {
+        std::fs::File::open(app)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(secs))
+            .unwrap();
+    };
+    // pid 99999 is above macOS's highest: a dead run's. Each order of names against each order of times.
+    for (newest, older, want) in [(99_999, me, "2.5.10"), (me, 99_999, "2.5.10")] {
+        std::fs::rename(&mac.bundle, at(older)).unwrap();
+        std::fs::rename(&newer, at(newest)).unwrap();
+        age(&at(older), 600);
+        age(&at(newest), 60);
+        recover(&mac.bundle);
+        assert_eq!(
+            mac.installed(),
+            (Version::parse(want), Vec::new()),
+            "newest {newest}"
+        );
+        // Back to the 2.5.9 install for the next round.
+        std::fs::rename(&mac.bundle, &newer).unwrap();
+        stand_in_app(mac.bundle.parent().unwrap(), "2.5.9", "gg.nomo.desktop");
+    }
+}
+
+/// The two-rename swap end to end (forced: APFS always exchanges): a good app goes in whole with nothing left
+/// beside it; one that never comes up is swapped back with two renames too, the old app opened again.
+#[test]
+fn the_two_rename_swap_installs_and_swaps_back_whole() {
+    let two = Checks {
+        two_renames: true,
+        ..test_checks()
+    };
+    let mac = mac("macapp-two-good");
+    let (zip, m) = mac.zip("gg.nomo.desktop", |_| {});
+    assert!(matches!(
+        mac.apply(&zip, &m, &two),
+        Ok(DesktopStart::Skipped)
+    ));
+    assert_eq!(mac.installed(), (Version::parse("2.5.10"), Vec::new()));
+    mac_bundle::verify(&mac.bundle, true).unwrap();
+
+    let mac = self::mac("macapp-two-back");
+    let (zip, m) = mac.zip("gg.nomo.desktop", |_| {});
+    let _old = OldCompanion::start(&mac);
+    let state = mac.paths.root().display().to_string();
+    let (checks, log) = stand_in_open(
+        &mac,
+        &format!("kill $(cut -d' ' -f1 '{state}/companion.pid'); exit 1"),
+    );
+    let ran = mac.apply_starting(
+        &zip,
+        &m,
+        &Checks {
+            two_renames: true,
+            ..checks
+        },
+        false,
+    );
+    assert!(
+        matches!(
+            ran,
+            Err(ApplyError::DesktopNotUp {
+                roll_back: None,
+                ..
+            })
+        ),
+        "{ran:?}"
+    );
+    mac.assert_untouched();
+    assert_eq!(opened(&log), ["2.5.10", "2.5.9"]);
 }
 
 /// Only where this account may change things: in a folder it cannot write, nothing is renamed or deleted.
@@ -604,7 +717,7 @@ fn a_failed_swap_back_keeps_the_old_app() {
     let _old = OldCompanion::start(&mac);
     let (checks, _log) = stand_in_open(
         &mac,
-        "chmod 555 \"$(dirname \"$app\")\"/'.Nomo Desktop.app.'*'.tmp/new'; exit 1",
+        "chmod 555 \"$(dirname \"$app\")\"/'.Nomo Desktop.app.'*'.tmp'; exit 1",
     );
     let ran = mac.apply_starting(&zip, &m, &checks, false);
     let parent = mac.bundle.parent().unwrap().to_owned();
@@ -613,8 +726,8 @@ fn a_failed_swap_back_keeps_the_old_app() {
         ids::MACOS_APP_BUNDLE,
         std::process::id()
     ));
-    let kept = work.join("new").join(ids::MACOS_APP_BUNDLE);
-    let _ = std::fs::set_permissions(work.join("new"), std::fs::Permissions::from_mode(0o755));
+    let kept = work.join(mac_bundle::OLD_APP);
+    let _ = std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o700));
     let Err(ApplyError::DesktopNotUp {
         roll_back: Some(why),
         ..
@@ -622,13 +735,22 @@ fn a_failed_swap_back_keeps_the_old_app() {
     else {
         panic!("{ran:?}");
     };
-    assert!(why.contains("the previous app is at"), "{why}");
+    assert!(
+        why.contains(&format!(
+            "the previous app is at {} until the next update",
+            kept.display()
+        )),
+        "{why}"
+    );
     assert_eq!(
         bundle_version(&kept),
         Version::parse("2.5.9"),
         "kept: {why}"
     );
     assert_eq!(bundle_version(&mac.bundle), Version::parse("2.5.10"));
+    // As the message says: the next run, with an app at the path, deletes the kept folder.
+    recover(&mac.bundle);
+    assert_eq!(mac.installed(), (Version::parse("2.5.10"), Vec::new()));
 }
 
 /// After a two-rename swap that left the old app parked as `<app>.<pid>.swap`, it moves into the work folder, so
@@ -642,9 +764,18 @@ fn a_parked_old_app_moves_into_the_work_folder() {
     let parked = PathBuf::from(parked);
     std::fs::rename(&mac.bundle, &parked).unwrap();
     let old = work.take_in(parked.clone());
-    assert!(old.starts_with(&work.dir) && !parked.exists());
+    assert_eq!(old, work.dir.join(mac_bundle::OLD_APP));
+    assert!(!parked.exists());
     assert_eq!(bundle_version(&old), Version::parse("2.5.9"));
     assert!(work.also.is_none());
-    // Already inside: left as it is.
+    // Already there: left as it is.
     assert_eq!(work.take_in(old.clone()), old);
+    // The exchange's case: the old app where the new one was unpacked moves to `old.app` too, the name the next
+    // run's `recover` reads as "the forward swap finished".
+    drop(work);
+    let mut work = Work::new(&mac.bundle).unwrap();
+    let unpacked = stand_in_app(&work.dir.join("new"), "2.5.10", "gg.nomo.desktop");
+    let old = work.take_in(unpacked.clone());
+    assert_eq!(old, work.dir.join(mac_bundle::OLD_APP));
+    assert!(!unpacked.exists() && work.also.is_none());
 }
