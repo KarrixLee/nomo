@@ -219,7 +219,11 @@ spec("BS-WDB-420", "a done debt's failed tries do not follow the session into it
   sb.record("s1", debt(Date.now() - 10_000));
   sb.relay.sessions.set("s1", { lastTs: Date.now() - 60_000, ended: false }); // the relay holds the row (D78)
   await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "200" } });
-  await sb.waitFor(() => sb.trace("pending-done").filter((l) => l.sessionId === "s1" && l.outcome === "failed").length >= 5 || null, { what: "the five fast tries, all failed" });
+  // A try's trace line is written BEFORE its counter write (re-read, then rewrite): wait for the fifth
+  // counter on disk too, or the prompt below can land between that re-read and rewrite and be overwritten
+  // by the old debt (run 48725169384), a window this test would otherwise aim at.
+  await sb.waitFor(() => (sb.trace("pending-done").filter((l) => l.sessionId === "s1" && l.outcome === "failed").length >= 5
+    && sb.file("sessions/s1.json").json().doneAttempts >= 5) || null, { what: "the five fast tries, all failed and counted" });
 
   // The next prompt: the hook writes the record whole (no debt, no counter). The turn is then interrupted
   // with Esc, which fires no hook, so the record is a `working` one silent for over 20 s.
