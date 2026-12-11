@@ -7,7 +7,8 @@ Two parts: the npm package `nomo-ai` (sections 1–5) and, from 2.5.5, the engin
 > exact name: `npx nomo-ai` fetches the release binaries from `raw.githubusercontent.com/KarrixLee/nomo`, and
 > Nomo Desktop's self-update (NOM-368) falls back to the same path when nomo.gg cannot serve its update file.
 > A renamed or private repo breaks both for every installed computer, and old copies cannot be told the new
-> name.
+> name. The download links on nomo.gg and docs.nomo.gg (`github.com/KarrixLee/nomo/releases/latest/download/…`,
+> [Publish the downloads](#publish-the-downloads)) break the same way.
 
 ## Releasing `nomo-ai` to npm
 
@@ -467,7 +468,8 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    done
    ```
 
-   Then attach both to the GitHub release for the tag when you publish it.
+   Then attach them, with the Windows installer and a `.sha256` for each, to the GitHub release when you
+   publish it: [Publish the downloads](#publish-the-downloads).
 6. Merge release → main. The pull request's `shipped-binaries` checks are red until step 2's commit is on
    the branch: never merge it red.
 7. Merge main → dev with the script, never a plain `git merge main` (NOM-251):
@@ -579,6 +581,56 @@ exact version with `--locked` (crates.io checks every crate's checksum); zig as 
 installed with `pip install --require-hashes` against the SHA-256 of each Linux runner's wheel. To bump
 zig, change the version and both hashes in `release-build.yml` together, from the wheel list on
 `pypi.org/project/ziglang/<version>/#files` (the `manylinux` x86_64 and aarch64 files).
+
+### Publish the downloads
+
+From 2.5.8 (NOM-341), nomo.gg/download and docs.nomo.gg/setup/mac and /setup/windows link to fixed asset names
+under `https://github.com/KarrixLee/nomo/releases/latest/download/`. GitHub serves `latest` from the release
+marked Latest, so **every release marked Latest carries all six files below**, a plugin-only one too. A Latest
+release without them breaks every download link until the next release.
+
+| Asset | Comes from |
+| --- | --- |
+| `nomo-desktop-macos.dmg`, `nomo-desktop-macos.zip` | the release run's `nomo-desktop-macos` artifact (step 5) |
+| `nomo-desktop-setup-windows-x86_64.exe` | the release run's `nomo-desktop-setup-windows-x86_64` artifact: `Nomo-Desktop-Setup-<version>.exe`, renamed, because a versioned name would change the link every release |
+| `nomo-desktop-macos.dmg.sha256`, `nomo-desktop-macos.zip.sha256`, `nomo-desktop-setup-windows-x86_64.exe.sha256` | written below, one `<sha256>  <asset>` line each, after the checks |
+
+The artifacts expire after 90 days, so publish within that time of the release run. If either artifact is
+missing (the run warned "No Mac app in this release" or "No Windows installer"), run the release workflow again
+before you publish; don't publish a Latest release without them.
+
+Right after the GitHub release exists (the release skill's `gh release create v<version> … --latest`), in the
+nomo checkout at the tag, with `<run-id>` the release run and `<built>` as in step 5:
+
+```sh
+repo=$(git rev-parse --show-toplevel) && cd "$(mktemp -d)"
+gh run download <run-id> -R KarrixLee/nomo -n nomo-desktop-macos -D mac
+gh run download <run-id> -R KarrixLee/nomo -n nomo-desktop-setup-windows-x86_64 -D win
+(cd mac && shasum -a 256 -c "$repo/plugin/bin/nomo-desktop-macos.sha256")   # the sums the binary commit holds
+(cd win && shasum -a 256 -c nomo-desktop-setup-windows-x86_64.sha256)
+cp mac/nomo-desktop-macos.dmg mac/nomo-desktop-macos.zip .
+cp win/Nomo-Desktop-Setup-<version>.exe nomo-desktop-setup-windows-x86_64.exe
+ok=yes
+for f in nomo-desktop-macos.dmg nomo-desktop-macos.zip nomo-desktop-setup-windows-x86_64.exe; do
+  gh attestation verify "$f" --repo KarrixLee/nomo \
+    --cert-identity "https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/<version>" \
+    --source-ref refs/heads/release/<version> --source-digest <built> --deny-self-hosted-runners &&
+    shasum -a 256 "$f" >"$f.sha256" || { ok=no; echo "STOP: $f failed its attestation"; break; }
+done
+[ "$ok" = yes ] && gh release upload v<version> -R KarrixLee/nomo \
+  nomo-desktop-macos.dmg nomo-desktop-macos.zip nomo-desktop-setup-windows-x86_64.exe \
+  nomo-desktop-macos.dmg.sha256 nomo-desktop-macos.zip.sha256 nomo-desktop-setup-windows-x86_64.exe.sha256
+```
+
+Run it a line at a time and stop at the first line that fails: never upload a file that failed a check. The
+attestation names the file's SHA-256, not its name, so the renamed installer verifies the same. Then check one
+link from a clean browser, for example
+`https://github.com/KarrixLee/nomo/releases/latest/download/nomo-desktop-macos.dmg.sha256`, and compare it with
+the line you uploaded.
+
+The docs pages tell users to check a download with `shasum -a 256` / `Get-FileHash` against these `.sha256`
+files, and with `gh attestation verify <file> --repo KarrixLee/nomo --signer-workflow
+KarrixLee/nomo/.github/workflows/release.yml`.
 
 ### Self-update keys
 
