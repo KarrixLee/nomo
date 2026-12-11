@@ -395,6 +395,27 @@ jobs:
       contents: read
     uses: ./.github/workflows/release-build.yml
 
+  # The dry run's artifacts that the real release does not depend on (NOM-341: release.yml lets the Mac app
+  # fail without holding back the engines, so a broken app would only warn there). Here a missing one fails the
+  # combined [spec-gate] run. One name per line in the list; a later PR adds its own to the same list.
+  optional-artifacts:
+    needs: release-build-dry-run
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+      - name: every optional artifact is there
+        run: |
+          missing=
+          for a in \
+            nomo-desktop-macos-adhoc \
+            ; do
+            [ -n "$(ls -A "artifacts/$a" 2>/dev/null)" ] || missing="$missing $a"
+          done
+          [ -z "$missing" ] || { echo "::error title=Missing dry-run artifact::the dry run uploaded no:$missing"; exit 1; }
+          echo "optional artifacts: all there"
+
   # The upgrade test (plan 6.7, NOM-231) on Linux x64: the released 2.5.4 (git tag) → this branch's engine
   # (a developer's build reporting 2.5.5) → 2.5.4 again, in a sandbox with the fake relay and phone. The
   # tag needs the full history (fetch-depth 0 brings the tags). Prints the report either way.

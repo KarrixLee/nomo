@@ -519,6 +519,37 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
     expect((await run(["arm64"], ["arm64"], { tamper: true })).code).not.toBe(0);
   });
 });
+describe("NOM-341: ci.yml's optional-artifacts job fails the combined dry run when the Mac app artifact is missing", () => {
+  const ci = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8")) as {
+    jobs: Record<string, { needs?: string; steps: { name?: string; run?: string }[] }>;
+  };
+  const build = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as {
+    jobs: Record<string, { steps: { with?: Record<string, string> }[] }>;
+  };
+  const job = ci.jobs["optional-artifacts"]!;
+  const step = job.steps.find((s) => s.name === "every optional artifact is there")!;
+  const run = async (present: string[]) => {
+    const d = await mkdtemp(join(tmpdir(), "nomo-optional-artifacts-"));
+    dirs.push(d);
+    for (const a of present) {
+      await mkdir(join(d, "artifacts", a), { recursive: true });
+      await writeFile(join(d, "artifacts", a, "file"), "x");
+    }
+    return sh(d, ["bash", "--noprofile", "--norc", "-e", "-c", step.run!]);
+  };
+
+  test("it follows the dry run and lists the artifact release-build.yml uploads for the Mac app", () => {
+    expect(job.needs).toBe("release-build-dry-run");
+    expect(build.jobs.macos!.steps.some((s) => s.with?.name === "nomo-desktop-macos-adhoc")).toBe(true);
+    expect(step.run).toContain("nomo-desktop-macos-adhoc");
+  });
+  test("a missing Mac app artifact fails, naming it; present passes", async () => {
+    const missing = await run(["nomo-darwin-unsigned"]);
+    expect([missing.code, missing.out.includes("uploaded no: nomo-desktop-macos-adhoc")]).toEqual([1, true]);
+    expect((await run(["nomo-darwin-unsigned", "nomo-desktop-macos-adhoc"])).code).toBe(0);
+  });
+});
+
 describe("NOM-368: release-build.yml's `update keys` step refuses the placeholder key only when NOMO_UPDATE_KEYS is `required`", () => {
   const wf = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as {
     env: Record<string, string>; jobs: Record<string, { steps: { id?: string; run?: string }[] }>;
