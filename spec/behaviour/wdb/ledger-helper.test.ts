@@ -17,12 +17,13 @@ const ev = (type: string, extra: object = {}) => ({ timestamp: at(), type: "even
 const sealed = (sb: Sandbox, status = "working") =>
   sb.phone.seal({ status, title: "T", machine: "Test Mac", label: "proj", pluginVersion: PLUGIN_VERSION });
 
-spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, done debt (woken, still done, failed), update debt, interrupt (delivered, failed), pending approval and idle provisional", async (sb) => {
+spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, done debt (woken, still done, failed, failed while still done), update debt, interrupt (delivered, failed), pending approval and idle provisional", async (sb) => {
   const now = Date.now();
   sb.record("r1", { ts: now - 31 * MIN }); // idle reap; its done fails
   sb.record("d1", debt(now - 10_000)); // done debt; the hook wakes it to working
   sb.record("d2", debt(now - 10_000)); // done debt; the hook's own done lands (still owing)
   sb.record("d3", debt(now - 10_000)); // done debt; the hook wakes it and the re-post fails
+  sb.record("d4", debt(now - 10_000)); // done debt; the hook's own done lands (still owing) and the re-post fails (NOM-384)
   sb.record("u1", { lastEvent: "working", op: "update", prio: 0, ts: now - 2_000, blob: await sealed(sb), updatePending: true });
   const interrupted = sb.claudeTranscript([
     { type: "user", message: { role: "user", content: "fix it" } },
@@ -47,13 +48,14 @@ spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, don
     d1: { lastEvent: "working", op: "update", sentDone: false },
     d2: { ...debt(0), title: "T2" },
     d3: { lastEvent: "working", op: "update", sentDone: false },
+    d4: { ...debt(0), title: "T2" },
     u1: { lastEvent: "needsAttention", op: "update", prio: 1, blob: newer, updatePending: true },
     i1: { lastEvent: "working", op: "update", prio: 0 },
     i2: { lastEvent: "working", op: "update", prio: 0 },
     a1: { agent: "codex", lastEvent: "working", op: "update", prio: 0 },
     [pv]: { agent: "codex", pid: pvPid, lastEvent: "working", op: "update", prio: 0 },
   };
-  const failing = new Set(["r1", "d3", "i2"]);
+  const failing = new Set(["r1", "d3", "d4", "i2"]);
   const hook: Record<string, string> = {};
   sb.relay.on("POST /v1/cc/event", (req) => {
     const id = req.json.sessionId as string;
@@ -63,13 +65,14 @@ spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, don
   });
   await sb.helper.sweepOnce({ env: quiet });
 
-  expect(Object.keys(hook).sort()).toEqual([pv, "a1", "d1", "d2", "d3", "i1", "i2", "r1", "u1"].sort());
+  expect(Object.keys(hook).sort()).toEqual([pv, "a1", "d1", "d2", "d3", "d4", "i1", "i2", "r1", "u1"].sort());
   // Every row is checked before asserting, so one broken net never hides the others.
   const sent = (id: string) => postsFor(sb, id).map((r) => `${r.json.op}:${r.json.prio}:${r.status}`);
-  expect({ r1: sent("r1"), d3: sent("d3"), i1: sent("i1"), i2: sent("i2"), a1: sent("a1"), pv: sent(pv) }).toEqual({
-    r1: ["done:0:503"], d3: ["done:0:503"], i1: ["done:0:200"], i2: ["done:0:503"], a1: ["update:1:200"], pv: ["done:0:200"],
+  expect({ r1: sent("r1"), d3: sent("d3"), d4: sent("d4"), i1: sent("i1"), i2: sent("i2"), a1: sent("a1"), pv: sent(pv) }).toEqual({
+    r1: ["done:0:503"], d3: ["done:0:503"], d4: ["done:0:503"], i1: ["done:0:200"], i2: ["done:0:503"], a1: ["update:1:200"], pv: ["done:0:200"],
   });
-  const clobbered = ["r1", "d1", "d3", "u1", "i1", "i2", "a1", pv]
+  // d4: a failed re-post never rewrites the record the hook owns, not even to count the try (NOM-384).
+  const clobbered = ["r1", "d1", "d3", "d4", "u1", "i1", "i2", "a1", pv]
     .map((id) => ({ id, hook: hook[id], disk: sb.file(`sessions/${id}.json`).text }))
     .filter((row) => row.disk !== row.hook);
   expect(clobbered).toEqual([]); // untouched: no done stamp, no counter, the hook's own debt kept

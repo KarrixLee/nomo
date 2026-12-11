@@ -13,14 +13,13 @@
 use std::path::Path;
 
 use crate::agents::codex::turn;
-use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::base::paths::{codex_home, process_env};
 use crate::base::procs::Pid;
 use crate::session::SessionId;
 use crate::session::record::{FieldValue, Record};
 
 use super::Fix;
-use super::snapshot::record_unmoved_at as unmoved;
+use super::snapshot::{record_unmoved_at as unmoved, write_record_at};
 use crate::helper::envelope;
 use crate::helper::post::{self, PostOutcome};
 use crate::helper::run::Cycle;
@@ -100,9 +99,7 @@ pub async fn correct_idle_provisional(
                 ("op", FieldValue::Text("done")),
             ]);
             // A failed rewrite: worst case the net re-POSTs a done next sweep, which the worker drops.
-            if let Ok(text) = next.to_json() {
-                let _ = fsx::atomic_write(path, text.as_bytes(), Some(MODE_OWNER_ONLY));
-            }
+            let _ = write_record_at(path, &next);
             Fix::Corrected
         }
     }

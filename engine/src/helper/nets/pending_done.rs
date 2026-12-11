@@ -8,11 +8,13 @@
 //! on the shared resend back-off, and the 24 h stale path is the final bound. Agent-agnostic: the debt is created identically by the Claude hook, the Codex hook and the
 //! codex-notify backstop, and the rebuilt done restamps the record's agent either way.
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::base::clock::UnixMillis;
+use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::session::SessionId;
 use crate::session::record::{FieldValue, Record};
 
@@ -24,9 +26,10 @@ use crate::helper::envelope;
 use crate::helper::post::{self, PostDetail, PostOutcome};
 use crate::helper::run::Cycle;
 
-/// The re-POSTs made every sweep (`PENDING_DONE_FAST_ATTEMPTS`), counted in `doneAttempts`, the counter the
-/// interrupt and idle-reap nets share (the three can never own the same record at once: this one requires
-/// a done state, the other two exclude it). 5 sweeps ≈ 25 s absorbs a transient blip.
+/// The re-POSTs made every sweep (`PENDING_DONE_FAST_ATTEMPTS`), counted in the in-memory count the interrupt
+/// and idle-reap nets share (the three can never own the same record at once: this one requires a done
+/// state, the other two exclude it) and in this net's own counter file, `<id>.done-attempts`. 5 sweeps ≈
+/// 25 s absorbs a transient blip.
 ///
 /// D79: past them the debt is NOT dropped. Until NOM-246 the net gave up here and pinned the record settled,
 /// so a relay outage of 30 s right after a Stop left the phone showing "working" until the 75-minute retire,
@@ -44,6 +47,71 @@ pub const PENDING_DONE_FAST_ATTEMPTS: u32 = 5;
 /// Age grace (`PENDING_DONE_GRACE_MS`): a debt younger than this may simply be the hook's own send still in
 /// flight; re-POSTing then only duplicates it (and burns an attempt).
 pub const PENDING_DONE_GRACE_MS: f64 = 4000.0;
+
+/// The failed-try counter's file beside the record, `<id>.done-attempts` (NOM-384). TypeScript counted the
+/// tries in the record (`doneAttempts`), so every failed try rewrote the record the hook owns: a prompt the
+/// hook wrote between this net's re-read and its write was reverted to the old done (the phone showed
+/// "done" over the new turn), a window of up to ~250 ms on Windows, where a refused rename is retried.
+/// Only this net writes the file, so the failed path writes nothing the hook owns. It still survives a
+/// helper restart (or a `--sweep-once` run), so a restart does not repeat the fast tries of an old debt.
+/// The sweep's listing ignores it (not `.json`), and so does the LAN feed's watcher; [`prune_orphans`]
+/// removes it once its record is gone.
+const COUNTER_EXT: &str = "done-attempts";
+
+/// The counter file's body: the count and the episode it was made on (the record's `ts`, like the in-memory
+/// [`crate::helper::run::DoneAttempts`]): the hook's next record has a new `ts`, so an old count never
+/// bounds a new debt.
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredAttempts {
+    ts: Option<f64>,
+    attempts: u32,
+}
+
+/// Counter files are a few dozen bytes.
+const COUNTER_READ_LIMIT: usize = 1024;
+
+/// `<id>.json` → `<id>.done-attempts`.
+fn counter_path(record_path: &Path) -> PathBuf {
+    record_path.with_extension(COUNTER_EXT)
+}
+
+/// The count stored for `record`'s episode, else 0 (missing, unreadable, corrupt or another episode's).
+fn stored_attempts(counter: &Path, record: &Record) -> u32 {
+    let episode = record.number_field("ts").map(f64::to_bits);
+    fsx::read_limited(counter, COUNTER_READ_LIMIT)
+        .ok()
+        .and_then(|text| serde_json::from_str::<StoredAttempts>(&text).ok())
+        .filter(|stored| stored.ts.map(f64::to_bits) == episode)
+        .map_or(0, |stored| stored.attempts)
+}
+
+fn store_attempts(counter: &Path, record: &Record, attempts: u32) -> io::Result<()> {
+    let stored = StoredAttempts {
+        ts: record.number_field("ts"),
+        attempts,
+    };
+    let text = serde_json::to_string(&stored).map_err(io::Error::other)?;
+    fsx::atomic_write(counter, text.as_bytes(), Some(MODE_OWNER_ONLY))
+}
+
+/// Housekeeping off the sweep's one listing: remove every counter file whose record is gone (a `SessionEnd`
+/// deleted it, or the sweep's own reap). Counter files exist only while a debt failed, so this is
+/// usually a scan that matches nothing.
+pub fn prune_orphans(dir: &Path, names: &[String]) {
+    for name in names {
+        // `s1.done-attempts` → `s1.`, the stem of `s1.json`.
+        let Some(stem) = name.strip_suffix(COUNTER_EXT) else {
+            continue;
+        };
+        if !names
+            .iter()
+            .any(|other| other.strip_suffix("json") == Some(stem))
+        {
+            // Best-effort: one already gone is fine.
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+}
 
 /// `shouldPendingDoneCheck`: only the pessimistic marker matters (the record is already terminal done).
 /// Provisional discovery rows are excluded: discovery POSTs their done BEFORE writing the record, so they
@@ -77,24 +145,6 @@ pub fn pending_done_settle_write(
         ("doneAttempts", FieldValue::Absent),
     ]);
     Some(fresh)
-}
-
-/// `pendingDoneRetryWrite(snapshot, fresh, attempts)`: the bumped counter after a failed re-POST, on
-/// whichever record is current; a session that moved on to `working` gets nothing (the in-memory mirror
-/// still bounds the retry).
-pub fn pending_done_retry_write(
-    snapshot: &Record,
-    fresh: Option<Record>,
-    attempts: u32,
-) -> Option<Record> {
-    let mut base = match fresh {
-        // A new record must be built from the borrowed snapshot: the copy is the write.
-        None => snapshot.clone(),
-        Some(fresh) if !record_moved_since(snapshot, &fresh) || is_done_state(&fresh) => fresh,
-        Some(_) => return None,
-    };
-    base.patch(&[("doneAttempts", FieldValue::Int(i64::from(attempts)))]);
-    Some(base)
 }
 
 /// The `pending-done` line: `{event, sessionId, outcome, attempts?, delivered, held?, at?, status?, error?,
@@ -169,9 +219,10 @@ impl<'a> PendingDoneTrace<'a> {
 /// `correctPendingDone`. The session is already DECIDED done (a real Stop produced it), so the only
 /// question is delivery:
 ///  - delivered → clear `donePending` (and `doneAttempts`) and pin the record settled done;
-///  - failed    → bump `doneAttempts`, keep the marker, retry: every sweep for the first
-///    [`PENDING_DONE_FAST_ATTEMPTS`], then whenever the shared resend back-off allows (D79). Never dropped:
-///    the open debt keeps the retire net off the row, and the 24 h stale path is the final bound.
+///  - failed    → bump the count (in memory and in `<id>.done-attempts`, never in the record the hook owns,
+///    NOM-384), keep the marker, retry: every sweep for the first [`PENDING_DONE_FAST_ATTEMPTS`], then
+///    whenever the shared resend back-off allows (D79). Never dropped: the open debt keeps the retire net
+///    off the row, and the 24 h stale path is the final bound.
 ///
 /// The done goes out through [`post::post_done`], so a relay with no row for the session gets it introduced
 /// first (D78).
@@ -217,8 +268,13 @@ pub async fn correct(
         });
         return Fix::Pending;
     }
-    // Bound against disk AND memory, so a record rewrite that never lands cannot reset the count.
-    let attempts = cx.state.effective_done_attempts(id, record);
+    // Bound against disk AND memory, so a counter write that never lands cannot reset the count. The
+    // record's own `doneAttempts` still counts: a record an older helper wrote carries it.
+    let counter = counter_path(path);
+    let attempts = cx
+        .state
+        .effective_done_attempts(id, record)
+        .max(stored_attempts(&counter, record));
     // D79: past the fast attempts, one try per window of the shared back-off. "pending" (untraced: not an
     // attempt): the net keeps owning the session, so the retire net stays off a done the relay never got.
     let slow = attempts >= PENDING_DONE_FAST_ATTEMPTS;
@@ -282,18 +338,18 @@ pub async fn correct(
                 let _ = write_record_at(path, &write);
             }
             cx.state.clear_done_attempts(id);
+            // Already gone (no try ever failed) is the common case.
+            let _ = std::fs::remove_file(&counter);
             Fix::Corrected
         }
         PostOutcome::Failed => {
-            let retry = pending_done_retry_write(record, read_record_at(path), next);
-            // Memory first: the count holds even if the counter write below fails.
+            // Memory first: the count holds even if the counter write below fails. Counted on the
+            // snapshot's episode: a prompt that landed meanwhile has a new `ts`, so the count stays behind.
             cx.state.note_done_attempt(id, record, next);
             if let Some(at) = retry_at {
                 cx.state.delay_done_retry(id, at);
             }
-            if let Some(retry) = retry {
-                let _ = write_record_at(path, &retry);
-            }
+            let _ = store_attempts(&counter, record, next);
             Fix::Pending
         }
     }
@@ -366,31 +422,59 @@ mod tests {
         assert_eq!(checked, 2);
     }
 
-    /// `ledger-watchdog-records.json`: the whole stale-snapshot matrix, compared as JSON text so the key
-    /// order counts.
+    /// `ledger-watchdog-records.json`: the settle write's stale-snapshot matrix, compared as JSON text so the
+    /// key order counts. (TypeScript's `pendingDoneRetryWrite` rows are gone: a failed try no longer writes
+    /// the record, NOM-384.)
     #[test]
-    fn settle_and_retry_write_vectors() {
+    fn settle_write_vectors() {
         let mut checked = 0;
         for row in rows("ledger-watchdog-records.json") {
             let name = str_at(&row, "/name");
             let input = &row["input"];
             let snapshot = rec(&input["snapshot"]);
-            let got = if name.starts_with("pendingDoneSettleWrite") {
-                pending_done_settle_write(
-                    snapshot.as_ref().unwrap(),
-                    rec(&input["fresh"]),
-                    rec(&input["settled"]).unwrap(),
-                )
-            } else if name.starts_with("pendingDoneRetryWrite") {
-                let attempts = u32::try_from(input["attempts"].as_u64().unwrap()).unwrap();
-                pending_done_retry_write(snapshot.as_ref().unwrap(), rec(&input["fresh"]), attempts)
-            } else {
+            if !name.starts_with("pendingDoneSettleWrite") {
                 continue;
-            };
+            }
+            let got = pending_done_settle_write(
+                snapshot.as_ref().unwrap(),
+                rec(&input["fresh"]),
+                rec(&input["settled"]).unwrap(),
+            );
             assert_eq!(json(got), to_js_json(&row["expected"]).unwrap(), "{name}");
             checked += 1;
         }
-        assert_eq!(checked, 9);
+        assert_eq!(checked, 5);
+    }
+
+    /// The counter file counts only its own episode, and goes once its record is gone (NOM-384).
+    #[test]
+    fn the_counter_file_keeps_its_episode_and_follows_its_record() {
+        let dir = crate::base::fsx::testdir::TestDir::new("done-attempts");
+        let record_path = dir.path().join("s1.json");
+        let counter = counter_path(&record_path);
+        assert_eq!(counter, dir.path().join("s1.done-attempts"));
+        let stop = Record::parse(r#"{"ts":1700000000123,"op":"done","donePending":true}"#).unwrap();
+        assert_eq!(stored_attempts(&counter, &stop), 0);
+        store_attempts(&counter, &stop, 3).unwrap();
+        assert_eq!(stored_attempts(&counter, &stop), 3);
+        let next_turn =
+            Record::parse(r#"{"ts":1700000009999,"op":"done","donePending":true}"#).unwrap();
+        assert_eq!(stored_attempts(&counter, &next_turn), 0);
+        let untimed = Record::parse(r#"{"op":"done"}"#).unwrap();
+        store_attempts(&counter, &untimed, 2).unwrap();
+        assert_eq!(stored_attempts(&counter, &untimed), 2);
+        assert_eq!(stored_attempts(&counter, &stop), 0);
+
+        let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        std::fs::write(&record_path, "{}").unwrap();
+        prune_orphans(dir.path(), &names(&["s1.json", "s1.done-attempts"]));
+        assert!(counter.exists());
+        std::fs::remove_file(&record_path).unwrap();
+        prune_orphans(
+            dir.path(),
+            &names(&["s1.done-attempts", "s10.json", "s1.hold"]),
+        );
+        assert!(!counter.exists());
     }
 
     #[test]
