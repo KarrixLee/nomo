@@ -1,19 +1,22 @@
 # Nomo Desktop's Windows app icon (NOM-341): the exe's icon resource (engine/build.rs) and the installer's.
 # Source: the light render `nomo-macos-Default.png` (1024 px) in NOM-341's "Nomo Desktop app icon" attachment.
-#   uv run --with pillow python app_icon.py nomo-macos-Default.png
-# Writes app-icon.ico beside this file: 16 to 48 px for lists and the taskbar, 256 px for Explorer's large views
-# (Windows scales the 256 frame down for anything between). Every frame a PNG, optimised: the exe's 1 MiB budget.
+#   uv run --with pillow --with pyoxipng python app_icon.py nomo-macos-Default.png
+# Writes app-icon.ico beside this file: the sizes Windows asks for at 100% scaling, 16, 24, 32 and 48 px (lists,
+# the taskbar, Alt+Tab), and 256 px for Explorer's large views (Windows scales the nearest frame for anything
+# between). Every frame a PNG, recompressed losslessly (oxipng with zopfli, metadata stripped): the exe's 1 MiB budget.
 import io, pathlib, struct, sys
+import oxipng
 from PIL import Image
 
-SIZES = [16, 20, 24, 32, 40, 48, 256]
+SIZES = [16, 24, 32, 48, 256]
 src = Image.open(sys.argv[1]).convert("RGBA")
 src.info.pop("icc_profile", None)  # sRGB anyway; the profile alone was 300+ bytes a frame
 frames = []
 for s in SIZES:
     buf = io.BytesIO()
     src.resize((s, s), Image.LANCZOS).save(buf, "PNG", optimize=True, icc_profile=None)
-    frames.append(buf.getvalue())
+    frames.append(oxipng.optimize_from_memory(
+        buf.getvalue(), level=6, strip=oxipng.StripChunks.all(), deflate=oxipng.Deflaters.zopfli(15)))
 out = bytearray(struct.pack("<HHH", 0, 1, len(SIZES)))
 offset = 6 + 16 * len(SIZES)
 for s, png in zip(SIZES, frames):

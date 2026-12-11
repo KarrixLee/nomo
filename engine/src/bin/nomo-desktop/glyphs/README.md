@@ -8,4 +8,4 @@ The `.ico` frames match the approved files in NOM-337's attachment pixel for pix
 `app-icon.ico` is Nomo Desktop's Windows app icon (NOM-341), not a tray glyph: `engine/build.rs` links it into
 `nomo-desktop.exe` as its icon resource, and the installer (`installer/windows/nomo-desktop.iss`) uses it for Setup.
 Its source is the light render `nomo-macos-Default.png` in NOM-341's "Nomo Desktop app icon" attachment (the owner's
-Icon Composer file); regenerate with `uv run --with pillow python app_icon.py <that png>`.
+Icon Composer file); regenerate with `uv run --with pillow --with pyoxipng python app_icon.py <that png>`.
