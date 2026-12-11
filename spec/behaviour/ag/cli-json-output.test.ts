@@ -2,9 +2,9 @@
 // Windows installer. Never asks, never pairs, never installs the short command; stdout carries one JSON object
 // per agent and nothing else, every human line (and every child's output) goes to stderr.
 import { expect } from "bun:test";
-import { mkdirSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { expectJson, spec } from "../../harness";
+import { expectJson, PLUGIN_VERSION, spec } from "../../harness";
 import { fakeCopy, INSTALLER, installer, plain } from "./cli-kit";
 
 const REFUSED = "nomo-ai: --json never asks, so name the agents (--claude, --opencode, … or --all) or pass --yes.\n";
@@ -89,4 +89,25 @@ spec("BS-AG-818", "installer: --json with the minimal PATH a Nomo app launched f
   ]);
   expect(sb.fakeCalls("claude").map((a) => a.slice(0, 2).join(" "))).toEqual(["plugin marketplace", "plugin marketplace", "plugin install"]);
   expect(sb.fakeCalls("codex").length).toBeGreaterThan(0);
+});
+
+spec("BS-AG-819", "installer: every agent install (not a dry run, not an uninstall) records its version in desktop-setup, so Nomo Desktop's first launch does not set the agents up again or open a second pairing page", INSTALLER, async (sb) => {
+  const cli = installer(sb);
+  const marker = join(sb.ccDir, "desktop-setup");
+  sb.fakeBin("claude");
+
+  await cli.run(["--json", "--claude", "--dry-run"]);
+  expect(existsSync(marker)).toBe(false);
+  const removed = await cli.run(["uninstall", "--cursor", "--json"]);
+  expect([removed.exitCode, existsSync(marker)]).toEqual([0, false]);
+
+  const r = await cli.run(["--json", "--claude"]);
+  expect(r.exitCode).toBe(0);
+  expect(readFileSync(marker, "utf8")).toBe(PLUGIN_VERSION);
+
+  // Nomo Desktop's own runs pass --agents-only (Windows: never Nomo itself); elsewhere it changes nothing.
+  const own = await cli.run(["--json", "--agents-only", "--claude"]);
+  expect([own.exitCode, lines(own.stdout)]).toEqual([0, [{ agent: "claude", ok: true, action: "installed" }]]);
+  const refused = await cli.run(["uninstall", "--agents-only", "--claude", "--json"]);
+  expect([refused.exitCode, refused.stdout, refused.stderr]).toEqual([2, "", expect.stringContaining("--agents-only is for setting agents up, not for uninstall")]);
 });

@@ -11,6 +11,7 @@
 //! exclusively for its whole life, the OS lets go of it however the companion ends (a crash or `kill -9`
 //! included), and the helper asks [`companion_alive`] before an idle exit. No socket, no heartbeat file.
 
+pub mod agents;
 pub mod install;
 pub mod keeper;
 pub mod login_item;

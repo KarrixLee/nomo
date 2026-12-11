@@ -2,8 +2,9 @@
 // fake that answers like git would; the real one would reach github.com. A clone that must leave a working
 // checkout copies this plugin folder and engine (pluginCopySh): the checkout's own engine runs its leg.
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { PLUGIN_VERSION, type Sandbox, spec } from "../../harness";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
 import { ENGINE, INSTALLER, installer, legLine, pluginCopy, pluginCopySh } from "./cli-kit";
 
 const OURS = "https://github.com/KarrixLee/nomo.git";
@@ -153,6 +154,34 @@ spec("BS-AG-376", "installer: --from fills ~/.nomo from the app's plugin folder 
   expect(again.stdout).toContain(`Cursor\n${KEPT(sb)}  $ ${legLine(sb, "cursor-install")}\n`);
   expect(again.stdout).toContain("already installed — refreshes hooks.json and the /nomo-* skills\n"); // no "updates ~/.nomo"
   expect(gitArgs(sb)).toEqual([]);
+});
+
+spec("BS-AG-820", "installer: --from a plugin copy without bin/ (how the Mac app and the Windows installer ship it) puts the engine running setup into ~/.nomo/plugin/bin, and the leg runs from it; a dangling link at that name is replaced, never written through", INSTALLER, async (sb) => {
+  const cli = installer(sb);
+  const app = pluginCopy(sb.path("~/App/plugin"));
+  rmSync(join(app, "bin"), { recursive: true });
+  sb.write("~/.cursor/.keep", "");
+  const r = await cli.run(["--cursor", "-y", "--no-global", "--from", app]);
+
+  expect(r.exitCode).toBe(0);
+  expect(readFileSync(sb.path(`~/.nomo/plugin/bin/${ENGINE}`)).equals(readFileSync(rustBinary()))).toBe(true);
+  expect(r.stdout).toContain(`  $ ${legLine(sb, "cursor-install")}\n`);
+  expect(sb.file("~/.cursor/hooks.json").text).toContain(`${sb.home}/.nomo/plugin`);
+  expect(existsSync(join(app, "bin"))).toBe(false); // the app's copy is never written to
+
+  // A dangling link at that name in the app's copy is replaced, never written through.
+  mkdirSync(join(app, "bin"));
+  const elsewhere = sb.path("~/elsewhere/engine");
+  symlinkSync(elsewhere, join(app, "bin", ENGINE));
+  const again = await cli.run(["--cursor", "-y", "--no-global", "--from", app]);
+  expect(again.exitCode).toBe(0);
+  expect(existsSync(elsewhere)).toBe(false);
+  expect(readFileSync(sb.path(`~/.nomo/plugin/bin/${ENGINE}`)).equals(readFileSync(rustBinary()))).toBe(true);
+
+  // Still refused: a folder that is not a plugin at all.
+  const bad = await cli.run(["--cursor", "-y", "--no-global", "--from", sb.path("~/App")]);
+  expect(bad.exitCode).toBe(1);
+  expect(bad.stderr).toContain("does not look like a Nomo plugin folder (no scripts/run.sh)");
 });
 
 spec("BS-AG-377", "installer: --ref is refused on an app-held ~/.nomo; --from replaces a git checkout of ours once, and refuses someone else's checkout or a foreign folder", INSTALLER, async (sb) => {

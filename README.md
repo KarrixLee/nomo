@@ -1227,8 +1227,13 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
 - A **bootstrapper, not a package manager**: it drives each host's own install path and never writes
   into `~/.claude` or `~/.codex` itself — a second writer racing `claude plugin update` is how two
   versions end up fighting over one watchdog.
-- **`~/.nomo` has one owner.** With the Nomo app installed, the app fills `~/.nomo` from its own copy of
-  `plugin/` (`nomo setup --from <its plugin folder>`, no git) and refreshes it on each app update. The copy
+- **`~/.nomo` has one owner.** With Nomo Desktop installed, it fills `~/.nomo` from its own copy of
+  `plugin/` (`nomo setup --from <its plugin folder>`, no git: `Contents/Resources/plugin` in the Mac app,
+  `{app}\plugin` on Windows) and refreshes it at the first start of each newer version, for the agents set up
+  then (on Windows the installer refreshes `{app}\plugin` at every install; a self-update leaves it as it was
+  until NOM-378). The apps ship that copy without `bin/`: the engine put into `~/.nomo/plugin/bin` is a copy
+  of the one running setup (the app's own signed `nomo`, beside Nomo Desktop), written after removing
+  whatever the copied folder had at that name, so a link there is never written through. The copy
   is built beside `~/.nomo` and swapped in, so hook paths never change. On macOS and Linux the swap is one
   atomic folder exchange and a crash leaves no half folder; where the kernel cannot exchange folders
   (Windows) it is two renames, and the next run puts back what a crash between them left. A git checkout
@@ -1237,6 +1242,13 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   runs at once take turns (a lock in `~/.config/cc-status`; a run that waits over a minute, say for a git
   prompt in another terminal, stops and says so). A plain run then leaves the app's copy alone, and `--ref`
   refuses it. Without the app, `~/.nomo` stays a git checkout.
+- **Nomo Desktop's first launch** (no window): with no agent set up yet it runs `nomo setup --json --yes
+  --agents-only` for every detected agent (opening the app is the consent) and, when not paired, opens the
+  pairing page; it never pairs by itself. Every agent install records its version in
+  `~/.config/cc-status/desktop-setup`, so a computer set up from a terminal (or before 2.5.8) is not set up
+  again: only its set-up agents are refreshed, and an agent you removed Nomo from is never put back. The
+  menu's "Coding agents" list shows each agent and offers "Set up" or "Try again" (one run at a time,
+  stopped after 10 minutes). `--agents-only` keeps a Windows run from touching Nomo itself.
 - **`--json`** (the app, the Windows installer): never asks, never pairs, installs no short command; one
   JSON result per agent on stdout (`installed`, `updated`, `already-installed`, `skipped`, `unsupported`,
   `failed` with the error and the hand-run hint), every human line on stderr.
