@@ -18,6 +18,10 @@
 // and the cache is %LOCALAPPDATA%\nomo-ai: the user's own by its access list, so the owner and mode checks below
 // are Unix-only. `nomo setup` is told both hashes (NOMO_AI_SHA256) and checks its copies in the install folder.
 //
+// MACOS (NOM-341): `nomo setup` installs Nomo Desktop.app from the release's zip, and is told the zip's SHA-256
+// (NOMO_AI_APP_SHA256) from plugin/bin/nomo-desktop-macos.sha256 in this package; empty when the package has none,
+// which refuses the app (the agents are still set up).
+//
 // NO INSTALL LOGIC HERE, and no postinstall hook: everything an install does is in the engine, and it only runs
 // because a person typed the command.
 
@@ -321,6 +325,21 @@ async function engine() {
   return { bin: file, want, companion };
 }
 
+/** macOS: Nomo Desktop's zip hash from the sums the release committed (see the top), or "". */
+function appHash() {
+  let sums = "";
+  try {
+    sums = readFileSync(join(PKG, "plugin", "bin", "nomo-desktop-macos.sha256"), "utf8");
+  } catch {
+    return "";
+  }
+  for (const line of sums.split("\n")) {
+    const [hash, file] = line.trim().split(/\s+\*?/);
+    if (file === "nomo-desktop-macos.zip" && /^[0-9a-f]{64}$/.test(hash)) return hash;
+  }
+  return "";
+}
+
 const { bin, want, companion } = await engine();
 // A pre-2.5.8 engine has no `setup` and exits 0 in silence on a name it does not know: ask it first.
 const listed = spawnSync(bin, ["--entries"], { encoding: "utf8" });
@@ -341,6 +360,8 @@ const r = spawnSync(bin, ["setup", ...args], {
     NOMO_AI_RUNTIME: process.versions.bun ? `bun ${process.versions.bun}` : `node ${process.versions.node}`,
     // Windows: what `nomo setup` checks its copies in the install folder against (engine, then Nomo Desktop).
     ...(WINDOWS ? { NOMO_AI_SHA256: `${want} ${companion}` } : {}),
+    // macOS: what `nomo setup` checks Nomo Desktop's zip against (always set, so a caller's value never counts).
+    ...(process.platform === "darwin" ? { NOMO_AI_APP_SHA256: appHash() } : {}),
   },
 });
 if (r.error) die(`could not run ${bin}: ${r.error.message}`);

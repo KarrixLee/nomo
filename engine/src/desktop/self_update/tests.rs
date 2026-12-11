@@ -65,7 +65,7 @@ fn good() -> Vec<u8> {
 fn bin_path(version: &str, kind: FileKind) -> String {
     format!(
         "/KarrixLee/nomo/v{version}/plugin/bin/{}",
-        kind.published_name()
+        Platform::Windows.published_name(kind)
     )
 }
 
@@ -116,6 +116,7 @@ fn serve(routes: Vec<(String, Reply)>) -> (String, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let (asked, hits) = mpsc::channel();
+    let here = origin.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -134,13 +135,15 @@ fn serve(routes: Vec<(String, Reply)>) -> (String, mpsc::Receiver<String>) {
                 .find(|(p, _)| *p == path)
                 .map_or_else(|| status(404), |(_, r)| r.clone());
             let _ = asked.send(path);
+            let here = here.clone();
             std::thread::spawn(move || {
                 let mut head = format!("HTTP/1.1 {} X\r\nconnection: close\r\n", reply.status);
                 if reply.length {
                     let _ = write!(head, "content-length: {}\r\n", reply.body.len());
                 }
                 if let Some(to) = &reply.location {
-                    let _ = write!(head, "location: {to}\r\n");
+                    // `{origin}`: this stand-in itself (a redirect to another path of the same host).
+                    let _ = write!(head, "location: {}\r\n", to.replace("{origin}", &here));
                 }
                 head.push_str("\r\n");
                 let _ = stream.write_all(head.as_bytes());
@@ -167,11 +170,14 @@ fn good_host(envelope: &[u8]) -> Vec<(String, Reply)> {
 
 fn source(origin: &str, urls: &[String]) -> Source {
     Source {
+        platform: Platform::Windows,
         urls: urls.to_vec(),
         keys: &[DEV_TEST_KEY],
         allow_http: true,
         envelope_stall: ENVELOPE_STALL,
         file_stall: FILE_STALL,
+        #[cfg(target_os = "macos")]
+        app: crate::desktop::mac_app::Checks::production(),
         files_origin: Some(origin.to_owned()),
     }
 }
@@ -564,7 +570,7 @@ fn the_source_is_the_release_or_a_developers_seam_never_both() {
     let release = Source::release(true).unwrap();
     assert_eq!(
         release.urls,
-        manifest::MANIFEST_URLS.map(str::to_owned).to_vec()
+        Platform::THIS.manifest_urls().map(str::to_owned).to_vec()
     );
     assert_eq!(release.keys, manifest::release_keys());
     assert!(!release.keys.contains(&DEV_TEST_KEY));
@@ -845,7 +851,11 @@ fn a_killed_runs_downloads_are_deleted_later() {
     let fresh = run_dir(&pc.paths).unwrap();
     let killed = pc.paths.root().join(STAGING_DIR).join("1-1");
     std::fs::create_dir(&killed).unwrap();
-    std::fs::write(download_path(&killed, FileKind::Engine), "half").unwrap();
+    std::fs::write(
+        download_path(&killed, Platform::Windows, FileKind::Engine),
+        "half",
+    )
+    .unwrap();
     let old = std::time::SystemTime::now() - STALE_RUN - Duration::from_secs(60);
     std::fs::File::open(&killed)
         .unwrap()
@@ -873,7 +883,7 @@ fn verify_file_reads_a_signed_file_with_the_engines_parser_in_a_developers_build
         ENGINE.len(),
         sha(DESKTOP),
         DESKTOP.len(),
-        FileKind::Desktop.published_name()
+        Platform::Windows.published_name(FileKind::Desktop)
     );
     assert_eq!(text, want);
 
@@ -1053,4 +1063,326 @@ fn status_says_what_was_verified_and_installed_and_what_is_wrong() {
             Some("update-state.json is damaged (x); delete it to start over".to_owned())
         )
     );
+}
+
+/// NOM-341 slice 8, end to end on the Mac: a stand-in nomo.gg serving the signed Mac file, a stand-in GitHub
+/// whose release asset answers with a redirect to its asset host (as github.com does), and an ad-hoc-signed
+/// stand-in app (the tests' requirement seam; production asks for Nomo's team: `mac_app`'s own tests).
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use crate::desktop::mac_app::tests::{engine_script, stand_in_app, test_checks, zip_of};
+
+    const MAC_MANIFEST: &str = "/update/v1/macos-universal.signed";
+    const ASSET: &str = "/KarrixLee/nomo/releases/download/v2.5.10/nomo-desktop-macos.zip";
+    const ASSET_HOST_PATH: &str = "/release-assets/nomo-desktop-macos.zip";
+
+    /// The stand-in hosts: the Mac file at nomo.gg's path, the release asset's redirect at GitHub's, and
+    /// `asset` at the asset host's.
+    fn mac_host(envelope: &[u8], asset: Reply) -> (Source, mpsc::Receiver<String>) {
+        let (origin, hits) = serve(vec![
+            (MAC_MANIFEST.to_owned(), ok(envelope)),
+            (
+                ASSET.to_owned(),
+                Reply {
+                    location: Some(format!("{{origin}}{ASSET_HOST_PATH}")),
+                    ..status(302)
+                },
+            ),
+            (ASSET_HOST_PATH.to_owned(), asset),
+        ]);
+        let mut source = source(&origin, &[format!("{origin}{MAC_MANIFEST}")]);
+        source.platform = Platform::Macos;
+        source.app = test_checks();
+        (source, hits)
+    }
+
+    struct Mac {
+        _tmp: TestDir,
+        paths: StatePaths,
+        bundle: PathBuf,
+        zip: Vec<u8>,
+    }
+
+    /// An `Applications` folder with the 2.5.9 stand-in app, and the 2.5.10 one zipped.
+    fn mac(tag: &str) -> Mac {
+        let tmp = TestDir::new(tag);
+        let paths = StatePaths::at(tmp.path().join("state"));
+        std::fs::create_dir_all(paths.root()).unwrap();
+        let apps = tmp.path().join("Applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let bundle = stand_in_app(&apps, "2.5.9", "gg.nomo.desktop");
+        let build = tmp.path().join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        let zip = tmp.path().join("app.zip");
+        zip_of(&stand_in_app(&build, "2.5.10", "gg.nomo.desktop"), &zip);
+        let zip = std::fs::read(zip).unwrap();
+        Mac {
+            _tmp: tmp,
+            paths,
+            bundle,
+            zip,
+        }
+    }
+
+    impl Mac {
+        /// The Mac update file for 2.5.10, signed with the test key, naming `zip_sha` for the app.
+        fn signed(&self, zip_sha: &str) -> Vec<u8> {
+            let engine = engine_script("2.5.10");
+            let json = format!(
+                r#"{{"schema":1,"product":"nomo-desktop-macos","version":"2.5.10","build":"1a2b3c","issued":"{ISSUED}","expires":"2027-06-18T03:00:00Z","files_host":"github","engine":{{"sha256":"{}","size":{}}},"desktop":{{"sha256":"{zip_sha}","size":{}}}}}"#,
+                sha(engine.as_bytes()),
+                engine.len(),
+                self.zip.len()
+            );
+            envelope(&test_signer(), &json)
+        }
+
+        fn job(&self, install: bool) -> Job<'_> {
+            Job {
+                dir: &self.bundle,
+                paths: &self.paths,
+                running: Version::parse("2.5.9"),
+                install,
+                skip_start: true,
+                elevated: false,
+                background: true,
+                now: "2026-12-21T00:00:00Z".parse().unwrap(),
+            }
+        }
+
+        fn run(&self, source: &Source) -> Outcome {
+            run(Some(source), &self.job(true)).outcome
+        }
+
+        /// The app's version, and how many entries its folder holds (1: the app alone, no work folder left).
+        fn installed(&self) -> (Option<Version>, usize) {
+            let beside = std::fs::read_dir(self.bundle.parent().unwrap())
+                .unwrap()
+                .count();
+            (
+                crate::desktop::mac_app::bundle_version(&self.bundle),
+                beside,
+            )
+        }
+
+        fn downloads_left(&self) -> usize {
+            std::fs::read_dir(self.paths.root().join(STAGING_DIR)).map_or(0, Iterator::count)
+        }
+
+        fn state(&self) -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(self.paths.root().join(STATE_FILE)).unwrap())
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn a_signed_mac_app_comes_through_the_release_redirect_and_is_swapped_in() {
+        let mac = mac("selfupd-mac-good");
+        let (source, hits) = mac_host(&mac.signed(&sha(&mac.zip)), ok(&mac.zip));
+        assert!(matches!(
+            mac.run(&source),
+            Outcome::Updated {
+                desktop: DesktopStart::Skipped,
+                ..
+            }
+        ));
+        assert_eq!(mac.installed(), (Version::parse("2.5.10"), 1));
+        assert_eq!(mac.downloads_left(), 0);
+        assert_eq!(
+            paths_asked(&hits),
+            [MAC_MANIFEST, ASSET, ASSET_HOST_PATH],
+            "the Mac file, the release asset, its redirect"
+        );
+        assert_eq!(mac.state()["highest_version"], "2.5.10");
+        // Up to date now: nothing more is downloaded.
+        let (source, hits) = mac_host(&mac.signed(&sha(&mac.zip)), ok(&mac.zip));
+        let mut job = mac.job(true);
+        job.running = Version::parse("2.5.10");
+        assert_eq!(
+            run(Some(&source), &job).outcome,
+            Outcome::UpToDate { stale: false }
+        );
+        assert_eq!(paths_asked(&hits), [MAC_MANIFEST]);
+    }
+
+    /// The zip's hash is the signed one or nothing is installed; a Windows file is never taken for the Mac.
+    #[test]
+    fn a_verify_failure_leaves_the_old_app_untouched() {
+        let mac = mac("selfupd-mac-refused");
+        let mut tampered = mac.zip.clone();
+        if let Some(last) = tampered.last_mut() {
+            *last ^= 1;
+        }
+        let (source, _) = mac_host(&mac.signed(&sha(&mac.zip)), ok(&tampered));
+        let why = failed(mac.run(&source));
+        assert!(why.contains("SHA-256 is not the signed one"), "{why}");
+        assert_eq!(mac.installed(), (Version::parse("2.5.9"), 1));
+        assert_eq!(mac.downloads_left(), 0);
+        // A Windows file at the Mac path: its product is not the Mac's.
+        let (source, hits) = mac_host(&good(), ok(&mac.zip));
+        let why = failed(mac.run(&source));
+        assert!(why.contains("bad product"), "{why}");
+        assert_eq!(paths_asked(&hits), [MAC_MANIFEST], "nothing downloaded");
+        assert_eq!(mac.installed(), (Version::parse("2.5.9"), 1));
+    }
+
+    /// The asset host's redirect is followed only to GitHub's own hosts over HTTPS.
+    #[test]
+    fn a_redirect_elsewhere_is_not_followed() {
+        let mac = mac("selfupd-mac-redirect");
+        let (mut source, hits) = mac_host(&mac.signed(&sha(&mac.zip)), ok(&mac.zip));
+        // Without the tests' stand-in allowance only GitHub's hosts pass (`mac_bundle::may_follow`'s list).
+        let url = |u: &str| reqwest::Url::parse(u).unwrap();
+        source.files_origin = None;
+        assert!(source.may_follow(&url("https://release-assets.githubusercontent.com/x?sig=1")));
+        assert!(!source.may_follow(&url("http://release-assets.githubusercontent.com/x")));
+        assert!(!source.may_follow(&url("https://evil.example/x")));
+        assert!(!source.may_follow(&url("https://release-assets.githubusercontent.com:444/x")));
+        assert!(!source.may_follow(&url("https://user@github.com/x")));
+        drop(hits);
+        // A redirect the stand-in sends to a host it does not allow: refused, nothing installed.
+        let (origin, _hits) = serve(vec![
+            (MAC_MANIFEST.to_owned(), ok(&mac.signed(&sha(&mac.zip)))),
+            (
+                ASSET.to_owned(),
+                Reply {
+                    location: Some("https://evil.example/app.zip".to_owned()),
+                    ..status(302)
+                },
+            ),
+        ]);
+        let mut source = super::source(&origin, &[format!("{origin}{MAC_MANIFEST}")]);
+        source.platform = Platform::Macos;
+        source.app = test_checks();
+        let why = failed(mac.run(&source));
+        assert!(why.contains("redirect to evil.example refused"), "{why}");
+        assert_eq!(mac.installed(), (Version::parse("2.5.9"), 1));
+    }
+
+    /// Three redirects are followed (GitHub's own chain is one), a fourth is refused: nothing installed.
+    #[test]
+    fn a_fourth_redirect_is_refused() {
+        let mac = mac("selfupd-mac-hops");
+        let hop = |to: &str| Reply {
+            location: Some(format!("{{origin}}{to}")),
+            ..status(302)
+        };
+        let chain = |hops: usize| {
+            let mut routes = vec![(MAC_MANIFEST.to_owned(), ok(&mac.signed(&sha(&mac.zip))))];
+            let mut from = ASSET.to_owned();
+            for n in 1..=hops {
+                let to = format!("/hop/{n}");
+                routes.push((from, hop(&to)));
+                from = to;
+            }
+            routes.push((from, ok(&mac.zip)));
+            let (origin, _hits) = serve(routes);
+            let mut source = super::source(&origin, &[format!("{origin}{MAC_MANIFEST}")]);
+            source.platform = Platform::Macos;
+            source.app = test_checks();
+            source
+        };
+        let why = failed(mac.run(&chain(4)));
+        assert!(why.contains("too many redirects"), "{why}");
+        assert_eq!(mac.installed(), (Version::parse("2.5.9"), 1));
+        assert_eq!(mac.downloads_left(), 0);
+        assert!(matches!(mac.run(&chain(3)), Outcome::Updated { .. }));
+        assert_eq!(mac.installed(), (Version::parse("2.5.10"), 1));
+    }
+
+    /// A bundle at the app's path that is not Nomo Desktop (another identifier) is never downloaded over or
+    /// replaced: the run sends the person to the download page instead.
+    #[test]
+    fn a_bundle_that_is_not_nomo_desktop_is_never_replaced() {
+        let mac = mac("selfupd-mac-notnomo");
+        let plist = mac.bundle.join("Contents").join("Info.plist");
+        let text = std::fs::read_to_string(&plist).unwrap();
+        std::fs::write(&plist, text.replace("gg.nomo.desktop", "com.example.other")).unwrap();
+        let (source, hits) = mac_host(&mac.signed(&sha(&mac.zip)), ok(&mac.zip));
+        assert_eq!(
+            mac.run(&source),
+            Outcome::ByHand {
+                version: v("2.5.10")
+            }
+        );
+        assert_eq!(paths_asked(&hits), [MAC_MANIFEST], "nothing downloaded");
+        assert_eq!(mac.installed(), (Version::parse("2.5.9"), 1));
+    }
+
+    /// An app this account cannot replace is never downloaded or touched: the run says where to download it,
+    /// the menu's flag is set, and a later up-to-date run clears it.
+    #[test]
+    fn an_app_in_a_folder_it_cannot_write_is_left_for_a_download_by_hand() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mac = mac("selfupd-mac-byhand");
+        let apps = mac.bundle.parent().unwrap().to_owned();
+        std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (source, hits) = mac_host(&mac.signed(&sha(&mac.zip)), ok(&mac.zip));
+        let ran = run(Some(&source), &mac.job(true));
+        std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            ran.outcome,
+            Outcome::ByHand {
+                version: v("2.5.10")
+            }
+        );
+        assert_eq!(ran.outcome.exit_code(), 0, "not a failure: no back-off");
+        assert!(
+            ran.outcome
+                .line(Version::parse("2.5.9"))
+                .contains("https://nomo.gg/download/mac")
+        );
+        assert_eq!(paths_asked(&hits), [MAC_MANIFEST], "nothing downloaded");
+        assert_eq!(mac.installed(), (Version::parse("2.5.9"), 1));
+        assert_eq!(mac.state()["by_hand"], "2.5.10");
+        assert_eq!(mac.state()["last_result"], "by-hand");
+        // The menu's question: newer than the running build (whatever this test build's version is).
+        let shown = update_by_hand(&mac.paths);
+        assert!(Version::running().is_none_or(|r| shown == (v("2.5.10") > r).then(|| v("2.5.10"))));
+        // Writable again and up to date: the flag goes.
+        let (source, _) = mac_host(&mac.signed(&sha(&mac.zip)), ok(&mac.zip));
+        let mut job = mac.job(true);
+        job.running = Version::parse("2.5.10");
+        assert_eq!(
+            run(Some(&source), &job).outcome,
+            Outcome::UpToDate { stale: false }
+        );
+        assert_eq!(mac.state()["by_hand"], serde_json::Value::Null);
+        assert_eq!(update_by_hand(&mac.paths), None);
+    }
+
+    /// While the owner's key is a placeholder the Mac refuses exactly as Windows does: no source, no network.
+    #[test]
+    fn no_release_key_means_not_configured_as_on_windows() {
+        let mac = mac("selfupd-mac-nokey");
+        assert!(Source::release(false).is_none());
+        assert_eq!(run(None, &mac.job(true)).outcome, Outcome::NotConfigured);
+        assert_eq!(
+            Source::release(true).unwrap().urls,
+            Platform::Macos.manifest_urls().map(str::to_owned).to_vec()
+        );
+        let app = Source::release(true).unwrap().app;
+        assert!(!app.adhoc, "Nomo's team and Gatekeeper");
+        assert_eq!(app.open, "/usr/bin/open");
+        assert_eq!(mac.installed(), (Version::parse("2.5.9"), 1));
+    }
+
+    /// A two-rename swap a killed run left half done (the app missing, the old one parked as
+    /// `<app>.<pid>.swap`) is put right by the next run before it reads what is installed; `--check` leaves it.
+    #[test]
+    fn the_next_run_recovers_an_interrupted_swap() {
+        let mac = mac("selfupd-mac-recover");
+        let mut parked = mac.bundle.clone().into_os_string();
+        parked.push(format!(".{}.swap", std::process::id()));
+        std::fs::rename(&mac.bundle, &parked).unwrap();
+        let (source, _) = mac_host(&mac.signed(&sha(&mac.zip)), ok(&mac.zip));
+        assert_eq!(
+            run(Some(&source), &mac.job(false)).outcome,
+            Outcome::NotInstalled
+        );
+        assert!(Path::new(&parked).is_dir(), "--check changes nothing");
+        assert!(matches!(mac.run(&source), Outcome::Updated { .. }));
+        assert_eq!(mac.installed(), (Version::parse("2.5.10"), 1));
+    }
 }

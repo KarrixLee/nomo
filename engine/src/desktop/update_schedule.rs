@@ -1,6 +1,7 @@
 //! When the installed Nomo Desktop checks for its own signed update (NOM-368, PR 3; no TypeScript original). One
-//! thread, asleep almost all the time; the check itself is `<install>\nomo.exe update --background`
-//! (`self_update`), a child process, so a crash or a hang there never touches the companion.
+//! thread, asleep almost all the time; the check itself is `<install>\nomo.exe update --background` (the Mac
+//! app's `Contents/MacOS/nomo update --background` since NOM-341 slice 8) (`self_update`), a child process, so a
+//! crash or a hang there never touches the companion.
 //!
 //! WHEN: the first check [`FIRST_DELAY`] plus up to [`FIRST_SPREAD`] after the start, then `last_ok` (from
 //! `update-state.json`, so a `nomo update` by hand moves it too) plus [`DAILY`] plus up to [`DAILY_SPREAD`],
@@ -238,7 +239,7 @@ pub struct Scheduler {
 }
 
 /// Start the schedule in a thread of its own, unless it would never check ([`scheduled`]). `engine` is the
-/// `nomo.exe` beside the installed companion.
+/// `nomo.exe` beside the installed companion (the Mac app's `Contents/MacOS/nomo`).
 pub fn start(paths: &StatePaths, engine: &Path, env: &impl EnvLookup) -> Option<Scheduler> {
     if !scheduled(env, has_source(env)) {
         return None;

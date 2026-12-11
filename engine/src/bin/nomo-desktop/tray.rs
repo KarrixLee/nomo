@@ -417,6 +417,14 @@ fn act(id: &str) {
             "help" => nomo::commands::pair::browser_program().map_or(Ok(()), |browser| {
                 run_in_background(detached_command(&browser, &[HELP_URL]))
             }),
+            // macOS: offered only when the app cannot update itself where it is (`menu::Facts::update_by_hand`).
+            #[cfg(target_os = "macos")]
+            "update" => nomo::commands::pair::browser_program().map_or(Ok(()), |browser| {
+                run_in_background(detached_command(
+                    &browser,
+                    &[nomo::desktop::mac_bundle::DOWNLOAD_PAGE],
+                ))
+            }),
             "pair" => start(tray, Busy::Pairing, PAIR_STEPS),
             "unpair" => start(tray, Busy::Unpairing, &[&["unpair"]]),
             "reset" => start(tray, Busy::Resetting, &[&["reset"]]),

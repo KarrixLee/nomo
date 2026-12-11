@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# sign-update.sh <version> — the owner signs Nomo Desktop's self-update file for a PUBLISHED release
-# (NOM-368 H2). Run it on the owner's Mac at go-live, from a checkout AT the tag (`git checkout v<version>`),
+# sign-update.sh <version> — the owner signs Nomo Desktop's self-update files for a PUBLISHED release
+# (NOM-368 H2): Windows' always, and the Mac app's when the release shipped it (NOM-341 slice 8). Run it on the owner's Mac at go-live, from a checkout AT the tag (`git checkout v<version>`),
 # after the release is merged into main (a merge commit), tag v<version> is signed and pushed, and
 # nomo-ai@<version> is on npm (RELEASE.md, "Self-update file").
 #
@@ -28,19 +28,24 @@
 #   6. the tag's SHA256SUMS equals the one inside the published npm tarball (fetched from the registry), and each
 #      Windows file's SHA-256 is its SHA256SUMS line;
 #   7. plugin/bin/BUILD_STAMP is the stamp of the tag's engine/ source (the tag's tools/source-stamp.pl on a
-#      `git archive` of the tag) and both Windows files carry it.
+#      `git archive` of the tag) and both Windows files carry it;
+#   7b. only when the tag's plugin/bin has nomo-desktop-macos.sha256 (the release shipped the Mac app): the app's
+#      zip, downloaded from the tag's GitHub release, has that file's SHA-256 and the same attestation as step 5;
+#      its Contents/MacOS/nomo is byte for byte the tag's nomo-darwin, which matches its SHA256SUMS line (npm's,
+#      step 6) and carries the stamp.
 # Then it prints the hashes, sizes and stamp, writes the JSON from those checked values only, and signs it with
-# `update-key sign` (Touch ID). The signed file's SHA-256 is kept in memory. ONLY THEN does any code from the
+# `update-key sign` (Touch ID; a second touch for the Mac file). Each signed file's SHA-256 is kept in memory. ONLY THEN does any code from the
 # tag's engine/ run: a developer's build of it (build scripts, proc macros, its cargo config), inside
 # sandbox-exec. That sandbox may write only its own build folder and temp folders, may not read the keys, may
 # not reach the network, any agent socket or any macOS service (LaunchServices, cfprefsd, Apple Events), and may
 # not run open, osascript or launchctl. The build opens the signed file with the ENGINE'S OWN parser
 # (`nomo update --verify-file`, what installed copies run) and every field is compared. The file's SHA-256 is
-# checked again, and only then is it written to <nomo-site>/website/update/v1/windows-x86_64.signed. Last, it
-# prints what follows (deploy, the PR into main, re-fetch and verify).
+# checked again, and only then is it written to <nomo-site>/website/update/v1/windows-x86_64.signed (and
+# macos-universal.signed). Last, it prints what follows (deploy, the PR into main, re-fetch and verify).
 #
-# It writes nothing to any server: git fetch, git ls-remote, gh's attestation lookup and one HTTPS download
-# from the npm registry are its only network calls, plus `cargo fetch` of the tag's locked crates.
+# It writes nothing to any server: git fetch, git ls-remote, gh's attestation lookup, one HTTPS download from
+# the npm registry and (7b) one of the Mac app from the tag's GitHub release are its only network calls, plus
+# `cargo fetch` of the tag's locked crates.
 #
 # Environment (all optional):
 #   NOMO_RELEASE_KEYS   the owner's folder (default ~/.nomo-release-keys): update-key, update-key.sha256 (written
@@ -52,6 +57,7 @@
 #                       fetches from the checkout's own remote (NOMO_REMOTE, default origin), which must be a
 #                       local folder, instead of GitHub.
 #   NOMO_NPM_TARBALL    with NOMO_SIGN_TEST_KEY only: a local tarball in place of the registry download.
+#   NOMO_MAC_ZIP        with NOMO_SIGN_TEST_KEY only: a local nomo-desktop-macos.zip in place of the release's.
 set -euo pipefail
 # No GIT_* setting of the calling shell reaches any git below (GIT_CONFIG_COUNT/KEY/VALUE, GIT_CONFIG_PARAMETERS,
 # GIT_EXEC_PATH, GIT_ALLOW_PROTOCOL, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES, ...): each can run a
@@ -84,7 +90,7 @@ owned_by_me_only "$gh" || die "$gh, or its folder, can be written by other users
 cargo=$(command -v cargo) || die "cargo is not installed"
 caller_path=$PATH
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
-for program in git perl shasum curl tar ssh-keygen sandbox-exec lsappinfo; do
+for program in git perl shasum curl tar unzip ssh-keygen sandbox-exec lsappinfo; do
   [ -x "/usr/bin/$program" ] || die "/usr/bin/$program is missing"
 done
 
@@ -98,15 +104,17 @@ keys=${NOMO_RELEASE_KEYS:-$HOME/.nomo-release-keys}
 signers="$keys/allowed_signers"
 tool="$keys/update-key"
 tarball=
+mac_zip_given=
 if [ -n "${NOMO_SIGN_TEST_KEY:-}" ]; then
   [ -n "${NOMO_SITE_DIR:-}" ] || die "NOMO_SIGN_TEST_KEY needs NOMO_SITE_DIR (a scratch folder, never the real site)"
   [ ! -e "$NOMO_SITE_DIR/.git" ] || die "NOMO_SIGN_TEST_KEY with NOMO_SITE_DIR at a git checkout: test files never go into a real site"
-  key=$NOMO_SIGN_TEST_KEY signer=dev-test tarball=${NOMO_NPM_TARBALL:-}
+  key=$NOMO_SIGN_TEST_KEY signer=dev-test tarball=${NOMO_NPM_TARBALL:-} mac_zip_given=${NOMO_MAC_ZIP:-}
   url=$(checkout config --get "remote.${NOMO_REMOTE:-origin}.url") || die "no remote ${NOMO_REMOTE:-origin}"
   [[ $url == /* ]] && [ -d "$url" ] || die "with NOMO_SIGN_TEST_KEY the remote must be a local folder, not '$url'"
   protocol="file"
 else
   [ -z "${NOMO_NPM_TARBALL:-}" ] || die "NOMO_NPM_TARBALL is for NOMO_SIGN_TEST_KEY runs only"
+  [ -z "${NOMO_MAC_ZIP:-}" ] || die "NOMO_MAC_ZIP is for NOMO_SIGN_TEST_KEY runs only"
   key="$keys/update-main.se" signer=main url=https://github.com/KarrixLee/nomo.git protocol=https
 fi
 site=${NOMO_SITE_DIR:-$HOME/nomo-site}
@@ -123,6 +131,7 @@ keys=$(cd "$keys" && pwd -P)
 site=$(cd "$site" && pwd -P)
 cargo_home=$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)
 out="$site/website/update/v1/windows-x86_64.signed"
+mac_out="$site/website/update/v1/macos-universal.signed"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/nomo-sign-update.XXXXXX")
 work=$(cd "$work" && pwd -P)
@@ -244,6 +253,43 @@ for name in "$engine_name" "$desktop_name"; do
 done
 say "7. BUILD_STAMP '$stamp' is $tag's engine/ source, and both Windows files carry it"
 
+# 7b. The Mac app, when the release shipped it (its sums file is in the binary commit's plugin/bin, step 4). The
+#     zip is a release asset, not in git: downloaded from the tag's release (GitHub redirects to its asset host,
+#     HTTPS only), then held to the committed SHA-256 and to the same attestation as the Windows files. Its own
+#     engine must be the tag's nomo-darwin, the file SHA256SUMS (npm's, step 6) lists: the app carries the
+#     plugin's engine byte for byte, and installed apps check that hash too.
+mac=
+zip_name=nomo-desktop-macos.zip
+mac_engine=nomo-darwin
+if G cat-file -e "$commit:plugin/bin/nomo-desktop-macos.sha256" 2>/dev/null; then
+  mac=1
+  zip_listed=$(G show "$commit:plugin/bin/nomo-desktop-macos.sha256" | awk -v f="$zip_name" '{ n = $2; sub(/^\*/, "", n) } n == f { print $1 }')
+  [[ $zip_listed =~ ^[0-9a-f]{64}$ ]] || die "plugin/bin/nomo-desktop-macos.sha256 at $tag has no single line for $zip_name"
+  if [ -n "$mac_zip_given" ]; then
+    cp "$mac_zip_given" "$work/$zip_name"
+  else
+    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 300 --max-filesize 67108864 \
+      -o "$work/$zip_name" "https://github.com/KarrixLee/nomo/releases/download/$tag/$zip_name" ||
+      die "could not download $zip_name from $tag's GitHub release (attached yet? RELEASE.md, Publish the downloads)"
+  fi
+  [ "$(shasum -a 256 "$work/$zip_name" | cut -d' ' -f1)" = "$zip_listed" ] ||
+    die "$tag's release $zip_name is not the one plugin/bin/nomo-desktop-macos.sha256 names"
+  "$gh" attestation verify "$work/$zip_name" --repo KarrixLee/nomo \
+    --cert-identity "https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/$ver" \
+    --source-ref "refs/heads/release/$ver" --source-digest "$built" --deny-self-hosted-runners >"$work/attestation" 2>&1 ||
+    die "$zip_name has no build provenance attestation from release.yml on release/$ver at $(printf %.12s "$built"): $(cat "$work/attestation")"
+  G cat-file blob "$commit:plugin/bin/$mac_engine" >"$work/$mac_engine"
+  listed=$(awk -v f="$mac_engine" '{ n = $2; sub(/^\*/, "", n) } n == f { print $1 }' "$work/SHA256SUMS")
+  [[ $listed =~ ^[0-9a-f]{64}$ ]] || die "SHA256SUMS has no single line for $mac_engine"
+  [ "$(shasum -a 256 "$work/$mac_engine" | cut -d' ' -f1)" = "$listed" ] || die "$mac_engine at $tag does not match its SHA256SUMS line"
+  unzip -p "$work/$zip_name" "Nomo Desktop.app/Contents/MacOS/nomo" | cmp -s - "$work/$mac_engine" ||
+    die "the app's Contents/MacOS/nomo is not $tag's $mac_engine"
+  LC_ALL=C grep -a -F -q -- "$stamp" "$work/$mac_engine" || die "$mac_engine does not carry the stamp '$stamp'"
+  say "7b. the Mac app's zip is $tag's release asset, attested like the Windows files, and its nomo is $tag's $mac_engine"
+else
+  say "7b. $tag shipped no Mac app (no plugin/bin/nomo-desktop-macos.sha256): only the Windows file is signed"
+fi
+
 engine_sha=$(shasum -a 256 "$work/$engine_name" | cut -d' ' -f1)
 desktop_sha=$(shasum -a 256 "$work/$desktop_name" | cut -d' ' -f1)
 engine_size=$(wc -c <"$work/$engine_name" | tr -d ' ')
@@ -253,6 +299,14 @@ echo "  version  $ver"
 echo "  build    $stamp"
 echo "  engine   $engine_name  $engine_size bytes  sha256 $engine_sha"
 echo "  desktop  $desktop_name  $desktop_size bytes  sha256 $desktop_sha"
+if [ -n "$mac" ]; then
+  mac_engine_sha=$(shasum -a 256 "$work/$mac_engine" | cut -d' ' -f1)
+  mac_engine_size=$(wc -c <"$work/$mac_engine" | tr -d ' ')
+  zip_sha=$(shasum -a 256 "$work/$zip_name" | cut -d' ' -f1)
+  zip_size=$(wc -c <"$work/$zip_name" | tr -d ' ')
+  echo "  mac engine   $mac_engine  $mac_engine_size bytes  sha256 $mac_engine_sha"
+  echo "  mac desktop  $zip_name  $zip_size bytes  sha256 $zip_sha"
+fi
 echo
 
 # 8. Sign, from the checked values only, before any of the tag's engine code runs.
@@ -269,6 +323,19 @@ else
   "$tool" sign-backup "$work/signed/update.json" "$signed" <"$key"
 fi
 signed_sha=$(shasum -a 256 "$signed" | cut -d' ' -f1)
+mac_signed="$work/signed/macos-universal.signed"
+if [ -n "$mac" ]; then
+  printf '{"schema":1,"product":"nomo-desktop-macos","version":"%s","build":"%s","issued":"%s","expires":"%s","files_host":"github","engine":{"sha256":"%s","size":%s},"desktop":{"sha256":"%s","size":%s}}' \
+    "$ver" "$stamp" "$issued" "$expires" "$mac_engine_sha" "$mac_engine_size" "$zip_sha" "$zip_size" >"$work/signed/update-mac.json"
+  if [ "$signer" = main ]; then
+    say "Touch ID asks once more: the Mac file (cancel any other prompt)"
+    "$tool" sign "$key" "$work/signed/update-mac.json" "$mac_signed"
+  else
+    "$tool" sign-backup "$work/signed/update-mac.json" "$mac_signed" <"$key"
+  fi
+  mac_signed_sha=$(shasum -a 256 "$mac_signed" | cut -d' ' -f1)
+  say "8. Mac file signed ($mac_signed_sha)"
+fi
 say "8. signed ($signed_sha). From here on, any Touch ID or 1Password prompt is NOT this script: cancel it"
 
 # 9. The engine's own reading, in three sandboxed steps. Each sandbox denies every write except its own
@@ -348,6 +415,15 @@ desktop $desktop_sha $desktop_size $base/$desktop_name
 EOF
 diff -u "$work/expected" "$work/verified" >&2 || die "the engine reads the signed file differently from what was signed (diff above)"
 [ "$(shasum -a 256 "$signed" | cut -d' ' -f1)" = "$signed_sha" ] || die "the signed file changed after it was signed"
+if [ -n "$mac" ]; then
+  sandboxed verify env NOMO_CC_DIR="$work/state" HOME="$work/home" "$work/verifier" update --verify-file "$mac_signed" >"$work/verified-mac" ||
+    die "the engine refuses the Mac file it was just given: $(cat "$work/verified-mac")"
+  printf '%s\n' "ok: signed by $signer" "version $ver" "build $stamp" "issued $issued" "expires $expires" "files_host github" \
+    "engine $mac_engine_sha $mac_engine_size $base/$mac_engine" \
+    "desktop $zip_sha $zip_size https://github.com/KarrixLee/nomo/releases/download/$tag/$zip_name" >"$work/expected-mac"
+  diff -u "$work/expected-mac" "$work/verified-mac" >&2 || die "the engine reads the Mac file differently from what was signed (diff above)"
+  [ "$(shasum -a 256 "$mac_signed" | cut -d' ' -f1)" = "$mac_signed_sha" ] || die "the Mac file changed after it was signed"
+fi
 say "9. signed by $signer; the engine's own parser reads back every field, and the file is the one signed"
 
 # 10. Into nomo-site (deployed by the owner, never here): a temporary file in the same folder, then a rename.
@@ -357,10 +433,18 @@ cp "$signed" "$next"
 chmod 644 "$next"
 mv -f "$next" "$out"
 say "10. wrote $out ($signed_sha)"
+if [ -n "$mac" ]; then
+  next=$(mktemp "$(dirname "$mac_out")/.macos-universal.signed.XXXXXX")
+  cp "$mac_signed" "$next"
+  chmod 644 "$next"
+  mv -f "$next" "$mac_out"
+  say "10. wrote $mac_out ($mac_signed_sha)"
+fi
 
 cat <<EOF
 
-Next, in this order (RELEASE.md, "Self-update file"):
+Next, in this order (RELEASE.md, "Self-update file"). Where it says windows-x86_64.signed, do the same for
+macos-universal.signed when step 10 wrote it.
   a. Deploy nomo.gg with it: in $site, commit website/update/v1/windows-x86_64.signed ("update: signed $tag")
      and get it into nomo-site main as that repo asks (a PR), then on its clean main:
      git pull && bun run build && bun run check && bun run deploy

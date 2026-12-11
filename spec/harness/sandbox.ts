@@ -220,6 +220,9 @@ export class Sandbox {
       // /usr/local/bin; engine/src/base/program.rs, NOM-341) with a sandbox folder, empty unless a case plants a
       // program there: no case ever finds or runs the developer's or the runner's own codex, claude or git.
       NOMO_TEST_INSTALL_DIRS: this.installBin,
+      // Stands in for /Applications where `nomo setup` looks for Nomo Desktop.app on a Mac (engine/src/setup/macos_app.rs,
+      // NOM-341): no case ever reads or replaces the developer's own app. Not created until a case plants one.
+      NOMO_TEST_SYSTEM_APPS: join(this.root, "Applications"),
       ...(opts.helper ? {} : { NOMO_SKIP_WATCHDOG: "1" }),
       ...opts.env,
     };

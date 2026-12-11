@@ -23,7 +23,7 @@ const ENGINE = process.platform === "darwin" ? "nomo-darwin"
 
 /** A fake engine: lists `setup` in --entries; otherwise records its arguments and the two env vars, then exits
  *  with $FAKE_EXIT (default 0). */
-const FAKE = `#!/bin/sh\nif [ "$1" = --entries ]; then printf 'cc-status\\nsetup\\n'; exit 0; fi\necho "ran: $* | invoked=$NOMO_AI_INVOKED runtime=$NOMO_AI_RUNTIME"\nexit "\${FAKE_EXIT:-0}"\n`;
+const FAKE = `#!/bin/sh\nif [ "$1" = --entries ]; then printf 'cc-status\\nsetup\\n'; exit 0; fi\necho "ran: $* | invoked=$NOMO_AI_INVOKED runtime=$NOMO_AI_RUNTIME app=\${NOMO_AI_APP_SHA256-unset}"\nexit "\${FAKE_EXIT:-0}"\n`;
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 
 type Box = { tmp: string; pkg: string; cache: string; base: string; hits: () => number; serve: (body: string | (() => ReadableStream<Uint8Array>)) => void; stop: () => void };
@@ -160,6 +160,16 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
     const b = await box();
     const r = await run(b, ["setup", "cursor-install", "--uninstall"]);
     expect(r.out).toContain("ran: setup cursor-install --uninstall |");
+  });
+
+  test.if(process.platform === "darwin")("macOS: the engine is told Nomo Desktop's zip SHA-256 from the package's nomo-desktop-macos.sha256, or empty when the package has none; a caller's value never counts", async () => {
+    const b = await box();
+    const zip = "a".repeat(64);
+    const none = await run(b, ["--yes"], { env: { NOMO_AI_APP_SHA256: zip } });
+    expect(none.out).toMatch(/ app=\n/);
+    await writeFile(join(b.pkg, "plugin", "bin", "nomo-desktop-macos.sha256"), `${"b".repeat(64)}  nomo-desktop-macos.dmg\n${zip}  nomo-desktop-macos.zip\n`);
+    const r = await run(b, ["--yes"], { env: { NOMO_AI_APP_SHA256: "c".repeat(64) } });
+    expect([r.code, r.out]).toEqual([0, expect.stringContaining(` app=${zip}\n`)]);
   });
 
   test("no SHA256SUMS in the package: nothing is downloaded or run", async () => {

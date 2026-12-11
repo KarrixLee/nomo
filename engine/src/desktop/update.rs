@@ -355,9 +355,9 @@ fn restart_old_desktop(
 
 /// How long a new engine may take to answer `--version` and exit: its first start, which an antivirus may scan
 /// first (the ~5 s `install::start_companion_checked` allows), with room to spare.
-const VERSION_WAIT: Duration = Duration::from_secs(15);
+pub(super) const VERSION_WAIT: Duration = Duration::from_secs(15);
 /// In the state folder: the `--version` check's private working and temp folder, deleted after it.
-const VERSION_CHECK_DIR: &str = "version-check";
+pub(super) const VERSION_CHECK_DIR: &str = "version-check";
 
 /// Does `engine --version` print exactly `want` and exit 0, all within `limit`? Run by the usage collector's
 /// locked-down runner (`usage::sandbox::run_sandboxed`): full path, no shell, a cleared environment, no
@@ -367,7 +367,12 @@ const VERSION_CHECK_DIR: &str = "version-check";
 /// # Errors
 ///
 /// Why it is not that version, for the trace.
-fn engine_reports(engine: &Path, want: &str, limit: Duration, tmp: &Path) -> Result<(), String> {
+pub(super) fn engine_reports(
+    engine: &Path,
+    want: &str,
+    limit: Duration,
+    tmp: &Path,
+) -> Result<(), String> {
     use crate::usage::sandbox::{ChildSpec, RunError, run_sandboxed};
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -491,7 +496,7 @@ pub enum Outcome {
 }
 
 /// SHA-256 (hex) of `file`, read whole: the two ~10 MB programs, once per update.
-fn sha256_of(file: &Path) -> io::Result<String> {
+pub(super) fn sha256_of(file: &Path) -> io::Result<String> {
     Ok(crate::crypto::hex(&crate::crypto::kdf::sha256(
         &std::fs::read(file)?,
     )))

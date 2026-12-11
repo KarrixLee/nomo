@@ -15,6 +15,9 @@ pub mod agents;
 pub mod install;
 pub mod keeper;
 pub mod login_item;
+#[cfg(target_os = "macos")]
+pub mod mac_app;
+pub mod mac_bundle;
 pub mod menu;
 pub mod self_update;
 pub mod update;

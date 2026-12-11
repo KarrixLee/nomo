@@ -260,7 +260,7 @@ valid. The page is deleted when pairing completes.
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
 | `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update`; never when `~/.nomo` is the Nomo app's copy | clone / fetch / pull of this repo |
 | `raw.githubusercontent.com/KarrixLee/nomo` | `bunx nomo-ai`, when the installer program for this computer is not cached yet | `GET /v<version>/plugin/bin/<engine>` of the release the npm package came from; run only if its SHA-256 matches the package's `SHA256SUMS` |
-| `nomo.gg`, then `raw.githubusercontent.com/KarrixLee/nomo` | `nomo update` on Windows (plugin 2.5.8), run by you or by the installed Nomo Desktop (a few minutes after it starts, then about once a day, only while no session is busy; `nomo update --off` stops the automatic checks at once, `NOMO_DISABLE_AUTOUPDATE=1` from the next sign-in), beside any agent plugin (none updates itself by default there), and only once the owner's release signing key is built in (until then it refuses without a network call) | `GET /update/v1/windows-x86_64.signed`, a file signed by the owner's key; when it offers a newer version, the two programs of that version from the signed host, installed only after their size and SHA-256 match the signed ones. No Nomo header, id or pairing data; no redirect followed |
+| `nomo.gg`, then `raw.githubusercontent.com/KarrixLee/nomo`; on the Mac also `github.com` (the release's app zip, redirected to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`) | `nomo update` on Windows (plugin 2.5.8) and in the Mac app (`GET /update/v1/macos-universal.signed`, then the version's `nomo-desktop-macos.zip`; the Mac app's zip alone follows up to 3 redirects to GitHub's hosts), run by you or by the installed Nomo Desktop (a few minutes after it starts, then about once a day, only while no session is busy; `nomo update --off` stops the automatic checks at once, `NOMO_DISABLE_AUTOUPDATE=1` from the next sign-in), beside any agent plugin (none updates itself by default there), and only once the owner's release signing key is built in (until then it refuses without a network call) | `GET /update/v1/windows-x86_64.signed`, a file signed by the owner's key; when it offers a newer version, the two programs of that version from the signed host, installed only after their size and SHA-256 match the signed ones. No Nomo header, id or pairing data; no other redirect followed |
 | The npm registry, via your package manager | `bunx nomo-ai`, for the short `nomo` command (skip with `--no-global`) | `bun add -g nomo-ai` or `npm install -g nomo-ai` |
 
 Nothing else: no analytics, no crash reporting, no reads of agent credentials.
@@ -402,9 +402,9 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/reset.lock` (`0600`) | held while `reset` runs; Nomo Desktop starts no watchdog until it is let go | reset, Nomo Desktop |
 | `~/.config/cc-status/no-login-item` | opt-out: while it exists, Nomo Desktop never adds itself to start at login | you, Nomo Desktop |
 | `~/.config/cc-status/login-item` (`0600`) | Nomo Desktop added its login item, and what the OS said about it last (`on`, `needs-approval`, `turned-off`); an item you turned off in the OS is never added again | Nomo Desktop |
-| `~/.config/cc-status/update-state.json` (`0600`, Windows) | `nomo update`'s memory: the highest version installed, the newest signed update file verified (an older one is refused as a replay), the install tries for the latest version (two at most, recorded before each try), a version whose new engine or Nomo Desktop failed to come up twice in a row, when it last checked, last updated and what happened. Never the file's bytes or signature; a damaged file stops updates until it is deleted, rather than starting over | `nomo update` |
-| `~/.config/cc-status/no-auto-update` (Windows) | opt-out: while it exists, Nomo Desktop starts no automatic update check; `nomo update` run by hand still checks (`nomo update --off` / `--on`, or `touch` / delete it) | you, `nomo update` |
-| `~/.config/cc-status/update/` (`0700`, Windows) | `nomo update`'s two downloads, in a folder of each run's own (`<pid>-<time>/<name>.download`, a name Windows will not run); deleted at the end of each run, and a killed run's folder after an hour | `nomo update` |
+| `~/.config/cc-status/update-state.json` (`0600`, Windows and the Mac app) | `nomo update`'s memory (on the Mac also a newer version this account cannot install, for the menu's "Update available"): the highest version installed, the newest signed update file verified (an older one is refused as a replay), the install tries for the latest version (two at most, recorded before each try), a version whose new engine or Nomo Desktop failed to come up twice in a row, when it last checked, last updated and what happened. Never the file's bytes or signature; a damaged file stops updates until it is deleted, rather than starting over | `nomo update` |
+| `~/.config/cc-status/no-auto-update` (Windows and the Mac app) | opt-out: while it exists, Nomo Desktop starts no automatic update check; `nomo update` run by hand still checks (`nomo update --off` / `--on`, or `touch` / delete it) | you, `nomo update` |
+| `~/.config/cc-status/update/` (`0700`, Windows and the Mac app) | `nomo update`'s two downloads, in a folder of each run's own (`<pid>-<time>/<name>.download`, a name Windows will not run); deleted at the end of each run, and a killed run's folder after an hour | `nomo update` |
 | `~/.config/cc-status/no-usage` | opt-out: while it exists, no usage is read or sent (`usage off` / `usage on`, or `touch` / delete it) | you, `usage`, Nomo Desktop |
 | `~/.config/cc-status/outbox/*.json` (`0600`, folder `0700`) | one sealed event per file, waiting for the watchdog to upload it (the same envelope the hook used to send; no keys or secrets); deleted once sent, tried, or older than 10 minutes, a malformed one at once, and all of them when the pairing ends; unpair deletes the folder | hooks (written), watchdog (sent) |
 | `~/.config/cc-status/outbox-locks/*.lock` (`0600`) | which watchdog is uploading a session's events right now (pid + random token), so two never send the same one while one hands over to the next; removed after each upload, and swept up if a crashed watchdog left one behind (or a run under `sudo` left one this user cannot open); unpair deletes the folder | watchdog |
@@ -1024,6 +1024,21 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   If macOS asks you to allow it first, the menu says where. If it was still waiting for your OK when you
   unpaired, it is not added again by itself (macOS reports "allowed, then switched off" the same way); tick
   it in the menu.
+  **Mac self-update** (NOM-341). `Nomo Desktop.app` updates itself through the same signed file and keys as
+  Windows (off while the keys are placeholders, as there), from `update/v1/macos-universal.signed`. The app's
+  zip comes from the release tag on GitHub (the one download that follows a redirect, and only over HTTPS to
+  GitHub's own hosts), installed only when its size and SHA-256 match the signed ones. The app inside must
+  pass `codesign --verify --strict` as a Developer ID app of team `H79Y35YW74` with the identifier
+  `gg.nomo.desktop` and Gatekeeper's `spctl --assess` (notarised), its `nomo` must have the signed engine hash,
+  and that `nomo --version` must print the signed version. Then the whole bundle is swapped in one step: the
+  new one is unpacked beside the old one (a `.Nomo Desktop.app.<pid>.tmp` folder) and the two trade places
+  (`renameatx_np` with `RENAME_SWAP`), so the path always holds a whole app; nothing inside a signed bundle is
+  edited. Nomo Desktop opens again on it and the old one hands over; if the new one does not come up, it is
+  stopped, the old app goes back and opens again. The login item stays (same path, identifier and team). If
+  this account cannot change the app where it is (a folder like `/Applications` that a standard account cannot
+  write, or an app another account installed), or the bundle there is not Nomo Desktop, Nomo never asks for an
+  administrator password: nothing is downloaded, and the menu shows "Update available", which opens
+  `https://nomo.gg/download/mac`.
   Both programs start with no console window. A watchdog is asked to stop through `watchdog.stop`, an older
   Nomo Desktop through `companion.stop`, and either is stopped hard only if it is still running 5 s later.
   Nomo Desktop shows a menu bar icon on macOS and a tray icon on Windows (no Dock or taskbar button, no
@@ -1248,7 +1263,27 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   `~/.config/cc-status/desktop-setup`, so a computer set up from a terminal (or before 2.5.8) is not set up
   again: only its set-up agents are refreshed, and an agent you removed Nomo from is never put back. The
   menu's "Coding agents" list shows each agent and offers "Set up" or "Try again" (one run at a time,
-  stopped after 10 minutes). `--agents-only` keeps a Windows run from touching Nomo itself.
+  stopped after 10 minutes). `--agents-only` keeps a run from touching Nomo itself (the Windows install folder,
+  the Mac app).
+- **`npx nomo-ai` on a Mac installs Nomo Desktop.app** (NOM-341), after the agents, so npx users get the same
+  app and the same start at login as the .dmg. The bootstrap passes the zip's SHA-256 from
+  `plugin/bin/nomo-desktop-macos.sha256` in its npm package (`NOMO_AI_APP_SHA256`); setup downloads
+  `nomo-desktop-macos.zip` from the GitHub release of its own version (`v<version>`, never "latest"; only
+  `github.com`, `release-assets.githubusercontent.com` and `objects.githubusercontent.com`, over HTTPS, no other
+  port, the list the self-update uses too), into a temp folder beside the install
+  location, and deletes it unopened when the hash differs. Then `ditto -x -k` unpacks it, and `codesign --verify
+  --deep --strict` must accept it against Apple's Developer ID chain, team `H79Y35YW74` and identifier
+  `gg.nomo.desktop`, and `spctl --assess` (Gatekeeper) too; only then is it renamed into
+  `~/Applications/Nomo Desktop.app`, or swapped over the copy already in `/Applications` when you may write
+  there (one you may not, or a newer version, is left as it is; never sudo, never a second copy). What is
+  already there counts only as far as it proves: a link there is never followed, replaced or removed, a bundle
+  whose identifier is not `gg.nomo.desktop` is another app and is never replaced, removed or started, and a copy's
+  claims (this build, a newer version) count only when its signature passes. It is started
+  through Launch Services (`open -n -g`, not as a child of the terminal), and only when its signature passes
+  `codesign --verify --strict` against the same requirement; the app adds its own login item once
+  paired. A package without the sums file installs no app and says so; the agents are set up either way. An
+  engine run by hand (no bootstrap) never downloads it. A bare `nomo-ai uninstall` quits Nomo Desktop and
+  removes the app (agents still need their flags); the pairing and `~/.config/cc-status` stay.
 - **`--json`** (the app, the Windows installer): never asks, never pairs, installs no short command; one
   JSON result per agent on stdout (`installed`, `updated`, `already-installed`, `skipped`, `unsupported`,
   `failed` with the error and the hand-run hint), every human line on stderr.
