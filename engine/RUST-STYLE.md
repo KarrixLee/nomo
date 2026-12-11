@@ -56,12 +56,12 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
 - **Small functions with honest names.** A function that may spawn a helper says so in its name.
 - **Comments explain why** (a trap, a field incident, a frozen name), never what the next line does.
   Carry over the TypeScript comments that record incidents; that history is the point.
-- **No `unsafe`, with exactly two audited exceptions.** Kernel facts come from vetted crates (plan D2).
+- **No `unsafe`, with exactly three audited exceptions.** Kernel facts come from vetted crates (plan D2).
   The first (owner decision, NOM-227) is the `sysctl(KERN_PROCARGS2)` call that reads another
   process's argv on macOS, because no vetted crate exposes it safely. It lives in one isolated module,
   `engine/src/base/procs/macos_argv.rs`: one private function carries `#[allow(unsafe_code)]`, its block
   holds the one FFI call with a written `SAFETY` argument, the parser around it is safe, Miri-checked and
-  fuzzed. The crate lint is `unsafe_code = "deny"` (not `forbid`) only so these two functions can opt in;
+  fuzzed. The crate lint is `unsafe_code = "deny"` (not `forbid`) only so these three functions can opt in;
   `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` and `unsafe_op_in_unsafe_fn` are denied,
   and `engine/tests/supply_chain.rs` fails if `unsafe` appears anywhere else. The second (owner decision,
   NOM-328) is Windows only: `engine/src/base/no_inherit.rs`, one `pub fn keep_std_handles_from_children`
@@ -69,7 +69,17 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   binaries' `main`), whose one block calls `SetHandleInformation` to clear the inherit flag on our three
   standard handles, with a written `SAFETY` argument. Without it every child inherits a caller's output
   pipes and a long-lived one makes the caller hang; std's fix (`Command::inherit_handles`) is stable only
-  from Rust 1.101, and the module is deleted at that toolchain bump (NOM-361). Nowhere else, ever.
+  from Rust 1.101, and the module is deleted at that toolchain bump (NOM-361). The third (owner decision
+  2026-12-11, NOM-374) is Windows only too: `engine/src/base/procs/windows_direct.rs`, one `fn read` carrying
+  `#[expect(unsafe_code, reason = ..)]`, which opens ONE process by its pid with
+  `PROCESS_QUERY_LIMITED_INFORMATION` and asks the kernel for its pid and parent, start time, owner SID and
+  command line: one block per FFI call (`OpenProcess`, `NtQueryInformationProcess` twice, `GetProcessTimes`,
+  `OpenProcessToken`, `GetTokenInformation`, and the two `OwnedHandle::from_raw_handle` that close both handles
+  on every path), each with its `SAFETY` argument, every write into a local whose exact size is passed, every
+  answer decoded by safe code that checks each offset against the bytes written. sysinfo answered a one-pid
+  question with a snapshot of every process and split command lines with shell32, about 12 ms of a 20 ms hook
+  on a runner; the whole table still comes from sysinfo. `supply_chain.rs` pins each place's block count.
+  Nowhere else, ever.
 - **No clever macros, trait gymnastics or generic layers with one user.** Boring and obvious wins.
 
 ## 5. Tests

@@ -12,6 +12,12 @@
 name: release-build
 on:
   workflow_call:
+    inputs:
+      # NOM-341: run the sign job's Mac app steps here with ad-hoc signatures (ci.yml's dry run). release.yml passes
+      # false: its sign job signs the real app, and hdiutil need not run twice.
+      app-dry-run:
+        type: boolean
+        default: true
 permissions:
   contents: read
 env:
@@ -223,7 +229,9 @@ jobs:
           exit "$status"
 
   # Both macOS architectures, unsigned, on one runner (tools/sign-macos.sh build). lipo and the signature
-  # happen in release.yml's sign job.
+  # happen in release.yml's sign job. Nomo Desktop.app (NOM-341) too: assembled here, unsigned, for the sign
+  # job, and run through the sign job's own steps with ad-hoc signatures (no identity, no notarisation), so a
+  # dry run already proves the app's layout, its seal, the zip and the dmg.
   macos:
     # Intel: on 2 Dec 2026 GitHub twice found no arm64 macOS runner for this job in 15 minutes ("capacity
     # constraints"); Intel runners were free. Both targets cross-compile on either host. The macOS 12 floor
@@ -236,12 +244,16 @@ jobs:
           persist-credentials: false
       - run: rustup show active-toolchain
       - name: build
-        run: env -u NOMO_DEV_BUILD tools/sign-macos.sh build out
+        run: |
+          env -u NOMO_DEV_BUILD tools/sign-macos.sh build out
+          tools/sign-macos.sh assemble out out/nomo-desktop-macos-unsigned.zip
       - name: check
         run: |
           want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
           test "$(lipo -archs out/nomo-darwin-arm64)" = arm64
           test "$(lipo -archs out/nomo-darwin-x86_64)" = x86_64
+          test "$(lipo -archs out/nomo-desktop-arm64)" = arm64
+          test "$(lipo -archs out/nomo-desktop-x86_64)" = x86_64
           # Run each file this host can run: x86_64 on Intel; both on arm64 (x86_64 under Rosetta).
           runnable=out/nomo-darwin-x86_64
           [ "$(uname -m)" = arm64 ] && runnable="out/nomo-darwin-arm64 $runnable"
@@ -256,9 +268,32 @@ jobs:
           for f in out/nomo-darwin-arm64 out/nomo-darwin-x86_64; do
             if otool -L "$f" | tail -n +2 | grep '\.framework/'; then echo "$f links a framework" >&2; exit 1; fi
           done
-          (cd out && shasum -a 256 nomo-darwin-arm64 nomo-darwin-x86_64 >nomo-darwin-unsigned.sha256 && cat nomo-darwin-unsigned.sha256)
+          (cd out && shasum -a 256 nomo-darwin-arm64 nomo-darwin-x86_64 nomo-desktop-macos-unsigned.zip >nomo-darwin-unsigned.sha256 && cat nomo-darwin-unsigned.sha256)
+      # The sign job's app steps with ad-hoc signatures (NOM-341): the inner nomo, then the app (strict, deep
+      # verify), the zip, the dmg (hdiutil) and its signature. Only the Developer ID, notarisation and stapling
+      # are left for the real run. Sizes go to the run summary.
+      - name: Nomo Desktop.app, ad-hoc
+        if: ${{ inputs.app-dry-run }}
+        run: |
+          tools/sign-macos.sh app out/nomo-desktop-macos-unsigned.zip - out-adhoc --unsigned
+          for f in out/nomo-desktop-macos-unsigned.zip out-adhoc/nomo-desktop-macos.zip out-adhoc/nomo-desktop-macos.dmg; do
+            echo "${f#*/} $(stat -f %z "$f") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      # The sign job's input: the two thin engines and the unsigned app, as the .sha256 lists them.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nomo-darwin-unsigned
-          path: out/
+          path: |
+            out/nomo-darwin-arm64
+            out/nomo-darwin-x86_64
+            out/nomo-desktop-macos-unsigned.zip
+            out/nomo-darwin-unsigned.sha256
           if-no-files-found: error
+      # To look at, never shipped: the dry run's ad-hoc app (open the zip's app, or the dmg) and its sums.
+      - if: ${{ inputs.app-dry-run }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-desktop-macos-adhoc
+          path: out-adhoc/
+          if-no-files-found: error
+          retention-days: 14

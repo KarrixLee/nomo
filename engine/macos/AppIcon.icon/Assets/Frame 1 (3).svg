@@ -1,0 +1,21 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g clip-path="url(#clip0_2135_2)">
+<mask id="mask0_2135_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="81" y="76" width="768" height="767">
+<path d="M821.462 95.4372C820.788 84.4121 811.298 75.9949 800.294 76.9478C615.589 92.9406 442.132 173.393 310.508 304.557C178.885 435.722 97.8281 608.898 81.1907 793.545C80.1994 804.546 88.5833 814.065 99.606 814.778L533.001 842.804C544.023 843.517 553.472 835.145 554.88 824.189C563.794 754.823 595.499 690.154 645.303 640.523C695.108 590.892 759.888 559.413 829.284 550.741C840.245 549.371 848.65 539.952 847.975 528.927L821.462 95.4372Z" fill="#8C8C8C"/>
+</mask>
+<g mask="url(#mask0_2135_2)">
+<ellipse cx="803.5" cy="788" rx="725.5" ry="714" fill="url(#paint0_radial_2135_2)"/>
+</g>
+</g>
+<defs>
+<radialGradient id="paint0_radial_2135_2" cx="0" cy="0" r="1" gradientTransform="matrix(-605.5 -585.5 596.44 -597.635 945 951)" gradientUnits="userSpaceOnUse">
+<stop stop-color="#3941FF"/>
+<stop offset="0.244705" stop-color="#7A9DFF"/>
+<stop offset="0.331847" stop-color="#B1A7FF"/>
+<stop offset="1" stop-color="#ED7C5A"/>
+</radialGradient>
+<clipPath id="clip0_2135_2">
+<rect width="1024" height="1024" rx="30" fill="white"/>
+</clipPath>
+</defs>
+</svg>

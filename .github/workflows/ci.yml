@@ -45,8 +45,12 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
+        # A pull request's HEAD is refs/pull/N/merge: its head merged into the base tip GitHub saw at checkout.
+        # Diff against that tip (HEAD^1), not the event's base.sha: base.sha is the tip at the PR's last push and
+        # goes stale when the base moves, so a release run's binaries commit on the base got blamed on the PR (#152).
         run: |
-          if [ "$EVENT" = pull_request ]; then base=$(git merge-base "$PR_BASE" HEAD)
+          if [ "$EVENT" = pull_request ]; then
+            if git rev-parse -q --verify HEAD^2 >/dev/null; then base=HEAD^1; else base=$(git merge-base "$PR_BASE" HEAD); fi
           elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then base=$BEFORE
           else base=$(git merge-base origin/main HEAD); fi
           tools/check-no-binaries.sh "$base" HEAD
@@ -394,6 +398,31 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/release-build.yml
+
+  # The release keeps its optional files from ever stopping the core release (NOM-341): release-build.yml only
+  # warns when one is missing. A `[spec-gate]` run must still catch it: each name below has to be among the dry run's
+  # artifacts, or this job fails. One entry per optional file; add new ones to the list.
+  optional-artifacts:
+    needs: release-build-dry-run
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact:
+          - nomo-desktop-macos-adhoc
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.artifact }}
+          path: got
+      - name: present
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          [ -n "$(ls -A got)" ] || { echo "::error title=Missing optional artifact::$ARTIFACT is empty: see release-build's steps for it" >&2; exit 1; }
+          ls -l got
 
   # The upgrade test (plan 6.7, NOM-231) on Linux x64: the released 2.5.4 (git tag) → this branch's engine
   # (a developer's build reporting 2.5.5) → 2.5.4 again, in a sandbox with the fake relay and phone. The
