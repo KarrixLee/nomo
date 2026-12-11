@@ -89,7 +89,7 @@ spec("BS-AG-169", "a turn that ended on its own, or a new turn, clears the stop 
 });
 
 spec("BS-AG-177", "through the real wrapper, queued replies are injected oldest first before a slow POST, and their receipts ride the next frame", { ...AGY, timeoutMs: 30_000 }, async (sb) => {
-  sb.relay.on("POST /v1/cc/event", { delayMs: 3_000 });
+  sb.relay.on("POST /v1/cc/event", { hang: true }); // held open: the entry's own POST timeout is the only way it ends
   const transcript = `/x/.gemini/antigravity-cli/brain/${CONV}/transcript_full.jsonl`;
   sb.record(CONV, { agent: "antigravity", ts: Date.now() - 1_000, turnStartedAt: 1_700_000_000 });
   queue(sb, "mid-second", "then this", 2);
@@ -98,7 +98,9 @@ spec("BS-AG-177", "through the real wrapper, queued replies are injected oldest 
 
   expect(r.exitCode).toBe(0);
   expect(r.stdout).toBe('{"injectSteps":[{"userMessage":"first this"},{"userMessage":"then this"}]}\n');
-  expect(r.ms).toBeLessThan(2_000);
+  // By order, not by a clock (NOM-399): an entry that printed only after its POST would have reached its
+  // POST timeout first, and the relay would have seen the request aborted before the wrapper returned.
+  expect(sb.relay.find("POST /v1/cc/event").filter((q) => q.abortedAt !== undefined || q.answeredAt !== undefined)).toEqual([]);
   expect(sb.ls("sessions").filter((n) => n.endsWith(".agy-inbox"))).toEqual([]);
   expect([sb.file(`sessions/${CONV}.mid-first0.agy-reply`).text, sb.file(`sessions/${CONV}.mid-second.agy-reply`).text]).toEqual(["d", "d"]);
 
