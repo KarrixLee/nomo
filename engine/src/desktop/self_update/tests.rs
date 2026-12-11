@@ -1385,4 +1385,26 @@ mod mac {
         assert!(matches!(mac.run(&source), Outcome::Updated { .. }));
         assert_eq!(mac.installed(), (Version::parse("2.5.10"), 1));
     }
+
+    /// The #169 review's leftovers: a dead run's stale `old.app` (an older app) beside the installed app, and a
+    /// dead run's forward swap parked as `.swap` with no app at the path. Put right under the lock before the
+    /// swap: the parked copy (not the stale `old.app`) goes back and is updated, and nothing is left beside it.
+    #[test]
+    fn a_dead_runs_leftovers_are_put_right_before_the_swap() {
+        let mac = mac("selfupd-mac-leftovers");
+        let apps = mac.bundle.parent().unwrap().to_owned();
+        let stale = apps.join(format!(
+            ".{}.99998.tmp",
+            crate::desktop::ids::MACOS_APP_BUNDLE
+        ));
+        std::fs::create_dir_all(&stale).unwrap();
+        let older = stand_in_app(&stale, "2.5.8", "gg.nomo.desktop");
+        std::fs::rename(older, stale.join("old.app")).unwrap();
+        let mut parked = mac.bundle.clone().into_os_string();
+        parked.push(".99999.swap");
+        std::fs::rename(&mac.bundle, &parked).unwrap();
+        let (source, _) = mac_host(&mac.signed(&sha(&mac.zip)), ok(&mac.zip));
+        assert!(matches!(mac.run(&source), Outcome::Updated { .. }));
+        assert_eq!(mac.installed(), (Version::parse("2.5.10"), 1));
+    }
 }

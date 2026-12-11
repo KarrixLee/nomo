@@ -358,20 +358,38 @@ fn a_stale_old_app_never_beats_another_runs_parked_copy() {
     mac.assert_untouched();
 }
 
-/// `apply` recovers first, under the lock, whatever its caller did: a dead run's parked copy (no app at the
-/// path) goes back and is then updated, with nothing left beside it.
+/// What `recover` never restores, pinned: a paired `old.app` that is not Nomo Desktop gives way to its run's own
+/// `.swap`; an `old.app` with no `.swap` of its run (an orphan, no app at the path) is never put back, and its dead
+/// work folder goes.
 #[test]
-fn apply_puts_a_dead_runs_swap_right_first() {
-    let mac = mac("macapp-apply-recovers");
+fn only_a_paired_old_app_of_ours_goes_back() {
+    let mac = mac("macapp-old-app-rules");
+    let parent = mac.bundle.parent().unwrap().to_owned();
+    let work = parent.join(format!(".{}.99999.tmp", ids::MACOS_APP_BUNDLE)); // pid 99999: a dead run's
+    std::fs::create_dir_all(&work).unwrap();
+    let other = stand_in_app(
+        &mac.tmp.path().join("build-other"),
+        "2.5.8",
+        "com.example.other",
+    );
+    std::fs::rename(other, work.join("old.app")).unwrap();
     let mut parked = mac.bundle.clone().into_os_string();
-    parked.push(".99999.swap"); // pid 99999 is above macOS's highest: a dead run's
+    parked.push(".99999.swap");
     std::fs::rename(&mac.bundle, &parked).unwrap();
-    let (zip, m) = mac.zip("gg.nomo.desktop", |_| {});
-    assert!(matches!(
-        mac.apply(&zip, &m, &test_checks()),
-        Ok(DesktopStart::Skipped)
-    ));
-    assert_eq!(mac.installed(), (Version::parse("2.5.10"), Vec::new()));
+    recover(&mac.bundle);
+    mac.assert_untouched();
+
+    let ours = stand_in_app(
+        &mac.tmp.path().join("build-orphan"),
+        "2.5.8",
+        "gg.nomo.desktop",
+    );
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::rename(ours, work.join("old.app")).unwrap();
+    std::fs::remove_dir_all(&mac.bundle).unwrap();
+    assert!(!stranded(&mac.bundle), "an orphan old.app is no install");
+    recover(&mac.bundle);
+    assert!(!mac.bundle.exists() && !work.exists());
 }
 
 /// The two-rename swap end to end (forced: APFS always exchanges): a good app goes in whole with nothing left

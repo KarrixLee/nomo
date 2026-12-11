@@ -20,7 +20,8 @@
 //!    `<app>.<pid>.swap` for a moment; a run killed there is put right by the next run's `mac_bundle::recover`.
 //!    The old app then moves to the work folder's `old.app`: with no app at the path, `recover` restores a dead
 //!    run's `old.app` instead of that same run's `.swap` (only its swap back cut off half way leaves both), and a
-//!    `.swap` otherwise. `apply` recovers first itself, so it never swaps beside a dead run's leftovers.
+//!    `.swap` otherwise. `nomo update` recovers under the lock it holds through `apply`, so a swap never runs
+//!    beside a dead run's leftovers.
 //! 4. Only when Nomo Desktop ran as the update began (one the user quit is never started): the new app is opened
 //!    with `/usr/bin/open -n -g` (Launch Services, as a login item or a double-click starts it), and the usual
 //!    handover follows: the new companion takes the slot and stops the older one (`claim_companion`). THE HEALTH
@@ -127,7 +128,8 @@ pub fn bundle_version(bundle: &Path) -> Option<Version> {
 
 /// THE STEP (see the module docs): replace `bundle` with the app in `zip` (already exactly the signed file),
 /// checked with `checks` ([`Checks::production`] outside the tests) and against `m`. `skip_start`: a test run,
-/// nothing is opened.
+/// nothing is opened. The caller has put right a dead run's leftovers under this same lock (`mac_bundle::recover`
+/// in `self_update::run_untraced`): the swap never runs beside them.
 ///
 /// # Errors
 ///
@@ -142,10 +144,6 @@ pub fn apply(
     skip_start: bool,
 ) -> Result<DesktopStart, ApplyError> {
     let install = |why: String| ApplyError::Install(io::Error::other(why));
-    // Under the lock, before anything looks or swaps, whatever the caller did first (`self_update`'s early
-    // recover is skipped when another changer holds the lock then): this swap never runs beside a dead run's
-    // leftovers, so at most one dead run's swap is ever left to recover (`mac_bundle::recover`).
-    mac_bundle::recover(bundle);
     if !can_replace(bundle) || !is_ours(bundle) {
         return Err(install(
             "the installed app is not a Nomo Desktop this account may replace".to_owned(),
@@ -230,7 +228,7 @@ pub fn apply(
         work.keep = true;
         Some(format!(
             "the old app could not be set aside, so the new app stays; the previous app is at {} until Nomo next \
-             changes the app",
+             changes the app. Open Nomo Desktop to start it again.",
             old.display()
         ))
     };
