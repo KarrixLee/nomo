@@ -59,7 +59,8 @@ jobs:
   # runnable binary exits 0 in silence, so a main without the release workflow's binaries is Nomo dead for
   # every agent with no error. On every push to main and every pull request into main: the three binaries
   # committed 100755 and nothing else in plugin/bin, SHA256SUMS matching, engine/, the toolchain and
-  # plugin.json unchanged since the binary commit (hence the full history), each runner's own binary
+  # plugin/ (bin/ aside: the Windows engine carries the plugin copy, NOM-378) unchanged since the binary commit
+  # (hence the full history), each runner's own binary
   # reporting plugin.json's version as a release build, and on macOS a strict-valid signature by the release
   # team (H79Y35YW74, or the repository variable NOMO_TEAM_ID when set) with the hardened runtime (NOM-266; RELEASE.md, "Each release" and
   # "One-time setup"). Red on the release pull request until the release workflow has committed the binaries

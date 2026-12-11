@@ -416,6 +416,7 @@ BS-AG-824  macOS-only (Nomo Desktop.app: ditto, codesign; Windows' install is BS
 BS-AG-825  macOS-only (Nomo Desktop.app: ditto, codesign; Windows' install is BS-AG-807)
 BS-AG-826  macOS-only (Nomo Desktop.app: ditto, codesign; Windows' install is BS-AG-807)
 BS-AG-827  macOS-only (Nomo Desktop.app: ditto, codesign; Windows' install is BS-AG-807)
+BS-AG-829  the refusal of an engine with no plugin copy: the Windows engine carries one (BS-AG-828)
 # Agent uninstalls: on Windows a bare `uninstall` removes OpenCode's stub, prints Claude Code's own removal command, then takes Nomo itself out (an OpenCode bridge running the installed engine is ended first; the install folder, the sign-in entry: BS-AG-809, BS-AG-812, BS-AG-813, BS-AG-817); `uninstall --opencode` removes OpenCode's stub (BS-AG-87, BS-AG-813 run there), Claude Code's and Codex's lines print the host's own command (BS-AG-84 runs there), the rest remove nothing.
 BS-AG-42  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there
 BS-AG-83  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there

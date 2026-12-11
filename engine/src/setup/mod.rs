@@ -15,6 +15,7 @@ pub mod agents;
 pub mod checkout;
 pub mod commands;
 pub mod ctx;
+pub mod engine_copy;
 pub mod flow;
 pub mod installed;
 pub mod jsonfile;

@@ -241,9 +241,10 @@ say "6. the npm package's SHA256SUMS is $tag's, and both Windows files match it"
 
 # 7. The build stamp of the tag's own tree (the archive above), by the tag's source-stamp.pl. The stamp covers
 #    engine/src, Cargo.toml, Cargo.lock, build.rs and rust-toolchain.toml only. Files the engine also compiles in
-#    from plugin/ and the repo root (skill texts, hooks.json) and engine/.cargo/config.toml are NOT in it; for
-#    those the tie is step 5 (the attestation names the commit the binaries were built from) and main's
-#    shipped-binaries check (engine/, the toolchain and plugin.json unchanged since the binary commit).
+#    from plugin/ and the repo root (the Windows engine's whole plugin copy, NOM-378; hooks.json) and
+#    engine/.cargo/config.toml are NOT in it; for those the tie is step 5 (the attestation names the commit the
+#    binaries were built from) and main's shipped-binaries check (engine/, the toolchain and plugin/ unchanged
+#    since the binary commit).
 stamp=$(G show "$commit:plugin/bin/BUILD_STAMP")
 [[ $stamp =~ ^[0-9a-z]{1,16}$ ]] || die "plugin/bin/BUILD_STAMP at $tag is not a build stamp: '$stamp'"
 source_stamp=$(perl "$work/src/tools/source-stamp.pl" "$work/src/engine")

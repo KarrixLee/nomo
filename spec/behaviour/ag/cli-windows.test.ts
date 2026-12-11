@@ -15,9 +15,9 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
+import { PLUGIN, PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
 import { INSTALLER, pluginCopy } from "./cli-kit";
 
 const WINDOWS = { ...INSTALLER, platforms: ["win32" as const] };
@@ -335,6 +335,36 @@ spec("BS-AG-813", "installer on Windows, OpenCode: `--opencode --from <plugin fo
   // Nothing installed: the bridge falls back to ~/.nomo's own engine (the stub written by that copy's leg).
   expect((await sb.exec([checkoutEngine, "setup", "opencode-install"], { env })).exitCode).toBe(0);
   expect(await importStub()).toBeGreaterThan(0);
+});
+
+spec("BS-AG-828", "installer on Windows, OpenCode: `--opencode --from-engine` (Nomo Desktop's runs, NOM-378) fills ~/.nomo from the plugin built into the engine, with no plugin folder anywhere: every file of plugin/ but bin/ byte for byte, the running engine in plugin\\bin, the .nomo-app marker; the stub points at that copy; the next run (the refresh after an update) swaps a whole copy in, so nothing of the old one stays", { ...WINDOWS, timeoutMs: 90_000 }, async (sb) => {
+  const p = profile(sb);
+  const env = { ...p.env, XDG_CONFIG_HOME: "" };
+  const r = await sb.exec([p.engine, "setup", "--opencode", "--from-engine", "--json"], { env });
+  expect([r.exitCode, rows(r.stdout)]).toEqual([0, [
+    { agent: "opencode", ok: true, action: "installed" },
+    { agent: "nomo", ok: true, action: "installed" },
+  ]]);
+  const copy = join(p.home, ".nomo", "plugin");
+  const sameAsPlugin = () => {
+    const files = (readdirSync(PLUGIN, { recursive: true }) as string[])
+      .filter((rel) => !rel.startsWith(`bin\\`) && rel !== "bin" && statSync(join(PLUGIN, rel)).isFile());
+    expect(files).toContain(join(".claude-plugin", "plugin.json"));
+    for (const rel of files) expect([rel, readFileSync(join(copy, rel)).equals(readFileSync(join(PLUGIN, rel)))]).toEqual([rel, true]);
+    expect(readFileSync(join(copy, "bin", "nomo-windows-x86_64.exe")).equals(readFileSync(p.engine))).toBe(true);
+  };
+  sameAsPlugin();
+  expect(readFileSync(join(p.home, ".nomo", ".nomo-app"), "utf8")).toContain("Copied from the plugin built into this engine, version ");
+  const root = realpathSync.native(copy).replaceAll("\\", "/");
+  expect(readFileSync(join(p.home, ".config", "opencode", "plugins", "nomo.js"), "utf8")).toContain(`from "file:///${root}/dist/opencode.js";`);
+
+  // The refresh after an update: the same run over the copy swaps a whole one in.
+  writeFileSync(join(copy, "dist", "stale.mjs"), "an older version's file");
+  const again = await sb.exec([p.engine, "setup", "--opencode", "--from-engine", "--json"], { env });
+  expect([again.exitCode, rows(again.stdout)[0]?.agent, rows(again.stdout)[0]?.ok]).toEqual([0, "opencode", true]);
+  expect(existsSync(join(copy, "dist", "stale.mjs"))).toBe(false);
+  sameAsPlugin();
+  expect(readdirSync(p.home).filter((n) => n.startsWith(".nomo"))).toEqual([".nomo"]);
 });
 
 spec("BS-AG-814", "installer on Windows, OpenCode through git: a ~/.nomo checkout one commit behind is fast-forwarded while its engine runs (the updater `nomo setup` starts is that file, and a bridge started from it before Nomo Desktop was installed): the changed .exe is moved into the git folder first, so the checkout ends clean, at the new commit, with the new engine, the bridge still running; the next update deletes what the last one moved; with no stub, setup's own pull (the install path) moves it aside too", { ...WINDOWS, timeoutMs: 150_000 }, async (sb) => {

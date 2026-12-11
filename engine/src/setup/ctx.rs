@@ -44,6 +44,24 @@ pub enum Checkout {
     Other,
 }
 
+/// The Nomo app's plugin copy that `~/.nomo` is filled from (instead of git).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppCopy {
+    /// `--from <folder>`: a plugin folder (the Mac app's `Contents/Resources/plugin`).
+    Dir(String),
+    /// `--from-engine`: the copy built into this engine (`engine_copy`, NOM-378): Nomo Desktop's runs on Windows.
+    Engine,
+}
+
+impl std::fmt::Display for AppCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AppCopy::Dir(dir) => f.write_str(dir),
+            AppCopy::Engine => f.write_str("the plugin built into this engine"),
+        }
+    }
+}
+
 /// `--approvals on|off` (Cursor only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnOff {
@@ -69,8 +87,8 @@ pub struct Ctx {
     /// `--ref`: pins the `~/.nomo` checkout to a branch or tag.
     pub git_ref: Option<String>,
     pub approvals: Option<OnOff>,
-    /// `--from <plugin folder>`: fill `~/.nomo` from the Nomo app's own copy instead of git.
-    pub from: Option<String>,
+    /// `--from <plugin folder>` or `--from-engine`: fill `~/.nomo` from the Nomo app's own copy instead of git.
+    pub from: Option<AppCopy>,
     /// `--sha256 <engine>,<companion>`: what the Windows installer checks its two bundled files against
     /// (`windows::expected_hashes`), in place of the npx bootstrap's `NOMO_AI_SHA256`.
     pub hashes: Option<String>,

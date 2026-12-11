@@ -217,8 +217,8 @@ jobs:
           (cd out-setup && sha256sum Nomo-Desktop-Setup-*.exe >nomo-desktop-setup-windows-x86_64.sha256 && cat nomo-desktop-setup-windows-x86_64.sha256)
       # The installer on this runner, silent: /DIR elsewhere refused, then install over the last release's files
       # (plugin/bin, an upgrade in place over a running Nomo Desktop), install again, uninstall; files, the running
-      # build, plugin copy, Run value, Start-menu shortcut and Settings > Apps entry checked each time
-      # (tools/test-windows-installer.sh). The runner's account is an administrator with UAC on, which `nomo setup`
+      # build, no plugin copy (the engine carries it, NOM-378), Run value, Start-menu shortcut and Settings > Apps
+      # entry checked each time (tools/test-windows-installer.sh). The runner's account is an administrator with UAC on, which `nomo setup`
       # refuses without the override; a user's Setup never elevates.
       - name: installer test
         id: installer-test
@@ -288,7 +288,7 @@ jobs:
             setup_budget=6291456
             echo "$(basename "$setup_file") $setup bytes; budget $setup_budget bytes (6 MiB)" | tee -a "$GITHUB_STEP_SUMMARY"
             if [ "$setup" -gt "$setup_budget" ]; then
-              echo "::warning title=Windows installer size::$(basename "$setup_file") is $setup bytes, over its $setup_budget-byte budget (NOM-341: what went into it besides the two programs and the plugin copy?)"
+              echo "::warning title=Windows installer size::$(basename "$setup_file") is $setup bytes, over its $setup_budget-byte budget (NOM-341: what went into it besides the two programs?)"
             fi
           fi
           exit "$status"

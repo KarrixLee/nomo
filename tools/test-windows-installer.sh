@@ -8,11 +8,11 @@
 # 2. Setup with /DIR= elsewhere is refused (exit 7) and installs nothing; so is an elevated Setup (the runner's
 #    account) without NOMO_ALLOW_ELEVATED, in the installer's words. Then Setup, silent: the programs and the
 #    stamp of THIS build in %LOCALAPPDATA%\Programs\Nomo Desktop, exactly one Nomo Desktop running and it is this
-#    build (companion.pid), the plugin copy (no bin/), the Start-menu shortcut and the Settings > Apps entry; and
-#    Setup's log shows Nomo Desktop started only after the plugin copy was written.
+#    build (companion.pid), no plugin copy (the engine carries it, NOM-378), the Start-menu shortcut and the
+#    Settings > Apps entry; and Setup's log shows Nomo Desktop started only after the programs were installed.
 # 3. Setup again, silent: Inno's own upgrade over its install. The same checks.
 # 4. A Run value as a paired Nomo Desktop writes it, then the uninstaller, silent: no Nomo Desktop running, the
-#    programs, the plugin copy, the folder, the Run value, the shortcut and the entry gone; the state folder stays.
+#    programs, the folder, the Run value, the shortcut and the entry gone; the state folder stays.
 #
 # Machine-wide: it installs into this account and runs Nomo Desktop. CI runners only, never a developer's PC.
 set -euo pipefail
@@ -46,18 +46,17 @@ setup_silent() {
   local log=$1
   "$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/LOG=$(cygpath -w "$logs/$log.log")" || fail "Setup ($log) exited with $?"
 }
-# Setup's log, in order: the engine installed the programs without starting anything, Inno copied the plugin copy,
-# and only then did the installed engine start Nomo Desktop (its first launch reads {app}\plugin).
+# Setup's log, in order: the engine installed the programs without starting anything, Inno wrote its files, and
+# only then did the installed engine start Nomo Desktop.
 started_after_files() {
-  local step=$1 log="$logs/$2.log" installed copied starting started
+  local step=$1 log="$logs/$2.log" installed starting started
   line() { grep -n -- "$1" "$log" | sed -n "${2}p" | cut -d: -f1; }
   installed=$(line '"action":"installed"' 1)
-  copied=$(line 'Dest filename: .*\\plugin\\\.claude-plugin\\plugin\.json' '$')
   starting=$(line 'files in place; starting Nomo Desktop' 1)
   started=$(line '"action":"started"' 1)
-  { [ -n "$installed" ] && [ -n "$copied" ] && [ -n "$starting" ] && [ -n "$started" ] &&
-    [ "$installed" -lt "$copied" ] && [ "$copied" -lt "$starting" ] && [ "$starting" -lt "$started" ]; } ||
-    fail "$step: Setup's log is not install (line ${installed:-none}) < plugin copy (${copied:-none}) < start (${starting:-none}, started ${started:-none})"
+  { [ -n "$installed" ] && [ -n "$starting" ] && [ -n "$started" ] &&
+    [ "$installed" -lt "$starting" ] && [ "$starting" -lt "$started" ]; } ||
+    fail "$step: Setup's log is not install (line ${installed:-none}) < start (${starting:-none}, started ${started:-none})"
 }
 installed() {
   local step=$1
@@ -67,8 +66,7 @@ installed() {
   reg query "$entry" /v UninstallString >/dev/null || fail "$step: no Settings > Apps entry ($entry)"
   reg query "$entry" /v DisplayVersion | grep -q "${build%% *}" || fail "$step: the entry's DisplayVersion is not ${build%% *}"
   test -f "$shortcut" || fail "$step: no Start-menu shortcut"
-  test -f "$app/plugin/.claude-plugin/plugin.json" || fail "$step: no plugin copy in $app_w\\plugin"
-  [ ! -e "$app/plugin/bin" ] || fail "$step: the plugin copy has a bin folder"
+  [ ! -e "$app/plugin" ] || fail "$step: $app_w\\plugin exists (the engine carries the plugin copy, NOM-378)"
   settle 1
   # The one running is THIS build's (its pidfile, `<pid> <version> <stamp>`), not an older one that kept the slot.
   local running=

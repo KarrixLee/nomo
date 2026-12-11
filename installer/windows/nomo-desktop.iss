@@ -5,18 +5,16 @@
 ;   engine runs from there with a plain argv (`setup --desktop-only --json --sha256 <engine>,<companion>`). It copies
 ;   both into %LOCALAPPDATA%\Programs\Nomo Desktop and checks each copy there against the hash baked in below; it
 ;   starts nothing. Inno then writes its own files (below), and only then does the installed engine start Nomo
-;   Desktop (`setup --desktop-only --start-only --json`), which owns the Run value and the first launch: its first
-;   launch reads {app}\plugin, so that must be complete first. Over a running copy (an upgrade) the engine renames
-;   the running programs aside, the old Nomo Desktop runs on until the new one starts and asks it to stop
-;   (`companion.stop`): the path never changes, so the tray icon's identity and the user's Run value survive. One
-;   install path for this installer and `npx nomo-ai` alike (`desktop::install`).
-; - Inno itself adds only the Start-menu shortcut, its uninstaller, the Settings > Apps entry, and {app}\plugin: the
-;   plugin as git has it, without bin/ (the same as the Mac app's Resources/plugin), which Nomo Desktop's first launch
-;   fills ~/.nomo from (`nomo setup --from`). It never holds a program and no hook names it.
+;   Desktop (`setup --desktop-only --start-only --json`), which owns the Run value and the first launch. Over a
+;   running copy (an upgrade) the engine renames the running programs aside, the old Nomo Desktop runs on until the
+;   new one starts and asks it to stop (`companion.stop`): the path never changes, so the tray icon's identity and
+;   the user's Run value survive. One install path for this installer and `npx nomo-ai` alike (`desktop::install`).
+; - Inno itself adds only the Start-menu shortcut, its uninstaller and the Settings > Apps entry. No plugin copy
+;   (NOM-378): the engine carries one (`nomo setup --from-engine`, what Nomo Desktop fills ~/.nomo from), so every
+;   update of the engine, signed self-update included, updates it in the same file.
 ; - Uninstall: a copy of the installed engine (the installed one cannot delete its own running file) runs
 ;   `setup uninstall --desktop-only --json`: Nomo Desktop and the helper stopped, the Run value and the engine's files
-;   removed. Then Inno removes the plugin copy, the shortcut, its entry and the folder. The pairing and the state
-;   folder stay.
+;   removed. Then Inno removes the shortcut, its entry and the folder. The pairing and the state folder stay.
 ; - No shell, ever: Exec and ExecAndCaptureOutput start the program by its path (CreateProcess). Bitdefender's
 ;   behaviour engine flagged nomo.exe at the end of a PowerShell -> cmd chain on the owner's PC (NOM-331).
 ; - Per user, never elevated (PrivilegesRequired=lowest): Nomo Desktop and the helper must run as the user.
@@ -38,9 +36,6 @@
 #endif
 #ifndef EngineSha
   #error Pass /DEngineSha=<SHA-256 of the engine>
-#endif
-#ifndef PluginDir
-  #error Pass /DPluginDir=<the plugin folder as git has it, without bin>
 #endif
 #ifndef DesktopSha
   #error Pass /DDesktopSha=<SHA-256 of Nomo Desktop>
@@ -85,11 +80,9 @@ OutputBaseFilename=Nomo-Desktop-Setup-{#AppVersion}
 ; Unpacked only on demand, into Setup's temp folder (PrepareToInstall), for the engine to install.
 Source: "{#EngineExe}"; Flags: dontcopy
 Source: "{#DesktopExe}"; Flags: dontcopy
-; The plugin copy for first launch; Inno installs and uninstalls it.
-Source: "{#PluginDir}\*"; DestDir: "{app}\plugin"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
-; Each install brings the whole plugin copy: nothing of an older version's stays behind.
+; The plugin copy test builds before NOM-378 put here: the engine carries it now.
 Type: filesandordirs; Name: "{app}\plugin"
 
 [Dirs]
@@ -174,7 +167,7 @@ begin
     Result := 'Nomo Desktop could not be installed.' + #13#10#13#10 + Why;
 end;
 
-// After every file is in place (the plugin copy included): the installed engine starts Nomo Desktop. The install
+// After every file is in place: the installed engine starts Nomo Desktop. The install
 // stands either way; a failure is logged and said, and opening Nomo Desktop from Start starts it.
 procedure CurStepChanged(CurStep: TSetupStep);
 var
