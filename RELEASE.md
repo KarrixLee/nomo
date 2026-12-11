@@ -673,11 +673,12 @@ The public keys are compiled into `engine/src/desktop/update_keys.rs` (`MAIN_KEY
 
 The release build checks the main key. `nomo --update-keys` prints `configured` (a real P-256 point),
 `placeholder` (all zeros) or `invalid` (anything else: a mistyped paste), and the `update keys` step of
-`release-build.yml`'s windows job passes only `configured`. `NOMO_UPDATE_KEYS: required`, at the top of
-`release-build.yml`, is the only value the step takes. The old `warn` mode (a placeholder passed with a
-warning, for a 2.5.8 before the key) is gone: never bring it back. A release that lost the key, say through
-a merge that brings back the zeros, would leave installed copies unable to update, with no error at release
-time.
+`release-build.yml`'s windows job passes only `configured`; the macos job's `check` step requires
+`configured` from each Mac engine it can run. `NOMO_UPDATE_KEYS: required`, at the top of
+`release-build.yml`, is the only value the windows step takes. The old `warn` mode (a placeholder passed with
+a warning, for a 2.5.8 before the key) is gone: never bring it back. Without these checks, a release that lost
+the key (say, a merge that brings back the zeros) would leave installed copies unable to update, with no
+error at release time; the `update keys` checks are what stop it.
 
 - **Before the first signing:** check one real attestation. The first `release/2.5.8` run after #137 attests its
   binaries; on a clean checkout of that branch, run
