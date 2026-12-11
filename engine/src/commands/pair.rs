@@ -44,7 +44,8 @@ use crate::hook::notify_wire::{
 };
 use crate::wire::relay::{self, Auth, HeaderValue, Method, RelayClient, Request};
 
-/// The production worker (`DEFAULT_WORKER_URL`). Override with `NOMO_WORKER_URL` (wrangler dev, staging).
+/// The production worker (`DEFAULT_WORKER_URL`). A developer's build only: override with `NOMO_WORKER_URL`
+/// (wrangler dev, staging); a release build always pairs here (NOM-389).
 pub const DEFAULT_WORKER_URL: &str = "https://api.nomo.gg";
 /// `POLL_INTERVAL_MS`.
 const POLL_INTERVAL: Duration = Duration::from_millis(3000);
@@ -112,11 +113,13 @@ fn fail(what: &str) -> i32 {
 struct PairEnv {
     paths: StatePaths,
     seams: Seams,
-    /// `NOMO_WORKER_URL ?? DEFAULT_WORKER_URL`, one trailing `/` removed.
+    /// `NOMO_WORKER_URL ?? DEFAULT_WORKER_URL`, one trailing `/` removed. The variable: a developer's build
+    /// only.
     worker_url: String,
     home: String,
     codex_home: String,
-    /// `NOMO_NO_OPEN=1`: never launch a browser (tests, headless).
+    /// `NOMO_NO_OPEN=1`: never launch a browser (tests; a developer's build only, headless users have
+    /// `pair --show-code`).
     no_open: bool,
 }
 

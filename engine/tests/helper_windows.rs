@@ -34,8 +34,13 @@ struct Rig {
 impl Rig {
     /// `None` in a release-kind build, so these tests pass there without running: the fast seams work in a
     /// developer's build only (NOM-389). CI runs them as `NOMO_DEV_BUILD=1 cargo test --test helper_windows`.
+    #[expect(
+        clippy::print_stderr,
+        reason = "a skipped test says so: libtest has no skip, and a silent pass would read as a run"
+    )]
     fn new(tag: &str) -> Option<Self> {
         if !nomo::hook::shim_upkeep::DEV_BUILD {
+            eprintln!("skipped: release-kind build; run with NOMO_DEV_BUILD=1");
             return None;
         }
         let sandbox = support::Sandbox::new(&format!("helper-win-{tag}"));

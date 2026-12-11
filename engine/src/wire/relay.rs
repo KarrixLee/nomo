@@ -440,7 +440,8 @@ fn builder() -> reqwest::ClientBuilder {
     install_tls_provider();
     reqwest::Client::builder()
         .use_rustls_tls()
-        .https_only(false) // a local relay (tests, NOMO_WORKER_URL) is plain http, as today
+        // A local relay (tests; `NOMO_WORKER_URL`, a developer's build only) is plain http, as today.
+        .https_only(false)
         .redirect(reqwest::redirect::Policy::none())
 }
 
@@ -459,7 +460,7 @@ fn builder() -> reqwest::ClientBuilder {
 /// already treats as down (the hold's LAN poll allows 250 ms in all). The one connect that can succeed
 /// late is a `localhost` dev relay on a loaded Windows machine, where the IPv4 fallback starts at ~300 ms
 /// and can pass 500 ms. The helper's LAN peers and the test relays use 127.0.0.1, so only a hand-set
-/// `NOMO_WORKER_URL=http://localhost:…` can hit it.
+/// `NOMO_WORKER_URL=http://localhost:…` (a developer's build only) can hit it.
 const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Is `url`'s host this machine: `localhost`, 127.0.0.0/8 or `::1` (an IPv4-mapped one included)?

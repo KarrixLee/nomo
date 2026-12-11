@@ -873,6 +873,68 @@ mod tests {
         }
     }
 
+    /// NOM-389: every `"NOMO_…"` literal in the engine's source is a test seam ([`is_test_seam`]) or on this
+    /// keep-list, so a new variable cannot be read in a release build until someone decides it should be.
+    #[test]
+    fn every_nomo_variable_in_the_engine_is_a_seam_or_kept() {
+        const KEPT: [&str; 17] = [
+            // Read in a release build on purpose: the state folder (the shell launchers read it too), the
+            // markers our own launchers set for their children, the user's settings.
+            "NOMO_CC_DIR",
+            "NOMO_HOOK_PPID",
+            "NOMO_AGY_SYNC",
+            "NOMO_AI_*",
+            "NOMO_DISABLE_AUTOUPDATE",
+            "NOMO_ALLOW_ELEVATED",
+            // Gated on their own (`SEAMS_HONOURED`, `DEV_BUILD`), or test code only.
+            "NOMO_AGY_BIN",
+            "NOMO_UPDATE_MANIFEST_URL",
+            "NOMO_CQ_*",
+            // Compile time (`env!`), never read from a running process.
+            "NOMO_DEV_BUILD",
+            "NOMO_PLUGIN_VERSION",
+            "NOMO_OS_ARCH",
+            "NOMO_BUILD_STAMP",
+            "NOMO_VERSION",
+            // The tests' own examples of names that are not seams.
+            "NOMO_TESTS",
+            "NOMO_WORKER_URL_X",
+            "NOMO_SOME_FUTURE_SETTING",
+        ];
+        let kept = |name: &str| {
+            KEPT.iter().any(|k| {
+                k.strip_suffix('*')
+                    .map_or(*k == name, |prefix| name.starts_with(prefix))
+            })
+        };
+        let mut dirs = vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        let (mut seen, mut ungated) = (0, Vec::new());
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // A piece between two quotes that is wholly a variable name is that literal.
+                    for name in text.split('"').filter(|p| {
+                        p.len() > 5
+                            && p.starts_with("NOMO_")
+                            && p.bytes()
+                                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                    }) {
+                        seen += 1;
+                        if !is_test_seam(name) && !kept(name) {
+                            ungated.push(format!("{name} ({})", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen > 100, "found only {seen} names");
+        assert!(ungated.is_empty(), "neither a seam nor kept: {ungated:?}");
+    }
+
     #[cfg(unix)] // HOME, `/` roots, modes and links: Unix paths
     #[test]
     fn the_guard_checks_the_root_then_its_folders_and_tightens_them() -> std::io::Result<()> {
