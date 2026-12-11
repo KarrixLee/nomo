@@ -26,6 +26,12 @@
 //! WHERE: `~/Applications/Nomo Desktop.app`, unless `/Applications/Nomo Desktop.app` is already there (a .dmg
 //! install): replaced there when this user may, else left as it is. Never a second copy, never sudo.
 //!
+//! WHAT IS ALREADY THERE is trusted only as far as it proves: a symbolic link is never followed, replaced or
+//! removed; a bundle whose `CFBundleIdentifier` is not Nomo Desktop's is another app and is never replaced,
+//! removed or started; what a copy says about itself (this build, a newer version) counts only when it passes the
+//! signature requirement; and nothing is started (`open`) that does not pass it. The identifier alone (unsigned)
+//! decides only what `uninstall` and a replace may delete, so a developer's own build still goes.
+//!
 //! Compiled on every system so the flow and its tests build everywhere; only macOS runs it.
 
 use std::io;
@@ -63,6 +69,8 @@ const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
 const RELEASES_SEAM: &str = "NOMO_TEST_APP_RELEASES";
 const SYSTEM_APPS_SEAM: &str = "NOMO_TEST_SYSTEM_APPS";
 const ADHOC_SEAM: &str = "NOMO_TEST_APP_ADHOC";
+/// A smaller download cap, so a case can send a body over it.
+const MAX_ZIP_SEAM: &str = "NOMO_TEST_APP_MAX_ZIP";
 
 /// The code-signing requirement a downloaded Nomo Desktop must meet: Apple's Developer ID Application chain,
 /// Nomo's team, the app's identifier.
@@ -114,6 +122,7 @@ pub struct Source {
     /// A local stand-in release host (the seam): plain http to it, redirects only within it.
     stand_in: bool,
     adhoc: bool,
+    max_zip: u64,
 }
 
 impl Source {
@@ -134,6 +143,9 @@ impl Source {
                 .join("Applications")
                 .join(ids::MACOS_APP_BUNDLE),
             adhoc: seam(ADHOC_SEAM).as_deref() == Some("1"),
+            max_zip: seam(MAX_ZIP_SEAM)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(MAX_ZIP),
         }
     }
 
@@ -166,17 +178,41 @@ impl Source {
 
 /// What is at the install location now.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "five separate facts about one bundle, each read on its own by `decide` and `left`; no state machine"
+)]
 pub struct Found {
     pub app: PathBuf,
     pub exists: bool,
-    /// This user may replace it (rename it away and another in: the folder and the bundle are writable, and it
-    /// is no symbolic link).
+    /// A symbolic link (to this): never followed, replaced or removed. Every field below is false or `None`.
+    pub link: Option<PathBuf>,
+    /// Its `CFBundleIdentifier` is Nomo Desktop's. Unsigned: it only keeps another app safe from us.
+    pub ours: bool,
+    /// This user may replace it (rename it away and another in: the folder and the bundle are writable).
     pub writable: bool,
+    /// It passes the signature requirement ([`Source::requirement`]); not asked by `uninstall`.
+    pub signed: bool,
     /// Its `Contents/MacOS/nomo` is byte for byte the engine running this (the release puts the very
-    /// `nomo-darwin` inside the app), so it is this release's app.
+    /// `nomo-darwin` inside the app), so it is this release's app. Not asked by `uninstall`.
     pub this_build: bool,
     /// Its `CFBundleShortVersionString`.
     pub version: Option<String>,
+}
+
+impl Found {
+    /// Why `uninstall` leaves it: a link, another app, or only an administrator may remove it.
+    fn left(&self) -> Option<Kept> {
+        if let Some(target) = &self.link {
+            Some(Kept::Link(target.clone()))
+        } else if !self.ours {
+            Some(Kept::NotOurs)
+        } else if !self.writable {
+            Some(Kept::Locked)
+        } else {
+            None
+        }
+    }
 }
 
 /// Why an installed copy is left as it is.
@@ -186,6 +222,10 @@ pub enum Kept {
     Newer(String),
     /// In `/Applications`, and only an administrator may replace it.
     Locked,
+    /// Another app named Nomo Desktop (its identifier is not ours).
+    NotOurs,
+    /// The location is a symbolic link (to this).
+    Link(PathBuf),
 }
 
 /// What to do.
@@ -211,8 +251,9 @@ pub fn location(src: &Source) -> PathBuf {
     }
 }
 
-/// THE DECISION. Nothing there: install. This release's app: keep it. A newer version: never taken back down.
-/// One this user cannot replace: left (never sudo, never a second copy). Anything else is replaced.
+/// THE DECISION. Nothing there: install. A link or another app: left alone. Nomo's signed copy of this release:
+/// keep it; of a newer version: never taken back down (unsigned, neither claim counts). One this user cannot
+/// replace: left (never sudo, never a second copy). Any other copy of Nomo Desktop is replaced.
 pub fn decide(found: &Found, mine: &str) -> Plan {
     let keep = |why| Plan::Keep {
         app: found.app.clone(),
@@ -224,10 +265,17 @@ pub fn decide(found: &Found, mine: &str) -> Plan {
             replace: false,
         };
     }
-    if found.this_build {
+    if let Some(target) = &found.link {
+        return keep(Kept::Link(target.clone()));
+    }
+    if !found.ours {
+        return keep(Kept::NotOurs);
+    }
+    if found.signed && found.this_build {
         return keep(Kept::ThisBuild);
     }
-    if let Some(v) = &found.version
+    if found.signed
+        && let Some(v) = &found.version
         && crate::base::version::version_outranks(v, Some(mine))
     {
         return keep(Kept::Newer(v.clone()));
@@ -241,17 +289,29 @@ pub fn decide(found: &Found, mine: &str) -> Plan {
     }
 }
 
-/// Look at `app`.
-pub fn look(app: &Path) -> Found {
+/// Look at `app`; `check`: also its signature and whether it is this build (an install asks, `uninstall` not).
+pub fn look(app: &Path, check: Option<&Source>) -> Found {
     let meta = std::fs::symlink_metadata(app);
     let exists = meta.is_ok();
-    let link = meta.as_ref().is_ok_and(fsx::is_link);
+    let link = meta.as_ref().is_ok_and(fsx::is_link).then(|| {
+        std::fs::read_link(app).unwrap_or_else(|_| PathBuf::from("a target it does not show"))
+    });
+    let real = exists && link.is_none();
+    let ours = real
+        && crate::base::version::bundle_string(app, "CFBundleIdentifier").as_deref()
+            == Some(ids::BUNDLE_ID);
+    let signed = ours && check.is_some_and(|src| signature(src, app, false).is_ok());
     Found {
         app: app.to_owned(),
         exists,
-        writable: exists && !link && writable(app) && app.parent().is_some_and(writable),
-        this_build: exists && !link && same_engine(app),
-        version: crate::base::version::bundle_version(app),
+        link,
+        ours,
+        writable: real && writable(app) && app.parent().is_some_and(writable),
+        signed,
+        this_build: signed && same_engine(app),
+        version: real
+            .then(|| crate::base::version::bundle_version(app))
+            .flatten(),
     }
 }
 
@@ -268,15 +328,43 @@ fn writable(path: &Path) -> bool {
 }
 
 /// Is `<app>/Contents/MacOS/nomo` the running engine, byte for byte? Sizes first, so another build costs one
-/// `stat`.
+/// `stat`; then both in 64 KiB pieces, never two whole ~15 MB files in memory.
 fn same_engine(app: &Path) -> bool {
+    use std::io::Read as _;
+    const PIECE: usize = 64 * 1024;
     let inner = app.join("Contents").join("MacOS").join(ids::ENGINE_BINARY);
     let Ok(me) = std::env::current_exe() else {
         return false;
     };
-    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
-    size(&inner).is_some_and(|n| Some(n) == size(&me))
-        && matches!((std::fs::read(&inner), std::fs::read(&me)), (Ok(a), Ok(b)) if a == b)
+    let open = |p: &Path| {
+        let file = std::fs::File::open(p).ok()?;
+        let size = file.metadata().ok()?.len();
+        Some((file, size))
+    };
+    let (Some((mut theirs, size)), Some((mut mine, my_size))) = (open(&inner), open(&me)) else {
+        return false;
+    };
+    if size != my_size {
+        return false;
+    }
+    let (mut their_piece, mut my_piece) = (vec![0_u8; PIECE], vec![0_u8; PIECE]);
+    let mut left = size;
+    while left > 0 {
+        let len = usize::try_from(left).map_or(PIECE, |l| l.min(PIECE));
+        let (Some(their_piece), Some(my_piece)) =
+            (their_piece.get_mut(..len), my_piece.get_mut(..len))
+        else {
+            return false;
+        };
+        if theirs.read_exact(their_piece).is_err()
+            || mine.read_exact(my_piece).is_err()
+            || their_piece != my_piece
+        {
+            return false;
+        }
+        left = left.saturating_sub(u64::try_from(len).unwrap_or(u64::MAX));
+    }
+    true
 }
 
 /// The temp folder name prefix beside the location: `.<app>.<pid>.tmp` (hidden in Finder), the
@@ -333,7 +421,7 @@ fn download(src: &Source, version: &str, to: &Path, want: &str) -> Result<(), St
                 &url,
                 |next| src.may_fetch(next),
                 &mut sink,
-                MAX_ZIP,
+                src.max_zip,
                 DOWNLOAD_WAIT,
                 DOWNLOAD_STALL,
             ))
@@ -404,22 +492,22 @@ fn unpack(zip: &Path, dir: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// `codesign --verify --strict` of `app` against [`Source::requirement`]; `deep`: every nested program too.
+fn signature(src: &Source, app: &Path, deep: bool) -> Result<(), String> {
+    let requirement = format!("={}", src.requirement());
+    let mut args: Vec<&std::ffi::OsStr> = vec!["--verify".as_ref(), "--strict".as_ref()];
+    if deep {
+        args.push("--deep".as_ref());
+    }
+    args.extend::<[&std::ffi::OsStr; 3]>(["-R".as_ref(), requirement.as_ref(), app.as_os_str()]);
+    run("/usr/bin/codesign", &args)
+        .map_err(|e| format!("its signature is not Nomo's (Developer ID, team {TEAM_ID}): {e}"))
+}
+
 /// The signature checks (see the module comment): every file sealed, signed by Nomo's team as Nomo Desktop,
 /// accepted by Gatekeeper.
 fn verify(src: &Source, app: &Path) -> Result<(), String> {
-    let requirement = format!("={}", src.requirement());
-    run(
-        "/usr/bin/codesign",
-        &[
-            "--verify".as_ref(),
-            "--deep".as_ref(),
-            "--strict".as_ref(),
-            "-R".as_ref(),
-            requirement.as_ref(),
-            app.as_os_str(),
-        ],
-    )
-    .map_err(|e| format!("its signature is not Nomo's (Developer ID, team {TEAM_ID}): {e}"))?;
+    signature(src, app, true)?;
     if src.adhoc {
         return Ok(());
     }
@@ -532,17 +620,28 @@ impl Ctx {
             Checksum::Sha256(h) => h.as_str(),
         };
         let src = Source::from_env(&crate::base::paths::process_env, &self.home);
-        let found = look(&location(&src));
+        // One changer of the location at a time, from the look to the swap: two `npx nomo-ai` at once, or one
+        // and Nomo Desktop's own update (`desktop::update::install_lock`: the same `setup.lock`). None in a dry run.
+        let lock = self
+            .setup_lock(super::checkout::LOCK_WAIT)
+            .map_err(|f| format!("{} {}", f.error, f.hint))?;
+        let found = look(&location(&src), Some(&src));
         let done = match decide(&found, self.version) {
             Plan::Keep { app, why } => {
                 self.say(&format!("  {}", kept_line(&app, &why)));
-                if why == Kept::ThisBuild {
-                    Done::AlreadyInstalled
-                } else {
-                    Done::Skipped(match why {
-                        Kept::Newer(_) => "a newer Nomo Desktop is installed",
-                        _ => "only an administrator can replace the installed Nomo Desktop",
-                    })
+                match why {
+                    Kept::ThisBuild => Done::AlreadyInstalled,
+                    Kept::Newer(_) => Done::Skipped("a newer Nomo Desktop is installed"),
+                    Kept::Locked => Done::Skipped(
+                        "only an administrator can replace the installed Nomo Desktop",
+                    ),
+                    // Not Nomo's: never started either.
+                    Kept::NotOurs => {
+                        return Ok(Done::Skipped("a different app is named Nomo Desktop"));
+                    }
+                    Kept::Link(_) => {
+                        return Ok(Done::Skipped("the Nomo Desktop location is a link"));
+                    }
                 }
             }
             Plan::Install { app, replace } => {
@@ -557,10 +656,6 @@ impl Ctx {
                     self.say(&format!("  {} start Nomo Desktop", self.dim("would")));
                     return Ok(Done::WouldInstall);
                 }
-                // Two `npx nomo-ai` at once would race on the location: one changer at a time, as on Windows.
-                let lock = self
-                    .setup_lock(super::checkout::LOCK_WAIT)
-                    .map_err(|f| format!("{} {}", f.error, f.hint))?;
                 self.say(&format!("  {} download {url}", self.dim("$")));
                 self.say(&format!(
                     "  {} check its SHA-256 and its signature (Developer ID, team {TEAM_ID})",
@@ -573,7 +668,6 @@ impl Ctx {
                     swap_in(&new, &app, replace)?;
                 }
                 drop(tmp);
-                drop(lock);
                 self.say(&format!(
                     "  {} {} {}",
                     self.dim("$"),
@@ -587,14 +681,23 @@ impl Ctx {
                 }
             }
         };
-        self.start_mac_app(&found.app)?;
+        // Free before the start: the app's own first run takes it too.
+        drop(lock);
+        self.start_mac_app(&src, &found.app)?;
         Ok(done)
     }
 
     /// Start `app` through Launch Services unless this release's Nomo Desktop already runs; a test run starts
-    /// nothing (`NOMO_SKIP_WATCHDOG=1`, as on Windows).
-    fn start_mac_app(&self, app: &Path) -> Result<(), String> {
+    /// nothing (`NOMO_SKIP_WATCHDOG=1`, as on Windows). Never a copy that is not signed as Nomo Desktop.
+    fn start_mac_app(&self, src: &Source, app: &Path) -> Result<(), String> {
         if self.dry {
+            return Ok(());
+        }
+        if signature(src, app, false).is_err() {
+            self.say(&format!(
+                "  {}: not Nomo's signature; left alone and not started",
+                app.display()
+            ));
             return Ok(());
         }
         let seams = crate::base::seams::Seams::from_env(&crate::base::paths::process_env);
@@ -626,61 +729,66 @@ impl Ctx {
         Ok(())
     }
 
-    /// `uninstall` on macOS: Nomo Desktop quit, then every copy at the two locations this user may remove,
-    /// deleted; Nomo's record that it added the login item forgotten, so a reinstall adds it again. The login
-    /// item itself is the app's own (`SMAppService.mainApp`, registered by the app, never by `nomo`), which
-    /// macOS ties to the app bundle; whether Login Items drops its row at once is for the device pass.
-    /// `None`: no Nomo Desktop at either location.
-    pub fn remove_mac_app(&self) -> Option<Result<Vec<String>, String>> {
+    /// `uninstall` on macOS: Nomo Desktop quit, then every copy of it at the two locations this user may remove,
+    /// deleted; Nomo's record that it added the login item forgotten, so a reinstall adds it again. A link, or
+    /// another app by that name, is left alone. The login item itself is the app's own (`SMAppService.mainApp`,
+    /// registered by the app, never by `nomo`), which macOS ties to the app bundle; whether Login Items drops its
+    /// row at once is for the device pass. `None`: nothing at either location. `Ok`: its lines, and whether a
+    /// copy was (would be) removed.
+    pub fn remove_mac_app(&self) -> Option<Result<(Vec<String>, bool), String>> {
         let src = Source::from_env(&crate::base::paths::process_env, &self.home);
+        // From the look to the last removal, as an install (None in a dry run).
+        let lock = match self.setup_lock(super::checkout::LOCK_WAIT) {
+            Ok(lock) => lock,
+            Err(f) => return Some(Err(format!("{} {}", f.error, f.hint))),
+        };
         let apps: Vec<Found> = [&src.system_app, &src.user_app]
             .into_iter()
-            .map(|a| look(a))
+            .map(|a| look(a, None))
             .filter(|f| f.exists)
             .collect();
         if apps.is_empty() {
             return None;
         }
         if self.dry {
-            return Some(Ok(apps
+            let lines = apps
                 .iter()
-                .map(|f| {
-                    format!(
+                .map(|f| match f.left() {
+                    Some(why) => removal_kept_line(&f.app, &why),
+                    None => format!(
                         "{} stop Nomo Desktop and remove {}",
                         self.dim("would"),
                         f.app.display()
-                    )
+                    ),
                 })
-                .collect()));
+                .collect();
+            return Some(Ok((lines, apps.iter().any(|f| f.left().is_none()))));
         }
-        Some(self.take_out_mac_app(&apps))
+        let out = self.take_out_mac_app(&apps);
+        drop(lock);
+        Some(out)
     }
 
-    fn take_out_mac_app(&self, apps: &[Found]) -> Result<Vec<String>, String> {
+    fn take_out_mac_app(&self, apps: &[Found]) -> Result<(Vec<String>, bool), String> {
         let paths = crate::base::paths::StatePaths::at(self.cc_dir());
-        let _lock = self
-            .setup_lock(super::checkout::LOCK_WAIT)
-            .map_err(|f| format!("{} {}", f.error, f.hint))?;
-        let locked = |f: &Found| {
-            format!(
-                "{} stays: only an administrator can remove it. Move it to the Trash in Finder.",
-                f.app.display()
-            )
-        };
-        // Nothing this user may remove: Nomo Desktop keeps running, untouched.
-        if apps.iter().all(|f| !f.writable) {
-            return Err(apps.iter().map(locked).collect::<Vec<_>>().join("\n  "));
-        }
         let mut done = Vec::new();
-        if quit_running(&paths)? {
+        let mut locked = Vec::new();
+        let mut removable = Vec::new();
+        for found in apps {
+            match found.left() {
+                None => removable.push(found),
+                Some(Kept::Locked) => locked.push(removal_kept_line(&found.app, &Kept::Locked)),
+                Some(why) => done.push(removal_kept_line(&found.app, &why)),
+            }
+        }
+        // Nothing of Nomo's this user may remove: Nomo Desktop keeps running, untouched.
+        if removable.is_empty() && !locked.is_empty() {
+            return Err(locked.join("\n  "));
+        }
+        if !removable.is_empty() && quit_running(&paths)? {
             done.push("$ quit Nomo Desktop".to_owned());
         }
-        let mut left = Vec::new();
-        for found in apps {
-            if !found.writable {
-                left.push(locked(found));
-                continue;
-            }
+        for found in &removable {
             let mut aside = temp_base(&found.app).into_os_string();
             aside.push(format!(".{}.tmp", std::process::id()));
             std::fs::rename(&found.app, &aside)
@@ -688,11 +796,22 @@ impl Ctx {
                 .map_err(|e| format!("could not remove {}: {e}", found.app.display()))?;
             done.push(format!("$ removed {}", found.app.display()));
         }
-        if !left.is_empty() {
-            return Err(left.join("\n  "));
+        if !locked.is_empty() {
+            return Err(locked.join("\n  "));
         }
         crate::desktop::login_item::forget_added(&paths);
-        Ok(done)
+        Ok((done, !removable.is_empty()))
+    }
+}
+
+/// The line for a copy `uninstall` leaves.
+fn removal_kept_line(app: &Path, why: &Kept) -> String {
+    match why {
+        Kept::Locked => format!(
+            "{} stays: only an administrator can remove it. Move it to the Trash in Finder.",
+            app.display()
+        ),
+        _ => kept_line(app, why),
     }
 }
 
@@ -707,6 +826,15 @@ fn kept_line(app: &Path, why: &Kept) -> String {
         Kept::Locked => format!(
             "{} is installed, and only an administrator can replace it; left as it is.\n  The current version: {DOWNLOAD_PAGE}",
             app.display()
+        ),
+        Kept::NotOurs => format!(
+            "a different app is named Nomo Desktop at {}; left alone",
+            app.display()
+        ),
+        Kept::Link(target) => format!(
+            "{} is a link to {}; left as it is",
+            app.display(),
+            target.display()
         ),
     }
 }
@@ -739,11 +867,15 @@ mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
 
+    /// Nomo's signed copy at the location (`this_build`, `version` as given).
     fn found(exists: bool, writable: bool, this_build: bool, version: Option<&str>) -> Found {
         Found {
             app: PathBuf::from("/Applications/Nomo Desktop.app"),
             exists,
+            link: None,
+            ours: exists,
             writable,
+            signed: exists,
             this_build,
             version: version.map(str::to_owned),
         }
@@ -787,6 +919,57 @@ mod tests {
         }
     }
 
+    /// A link is never followed, replaced or removed; another app by that name (not our identifier) is left
+    /// alone however new it says it is; an unsigned copy of ours claims nothing (not this build, not newer), so it
+    /// is replaced when this user may, and left when not.
+    #[test]
+    fn links_other_apps_and_unsigned_claims_are_not_trusted() {
+        let app = PathBuf::from("/Applications/Nomo Desktop.app");
+        let keep = |why| Plan::Keep {
+            app: app.clone(),
+            why,
+        };
+        let link = Found {
+            link: Some(PathBuf::from("/elsewhere")),
+            ours: false,
+            writable: false,
+            signed: false,
+            this_build: false,
+            version: None,
+            ..found(true, false, false, None)
+        };
+        assert_eq!(
+            decide(&link, "2.5.8"),
+            keep(Kept::Link(PathBuf::from("/elsewhere")))
+        );
+        assert_eq!(link.left(), Some(Kept::Link(PathBuf::from("/elsewhere"))));
+        let other = Found {
+            ours: false,
+            signed: false,
+            ..found(true, true, false, Some("99"))
+        };
+        assert_eq!(decide(&other, "2.5.8"), keep(Kept::NotOurs));
+        assert_eq!(other.left(), Some(Kept::NotOurs));
+        let unsigned = |writable, this_build| Found {
+            signed: false,
+            ..found(true, writable, this_build, Some("99"))
+        };
+        assert_eq!(
+            decide(&unsigned(true, true), "2.5.8"),
+            Plan::Install {
+                app: app.clone(),
+                replace: true
+            }
+        );
+        assert_eq!(decide(&unsigned(false, true), "2.5.8"), keep(Kept::Locked));
+        assert_eq!(
+            unsigned(true, false).left(),
+            None,
+            "ours: uninstall removes it"
+        );
+        assert_eq!(unsigned(false, false).left(), Some(Kept::Locked));
+    }
+
     /// The system Applications folder's copy wins when there is one (a .dmg install): never a second copy in
     /// `~/Applications`. Without one, the user's own folder.
     #[test]
@@ -805,10 +988,10 @@ mod tests {
         assert_eq!(location(&src), src.user_app);
         std::fs::create_dir_all(&src.system_app).unwrap();
         assert_eq!(location(&src), src.system_app);
-        let missing = look(&src.user_app);
+        let missing = look(&src.user_app, Some(&src));
         assert!(!missing.exists && !missing.writable && !missing.this_build);
-        let there = look(&src.system_app);
-        assert!(there.exists && there.writable && !there.this_build);
+        let there = look(&src.system_app, None);
+        assert!(there.exists && there.writable && !there.this_build && !there.ours);
     }
 
     /// The release asset of THIS version, never "latest"; the bootstrap's checksum is one SHA-256, empty
@@ -875,6 +1058,7 @@ mod tests {
             "identifier \"gg.nomo.desktop\"",
             "certificate leaf[subject.OU] = \"H79Y35YW74\"",
             "certificate 1[field.1.2.840.113635.100.6.2.6] exists",
+            "certificate leaf[field.1.2.840.113635.100.6.1.13] exists",
         ] {
             assert!(req.contains(part), "{part}: {req}");
         }

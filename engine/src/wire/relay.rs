@@ -563,8 +563,7 @@ impl RelayClient {
         total: Duration,
         stall: Duration,
     ) -> Result<u64, DownloadError> {
-        self.download_following(url, |_| false, out, max, total, stall)
-            .await
+        self.get_into(url, None, out, max, total, stall).await
     }
 
     /// [`download_to`](Self::download_to), following a redirect (301, 302, 303, 307, 308) only to a URL
@@ -575,11 +574,26 @@ impl RelayClient {
     ///
     /// # Errors
     ///
-    /// As [`download_to`](Self::download_to); a redirect `follow` refuses (or one past the cap) is its status.
+    /// As [`download_to`](Self::download_to), plus [`DownloadError::RedirectRefused`] (a redirect `follow`
+    /// refuses) and [`DownloadError::TooManyRedirects`].
     pub async fn download_following(
         &self,
         url: &str,
-        follow: impl Fn(&reqwest::Url) -> bool,
+        follow: impl Fn(&reqwest::Url) -> bool + Sync,
+        out: &mut impl std::io::Write,
+        max: u64,
+        total: Duration,
+        stall: Duration,
+    ) -> Result<u64, DownloadError> {
+        self.get_into(url, Some(&follow), out, max, total, stall)
+            .await
+    }
+
+    /// The two downloads: `follow` `None` follows no redirect (a 3xx is its status).
+    async fn get_into(
+        &self,
+        url: &str,
+        follow: Option<&(dyn Fn(&reqwest::Url) -> bool + Sync)>,
         out: &mut impl std::io::Write,
         max: u64,
         total: Duration,
@@ -598,20 +612,31 @@ impl RelayClient {
                     .map_err(stalled)?
                     .map_err(|_| DownloadError::Transport)?;
                 let status = response.status().as_u16();
-                let next = matches!(status, 301 | 302 | 303 | 307 | 308)
-                    .then(|| response.headers().get(reqwest::header::LOCATION))
-                    .flatten()
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| url.join(v).ok())
-                    .filter(|next| hops < MAX_REDIRECTS && follow(next));
-                match next {
-                    Some(next) => {
-                        hops += 1;
-                        url = next;
+                let next = follow
+                    .filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308))
+                    .and_then(|follow| {
+                        let next = response
+                            .headers()
+                            .get(reqwest::header::LOCATION)?
+                            .to_str()
+                            .ok()
+                            .and_then(|v| url.join(v).ok())?;
+                        Some((follow, next))
+                    });
+                let Some((follow, next)) = next else {
+                    if status == 200 {
+                        break response;
                     }
-                    None if status == 200 => break response,
-                    None => return Err(DownloadError::Status(status)),
+                    return Err(DownloadError::Status(status));
+                };
+                if hops == MAX_REDIRECTS {
+                    return Err(DownloadError::TooManyRedirects);
                 }
+                if !follow(&next) {
+                    return Err(DownloadError::RedirectRefused(host_port(&next)));
+                }
+                hops += 1;
+                url = next;
             };
             if response.content_length().is_some_and(|n| n > max) {
                 return Err(DownloadError::TooLarge(max));
@@ -640,6 +665,13 @@ impl RelayClient {
 /// How many redirects [`RelayClient::download_following`] follows: GitHub's release download needs one.
 const MAX_REDIRECTS: u32 = 3;
 
+/// `host[:port]` of `url`, for a refused redirect's message (never its path: a signed asset URL is long).
+fn host_port(url: &reqwest::Url) -> String {
+    let host = url.host_str().unwrap_or("no host");
+    url.port()
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+}
+
 /// Why [`RelayClient::download_to`] produced no file.
 #[derive(Debug, thiserror::Error)]
 pub enum DownloadError {
@@ -653,6 +685,10 @@ pub enum DownloadError {
     Transport,
     #[error("HTTP {0}")]
     Status(u16),
+    #[error("redirect to {0} refused")]
+    RedirectRefused(String),
+    #[error("too many redirects")]
+    TooManyRedirects,
     #[error("over {0} bytes")]
     TooLarge(u64),
     #[error("write: {0}")]
@@ -787,6 +823,95 @@ mod tests {
             (head, String::from_utf8(buf).unwrap())
         });
         (url, handle)
+    }
+
+    /// A fake host on 127.0.0.1 for the downloads: answers each request by its path from `answers`
+    /// (`(path, status, location, body)`), 404 otherwise, until the test ends.
+    fn fake_host(answers: Vec<(&'static str, u16, &'static str, &'static str)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line.trim_end().is_empty() {
+                        break;
+                    }
+                }
+                let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+                let (status, location, body) = answers
+                    .iter()
+                    .find(|a| a.0 == path)
+                    .map_or((404, "", ""), |a| (a.1, a.2, a.3));
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nlocation: {location}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
+    }
+
+    fn download(
+        url: &str,
+        follow: impl Fn(&reqwest::Url) -> bool + Sync,
+        max: u64,
+    ) -> Result<(u64, Vec<u8>), DownloadError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut out = Vec::new();
+        let n = runtime.block_on(RelayClient::new().unwrap().download_following(
+            url,
+            follow,
+            &mut out,
+            max,
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        ))?;
+        Ok((n, out))
+    }
+
+    /// A redirect `follow` accepts is followed (relative locations too); one it refuses, or one past the cap,
+    /// fails naming why (never as a bare "HTTP 302"); a body over `max` is refused; `download_to` follows none.
+    #[test]
+    fn downloads_follow_only_accepted_redirects_within_the_cap() {
+        let base = fake_host(vec![
+            ("/a", 302, "/b", ""),
+            ("/b", 200, "", "hello"),
+            ("/away", 302, "http://elsewhere.invalid:81/x", ""),
+            ("/loop", 302, "/loop", ""),
+        ]);
+        let same = |u: &reqwest::Url| u.host_str() == Some("127.0.0.1");
+        let (n, body) = download(&format!("{base}/a"), same, 64).unwrap();
+        assert_eq!((n, body.as_slice()), (5, b"hello".as_slice()));
+        let e = download(&format!("{base}/away"), same, 64).unwrap_err();
+        assert_eq!(e.to_string(), "redirect to elsewhere.invalid:81 refused");
+        let e = download(&format!("{base}/loop"), same, 64).unwrap_err();
+        assert_eq!(e.to_string(), "too many redirects");
+        let e = download(&format!("{base}/a"), same, 4).unwrap_err();
+        assert!(matches!(e, DownloadError::TooLarge(4)), "{e}");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let e = runtime
+            .block_on(RelayClient::new().unwrap().download_to(
+                &format!("{base}/a"),
+                &mut Vec::new(),
+                64,
+                Duration::from_secs(10),
+                Duration::from_secs(5),
+            ))
+            .unwrap_err();
+        assert!(matches!(e, DownloadError::Status(302)), "{e}");
     }
 
     fn auth_parts() -> (PairingId, PcSecret) {

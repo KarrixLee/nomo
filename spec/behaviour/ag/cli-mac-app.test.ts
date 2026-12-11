@@ -12,7 +12,7 @@
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
 import { INSTALLER, installer } from "./cli-kit";
@@ -53,24 +53,35 @@ function standInApp(dir: string, opts: { id?: string; version?: string; sign?: b
 }
 
 let zips = 0;
-/** The release zip as tools/sign-macos.sh makes it (`ditto -c -k --keepParent`), of a stand-in app. */
-function standInZip(sb: Sandbox, opts: { id?: string } = {}): Buffer {
+/** The release zip as tools/sign-macos.sh makes it (`ditto -c -k --keepParent`), of a stand-in app. `escape`: a
+ *  link inside the bundle pointing out of it, added after signing. `extra`: a file beside the app in the zip. */
+function standInZip(sb: Sandbox, opts: { id?: string; escape?: boolean; extra?: boolean } = {}): Buffer {
   const work = join(sb.root, `zip-${zips++}`);
-  const app = standInApp(work, opts);
-  must("ditto", ["-c", "-k", "--keepParent", app, join(work, "z.zip")]);
+  const app = standInApp(join(work, "in"), opts);
+  if (opts.escape) {
+    mkdirSync(join(app, "Contents", "Resources"));
+    symlinkSync("../../../../../outside", join(app, "Contents", "Resources", "escape"));
+  }
+  if (opts.extra) {
+    writeFileSync(join(work, "in", "extra.txt"), "x");
+    must("ditto", ["-c", "-k", join(work, "in"), join(work, "z.zip")]);
+  } else {
+    must("ditto", ["-c", "-k", "--keepParent", app, join(work, "z.zip")]);
+  }
   return readFileSync(join(work, "z.zip"));
 }
 
-/** github.com's release download: `/r/v<version>/nomo-desktop-macos.zip` answers 302 to its storage path, which
- *  serves the zip. Every path asked is recorded. */
-function releases(zip: () => Buffer) {
+const ASSET = `/r/v${PLUGIN_VERSION}/nomo-desktop-macos.zip`;
+/** github.com's release download: the asset answers `first` (default: 302 to its storage path, which serves the
+ *  zip). Every path asked is recorded. */
+function releases(zip: () => Buffer, first: () => Response = () => new Response(null, { status: 302, headers: { location: "/storage/nomo-desktop-macos.zip" } })) {
   const asked: string[] = [];
   const server = Bun.serve({
     port: 0,
     fetch(req) {
       const path = new URL(req.url).pathname;
       asked.push(path);
-      if (path === `/r/v${PLUGIN_VERSION}/nomo-desktop-macos.zip`) return new Response(null, { status: 302, headers: { location: "/storage/nomo-desktop-macos.zip" } });
+      if (path === ASSET) return first();
       if (path === "/storage/nomo-desktop-macos.zip") return new Response(zip());
       return new Response("no", { status: 404 });
     },
@@ -103,9 +114,15 @@ spec("BS-AG-822", "installer on macOS: through npx the agents, then Nomo Desktop
     // The marker is written before the legs, so the app's first launch does not set the agents up again.
     expect(readFileSync(join(sb.ccDir, "desktop-setup"), "utf8")).toBe(PLUGIN_VERSION);
 
-    // This release's app is there (its nomo is this very engine, as the release builds it): kept, no download.
-    copyFileSync(rustBinary(), join(apps, APP, "Contents", "MacOS", "nomo"));
-    const again = await cli.run(["--json", "--claude"], { env: through(gh.base, sha(zip)) });
+    // This release's app is there (its nomo is this very engine, as the release builds it, and the bundle is
+    // signed): kept, no download. Signing changes a program, so the engine run here is the signed copy.
+    const engine = join(sb.root, "engine", "nomo-darwin");
+    mkdirSync(join(sb.root, "engine"));
+    copyFileSync(rustBinary(), engine);
+    must("codesign", ["--force", "--sign", "-", "--identifier", "gg.nomo.engine", engine]);
+    copyFileSync(engine, join(apps, APP, "Contents", "MacOS", "nomo"));
+    must("codesign", ["--force", "--sign", "-", join(apps, APP)]);
+    const again = await sb.exec([engine, "setup", "--json", "--claude"], { env: { NO_COLOR: "1", PATH: `${sb.binDir}:/usr/bin:/bin`, ...through(gh.base, sha(zip)) } });
     expect([again.exitCode, rows(again.stdout).at(-1)]).toEqual([0, { agent: "nomo", ok: true, action: "already-installed" }]);
     expect(again.stderr).toContain(`  already installed: ${join(apps, APP)}\n`);
     expect(gh.asked.length).toBe(2);
@@ -189,6 +206,88 @@ spec("BS-AG-824", "installer on macOS: --dry-run downloads and writes nothing; -
 
     const bare = await cli.run(["uninstall"]);
     expect([bare.exitCode, bare.stderr]).toEqual([2, expect.stringContaining("nomo-ai: --uninstall needs to know which agent")]);
+  } finally {
+    gh.stop();
+  }
+});
+
+spec("BS-AG-825", "installer on macOS: the download goes nowhere but the release host and the zip must hold just Nomo's signed app: a redirect to another host, too many redirects, a body over the cap, a zip with more than the app, and an app with a link out of its bundle are each refused, naming why, with nothing installed", MAC, async (sb) => {
+  const cli = installer(sb);
+  sb.fakeBin("claude");
+  let zip = standInZip(sb);
+  let first: () => Response = () => new Response(null, { status: 302, headers: { location: "http://127.0.0.1:9/elsewhere.zip" } });
+  const gh = releases(() => zip, () => first());
+  const failed = async (why: string, env: Record<string, string> = {}) => {
+    const r = await cli.run(["--json", "--claude"], { env: { ...through(gh.base, sha(zip)), ...env } });
+    expect([r.exitCode, rows(r.stdout).at(-1)]).toEqual([1, { agent: "nomo", ok: false, action: "failed", error: expect.stringContaining(why) }]);
+    expect(existsSync(join(sb.home, "Applications")) ? readdirSync(join(sb.home, "Applications")) : []).toEqual([]);
+  };
+  try {
+    await failed("redirect to 127.0.0.1:9 refused");
+    first = () => new Response(null, { status: 302, headers: { location: ASSET } });
+    await failed("too many redirects");
+    first = () => new Response(null, { status: 302, headers: { location: "/storage/nomo-desktop-macos.zip" } });
+    await failed("over 100 bytes", { NOMO_TEST_APP_MAX_ZIP: "100" });
+    zip = standInZip(sb, { extra: true });
+    await failed("not just Nomo Desktop.app");
+    zip = standInZip(sb, { escape: true });
+    await failed("its signature is not Nomo's");
+  } finally {
+    gh.stop();
+  }
+});
+
+spec("BS-AG-826", "installer on macOS: what is already at the location is trusted only as far as it proves: a newer signed copy is kept; one only an administrator may replace is kept, and not started unsigned; a link is left as it is by install and uninstall (which still forgets the login item); another app named Nomo Desktop is never replaced, started or removed; nothing is downloaded for any of them", MAC, async (sb) => {
+  const cli = installer(sb);
+  sb.fakeBin("claude");
+  const zip = standInZip(sb);
+  const gh = releases(() => zip);
+  const apps = join(sb.home, "Applications");
+  const app = join(apps, APP);
+  const system = join(sb.root, "Applications");
+  const kept = async (reason: string, line: string) => {
+    const r = await cli.run(["--json", "--claude"], { env: through(gh.base, sha(zip)) });
+    expect([r.exitCode, rows(r.stdout).at(-1)]).toEqual([0, { agent: "nomo", ok: true, action: "skipped", reason }]);
+    expect(r.stderr).toContain(line);
+    return r.stderr;
+  };
+  try {
+    standInApp(apps, { version: "99.0.0" });
+    expect(await kept("a newer Nomo Desktop is installed", `  a newer Nomo Desktop (99.0.0) is installed at ${app}; left as it is\n  not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)\n`)).toBeTruthy();
+    must("rm", ["-rf", app]);
+
+    // Unsigned, it claims nothing; only an administrator may replace it, and it is not started.
+    standInApp(system, { version: "99.0.0", sign: false });
+    chmodSync(join(system, APP), 0o555);
+    chmodSync(system, 0o555);
+    try {
+      await kept("only an administrator can replace the installed Nomo Desktop", `  ${join(system, APP)}: not Nomo's signature; left alone and not started\n`);
+    } finally {
+      chmodSync(system, 0o755);
+      chmodSync(join(system, APP), 0o755);
+    }
+    must("rm", ["-rf", system]);
+
+    const real = standInApp(join(sb.root, "real"));
+    mkdirSync(apps, { recursive: true });
+    symlinkSync(real, app);
+    const linked = await kept("the Nomo Desktop location is a link", `  ${app} is a link to ${real}; left as it is\n`);
+    expect(linked).not.toContain("not starting");
+    writeFileSync(join(sb.ccDir, "login-item"), "on");
+    const unlinked = await cli.run(["uninstall", "--json"]);
+    expect([unlinked.exitCode, rows(unlinked.stdout)]).toEqual([0, [{ agent: "nomo", ok: true, action: "skipped", reason: "no copy of Nomo Desktop to remove" }]]);
+    expect(unlinked.stderr).toContain(`  ${app} is a link to ${real}; left as it is\n  ok\n`);
+    expect([existsSync(app), existsSync(real), existsSync(join(sb.ccDir, "login-item"))]).toEqual([true, true, false]);
+    must("rm", [app]);
+
+    standInApp(apps, { id: "com.example.unrelated", version: "99.0.0" });
+    const other = await kept("a different app is named Nomo Desktop", `  a different app is named Nomo Desktop at ${app}; left alone\n`);
+    expect(other).not.toContain("not starting");
+    const notRemoved = await cli.run(["uninstall", "--json"]);
+    expect([notRemoved.exitCode, rows(notRemoved.stdout)]).toEqual([0, [{ agent: "nomo", ok: true, action: "skipped", reason: "no copy of Nomo Desktop to remove" }]]);
+    expect(notRemoved.stderr).toContain(`  a different app is named Nomo Desktop at ${app}; left alone\n`);
+    expect(version(app)).toBe("99.0.0");
+    expect(gh.asked).toEqual([]);
   } finally {
     gh.stop();
   }

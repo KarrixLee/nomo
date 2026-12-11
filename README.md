@@ -1259,8 +1259,12 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   --deep --strict` must accept it against Apple's Developer ID chain, team `H79Y35YW74` and identifier
   `gg.nomo.desktop`, and `spctl --assess` (Gatekeeper) too; only then is it renamed into
   `~/Applications/Nomo Desktop.app`, or swapped over the copy already in `/Applications` when you may write
-  there (one you may not, or a newer version, is left as it is; never sudo, never a second copy). It is started
-  through Launch Services (`open -n -g`, not as a child of the terminal); the app adds its own login item once
+  there (one you may not, or a newer version, is left as it is; never sudo, never a second copy). What is
+  already there counts only as far as it proves: a link there is never followed, replaced or removed, a bundle
+  whose identifier is not `gg.nomo.desktop` is another app and is never replaced, removed or started, and a copy's
+  claims (this build, a newer version) count only when its signature passes. It is started
+  through Launch Services (`open -n -g`, not as a child of the terminal), and only when its signature passes
+  `codesign --verify --strict` against the same requirement; the app adds its own login item once
   paired. A package without the sums file installs no app and says so; the agents are set up either way. An
   engine run by hand (no bootstrap) never downloads it. A bare `nomo-ai uninstall` quits Nomo Desktop and
   removes the app (agents still need their flags); the pairing and `~/.config/cc-status` stay.

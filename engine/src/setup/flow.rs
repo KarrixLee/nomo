@@ -896,7 +896,7 @@ fn uninstall_mac_app(ctx: &Ctx) -> Option<i32> {
     let outcome = ctx.remove_mac_app()?;
     ctx.say(&ctx.bold("Nomo Desktop"));
     match &outcome {
-        Ok(lines) => {
+        Ok((lines, _)) => {
             for line in lines {
                 ctx.say(&format!("  {line}"));
             }
@@ -914,12 +914,13 @@ fn uninstall_mac_app(ctx: &Ctx) -> Option<i32> {
         agent: "nomo",
         ok: outcome.is_ok(),
         action: match &outcome {
+            Ok((_, false)) => "skipped",
             Ok(_) if ctx.dry => "would-remove",
             Ok(_) => "removed",
             Err(_) => "failed",
         },
         update: None,
-        reason: None,
+        reason: matches!(outcome, Ok((_, false))).then_some("no copy of Nomo Desktop to remove"),
         error: outcome.as_ref().err().map(String::as_str),
         hint: None,
     });
