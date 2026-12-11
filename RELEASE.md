@@ -223,7 +223,9 @@ Antigravity, Devin) clone `main` and run its engine. A publish that goes out ear
 
 1. `release/<version>` merged to `main`, with the release workflow's binaries and SHA256SUMS.
 2. Tag `v<version>` on a commit that has those binaries and that `main` contains, and push the tag.
-3. `npm publish` (or `bun publish`), from that commit.
+3. From 2.5.8, a release that ships Nomo Desktop: its files uploaded and the GitHub release published
+   ([Publish the downloads](#publish-the-downloads)).
+4. `npm publish` (or `bun publish`), from that commit.
 
 `package.json`'s `prepublishOnly` runs `tools/check-publish.ts`, which refuses the publish unless
 `plugin/bin/SHA256SUMS` lists exactly the five release engines and each matches the local file, tag
@@ -492,7 +494,8 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    A `release/<next>` branch cut from `dev` therefore has no binaries until its own release workflow run.
    If it reached `main` without that run, the merge would delete them from `main`: that is exactly what
    `shipped-binaries` turns red.
-8. Only now publish npm (`npm publish`, from `main` at the tag; [Publish order](#publish-order-enforced)).
+8. Only now publish npm (`npm publish`, from `main` at the tag; [Publish order](#publish-order-enforced)), and,
+   for a release that ships Nomo Desktop, only after [Publish the downloads](#publish-the-downloads) is done.
    Push the tag first (`git push origin v<version>`) and merge with a merge commit, not a squash, so
    `main` contains the tag: `tools/check-publish.ts` refuses otherwise.
 9. Once a release carries the owner's self-update keys: sign and publish Nomo Desktop's self-update file
@@ -607,6 +610,11 @@ What the block checks:
 - every file's attestation, with the strict identity step 5 uses. This is the real check: it ties each file to
   `release.yml` on `release/<version>` at `<built>`. The attestation names the file's SHA-256, not its name, so the
   renamed installer verifies the same.
+
+**npm comes last.** On a Mac, `npx nomo-ai` downloads `nomo-desktop-macos.zip` from the `v<version>` GitHub
+release and checks it against the sums file inside the npm package (NOM-341 slice 7). Publish npm only after
+step 3 below: a package published earlier gives new users a hash with no zip behind it, and the Mac app install
+is refused (their agents are still set up).
 
 In order:
 
