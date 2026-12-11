@@ -50,7 +50,7 @@ struct Tray {
     paths: StatePaths,
     engine: PathBuf,
     trace: TraceFile,
-    /// The companion's own view of its login item: the Run key on Windows, none yet on macOS (NOM-341).
+    /// The companion's own view of its login item: the Run key on Windows, `SMAppService` on macOS.
     login: Box<dyn LoginItemOs>,
     busy: Option<Busy>,
     reset_failed: bool,
@@ -122,7 +122,7 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
         Ok(platform) => platform,
         Err(why) => return note(&trace, "no-icon", why),
     };
-    let login = os::login_item();
+    let login = os::login_item(&paths);
     let view = View {
         facts: menu::read(&paths, Clock::real().now(), login.as_ref()),
         busy: None,
@@ -270,8 +270,15 @@ fn refresh(what: Refresh) {
             // Only the glyph follows a ring here: only the link is read (no registry, no menu facts).
             menu::link(&tray.paths, now)
         } else {
+            // A ring keeps the login fact the menu shows (macOS rebuilds on rings: no login items XPC call at
+            // every state-folder change); opening the menu and an action read it again.
+            let login = if what == Refresh::Ring {
+                tray.shown.facts.login
+            } else {
+                menu::login_now(&tray.paths, tray.login.as_ref())
+            };
             let view = View {
-                facts: menu::read(&tray.paths, now, tray.login.as_ref()),
+                facts: menu::read_with_login(&tray.paths, now, login),
                 busy: tray.busy,
                 reset_failed: tray.reset_failed,
             };

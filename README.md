@@ -1012,6 +1012,18 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   paired) and Nomo Desktop adds it back, with the on/off switch you left
   in Task Manager (Windows keeps that switch apart from the value; if another tool deleted the switch too,
   the item comes back on).
+  **On macOS** Nomo Desktop starts at login through Apple's `SMAppService` (macOS 13 or later), so System
+  Settings > General > Login Items ("Login Items & Extensions" from macOS 15) lists it as "Nomo Desktop";
+  there is no LaunchAgent file anywhere. Only
+  the copy inside an installed `Nomo Desktop.app` adds it: never one opened straight from the disk image or
+  from a translocated copy (a downloaded app macOS runs from a temporary place until you move it), and
+  never on macOS 12. The rule is the same as on Windows: on while paired, unless you turned it off. If you
+  switch it off in Login Items, the menu says "turned off in System Settings" and Nomo never switches it
+  back on, not after an update and not after you pair again; switch it on there again. Unpairing removes it
+  from Login Items; once it is no longer listed there, the menu shows plain off and ticking it adds it back.
+  If macOS asks you to allow it first, the menu says where. If it was still waiting for your OK when you
+  unpaired, it is not added again by itself (macOS reports "allowed, then switched off" the same way); tick
+  it in the menu.
   Both programs start with no console window. A watchdog is asked to stop through `watchdog.stop`, an older
   Nomo Desktop through `companion.stop`, and either is stopped hard only if it is still running 5 s later.
   Nomo Desktop shows a menu bar icon on macOS and a tray icon on Windows (no Dock or taskbar button, no

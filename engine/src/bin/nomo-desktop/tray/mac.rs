@@ -10,6 +10,8 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
+use crate::app_service::AppService;
+
 /// macOS keeps the menu live: a menu replaced while it is open stays as it was until it closes.
 pub const REBUILD_MENU_ON_RING: bool = true;
 /// The tooltip says the link state.
@@ -56,9 +58,12 @@ pub fn on_main(job: impl FnOnce() + Send + 'static) {
     DispatchQueue::main().exec_async(job);
 }
 
-/// The login item's OS side comes with the Mac app (NOM-341).
-pub fn login_item() -> Box<dyn LoginItemOs> {
-    Box::new(Unsupported)
+/// `SMAppService`, when this is the app bundle's companion (NOM-341); otherwise nothing to switch.
+pub fn login_item(paths: &StatePaths) -> Box<dyn LoginItemOs> {
+    match AppService::for_bundled_companion(paths) {
+        Some(app) => Box::new(app),
+        None => Box::new(Unsupported),
+    }
 }
 
 /// No GUID: macOS remembers the status item by the app.
