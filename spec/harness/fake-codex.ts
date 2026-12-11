@@ -19,7 +19,7 @@
 //                 {"$endStdout": true} closes stdout (the proxy's "daemon went away" signal).
 
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 const [mode, arg] = process.argv.slice(2);
@@ -55,7 +55,19 @@ function proxy(): void {
 
   let buf = Buffer.alloc(0);
   let upgraded = false;
-  const write = (bytes: Uint8Array | string): void => { process.stdout.write(bytes); };
+  let stdoutEnded = false;
+  const write = (bytes: Uint8Array | string): void => { if (!stdoutEnded) process.stdout.write(bytes); };
+  // `process.stdout.end()` does not close the pipe: bun keeps its own dup of fd 1, so the helper read no EOF
+  // until the proxy died (its next answer wrote after end and crashed it), and then EOF and exit raced
+  // (BS-HD-54). Close every descriptor on the stdout pipe: EOF now, with the proxy still alive.
+  const endStdout = (): void => {
+    stdoutEnded = true;
+    const { dev, ino } = fstatSync(1);
+    // ponytail: scans fds 1..255; a stand-in has a handful open.
+    for (let fd = 1; fd < 256; fd++) {
+      try { const st = fstatSync(fd); if (st.dev === dev && st.ino === ino) closeSync(fd); } catch { /* not open */ }
+    }
+  };
   /** One unmasked server frame. */
   const frame = (opcode: number, payload: Buffer): Buffer => {
     const n = payload.length;
@@ -141,7 +153,7 @@ function proxy(): void {
       unlinkSync(path);
       log({ kind: "sent", item });
       if (item.$raw) write(Buffer.from(item.$raw, "base64"));
-      else if (item.$endStdout) process.stdout.end();
+      else if (item.$endStdout) endStdout();
       else sendJson(item);
     }
   }, 20);
