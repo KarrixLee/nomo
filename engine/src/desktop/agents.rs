@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::base::fsx;
 use crate::base::paths::StatePaths;
+use crate::base::version::version_outranks;
 use crate::setup::agents::{ALL, AgentId};
 use crate::setup::ctx::Ctx;
 use crate::setup::out::Out;
@@ -167,27 +168,43 @@ pub enum Start {
     Nothing,
     /// First launch: every detected agent (`--yes`), and the pairing page when not paired.
     FirstLaunch,
-    /// macOS, the first start after an app update: only the agents set up now, so `~/.nomo` is refreshed from
-    /// the new app's copy. An agent the user removed Nomo from is not set up, so it is never put back.
+    /// The first start of a newer version for someone who already set Nomo up: only the agents set up now, so
+    /// `~/.nomo` follows the app's plugin copy (Windows: the installer refreshes `{app}\plugin` at every install;
+    /// a self-update leaves it as it was until NOM-378). An agent the user removed Nomo from is not set up, so it
+    /// is never put back.
     Refresh(PerAgent<bool>),
 }
 
 /// What this start runs. `marker`: the version that last set up agents ([`StatePaths::desktop_setup`],
-/// written by every `nomo setup` install, this app's own runs included); `set_up`: the agents set up now;
-/// `refresh_on_update`: macOS only (on Windows the installer refreshes the plugin copy; the signed self-update
-/// carries no plugin yet).
-pub fn at_start(
-    marker: Option<&str>,
-    version: &str,
-    set_up: &PerAgent<bool>,
-    refresh_on_update: bool,
-) -> Start {
+/// written by every `nomo setup` install, this app's own runs included); `set_up`: the agents set up now.
+///
+/// No marker is a first launch only when no agent is set up: someone who set Nomo up before 2.5.8 (no marker
+/// then) is an existing user, whose set-up agents are refreshed and nothing else is added. A refresh needs the
+/// marker OLDER than `version` (`version_outranks`): a newer one (`npx nomo-ai@newer`) is never downgraded, and
+/// one that does not parse is left alone.
+pub fn at_start(marker: Option<&str>, version: &str, set_up: &PerAgent<bool>) -> Start {
+    let any = set_up.iter().any(|s| *s);
     match marker {
+        None if any => Start::Refresh(*set_up),
         None => Start::FirstLaunch,
-        Some(v) if v == version => Start::Nothing,
-        Some(_) if refresh_on_update && set_up.iter().any(|s| *s) => Start::Refresh(*set_up),
+        Some(marker) if any && version_outranks(version, Some(marker)) => Start::Refresh(*set_up),
         Some(_) => Start::Nothing,
     }
+}
+
+/// Record that `version` set up agents ([`StatePaths::desktop_setup`]): `nomo setup` before any leg, and Nomo
+/// Desktop before any run it starts by itself, so a start that could not run setup never opens the pairing
+/// page again at the next start.
+///
+/// # Errors
+///
+/// Writing the file failed.
+pub fn write_marker(paths: &StatePaths, version: &str) -> std::io::Result<()> {
+    fsx::atomic_write(
+        &paths.desktop_setup(),
+        version.as_bytes(),
+        Some(fsx::MODE_OWNER_ONLY),
+    )
 }
 
 /// The marker's version; `None` when there is none (or it cannot be read: a first launch then sets up the
@@ -251,8 +268,9 @@ const fn flag(agent: AgentId) -> &'static str {
 }
 
 /// The app's own plugin copy, beside the engine it runs (`engine`): `Nomo Desktop.app/Contents/Resources/plugin`
-/// on macOS (engine in `Contents/MacOS`), `<install folder>\plugin` on Windows. `None` outside an app (a
-/// developer build, an `npx`-installed companion): setup then fetches the plugin as `npx nomo-ai` does.
+/// on macOS (engine in `Contents/MacOS`), `<install folder>\plugin` on Windows; only a whole one (its
+/// `.claude-plugin/plugin.json` there). `None` outside an app (a developer build, an `npx`-installed
+/// companion): setup then fetches the plugin as `npx nomo-ai` does.
 pub fn plugin_copy(engine: &Path) -> Option<PathBuf> {
     let dir = engine.parent()?;
     let copy = if cfg!(target_os = "macos") {
@@ -260,7 +278,10 @@ pub fn plugin_copy(engine: &Path) -> Option<PathBuf> {
     } else {
         dir.join("plugin")
     };
-    copy.is_dir().then_some(copy)
+    copy.join(".claude-plugin")
+        .join("plugin.json")
+        .is_file()
+        .then_some(copy)
 }
 
 #[cfg(test)]
@@ -311,27 +332,50 @@ mod tests {
     #[test]
     fn the_first_launch_runs_once_and_an_update_refreshes_only_what_is_set_up() {
         let set_up = only(&[AgentId::Claude, AgentId::Cursor]);
-        assert_eq!(at_start(None, "2.5.8", &set_up, true), Start::FirstLaunch);
-        assert_eq!(at_start(None, "2.5.8", &NONE, false), Start::FirstLaunch);
-        for refresh in [false, true] {
-            assert_eq!(
-                at_start(Some("2.5.8"), "2.5.8", &set_up, refresh),
-                Start::Nothing
-            );
-        }
+        assert_eq!(at_start(None, "2.5.8", &NONE), Start::FirstLaunch);
+        assert_eq!(at_start(Some("2.5.8"), "2.5.8", &set_up), Start::Nothing);
+        assert_eq!(at_start(Some("2.5.8"), "2.5.8", &NONE), Start::Nothing);
         assert_eq!(
-            at_start(Some("2.5.7"), "2.5.8", &set_up, true),
+            at_start(Some("2.5.7"), "2.5.8", &set_up),
             Start::Refresh(set_up)
         );
         assert_eq!(
-            at_start(Some("2.5.7"), "2.5.8", &set_up, false),
-            Start::Nothing,
-            "Windows: the installer refreshes"
-        );
-        assert_eq!(
-            at_start(Some("2.5.7"), "2.5.8", &NONE, true),
+            at_start(Some("2.5.7"), "2.5.8", &NONE),
             Start::Nothing,
             "nothing set up, nothing to refresh"
+        );
+    }
+
+    /// A marker from a newer `npx nomo-ai` (or one that does not parse) is never refreshed over.
+    #[test]
+    fn a_newer_marker_is_never_downgraded() {
+        let set_up = only(&[AgentId::Claude]);
+        for marker in ["2.5.9", "2.10.0", "3", "not-a-version"] {
+            assert_eq!(
+                at_start(Some(marker), "2.5.8", &set_up),
+                Start::Nothing,
+                "{marker}"
+            );
+        }
+        assert_eq!(
+            at_start(Some("2.5.10"), "2.6.0", &set_up),
+            Start::Refresh(set_up)
+        );
+    }
+
+    /// Set up before 2.5.8 wrote a marker: an existing user. Only the agents still set up are refreshed (never
+    /// `--yes`), so the one they removed (Codex here, still detected) is not put back.
+    #[test]
+    fn no_marker_with_an_agent_set_up_is_an_existing_user_not_a_first_launch() {
+        let set_up = only(&[AgentId::Claude]);
+        let start = at_start(None, "2.5.8", &set_up);
+        assert_eq!(start, Start::Refresh(set_up));
+        let Start::Refresh(agents) = start else {
+            panic!("an existing user is refreshed");
+        };
+        assert_eq!(
+            setup_args(Which::Only(agents), None),
+            ["setup", "--json", "--agents-only", "--claude"]
         );
     }
 
@@ -339,7 +383,7 @@ mod tests {
     #[test]
     fn an_update_never_puts_back_an_agent_the_user_removed() {
         let set_up = only(&[AgentId::Claude, AgentId::OpenCode]);
-        let Start::Refresh(agents) = at_start(Some("2.5.7"), "2.5.8", &set_up, true) else {
+        let Start::Refresh(agents) = at_start(Some("2.5.7"), "2.5.8", &set_up) else {
             panic!("an update with agents set up refreshes them");
         };
         assert_eq!(
@@ -436,7 +480,7 @@ mod tests {
         assert_eq!(read_failed(&paths), failed);
         write_failed(&paths, &NONE).unwrap();
         assert!(!paths.agents_failed().exists(), "an empty list is no file");
-        std::fs::write(paths.desktop_setup(), "2.5.8\n").unwrap();
+        write_marker(&paths, "2.5.8").unwrap();
         assert_eq!(read_marker(&paths).as_deref(), Some("2.5.8"));
     }
 
@@ -457,7 +501,9 @@ mod tests {
         };
         let engine = exe_dir.join("nomo");
         assert_eq!(plugin_copy(&engine), None, "a developer build has none");
-        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::create_dir_all(copy.join(".claude-plugin")).unwrap();
+        assert_eq!(plugin_copy(&engine), None, "not whole yet: no plugin.json");
+        std::fs::write(copy.join(".claude-plugin/plugin.json"), "{}").unwrap();
         assert_eq!(plugin_copy(&engine), Some(copy));
     }
 }

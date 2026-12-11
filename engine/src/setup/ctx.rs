@@ -186,15 +186,11 @@ impl Ctx {
     /// Nomo Desktop's first launch leaves them to this run. Not fatal: without it, the first launch sets up the
     /// detected agents once more (an install that is already there is kept as it is).
     pub fn mark_agents_set_up(&self) {
-        let marker = crate::base::paths::StatePaths::at(self.cc_dir()).desktop_setup();
-        if let Err(e) = crate::base::fsx::atomic_write(
-            &marker,
-            self.version.as_bytes(),
-            Some(crate::base::fsx::MODE_OWNER_ONLY),
-        ) {
+        let paths = crate::base::paths::StatePaths::at(self.cc_dir());
+        if let Err(e) = crate::desktop::agents::write_marker(&paths, self.version) {
             self.err(&format!(
                 "nomo-ai: could not record {}: {e}",
-                marker.display()
+                paths.desktop_setup().display()
             ));
         }
     }

@@ -10,17 +10,20 @@
 //! (always: muda flips a check item's tick on click, and an action that failed changes no fact), and the glyph
 //! whenever the state folder changes (its doorbell). No timer: between those, nothing runs.
 //!
-//! FIRST LAUNCH (NOM-341): no window. A start that finds no `desktop-setup` marker sets up every detected agent
-//! (`nomo setup --json --yes`, opening the app is the consent; it never pairs and never adds the short command)
-//! and, when not paired, opens the pairing page at once, in parallel (they share no lock). The menu's "Coding
-//! agents" rows show how it went. On macOS the first start after an app update sets up again only the agents
-//! set up now, so `~/.nomo` follows the new app's plugin copy.
+//! FIRST LAUNCH (NOM-341): no window. A start that finds no `desktop-setup` marker and no agent set up sets up
+//! every detected agent (`nomo setup --json --yes`, opening the app is the consent; it never pairs and never adds
+//! the short command) and, when not paired, opens the pairing page at once, in parallel (they share no lock). The
+//! marker is written before the run, so a start that cannot run setup does not open the pairing page again. The
+//! menu's "Coding agents" rows show how it went. A start with agents already set up (an older marker, or none
+//! from before 2.5.8) sets up again only those, so `~/.nomo` follows the app's plugin copy; a newer marker is
+//! left alone. A run is stopped after [`SETUP_TIMEOUT`].
 
 use std::cell::RefCell;
 use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use nomo::base::clock::Clock;
 use nomo::base::paths::StatePaths;
@@ -32,7 +35,7 @@ use nomo::desktop::login_item::LoginItemOs;
 use nomo::desktop::menu::{self, Approvals, Busy, Entry, Link, Login, View};
 use nomo::helper::ownership::detached_command;
 use nomo::hold::approvals::Switch;
-use nomo::setup::agents::AgentId;
+use nomo::setup::agents::{ALL, AgentId};
 use serde::Serialize;
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
@@ -56,6 +59,10 @@ const PAIR_STEPS: &[&[&str]] = &[&["pair"], &["pair", "wait"]];
 
 /// The most a setup run's output is read (one short JSON line per agent): past it the pipe closes.
 const SETUP_OUTPUT_CAP: u64 = 1 << 20;
+
+/// A setup run still going after this is stopped (traced `setup-timeout`), and each agent it had not answered
+/// for reads "couldn't set up". Generous: Claude Code's marketplace clone on a slow network takes minutes.
+const SETUP_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// How long an icon with a GUID that the shell has not taken waits for the taskbar (at sign-in the Run key can
 /// start Nomo Desktop before it exists) before it goes without its GUID.
@@ -149,7 +156,6 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
         agents::read_marker(&paths).as_deref(),
         PLUGIN_VERSION,
         &found.map(|f| f.installed),
-        cfg!(target_os = "macos"),
     );
     let which = match start {
         Start::Nothing => None,
@@ -467,28 +473,61 @@ fn start(tray: &mut Tray, busy: Busy, steps: &[&[&'static str]]) -> std::io::Res
     Ok(())
 }
 
-/// The run this start begins by itself ([`agents::at_start`]): on a first launch, the pairing page too when
-/// this computer is not paired. Traced either way.
+/// The run this start begins by itself ([`agents::at_start`]). The marker is written first, so a start that
+/// cannot run setup never opens the pairing page again at the next one; the pairing page opens only when this
+/// start really began a first-launch setup and the computer is not paired. Traced either way.
 fn start_at_launch(launch: Start, which: Which, running: PerAgent<bool>) {
     with_tray(|tray| {
         let first = launch == Start::FirstLaunch;
+        if first && plugin_copy_missing(&tray.engine) {
+            // Windows' installer copies `{app}\plugin` before it starts us; until it is whole, wait for the next
+            // start rather than set up from git and mark it done.
+            return note(
+                &tray.trace,
+                "setup-waits",
+                "no plugin copy in the install folder yet",
+            );
+        }
+        if let Err(e) = agents::write_marker(&tray.paths, PLUGIN_VERSION) {
+            return note(&tray.trace, "setup-marker", &e.kind().to_string());
+        }
         note(
             &tray.trace,
             "setup-start",
-            if first { "first launch" } else { "app updated" },
+            if first {
+                "first launch"
+            } else {
+                "newer version"
+            },
         );
+        match set_up_agents(tray, which, running) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => return note(&tray.trace, "setup-not-started", &e.kind().to_string()),
+        }
         if first
             && tray.shown.facts.link == Link::NotPaired
             && let Err(e) = start(tray, Busy::Pairing, PAIR_STEPS)
         {
             note(&tray.trace, "pair", &e.kind().to_string());
         }
-        if let Err(e) = set_up_agents(tray, which, running) {
-            note(&tray.trace, "setup-not-started", &e.kind().to_string());
-        }
     });
     // The menu is closed this early: it shows "Pairing…" and the rows setting up.
     refresh(Refresh::Acted);
+}
+
+/// Windows: this is the installed Nomo Desktop, and its `{app}\plugin` is not whole ([`agents::plugin_copy`]).
+#[cfg(windows)]
+fn plugin_copy_missing(engine: &Path) -> bool {
+    let installed = nomo::desktop::install::windows_install_dir(&nomo::base::paths::process_env);
+    installed.is_some_and(|dir| engine.parent() == Some(dir.as_path()))
+        && agents::plugin_copy(engine).is_none()
+}
+
+/// macOS: the app's bundle always carries its copy (a developer build has none, and sets up from git).
+#[cfg(not(windows))]
+fn plugin_copy_missing(_engine: &Path) -> bool {
+    false
 }
 
 /// `agent` alone, as a run's agent list.
@@ -501,10 +540,10 @@ fn only(agent: AgentId) -> PerAgent<bool> {
 }
 
 /// Run `nomo setup --json` for `which` off the main thread (`running`: the rows it shows as setting up), then
-/// keep its failures for the menu and refresh it. Nothing when a run is already going: only one at a time.
-fn set_up_agents(tray: &mut Tray, which: Which, running: PerAgent<bool>) -> std::io::Result<()> {
+/// keep its failures for the menu and refresh it. False when a run is already going: only one at a time.
+fn set_up_agents(tray: &mut Tray, which: Which, running: PerAgent<bool>) -> std::io::Result<bool> {
     if tray.setting_up.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     // Owned copies for the thread: it outlives this borrow of the tray.
     let engine = tray.engine.clone();
@@ -515,7 +554,7 @@ fn set_up_agents(tray: &mut Tray, which: Which, running: PerAgent<bool>) -> std:
             let trace = TraceFile::new(paths.session_trace());
             let from = agents::plugin_copy(&engine);
             let args = agents::setup_args(which, from.as_deref().and_then(Path::to_str));
-            let results = run_setup(&engine, &args, &trace);
+            let results = run_setup(&engine, &args, running, SETUP_TIMEOUT, &trace);
             let failed = agents::after_run(agents::read_failed(&paths), &results);
             if let Err(e) = agents::write_failed(&paths, &failed) {
                 note(&trace, "setup-record", &e.kind().to_string());
@@ -526,12 +565,20 @@ fn set_up_agents(tray: &mut Tray, which: Which, running: PerAgent<bool>) -> std:
             });
         })?;
     tray.setting_up = Some(running);
-    Ok(())
+    Ok(true)
 }
 
-/// One `nomo setup` run with `args`, read line by line: each agent's result, traced
-/// (`setup-<agent>`, with its error when it failed), then the exit (`setup-done`).
-fn run_setup(engine: &Path, args: &[&str], trace: &TraceFile) -> Vec<(AgentId, Outcome)> {
+/// One `nomo setup` run with `args`, its results read line by line on their own thread: each agent's result
+/// traced (`setup-<agent>`, with its error when it failed), then the exit (`setup-done`). Past `timeout`
+/// ([`SETUP_TIMEOUT`]) the run is stopped (`setup-timeout`) and every agent of `running` it had not answered for
+/// counts as failed.
+fn run_setup(
+    engine: &Path,
+    args: &[&str],
+    running: PerAgent<bool>,
+    timeout: Duration,
+    trace: &TraceFile,
+) -> Vec<(AgentId, Outcome)> {
     let mut command = detached_command(engine, args);
     command.stdout(Stdio::piped());
     let mut child = match command.spawn() {
@@ -541,21 +588,61 @@ fn run_setup(engine: &Path, args: &[&str], trace: &TraceFile) -> Vec<(AgentId, O
             return Vec::new();
         }
     };
+    let (send, results_in) = mpsc::channel();
+    let reader = child.stdout.take().map(|out| {
+        std::thread::Builder::new()
+            .name("nomo-agent-setup-output".to_owned())
+            .spawn(move || {
+                let lines = std::io::BufReader::new(out.take(SETUP_OUTPUT_CAP)).lines();
+                for result in lines
+                    .map_while(Result::ok)
+                    .filter_map(|l| agents::parse_result(&l))
+                {
+                    if send.send(result).is_err() {
+                        break;
+                    }
+                }
+            })
+    });
     let mut results = Vec::new();
-    // Dropped (closed) before the wait, so a child past the cap can never block on a full pipe.
-    if let Some(out) = child.stdout.take() {
-        let lines = std::io::BufReader::new(out.take(SETUP_OUTPUT_CAP)).lines();
-        for line in lines.map_while(Result::ok) {
-            let Some((agent, outcome, error)) = agents::parse_result(&line) else {
-                continue;
-            };
-            let why = error.as_deref().unwrap_or(match outcome {
-                Outcome::SetUp => "set up",
-                Outcome::Failed => "failed",
-                Outcome::Other => "left as it was",
-            });
-            note(trace, &format!("setup-{}", agent.id()), why);
-            results.push((agent, outcome));
+    // No reader (its thread could not start): nothing would ever say the run ended, so it is stopped now.
+    let reading = matches!(reader, Some(Ok(_)));
+    let mut timed_out = !reading;
+    let deadline = Instant::now() + timeout;
+    while !timed_out {
+        match results_in.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((agent, outcome, error)) => {
+                let why = error.as_deref().unwrap_or(match outcome {
+                    Outcome::SetUp => "set up",
+                    Outcome::Failed => "failed",
+                    Outcome::Other => "left as it was",
+                });
+                note(trace, &format!("setup-{}", agent.id()), why);
+                results.push((agent, outcome));
+            }
+            // The output closed: the run is ending.
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => timed_out = true,
+        }
+    }
+    if timed_out {
+        // The reader may stay blocked on a grandchild holding the pipe; it ends with it, and its sends fail.
+        let killed = child
+            .kill()
+            .map_or_else(|e| e.kind().to_string(), |()| "stopped".to_owned());
+        note(
+            trace,
+            if reading {
+                "setup-timeout"
+            } else {
+                "setup-no-output"
+            },
+            &killed,
+        );
+        for (agent, _) in ALL.into_iter().zip(running).filter(|(_, r)| *r) {
+            if !results.iter().any(|(answered, _)| *answered == agent) {
+                results.push((agent, Outcome::Failed));
+            }
         }
     }
     let exit = match child.wait() {
@@ -676,5 +763,45 @@ mod tests {
         assert_eq!(unshown(0, false), Unshown::TryAgain);
         assert_eq!(unshown(1, false), Unshown::Keep);
         assert_eq!(unshown(2, false), Unshown::Keep);
+    }
+
+    /// A run that hangs is stopped at its timeout: what it answered stays, every other agent it was setting up
+    /// reads "couldn't set up", and the stop is traced.
+    #[cfg(unix)]
+    #[test]
+    fn a_setup_run_that_hangs_is_stopped_and_its_silent_agents_fail() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // The lib's TestDir is test-only inside the lib: a folder of this test's own.
+        let dir =
+            std::env::temp_dir().join(format!("nomo-desktop-setup-timeout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = dir.join("nomo");
+        std::fs::write(
+            &engine,
+            "#!/bin/sh\necho '{\"agent\":\"claude\",\"ok\":true,\"action\":\"installed\"}'\nexec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let trace_path = dir.join("trace.log");
+        let trace = TraceFile::new(trace_path.clone());
+        let running = ALL.map(|a| matches!(a, AgentId::Claude | AgentId::Codex));
+        let started = Instant::now();
+        let results = run_setup(&engine, &["setup"], running, Duration::from_secs(1), &trace);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            results,
+            [
+                (AgentId::Claude, Outcome::SetUp),
+                (AgentId::Codex, Outcome::Failed)
+            ]
+        );
+        let traced = std::fs::read_to_string(trace_path).unwrap();
+        assert!(traced.contains("setup-timeout"), "{traced}");
+        assert!(traced.contains("setup-claude"), "{traced}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

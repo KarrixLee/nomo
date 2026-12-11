@@ -539,7 +539,15 @@ fn add_running_engine(from: &str, plugin: &str) -> std::io::Result<()> {
     }
     let bin = Path::new(plugin).join("bin");
     crate::base::fsx::create_private_dir_all(&bin)?;
-    fs::copy(std::env::current_exe()?, bin.join(name)).map(drop)
+    let dest = bin.join(name);
+    // Whatever the copied folder left at that name (a dangling link above all) goes first: `fs::copy` would
+    // write through a link to wherever it points.
+    match fs::symlink_metadata(&dest) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&dest)?,
+        Ok(_) => fs::remove_file(&dest)?,
+        Err(_) => {}
+    }
+    fs::copy(std::env::current_exe()?, &dest).map(drop)
 }
 
 fn backup_name(co: &str) -> String {

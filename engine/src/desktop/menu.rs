@@ -245,7 +245,7 @@ pub fn entries(view: View) -> Vec<Entry> {
         }),
         Login::NeedsApproval => Some(Item {
             id: "login",
-            text: LOGIN_NEEDS_APPROVAL_TEXT,
+            text: Cow::Borrowed(LOGIN_NEEDS_APPROVAL_TEXT),
             enabled: false,
             checked: Some(false),
         }),

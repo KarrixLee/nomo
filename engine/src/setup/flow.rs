@@ -783,6 +783,10 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
             return 2;
         }
     };
+    if args.agents_only && args.uninstall {
+        ctx.err("nomo-ai: --agents-only is for setting agents up, not for uninstall. To take Nomo out of an agent: uninstall --<agent>");
+        return 2;
+    }
     let picked = std::mem::take(&mut args.picked);
 
     // --approvals is the Cursor leg's switch, so only an install of Cursor alone takes it.
@@ -898,7 +902,7 @@ fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
     if args.uninstall {
         removal_failed = uninstall_agents_windows(ctx);
     }
-    if args.agents_only && !args.uninstall {
+    if args.agents_only {
         report_failures(ctx, &failures);
         return i32::from(!failures.is_empty());
     }
@@ -1250,6 +1254,30 @@ mod tests {
         }
         assert!(help.contains("\n  bunx nomo-ai unpair "));
         assert!(!help.contains("delete ~/.config/opencode"));
+    }
+
+    /// `--agents-only` sets agents up; with uninstall it is refused before anything runs or is written.
+    #[test]
+    fn agents_only_is_refused_with_uninstall() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let mut ctx = Ctx::new(Out::new(true));
+        assert_eq!(
+            run(&mut ctx, &words(&["uninstall", "--agents-only", "--json"])),
+            2
+        );
+        let mut ctx = Ctx::new(Out::new(true));
+        assert_eq!(
+            run(
+                &mut ctx,
+                &words(&["--uninstall", "--agents-only", "--claude"])
+            ),
+            2
+        );
+        let mut ctx = Ctx::new(Out::new(true));
+        let Parsed::Run(args) = ctx.parse_args(&words(&["--agents-only", "--yes"])) else {
+            panic!("--agents-only parses");
+        };
+        assert!(args.agents_only && args.yes);
     }
 
     #[test]

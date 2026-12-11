@@ -98,8 +98,8 @@ spec("BS-AG-819", "installer: every agent install (not a dry run, not an uninsta
 
   await cli.run(["--json", "--claude", "--dry-run"]);
   expect(existsSync(marker)).toBe(false);
-  await cli.run(["--json", "uninstall", "--cursor"]);
-  expect(existsSync(marker)).toBe(false);
+  const removed = await cli.run(["uninstall", "--cursor", "--json"]);
+  expect([removed.exitCode, existsSync(marker)]).toEqual([0, false]);
 
   const r = await cli.run(["--json", "--claude"]);
   expect(r.exitCode).toBe(0);
@@ -108,4 +108,6 @@ spec("BS-AG-819", "installer: every agent install (not a dry run, not an uninsta
   // Nomo Desktop's own runs pass --agents-only (Windows: never Nomo itself); elsewhere it changes nothing.
   const own = await cli.run(["--json", "--agents-only", "--claude"]);
   expect([own.exitCode, lines(own.stdout)]).toEqual([0, [{ agent: "claude", ok: true, action: "installed" }]]);
+  const refused = await cli.run(["uninstall", "--agents-only", "--claude", "--json"]);
+  expect([refused.exitCode, refused.stdout, refused.stderr]).toEqual([2, "", expect.stringContaining("--agents-only is for setting agents up, not for uninstall")]);
 });

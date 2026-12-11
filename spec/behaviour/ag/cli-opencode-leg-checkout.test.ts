@@ -156,7 +156,7 @@ spec("BS-AG-376", "installer: --from fills ~/.nomo from the app's plugin folder 
   expect(gitArgs(sb)).toEqual([]);
 });
 
-spec("BS-AG-820", "installer: --from a plugin copy without bin/ (how the Mac app and the Windows installer ship it) puts the engine running setup into ~/.nomo/plugin/bin, and the leg runs from it", INSTALLER, async (sb) => {
+spec("BS-AG-820", "installer: --from a plugin copy without bin/ (how the Mac app and the Windows installer ship it) puts the engine running setup into ~/.nomo/plugin/bin, and the leg runs from it; a dangling link at that name is replaced, never written through", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const app = pluginCopy(sb.path("~/App/plugin"));
   rmSync(join(app, "bin"), { recursive: true });
@@ -168,6 +168,15 @@ spec("BS-AG-820", "installer: --from a plugin copy without bin/ (how the Mac app
   expect(r.stdout).toContain(`  $ ${legLine(sb, "cursor-install")}\n`);
   expect(sb.file("~/.cursor/hooks.json").text).toContain(`${sb.home}/.nomo/plugin`);
   expect(existsSync(join(app, "bin"))).toBe(false); // the app's copy is never written to
+
+  // A dangling link at that name in the app's copy is replaced, never written through.
+  mkdirSync(join(app, "bin"));
+  const elsewhere = sb.path("~/elsewhere/engine");
+  symlinkSync(elsewhere, join(app, "bin", ENGINE));
+  const again = await cli.run(["--cursor", "-y", "--no-global", "--from", app]);
+  expect(again.exitCode).toBe(0);
+  expect(existsSync(elsewhere)).toBe(false);
+  expect(readFileSync(sb.path(`~/.nomo/plugin/bin/${ENGINE}`)).equals(readFileSync(rustBinary()))).toBe(true);
 
   // Still refused: a folder that is not a plugin at all.
   const bad = await cli.run(["--cursor", "-y", "--no-global", "--from", sb.path("~/App")]);
