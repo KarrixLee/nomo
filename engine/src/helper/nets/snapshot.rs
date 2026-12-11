@@ -43,6 +43,14 @@ pub fn record_moved_since(snapshot: &Record, fresh: &Record) -> bool {
         .any(|key| !js_strict_eq(snapshot.field(key), fresh.field(key)))
 }
 
+/// THE STALE-SNAPSHOT GUARD: is the record on disk still what the snapshot says? A record that is GONE or
+/// unreadable counts as moved: a `SessionEnd` deleted it, and writing would resurrect the row. A re-read
+/// right before the write, not a lock (the hook path takes none), so the guard can only ever REDUCE
+/// clobber, never add it.
+pub fn record_unmoved_at(path: &Path, snapshot: &Record) -> bool {
+    read_record_at(path).is_some_and(|fresh| !record_moved_since(snapshot, &fresh))
+}
+
 /// `a === b` over two parsed JSON values (`None` = `undefined`): numbers by value, objects and arrays never
 /// equal (two parses are two references).
 pub fn js_strict_eq(a: Option<&Value>, b: Option<&Value>) -> bool {

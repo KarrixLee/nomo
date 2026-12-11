@@ -23,7 +23,7 @@ use crate::session::record::{FieldValue, Record};
 
 use super::Fix;
 use super::hold_prune::decision_hold_is_live;
-use super::idle_reap::{now_seconds, write_at};
+use super::idle_reap::{now_seconds, unmoved, write_at};
 use crate::helper::envelope;
 use crate::helper::post::{self, PostOutcome};
 use crate::helper::run::Cycle;
@@ -157,9 +157,15 @@ fn interrupt_confirmed(id: &SessionId, record: &Record, agent: &str, now: UnixMi
 ///    heartbeat that re-sends needsAttention. Past [`INTERRUPT_DONE_MAX_ATTEMPTS`] consecutive failures it
 ///    stops `POSTing` and pins the record done LOCALLY — ending the every-sweep flap.
 ///
+/// THE STALE-SNAPSHOT GUARD (NOM-383): `record` is what the sweep read at its top, and the POST below takes
+/// up to 2 s. The user's next prompt can land in that window, so every write re-reads first and writes
+/// nothing over a record that moved (or is gone): the hook's record is the truth. The return value does
+/// not change: this sweep's snapshot is stale either way, so the net still owns the session and the later
+/// nets (heartbeat included) stand down until the next sweep reads the fresh record.
+///
 /// Returns `Corrected` (a done landed), `Pending` (confirmed, not delivered: retrying or capped — the
 /// caller still skips the heartbeat), `Uncorrected` (gate closed, no interrupt, unreadable, or held) or
-/// `Revoked`. Unlike the idle reap this net writes the SNAPSHOT spread with no re-read.
+/// `Revoked`.
 pub async fn correct(
     cx: &mut Cycle<'_>,
     path: &Path,
@@ -189,7 +195,7 @@ pub async fn correct(
         // Pinned done ON DISK → the gate closes; the bound has done its job. A pin that didn't land keeps
         // the gate OPEN and the in-memory count: clearing it would restart the whole retry cycle every cap,
         // exactly the unbounded re-POST spin the memory mirror exists to stop.
-        if write_at(path, &done_settled(record, cx.env.now())).is_ok() {
+        if unmoved(path, record) && write_at(path, &done_settled(record, cx.env.now())).is_ok() {
             cx.state.clear_done_attempts(id);
         }
         cx.env
@@ -222,19 +228,26 @@ pub async fn correct(
     match outcome {
         PostOutcome::Revoked => Fix::Revoked,
         PostOutcome::Delivered => {
-            // Rewrite failed — worst case the net re-POSTs a done next sweep, which the worker drops.
-            let _ = write_at(path, &done_settled(record, done_now));
+            // Moved → a hook landed during the POST and its record wins (the worker may show the done until
+            // that hook's own frame lands). Rewrite failed → worst case the net re-POSTs a done next sweep,
+            // which the worker drops.
+            if unmoved(path, record) {
+                let _ = write_at(path, &done_settled(record, done_now));
+            }
             cx.state.clear_done_attempts(id);
             Fix::Corrected
         }
         PostOutcome::Failed => {
             // Memory first: the bound holds even if the counter write below fails (next sweep re-detects
-            // the interrupt and retries from the same attempt).
+            // the interrupt and retries from the same attempt). A moved record gets no counter: it is a new
+            // episode (new `ts`), which this count no longer bounds.
             let next = attempts.saturating_add(1);
             cx.state.note_done_attempt(id, record, next);
-            let mut counted = record.clone();
-            counted.patch(&[("doneAttempts", FieldValue::Int(i64::from(next)))]);
-            let _ = write_at(path, &counted);
+            if unmoved(path, record) {
+                let mut counted = record.clone();
+                counted.patch(&[("doneAttempts", FieldValue::Int(i64::from(next)))]);
+                let _ = write_at(path, &counted);
+            }
             Fix::Pending
         }
     }
