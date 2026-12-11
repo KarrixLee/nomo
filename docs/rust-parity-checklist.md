@@ -3993,7 +3993,7 @@ Harness terms. OC1 = a child process (Node or Bun) with temp HOME (and NOMO_CC_D
 - BS-AG-286 — paired OC1 → `session.created` then `session.idle`, `todo.updated`, `session.deleted`, dispose → relay received no `/v1/cc/event` at all.
 - BS-AG-287 — OC1 announced session → three identical busy → one update total; then `session.updated {title:"New"}` (no frame), busy → one update with title "New".
 - BS-AG-288 — relay answers 500 to the first `update` → next identical busy is POSTed again; relay answers 2xx → following identical busy not POSTed.
-- BS-AG-289 — relay answers 500 to `done` → a following `session.status {idle}` re-POSTs done; on 2xx the record's done debt is cleared; a third idle POSTs nothing.
+- BS-AG-289 — relay answers 500 to `done` → the record keeps `donePending`; a `session.status {idle}` reduced after the 500 is known re-POSTs done; on 2xx the record's done debt is cleared; a third idle POSTs nothing. ("After" is fenced on the send chain with another session's frame, not slept for: an idle reduced while the done is in flight is a repeat — NOM-402.)
 - BS-AG-290 — busy row → `session.status {type:"retry", message:"429 too many"}` → blob detail exactly `"retrying"`; provider message appears nowhere in the blob; a burst of 5 identical retries → one frame.
 - BS-AG-291 — `session.created` with title `"New session - 2026-08-19T03:12:11.101Z"` → first frame blob has no title.
 - BS-AG-292 — `message.updated {info:{role:"assistant", providerID:"anthropic", modelID:"claude-sonnet-4-5"}}` then busy → blob model `"claude-sonnet-4-5"`; a user message with model fields changes nothing.
