@@ -120,8 +120,9 @@ pub(super) fn read(pid: u32, command_if_owner: Option<&[u8]>) -> Opened {
         return Opened::Refused;
     }
     // Only the pid asked for counts (see the low-bits note above). An exited process that a handle someone
-    // holds keeps in existence is gone, as it is to the process-table snapshot this read replaces (a hard
-    // stop's "is it still running?" depends on that).
+    // holds keeps in existence is gone, from the moment a wait on it returns (a hard stop's "is it still
+    // running?" depends on that). The process-table snapshot this read replaces drops it only once the kernel
+    // has finished tearing it down, some milliseconds later (NOM-381).
     if usize::try_from(pid).ok() != Some(basic.UniqueProcessId)
         || basic.ExitStatus != STATUS_PENDING
     {
