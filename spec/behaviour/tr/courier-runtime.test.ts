@@ -182,9 +182,13 @@ spec("BS-TR-21", "an outbox the courier can no longer read stops it owning sessi
   await Bun.sleep(600);
   expect(paying()).toEqual([]);
 
-  // The folder is replaced by one nobody may read, then the upload finishes.
+  // The folder is replaced by one nobody may read, then the upload finishes. The courier may see the rename
+  // first and recreate an empty `outbox/` itself (its scan does that when the folder is gone), so create it
+  // only if it is missing. Nothing else writes frames here, so the folder is empty either way. A sibling
+  // folder renamed into place would not work: Windows cannot rename over an existing directory.
   renameSync(sb.path("outbox"), sb.path("outbox.moved"));
-  mkdirSync(sb.path("outbox"));
+  mkdirSync(sb.path("outbox"), { recursive: true });
+  expect(readdirSync(sb.path("outbox"))).toEqual([]);
   chmodSync(sb.path("outbox"), 0o000);
   try {
     release();

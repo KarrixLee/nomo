@@ -91,7 +91,9 @@ fn facts(pid: Pid, p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> Proc {
         started_at: started_at(p),
         uid,
         euid: uid,
-        // An exited process is not in the table, whoever still holds a handle to it.
+        // An exited process leaves the table, whoever still holds a handle to it, but only once the kernel
+        // has torn it down, 7 to 55 ms after a wait on it returned on a runner (NOM-381). The exit checks
+        // (`alive`, `still_running`, `process`) read the pid directly, never the table.
         zombie: false,
     }
 }
@@ -518,21 +520,19 @@ mod tests {
 
         assert!(terminate(pid), "taskkill /F on our own child");
         child.wait().unwrap();
-        // An exited process reads as gone even while our `Child` holds a handle to it; the loop allows for the
-        // exit itself taking a moment after `wait`.
-        drop(child);
-        let mut gone = false;
-        for _ in 0..100 {
-            if !alive(pid) {
-                gone = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(gone, "a killed child reads as dead");
+        // Everything below runs while our `Child` still holds its handle, so the pid cannot go to another
+        // process (another test's child, say) before the last check. The direct read says gone the moment
+        // `wait` returns: the exit status is set before the process is signalled (0 of 400 read alive on a
+        // runner, NOM-381).
+        assert!(!alive(pid), "a killed child reads as dead");
         assert_eq!(process(pid), None);
         assert_eq!(trimmed_command_line(pid), None);
+        // `terminate` finds its target in the snapshot, which lists an exited process until the kernel has torn
+        // it down (up to 55 ms on a runner): once it has, there is nothing left to kill.
+        eventually(|| sysinfo_facts(pid).is_none().then_some(()))
+            .expect("the snapshot drops an exited process whose handle we hold");
         assert!(!terminate(pid));
+        drop(child);
     }
 
     #[test]
@@ -725,16 +725,21 @@ mod tests {
             assert_eq!(process(odd), None);
             assert_eq!(command_line(odd), None);
         }
-        // Exited while our `Child` still holds its handle: gone, to the snapshot and to the direct read alike.
+        // Exited while our `Child` still holds its handle (so its pid cannot be reused): the direct read says
+        // gone the moment `wait` returns, as every exit check needs.
         let started = process(pid).unwrap().started_at.unwrap();
         assert!(still_running(pid, started));
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(sysinfo_facts(pid), None, "the snapshot's answer");
         assert!(!alive(pid));
         assert_eq!(process(pid), None);
         assert_eq!(command_line(pid), None);
         assert!(!still_running(pid, started));
+        // The snapshot drops it too, handle or not, but only once the kernel has finished tearing it down:
+        // on a runner it still listed 87 of 200 such children right after `wait`, each gone within 7 to 55 ms
+        // (NOM-381). That lag is why the exit checks read the pid directly.
+        eventually(|| sysinfo_facts(pid).is_none().then_some(()))
+            .expect("the snapshot drops an exited process whose handle we hold");
         drop(child);
     }
 

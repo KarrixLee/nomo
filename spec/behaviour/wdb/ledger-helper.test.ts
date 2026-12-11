@@ -17,13 +17,30 @@ const ev = (type: string, extra: object = {}) => ({ timestamp: at(), type: "even
 const sealed = (sb: Sandbox, status = "working") =>
   sb.phone.seal({ status, title: "T", machine: "Test Mac", label: "proj", pluginVersion: PLUGIN_VERSION });
 
-spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, done debt (woken, still done, failed) and update debt", async (sb) => {
+spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, done debt (woken, still done, failed), update debt, interrupt (delivered, failed), pending approval and idle provisional", async (sb) => {
   const now = Date.now();
   sb.record("r1", { ts: now - 31 * MIN }); // idle reap; its done fails
   sb.record("d1", debt(now - 10_000)); // done debt; the hook wakes it to working
   sb.record("d2", debt(now - 10_000)); // done debt; the hook's own done lands (still owing)
   sb.record("d3", debt(now - 10_000)); // done debt; the hook wakes it and the re-post fails
   sb.record("u1", { lastEvent: "working", op: "update", prio: 0, ts: now - 2_000, blob: await sealed(sb), updatePending: true });
+  const interrupted = sb.claudeTranscript([
+    { type: "user", message: { role: "user", content: "fix it" } },
+    { type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } },
+  ]);
+  const aborted = { lastEvent: "needsAttention", op: "update", prio: 1, ts: now - 30_000, title: "T", transcript: interrupted };
+  sb.record("i1", aborted); // interrupt; its done lands while the user's next prompt arrives
+  sb.record("i2", aborted); // interrupt; its done fails while the user's next prompt arrives
+  const approval = sb.codexRollout("a1", [
+    ev("task_started"),
+    { timestamp: at(), type: "response_item", payload: { type: "function_call", name: "shell", arguments: "{\"command\":[\"rm\",\"x\"]}", call_id: "c1" } },
+    ev("exec_approval_request", { call_id: "c1", command: ["rm", "x"] }),
+  ]);
+  sb.record("a1", { agent: "codex", title: "T", lastEvent: "working", op: "update", prio: 0, transcript: approval }); // pending approval; the user answers at the TUI
+  const pvPid = sb.liveProcess().pid; // its own TUI: a row sharing the sleeper pid with real rows is ended, not corrected
+  const pv = `codex-pid-${pvPid}`;
+  sb.record(pv, { agent: "codex", pid: pvPid, provisional: true, op: "start", lastEvent: "sessionStart", title: "T" }); // idle provisional; its hook arrives
+  sb.relay.sessions.set(pv, { lastTs: 1, ended: false }); // a row the relay holds (D78)
   const newer = await sealed(sb, "needsAttention");
   const hookWrites: Record<string, Record<string, unknown>> = {
     r1: { lastEvent: "working", op: "update" },
@@ -31,8 +48,12 @@ spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, don
     d2: { ...debt(0), title: "T2" },
     d3: { lastEvent: "working", op: "update", sentDone: false },
     u1: { lastEvent: "needsAttention", op: "update", prio: 1, blob: newer, updatePending: true },
+    i1: { lastEvent: "working", op: "update", prio: 0 },
+    i2: { lastEvent: "working", op: "update", prio: 0 },
+    a1: { agent: "codex", lastEvent: "working", op: "update", prio: 0 },
+    [pv]: { agent: "codex", pid: pvPid, lastEvent: "working", op: "update", prio: 0 },
   };
-  const failing = new Set(["r1", "d3"]);
+  const failing = new Set(["r1", "d3", "i2"]);
   const hook: Record<string, string> = {};
   sb.relay.on("POST /v1/cc/event", (req) => {
     const id = req.json.sessionId as string;
@@ -42,16 +63,23 @@ spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, don
   });
   await sb.helper.sweepOnce({ env: quiet });
 
-  expect(Object.keys(hook).sort()).toEqual(["d1", "d2", "d3", "r1", "u1"]);
-  expect(postsFor(sb, "r1").map((r) => `${r.json.op}:${r.status}`)).toEqual(["done:503"]);
-  expect(postsFor(sb, "d3").map((r) => `${r.json.op}:${r.status}`)).toEqual(["done:503"]);
-  for (const id of ["r1", "d1", "d3", "u1"]) expect(sb.file(`sessions/${id}.json`).text).toBe(hook[id]!); // untouched: no done stamp, no counter, the hook's own debt kept
+  expect(Object.keys(hook).sort()).toEqual([pv, "a1", "d1", "d2", "d3", "i1", "i2", "r1", "u1"].sort());
+  // Every row is checked before asserting, so one broken net never hides the others.
+  const sent = (id: string) => postsFor(sb, id).map((r) => `${r.json.op}:${r.json.prio}:${r.status}`);
+  expect({ r1: sent("r1"), d3: sent("d3"), i1: sent("i1"), i2: sent("i2"), a1: sent("a1"), pv: sent(pv) }).toEqual({
+    r1: ["done:0:503"], d3: ["done:0:503"], i1: ["done:0:200"], i2: ["done:0:503"], a1: ["update:1:200"], pv: ["done:0:200"],
+  });
+  const clobbered = ["r1", "d1", "d3", "u1", "i1", "i2", "a1", pv]
+    .map((id) => ({ id, hook: hook[id], disk: sb.file(`sessions/${id}.json`).text }))
+    .filter((row) => row.disk !== row.hook);
+  expect(clobbered).toEqual([]); // untouched: no done stamp, no counter, the hook's own debt kept
   const { donePending: _, ...settled } = JSON.parse(hook.d2!);
   expectJson(sb.file("sessions/d2.json").json(), settled); // the hook's fresh fields, only the debt dropped
 
   // The woken debts are no longer debts: nothing more is posted for them.
   await sb.helper.sweepOnce({ env: quiet });
-  for (const id of ["r1", "d1", "d3"]) expect(postsFor(sb, id)).toHaveLength(1);
+  const resent = ["r1", "d1", "d3", "i1", "i2", "a1", pv].filter((id) => postsFor(sb, id).length !== 1);
+  expect(resent).toEqual([]);
 });
 
 spec("BS-WDB-46", "a Codex row is idle-reaped only with a live owned TUI and an idle exact rollout, never on the 20 s clock", async (sb) => {
