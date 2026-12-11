@@ -60,7 +60,7 @@ pub struct Policy {
     /// Shape checks past "is an object", as refusals (`hooks` must be an object, …).
     pub validate: fn(&str, &JsonObject) -> Result<(), String>,
     /// TEST SEAM (`<dir>`): attempt n writes `<dir>/attempt-<n>`, then blocks reading the FIFO `<dir>/go-<n>`
-    /// until the test writes a byte into it.
+    /// until the test writes a byte into it. A developer's build only (`DEV_BUILD`): a release ignores it.
     pub gate_env: Option<&'static str>,
 }
 
@@ -322,6 +322,7 @@ fn write_attempt(
     }
     if let Some(dir) = policy
         .gate_env
+        .filter(|_| crate::hook::shim_upkeep::DEV_BUILD || cfg!(test))
         .and_then(process_env)
         .filter(|d| !d.is_empty())
     {
