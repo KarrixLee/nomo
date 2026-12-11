@@ -1189,28 +1189,41 @@ mod tests {
         );
     }
 
-    /// A newer version, or the same version, in the folder is never touched; a pair that is not what the
-    /// plugin's `SHA256SUMS` lists is never copied; an engine it does not list (a developer's build) counts no
-    /// try; an install that fails keeps the old pair and stamp, is retried once, and then never again for this
-    /// build; another install holding the lock means this one does nothing (traced once a minute); a folder with
-    /// no stamp is left alone (a half-done uninstall) unless this build's own install was cut off there.
+    /// A newer version in the folder is never touched, nor the same version under another build stamp in a
+    /// release (a developer's build installs over that one); a pair that is not what the plugin's `SHA256SUMS`
+    /// lists is never copied; an engine it does not list (a developer's build) counts no try; an install that
+    /// fails keeps the old pair and stamp, is retried once, and then never again for this build; another install
+    /// holding the lock means this one does nothing (traced once a minute); a folder with no stamp is left alone
+    /// (a half-done uninstall) unless this build's own install was cut off there.
     #[test]
     fn what_is_kept_refused_and_retried() {
         let tmp = TestDir::new("update-fail");
         let (paths, dir) = installed_old(&tmp);
-        for kept in ["999.0.0 newer", "2.5.10 0ther"] {
-            write(&dir.join("build-stamp"), kept);
-            let engine = plugin(&tmp, "engine mine", Some("desktop mine"), true);
-            assert_eq!(
-                run_settled(&dir, &engine, NEW, &paths),
-                Outcome::Kept,
-                "{kept}"
-            );
-            assert_eq!(
-                std::fs::read_to_string(Installed::at(&dir).engine).unwrap(),
-                "engine old"
-            );
-        }
+        write(&dir.join("build-stamp"), "999.0.0 newer");
+        let engine = plugin(&tmp, "engine mine", Some("desktop mine"), true);
+        assert_eq!(run_settled(&dir, &engine, NEW, &paths), Outcome::Kept);
+        assert_eq!(
+            std::fs::read_to_string(Installed::at(&dir).engine).unwrap(),
+            "engine old"
+        );
+
+        // The same version under another build stamp: a release keeps it (builds of one release would swap the
+        // folder back and forth), a developer's build installs over it (`decide`'s `dev_build`, from
+        // `DEV_BUILD`). In its own folder, so that install leaves the cases below alone.
+        let same = TestDir::new("update-same-version");
+        let (same_paths, same_dir) = installed_old(&same);
+        write(&same_dir.join("build-stamp"), "2.5.10 0ther");
+        let engine = plugin(&same, "engine mine", Some("desktop mine"), true);
+        let (want, engine_after) = if crate::hook::shim_upkeep::DEV_BUILD {
+            (Outcome::Updated(DesktopStart::Skipped), "engine mine")
+        } else {
+            (Outcome::Kept, "engine old")
+        };
+        assert_eq!(run_settled(&same_dir, &engine, NEW, &same_paths), want);
+        assert_eq!(
+            std::fs::read_to_string(Installed::at(&same_dir).engine).unwrap(),
+            engine_after
+        );
 
         // An older stamp, but the plugin's Nomo Desktop is not what its SHA256SUMS lists: never copied, the old
         // pair and stamp stay; two tries at most.
