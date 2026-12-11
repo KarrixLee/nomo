@@ -1165,7 +1165,7 @@ fn status_lines<E: EnvLookup>(
     if let Some(desktop) = desktop_row(paths) {
         out.push(row("Desktop", &desktop));
     }
-    // Windows, where Nomo Desktop is installed: its own signed updates (NOM-368).
+    // Where Nomo Desktop is installed (Windows, and the Mac app since NOM-341 slice 8): its own signed updates (NOM-368).
     if let Some((updates, problem)) = crate::desktop::self_update::status(paths, env) {
         out.push(row("Updates", &updates));
         if let Some(problem) = problem {

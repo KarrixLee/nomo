@@ -6,8 +6,8 @@
 harness:isolation  isolation.test.ts drives the POSIX sandbox (script(1) pty, perl spawner); not on Windows
 harness:stdin-fifo  stdin-fifo.test.ts tests the POSIX spawner's stdin kept open on a fifo; the Windows spawner has none
 
-# ── macOS only (16)
-# Focus / Open on Mac (AppleScript, app bundles, terminal ttys). Skipped on Linux too.
+# ── macOS only (19)
+# Focus / Open on Mac (AppleScript, app bundles, terminal ttys); the Mac app's self-update. Skipped on Linux too.
 BS-AD-23  macOS-only (focus / Open on Mac)
 BS-AD-25  macOS-only (focus / Open on Mac)
 BS-AD-26  macOS-only (focus / Open on Mac)
@@ -24,6 +24,9 @@ BS-WDA-44  macOS-only (focus / Open on Mac)
 BS-WDA-54  macOS-only (focus / Open on Mac)
 BS-WDA-65  macOS-only (focus / Open on Mac)
 BS-WDA-66  macOS-only (focus / Open on Mac)
+BS-NEW-3811  macOS-only (the Mac app's self-update)
+BS-NEW-3812  macOS-only (the Mac app's self-update)
+BS-NEW-3813  macOS-only (the Mac app's self-update)
 
 # ── Needs the POSIX spawner (60)
 # A fake parent chain (fork + $0 rewrite), a stdin kept open on a fifo, or a closed stdout. The Windows spawner (spec/harness/spawner.ts) starts processes directly and has none of these.
@@ -412,6 +415,7 @@ BS-AG-823  macOS-only (Nomo Desktop.app: ditto, codesign; Windows' install is BS
 BS-AG-824  macOS-only (Nomo Desktop.app: ditto, codesign; Windows' install is BS-AG-807)
 BS-AG-825  macOS-only (Nomo Desktop.app: ditto, codesign; Windows' install is BS-AG-807)
 BS-AG-826  macOS-only (Nomo Desktop.app: ditto, codesign; Windows' install is BS-AG-807)
+BS-AG-827  macOS-only (Nomo Desktop.app: ditto, codesign; Windows' install is BS-AG-807)
 # Agent uninstalls: on Windows a bare `uninstall` removes OpenCode's stub, prints Claude Code's own removal command, then takes Nomo itself out (an OpenCode bridge running the installed engine is ended first; the install folder, the sign-in entry: BS-AG-809, BS-AG-812, BS-AG-813, BS-AG-817); `uninstall --opencode` removes OpenCode's stub (BS-AG-87, BS-AG-813 run there), Claude Code's and Codex's lines print the host's own command (BS-AG-84 runs there), the rest remove nothing.
 BS-AG-42  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there
 BS-AG-83  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there

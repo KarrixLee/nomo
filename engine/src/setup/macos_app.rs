@@ -42,19 +42,16 @@ use super::ctx::Ctx;
 use crate::base::fsx;
 use crate::base::paths::EnvLookup;
 use crate::desktop::ids;
+use crate::desktop::mac_bundle::{
+    self, DOWNLOAD_PAGE, TEAM_ID, ZIP, can_replace, is_ours, signature, temp_base, unpack,
+};
 
-/// The release asset (`tools/sign-macos.sh`: `ditto -c -k --keepParent "Nomo Desktop.app"`).
-pub const ZIP: &str = "nomo-desktop-macos.zip";
 /// The sums file the release commits beside the engines, and the npm package carries.
 pub const SUMS: &str = "nomo-desktop-macos.sha256";
 /// What the npx bootstrap passes: the zip's SHA-256 from [`SUMS`], or empty when its package has none.
 pub const HASH_VAR: &str = "NOMO_AI_APP_SHA256";
-/// Nomo's Apple Developer team: the only signer whose Nomo Desktop is installed.
-pub const TEAM_ID: &str = "H79Y35YW74";
 /// Where releases keep their assets: `<this>/v<version>/<asset>`.
 const RELEASES: &str = "https://github.com/KarrixLee/nomo/releases/download";
-/// The download page, for an install this run leaves alone.
-pub const DOWNLOAD_PAGE: &str = "https://nomo.gg/download/mac";
 
 /// The zip is ~11 MB; anything near this is not one of ours.
 const MAX_ZIP: u64 = 64 * 1024 * 1024;
@@ -67,21 +64,9 @@ const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
 /// signed stand-in app (no Developer ID in a test): the requirement drops the chain and the team, and spctl is
 /// not asked. A release build reads none of them.
 const RELEASES_SEAM: &str = "NOMO_TEST_APP_RELEASES";
-const SYSTEM_APPS_SEAM: &str = "NOMO_TEST_SYSTEM_APPS";
 const ADHOC_SEAM: &str = "NOMO_TEST_APP_ADHOC";
 /// A smaller download cap, so a case can send a body over it.
 const MAX_ZIP_SEAM: &str = "NOMO_TEST_APP_MAX_ZIP";
-
-/// The code-signing requirement a downloaded Nomo Desktop must meet: Apple's Developer ID Application chain,
-/// Nomo's team, the app's identifier.
-pub fn requirement() -> String {
-    format!(
-        "anchor apple generic and identifier \"{}\" and certificate leaf[subject.OU] = \"{TEAM_ID}\" and \
-         certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] \
-         exists",
-        ids::BUNDLE_ID
-    )
-}
 
 /// The release asset `name` of `version`: pinned to that tag, never "latest".
 pub fn asset_url(base: &str, version: &str, name: &str) -> String {
@@ -133,8 +118,7 @@ impl Source {
     fn read(env: &impl EnvLookup, home: &str, seams: bool) -> Self {
         let seam = |name: &str| env(name).filter(|v| seams && !v.is_empty());
         let releases = seam(RELEASES_SEAM);
-        let system =
-            seam(SYSTEM_APPS_SEAM).map_or_else(|| PathBuf::from("/Applications"), PathBuf::from);
+        let system = mac_bundle::system_apps(env, seams);
         Source {
             stand_in: releases.is_some(),
             releases: releases.unwrap_or_else(|| RELEASES.to_owned()),
@@ -149,30 +133,33 @@ impl Source {
         }
     }
 
+    /// Under `setup.lock`, before anything looks at the locations: a swap a killed run left half done is put
+    /// right at both (`mac_bundle::recover`: the parked only copy goes back before anything decides), and dead
+    /// runs' temp folders go.
+    fn recover(&self) {
+        for app in [&self.system_app, &self.user_app] {
+            mac_bundle::recover(app);
+        }
+    }
+
     /// The zip of `version`.
     pub fn zip_url(&self, version: &str) -> String {
         asset_url(&self.releases, version, ZIP)
     }
 
-    /// May the download go to `url` (the first request, or a redirect)? HTTPS to GitHub and its asset storage
-    /// only; a stand-in host only to itself.
+    /// May the download go to `url` (the first request, or a redirect)? GitHub's own hosts only
+    /// (`mac_bundle::may_follow`, the self-update's list too); a stand-in host only to itself.
     fn may_fetch(&self, url: &reqwest::Url) -> bool {
         if self.stand_in {
             return reqwest::Url::parse(&self.releases)
                 .is_ok_and(|base| base.origin() == url.origin());
         }
-        url.scheme() == "https"
-            && url
-                .host_str()
-                .is_some_and(|h| h == "github.com" || h.ends_with(".githubusercontent.com"))
+        mac_bundle::may_follow(url)
     }
 
+    #[cfg(test)]
     fn requirement(&self) -> String {
-        if self.adhoc {
-            format!("identifier \"{}\"", ids::BUNDLE_ID)
-        } else {
-            requirement()
-        }
+        mac_bundle::requirement(self.adhoc)
     }
 }
 
@@ -189,9 +176,9 @@ pub struct Found {
     pub link: Option<PathBuf>,
     /// Its `CFBundleIdentifier` is Nomo Desktop's. Unsigned: it only keeps another app safe from us.
     pub ours: bool,
-    /// This user may replace it (rename it away and another in: the folder and the bundle are writable).
+    /// This user may replace it (`mac_bundle::can_replace`: a folder it owns, the folder and the bundle writable).
     pub writable: bool,
-    /// It passes the signature requirement ([`Source::requirement`]); not asked by `uninstall`.
+    /// It passes the signature requirement (`mac_bundle::requirement`); not asked by `uninstall`.
     pub signed: bool,
     /// Its `Contents/MacOS/nomo` is byte for byte the engine running this (the release puts the very
     /// `nomo-darwin` inside the app), so it is this release's app. Not asked by `uninstall`.
@@ -297,33 +284,19 @@ pub fn look(app: &Path, check: Option<&Source>) -> Found {
         std::fs::read_link(app).unwrap_or_else(|_| PathBuf::from("a target it does not show"))
     });
     let real = exists && link.is_none();
-    let ours = real
-        && crate::base::version::bundle_string(app, "CFBundleIdentifier").as_deref()
-            == Some(ids::BUNDLE_ID);
-    let signed = ours && check.is_some_and(|src| signature(src, app, false).is_ok());
+    let ours = real && is_ours(app);
+    let signed = ours && check.is_some_and(|src| signature(app, src.adhoc, false).is_ok());
     Found {
         app: app.to_owned(),
         exists,
         link,
         ours,
-        writable: real && writable(app) && app.parent().is_some_and(writable),
+        writable: real && can_replace(app),
         signed,
         this_build: signed && same_engine(app),
         version: real
             .then(|| crate::base::version::bundle_version(app))
             .flatten(),
-    }
-}
-
-/// May this user write `path` (`access(W_OK)`)?
-fn writable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
-    }
-    #[cfg(not(unix))]
-    {
-        path.exists()
     }
 }
 
@@ -365,22 +338,6 @@ fn same_engine(app: &Path) -> bool {
         left = left.saturating_sub(u64::try_from(len).unwrap_or(u64::MAX));
     }
     true
-}
-
-/// The temp folder name prefix beside the location: `.<app>.<pid>.tmp` (hidden in Finder), the
-/// `<name>.<pid>.<what>` pattern of every leftover ([`super::leftovers`]).
-fn temp_base(app: &Path) -> PathBuf {
-    app.with_file_name(format!(".{}", ids::MACOS_APP_BUNDLE))
-}
-
-/// Delete what killed runs left beside `app`: their temp folders, and a `.swap` the two-rename swap parked.
-fn clear_leftovers(app: &Path) {
-    for base in [temp_base(app), app.to_owned()] {
-        for (_, left) in super::leftovers(&base.to_string_lossy()) {
-            // A folder that cannot go now goes at the next run.
-            let _ = super::remove_tree(&left);
-        }
-    }
 }
 
 /// This run's temp folder: removed however the install ends.
@@ -441,88 +398,6 @@ fn download(src: &Source, version: &str, to: &Path, want: &str) -> Result<(), St
     })
 }
 
-/// Run a fixed system program (an absolute path: RUST-STYLE 6) and wait; its error output on failure.
-fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
-    let out = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .map_err(|e| format!("could not run {program}: {e}"))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let said = String::from_utf8_lossy(&out.stderr);
-    let said = said.trim();
-    Err(format!(
-        "{program} {}{}",
-        super::ctx::exit_text(out.status),
-        if said.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", said.lines().take(4).collect::<Vec<_>>().join(" / "))
-        }
-    ))
-}
-
-/// Unpack `zip` into `dir` (new) and return the app in it: exactly `Nomo Desktop.app`, nothing beside it.
-fn unpack(zip: &Path, dir: &Path) -> Result<PathBuf, String> {
-    run(
-        "/usr/bin/ditto",
-        &[
-            "-x".as_ref(),
-            "-k".as_ref(),
-            zip.as_os_str(),
-            dir.as_os_str(),
-        ],
-    )?;
-    let names = super::dir_names(&dir.to_string_lossy());
-    if names != [ids::MACOS_APP_BUNDLE] {
-        return Err(format!(
-            "{ZIP} holds {names:?}, not just {}",
-            ids::MACOS_APP_BUNDLE
-        ));
-    }
-    let app = dir.join(ids::MACOS_APP_BUNDLE);
-    if std::fs::symlink_metadata(&app).is_ok_and(|m| m.is_dir() && !fsx::is_link(&m)) {
-        Ok(app)
-    } else {
-        Err(format!("{ZIP}'s {} is not a folder", ids::MACOS_APP_BUNDLE))
-    }
-}
-
-/// `codesign --verify --strict` of `app` against [`Source::requirement`]; `deep`: every nested program too.
-fn signature(src: &Source, app: &Path, deep: bool) -> Result<(), String> {
-    let requirement = format!("={}", src.requirement());
-    let mut args: Vec<&std::ffi::OsStr> = vec!["--verify".as_ref(), "--strict".as_ref()];
-    if deep {
-        args.push("--deep".as_ref());
-    }
-    args.extend::<[&std::ffi::OsStr; 3]>(["-R".as_ref(), requirement.as_ref(), app.as_os_str()]);
-    run("/usr/bin/codesign", &args)
-        .map_err(|e| format!("its signature is not Nomo's (Developer ID, team {TEAM_ID}): {e}"))
-}
-
-/// The signature checks (see the module comment): every file sealed, signed by Nomo's team as Nomo Desktop,
-/// accepted by Gatekeeper.
-fn verify(src: &Source, app: &Path) -> Result<(), String> {
-    signature(src, app, true)?;
-    if src.adhoc {
-        return Ok(());
-    }
-    run(
-        "/usr/sbin/spctl",
-        &[
-            "--assess".as_ref(),
-            "--type".as_ref(),
-            "execute".as_ref(),
-            app.as_os_str(),
-        ],
-    )
-    .map_err(|e| format!("Gatekeeper does not accept it: {e}"))
-}
-
 /// Download, unpack and check the app for `app` in a new temp folder beside it (same volume); the temp folder
 /// (dropped: deleted) and the checked app in it.
 ///
@@ -534,7 +409,6 @@ fn fetch(src: &Source, version: &str, app: &Path, want: &str) -> Result<(Temp, P
         .parent()
         .ok_or_else(|| format!("{} has no folder", app.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    clear_leftovers(app);
     let mut tmp = temp_base(app).into_os_string();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = Temp(PathBuf::from(tmp));
@@ -543,7 +417,7 @@ fn fetch(src: &Source, version: &str, app: &Path, want: &str) -> Result<(Temp, P
     let zip = tmp.0.join(ZIP);
     download(src, version, &zip, want)?;
     let new = unpack(&zip, &tmp.0.join("app"))?;
-    verify(src, &new)?;
+    mac_bundle::verify(&new, src.adhoc)?;
     Ok((tmp, new))
 }
 
@@ -625,6 +499,9 @@ impl Ctx {
         let lock = self
             .setup_lock(super::checkout::LOCK_WAIT)
             .map_err(|f| format!("{} {}", f.error, f.hint))?;
+        if !self.dry {
+            src.recover();
+        }
         let found = look(&location(&src), Some(&src));
         let done = match decide(&found, self.version) {
             Plan::Keep { app, why } => {
@@ -693,7 +570,7 @@ impl Ctx {
         if self.dry {
             return Ok(());
         }
-        if signature(src, app, false).is_err() {
+        if signature(app, src.adhoc, false).is_err() {
             self.say(&format!(
                 "  {}: not Nomo's signature; left alone and not started",
                 app.display()
@@ -712,11 +589,8 @@ impl Ctx {
             self.say("  Nomo Desktop is running (in the menu bar).");
             return Ok(());
         }
-        run(
-            "/usr/bin/open",
-            &["-n".as_ref(), "-g".as_ref(), app.as_os_str()],
-        )
-        .map_err(|e| format!("could not start {}: {e}", app.display()))?;
+        mac_bundle::open_app(mac_bundle::OPEN, app)
+            .map_err(|e| format!("could not start {}: {e}", app.display()))?;
         if crate::desktop::within(crate::desktop::install::START_TRIES, || {
             crate::desktop::companion_alive(&paths)
         }) {
@@ -742,6 +616,9 @@ impl Ctx {
             Ok(lock) => lock,
             Err(f) => return Some(Err(format!("{} {}", f.error, f.hint))),
         };
+        if !self.dry {
+            src.recover();
+        }
         let apps: Vec<Found> = [&src.system_app, &src.user_app]
             .into_iter()
             .map(|a| look(a, None))
@@ -1030,6 +907,9 @@ mod tests {
             "http://github.com/x",
             "https://github.com.evil.example/x",
             "https://evilgithubusercontent.com/x",
+            "https://raw.githubusercontent.com/x",
+            "https://objects.githubusercontent.com:444/x",
+            "https://user@github.com/x",
             "http://127.0.0.1:9/x",
         ] {
             assert!(!real.may_fetch(&url(bad)), "{bad}");

@@ -58,6 +58,10 @@ pub struct Facts {
     pub usage_on: bool,
     pub approvals: Approvals,
     pub login: Login,
+    /// macOS (NOM-341): a newer Nomo Desktop is out that this account cannot install where the app is
+    /// (`self_update::update_by_hand`): "Update available" opens the download page. Never on Windows, whose
+    /// per-user install folder always updates itself.
+    pub update_by_hand: bool,
 }
 
 /// Start at login from Nomo's record (`report`, what the companion saw at its last sync) and what the OS says
@@ -109,6 +113,8 @@ pub fn read_with_login(paths: &StatePaths, now: UnixMillis, login: Login) -> Fac
         usage_on: !fsx::flag_exists(&paths.no_usage()),
         approvals,
         login,
+        update_by_hand: cfg!(target_os = "macos")
+            && super::self_update::update_by_hand(paths).is_some(),
     }
 }
 
@@ -182,6 +188,19 @@ const LOGIN_TURNED_OFF_TEXT: &str = if cfg!(windows) {
 const LOGIN_NEEDS_APPROVAL_TEXT: &str =
     "Start at login: allow Nomo Desktop in System Settings, under General > Login Items";
 
+/// macOS: the app cannot update itself where it is (`Facts::update_by_hand`); the click opens the download page.
+const UPDATE_BY_HAND_TEXT: &str = "Update available: download the new Nomo Desktop…";
+
+/// A plain item with fixed text.
+fn item(id: &'static str, text: &'static str, enabled: bool) -> Entry {
+    Entry::Item(Item {
+        id,
+        text: Cow::Borrowed(text),
+        enabled,
+        checked: None,
+    })
+}
+
 /// THE MENU, top to bottom, for `view`: the same items and states on macOS and Windows.
 pub fn entries(view: View) -> Vec<Entry> {
     let View {
@@ -192,14 +211,6 @@ pub fn entries(view: View) -> Vec<Entry> {
     } = view;
     let paired = facts.link != Link::NotPaired;
     let idle = busy.is_none();
-    let item = |id, text: &'static str, enabled| {
-        Entry::Item(Item {
-            id,
-            text: Cow::Borrowed(text),
-            enabled,
-            checked: None,
-        })
-    };
     // The coloured dot is text: macOS draws no item images in this menu, and a coloured title would take
     // AppKit's attribute statics, which only `unsafe` code can read.
     let status = match (busy, facts.link) {
@@ -281,7 +292,10 @@ pub fn entries(view: View) -> Vec<Entry> {
         ));
     }
     entries.push(Entry::Separator);
-    entries.extend(login.map(Entry::Item));
+    let update = facts
+        .update_by_hand
+        .then(|| item("update", UPDATE_BY_HAND_TEXT, true));
+    entries.extend(update.into_iter().chain(login.map(Entry::Item)));
     entries.extend([
         item("help", "Help", true),
         Entry::Separator,
@@ -431,6 +445,7 @@ mod tests {
                 usage_on: true,
                 approvals: Approvals::On,
                 login: Login::Unavailable,
+                update_by_hand: false,
             }
         );
         assert_eq!(
@@ -518,6 +533,7 @@ mod mapping {
         usage_on: true,
         approvals: Approvals::On,
         login: Login::On,
+        update_by_hand: false,
     };
 
     fn view(facts: Facts) -> View {
@@ -649,6 +665,7 @@ mod mapping {
             approvals: Approvals::Paused,
             login: Login::Off,
             link: Link::Reconnecting,
+            update_by_hand: false,
         };
         assert_eq!(find(view(off), "status").unwrap().text, "🟠 Reconnecting…");
         assert_eq!(find(view(off), "usage").unwrap().checked, Some(false));
@@ -664,6 +681,17 @@ mod mapping {
             ..FACTS
         };
         assert!(!find(view(free), "approvals").unwrap().enabled);
+
+        // A Mac app this account cannot update: "Update available", clickable, above start at login.
+        assert!(find(view(FACTS), "update").is_none());
+        let by_hand = view(Facts {
+            update_by_hand: true,
+            ..FACTS
+        });
+        let update = find(by_hand, "update").unwrap();
+        assert!(update.enabled && update.text.starts_with("Update available"));
+        let ids: Vec<&str> = items(by_hand).iter().map(|i| i.id).collect();
+        assert_eq!(ids[ids.len() - 4..], ["update", "login", "help", "quit"]);
     }
 
     #[test]

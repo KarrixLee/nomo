@@ -8,7 +8,9 @@
 //! signature, `tools/update-key`); an optional backup key is stored encrypted. Both are P-256 (ECDSA, SHA-256, the 64-byte
 //! `r || s` signature CryptoKit makes), verified by aws-lc-rs, which is already linked as the TLS provider.
 //!
-//! THE ENVELOPE, one file per platform (`update/v1/windows-x86_64.signed`):
+//! THE ENVELOPE, one file per platform ([`Platform`]: `update/v1/windows-x86_64.signed`,
+//! `update/v1/macos-universal.signed`), each naming its own product, so a file signed for one is refused by
+//! the other:
 //!
 //! ```text
 //! nomo-update-v1 <base64 of the 64-byte signature>\n
@@ -41,14 +43,6 @@ use crate::base::version::PLUGIN_VERSION;
 pub const MAX_ENVELOPE: usize = 16 * 1024;
 /// The largest file a manifest may name (the engines are ~10 MB).
 pub const MAX_FILE_SIZE: u64 = 64 * 1024 * 1024;
-/// Where the envelope is fetched from, in order: the owner's own site first, so a GitHub rename or outage
-/// strands nobody, then the repo. The signature, not the host, decides.
-pub const MANIFEST_URLS: [&str; 2] = [
-    "https://nomo.gg/update/v1/windows-x86_64.signed",
-    "https://raw.githubusercontent.com/KarrixLee/nomo/main/update/v1/windows-x86_64.signed",
-];
-/// The only product this client takes: a file signed for another platform or program is refused.
-pub const PRODUCT: &str = "nomo-desktop-windows-x86_64";
 /// How far in the future `issued` may be (a slow clock on the signer's side or this one's).
 pub const ISSUED_SKEW: SignedDuration = SignedDuration::from_hours(7 * 24);
 
@@ -93,6 +87,64 @@ pub enum Refusal {
     IssuedInFuture,
     #[error("update file: older than one already verified")]
     IssuedWentBack,
+}
+
+/// Which Nomo Desktop an update file is for. The JSON has the same shape for both; the product, the file's
+/// path and what its two files are differ.
+///
+/// - Windows: `engine` and `desktop` are the two programs, from the release tag's `plugin/bin/`.
+/// - macOS (NOM-341): `desktop` is the signed app, `nomo-desktop-macos.zip`, a release asset (it is not in
+///   `plugin/bin/`); `engine` is `nomo-darwin`, which is never downloaded: the app's own `Contents/MacOS/nomo`
+///   must have its SHA-256 (the app carries the plugin's engine byte for byte), a second signed check on what
+///   the zip unpacks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Windows,
+    Macos,
+}
+
+impl Platform {
+    /// This build's. Linux has no Nomo Desktop install, so its `nomo update` stops at "not installed" before
+    /// any file is read.
+    pub const THIS: Platform = if cfg!(target_os = "macos") {
+        Platform::Macos
+    } else {
+        Platform::Windows
+    };
+
+    /// The only product this client takes for the platform: a file signed for another platform or program is
+    /// refused.
+    pub const fn product(self) -> &'static str {
+        match self {
+            Platform::Windows => "nomo-desktop-windows-x86_64",
+            Platform::Macos => "nomo-desktop-macos",
+        }
+    }
+
+    /// Where the envelope is fetched from, in order: the owner's own site first, so a GitHub rename or outage
+    /// strands nobody, then the repo. The signature, not the host, decides.
+    pub const fn manifest_urls(self) -> [&'static str; 2] {
+        match self {
+            Platform::Windows => [
+                "https://nomo.gg/update/v1/windows-x86_64.signed",
+                "https://raw.githubusercontent.com/KarrixLee/nomo/main/update/v1/windows-x86_64.signed",
+            ],
+            Platform::Macos => [
+                "https://nomo.gg/update/v1/macos-universal.signed",
+                "https://raw.githubusercontent.com/KarrixLee/nomo/main/update/v1/macos-universal.signed",
+            ],
+        }
+    }
+
+    /// The published file name of `kind` (`plugin/bin/` and SHA256SUMS, or the release asset).
+    pub const fn published_name(self, kind: FileKind) -> &'static str {
+        match (self, kind) {
+            (Platform::Windows, FileKind::Engine) => "nomo-windows-x86_64.exe",
+            (Platform::Windows, FileKind::Desktop) => crate::setup::windows::COMPANION_PUBLISHED,
+            (Platform::Macos, FileKind::Engine) => "nomo-darwin",
+            (Platform::Macos, FileKind::Desktop) => super::mac_bundle::ZIP,
+        }
+    }
 }
 
 /// A release version: strict `x.y.z` (no leading zeros, each part at most 65535), compared as integers.
@@ -147,21 +199,11 @@ pub enum FilesHost {
     NomoGg,
 }
 
-/// One of the two files an update installs.
+/// One of the two files an update vouches for ([`Platform`] says what each is).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
     Engine,
     Desktop,
-}
-
-impl FileKind {
-    /// The published file name (`plugin/bin/`, SHA256SUMS).
-    pub const fn published_name(self) -> &'static str {
-        match self {
-            FileKind::Engine => "nomo-windows-x86_64.exe",
-            FileKind::Desktop => crate::setup::windows::COMPANION_PUBLISHED,
-        }
-    }
 }
 
 /// A file's signed SHA-256 (64 lowercase hex characters) and size (1 byte to [`MAX_FILE_SIZE`]).
@@ -174,6 +216,8 @@ pub struct FileSpec {
 /// A verified update file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
+    /// The platform whose product it names (checked by [`open`]).
+    pub platform: Platform,
     pub version: Version,
     /// The release's build stamp (`nomo --build-stamp`), handed to the install as its stamp.
     pub build: String,
@@ -194,25 +238,30 @@ impl Manifest {
         }
     }
 
-    /// The download URL: built from the parsed integers, the host enum and the fixed file name only.
+    /// The download URL: built from the parsed integers, the host enum and the fixed file name only. The Mac
+    /// app is a release asset on GitHub (GitHub answers with a redirect to its asset host, which the Mac
+    /// download alone follows, and only to GitHub's hosts: `self_update`).
     pub fn file_url(&self, kind: FileKind) -> String {
-        let (v, name) = (self.version, kind.published_name());
-        match self.files_host {
-            FilesHost::GitHub => {
+        let (v, name) = (self.version, self.platform.published_name(kind));
+        match (self.files_host, self.platform, kind) {
+            (FilesHost::GitHub, Platform::Macos, FileKind::Desktop) => {
+                format!("https://github.com/KarrixLee/nomo/releases/download/v{v}/{name}")
+            }
+            (FilesHost::GitHub, ..) => {
                 format!("https://raw.githubusercontent.com/KarrixLee/nomo/v{v}/plugin/bin/{name}")
             }
-            FilesHost::NomoGg => format!("https://nomo.gg/downloads/v{v}/{name}"),
+            (FilesHost::NomoGg, ..) => format!("https://nomo.gg/downloads/v{v}/{name}"),
         }
     }
 }
 
-/// Check `envelope`'s signature against `keys`, then parse what it signed. Nothing in the JSON is read before
-/// a key has vouched for it.
+/// Check `envelope`'s signature against `keys`, then parse what it signed, for `platform`. Nothing in the JSON
+/// is read before a key has vouched for it.
 ///
 /// # Errors
 ///
 /// The first check that failed ([`Refusal`]).
-pub fn open(envelope: &[u8], keys: &[TrustedKey]) -> Result<Manifest, Refusal> {
+pub fn open(envelope: &[u8], keys: &[TrustedKey], platform: Platform) -> Result<Manifest, Refusal> {
     if envelope.len() > MAX_ENVELOPE {
         return Err(Refusal::TooLarge);
     }
@@ -233,7 +282,7 @@ pub fn open(envelope: &[u8], keys: &[TrustedKey]) -> Result<Manifest, Refusal> {
         })
         .ok_or(Refusal::BadSignature)?
         .name;
-    parse_signed_json(json, signed_by)
+    parse_signed_json(json, signed_by, platform)
 }
 
 /// The signature line: the magic, then exactly 88 characters of standard base64 decoding to 64 bytes.
@@ -283,7 +332,7 @@ struct RawFile<'a> {
 /// As [`open`], after the signature.
 #[cfg(fuzzing)]
 pub fn parse_verified_json(json: &[u8]) -> Result<Manifest, Refusal> {
-    parse_signed_json(json, "fuzz")
+    parse_signed_json(json, "fuzz", Platform::Windows)
 }
 
 /// Parse JSON that a trusted key signed. Only [`open`] calls it, after the signature verified.
@@ -291,12 +340,16 @@ pub fn parse_verified_json(json: &[u8]) -> Result<Manifest, Refusal> {
 /// # Errors
 ///
 /// [`Refusal::BadJson`] for the wrong shape, [`Refusal::BadField`] for a value outside its rule.
-fn parse_signed_json(json: &[u8], signed_by: &'static str) -> Result<Manifest, Refusal> {
+fn parse_signed_json(
+    json: &[u8],
+    signed_by: &'static str,
+    platform: Platform,
+) -> Result<Manifest, Refusal> {
     let raw: RawManifest<'_> = serde_json::from_slice(json).map_err(|_| Refusal::BadJson)?;
     if raw.schema != 1 {
         return Err(Refusal::BadField("schema"));
     }
-    if raw.product != PRODUCT {
+    if raw.product != platform.product() {
         return Err(Refusal::BadField("product"));
     }
     let version = Version::parse(raw.version).ok_or(Refusal::BadField("version"))?;
@@ -314,6 +367,7 @@ fn parse_signed_json(json: &[u8], signed_by: &'static str) -> Result<Manifest, R
         return Err(Refusal::BadField("expires"));
     }
     Ok(Manifest {
+        platform,
         version,
         build: raw.build.to_owned(),
         issued,

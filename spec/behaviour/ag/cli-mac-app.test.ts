@@ -12,7 +12,7 @@
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
 import { INSTALLER, installer } from "./cli-kit";
@@ -290,5 +290,37 @@ spec("BS-AG-826", "installer on macOS: what is already at the location is truste
     expect(gh.asked).toEqual([]);
   } finally {
     gh.stop();
+  }
+});
+
+spec("BS-AG-827", "installer on macOS: a swap a killed run left half done (no app, its only copy parked as `Nomo Desktop.app.<pid>.swap`) is put back before anything else looks or downloads; a download that then fails (another SHA-256, the host gone) leaves the restored app as it was; a dry run changes nothing", MAC, async (sb) => {
+  const cli = installer(sb);
+  sb.fakeBin("claude");
+  const apps = join(sb.home, "Applications");
+  const parked = `${APP}.99999.swap`; // pid 99999 is above macOS's highest: a dead run's
+  standInApp(apps, { version: "0.0.1" });
+  renameSync(join(apps, APP), join(apps, parked));
+  const zip = standInZip(sb);
+  const gh = releases(() => zip);
+  let up = true;
+  try {
+    const dry = await cli.run(["--json", "--claude", "--dry-run"], { env: through(gh.base, sha(zip)) });
+    expect(dry.exitCode).toBe(0);
+    expect(readdirSync(apps)).toEqual([parked]);
+
+    const wrong = await cli.run(["--json", "--claude"], { env: through(gh.base, "0".repeat(64)) });
+    expect([wrong.exitCode, rows(wrong.stdout).at(-1)]).toEqual([1, { agent: "nomo", ok: false, action: "failed", error: expect.stringContaining("does not match the release's SHA-256") }]);
+    expect(readdirSync(apps)).toEqual([APP]);
+    expect(version(join(apps, APP))).toBe("0.0.1");
+
+    gh.stop();
+    up = false;
+    const offline = await cli.run(["--json", "--claude"], { env: through(gh.base, sha(zip)) });
+    expect([offline.exitCode, rows(offline.stdout).at(-1)]).toEqual([1, { agent: "nomo", ok: false, action: "failed", error: expect.stringContaining("could not download") }]);
+    expect(readdirSync(apps)).toEqual([APP]);
+    expect(version(join(apps, APP))).toBe("0.0.1");
+    must("codesign", ["--verify", "--deep", "--strict", join(apps, APP)]);
+  } finally {
+    if (up) gh.stop();
   }
 });

@@ -5,6 +5,8 @@ use crate::desktop::update_keys::BACKUP_KEY;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 
+const W: Platform = Platform::Windows;
+
 /// The fixture's private key (a developer-only test key; its public half is [`DEV_TEST_KEY`]).
 fn test_signer() -> EcdsaKeyPair {
     let pem = include_str!("../../../tests/fixtures/update-test-key.pem");
@@ -63,7 +65,7 @@ fn good_json() -> String {
 
 fn opened(json: &str) -> Result<Manifest, Refusal> {
     let signer = test_signer();
-    open(&envelope(&signer, json), &[key_of(&signer, "t")])
+    open(&envelope(&signer, json), &[key_of(&signer, "t")], W)
 }
 
 fn ts(text: &str) -> Timestamp {
@@ -79,7 +81,7 @@ fn the_swift_tool_and_the_engine_agree_on_the_format() {
     // update-sample.signed was written by `tools/update-key sign-backup` (CryptoKit) with the test key: the
     // same signature encoding the Secure Enclave key makes.
     let sample = include_bytes!("../../../tests/fixtures/update-sample.signed");
-    let m = open(sample, &[DEV_TEST_KEY]).unwrap();
+    let m = open(sample, &[DEV_TEST_KEY], W).unwrap();
     assert_eq!(m.version, v("2.5.9"));
     assert_eq!(m.signed_by, "dev-test");
     assert_eq!(m.engine.size, 6);
@@ -110,12 +112,12 @@ fn any_changed_byte_breaks_the_signature() {
     for i in [at + 30, at + 140, good.len() - 2, MAGIC.len() + 10] {
         let mut bad = good.clone();
         bad[i] = if bad[i] == b'A' { b'B' } else { b'A' };
-        assert_eq!(open(&bad, &keys), Err(Refusal::BadSignature), "byte {i}");
+        assert_eq!(open(&bad, &keys, W), Err(Refusal::BadSignature), "byte {i}");
     }
     // Bytes added after the signed JSON are part of what is checked.
     let mut longer = good;
     longer.push(b' ');
-    assert_eq!(open(&longer, &keys), Err(Refusal::BadSignature));
+    assert_eq!(open(&longer, &keys, W), Err(Refusal::BadSignature));
 }
 
 #[test]
@@ -131,13 +133,13 @@ fn the_signature_covers_the_format_tag() {
     ];
     for signed in rewrapped {
         assert_eq!(
-            open(&wrap(&signer, &signed, &json), &keys),
+            open(&wrap(&signer, &signed, &json), &keys, W),
             Err(Refusal::BadSignature),
             "{}",
             String::from_utf8_lossy(&signed)
         );
     }
-    assert!(open(&envelope(&signer, &json), &keys).is_ok());
+    assert!(open(&envelope(&signer, &json), &keys, W).is_ok());
 }
 
 /// The P-256 group order `n`.
@@ -179,7 +181,7 @@ fn a_high_s_signature_is_accepted() {
     assert_ne!(twin.as_slice(), sig.as_ref());
     assert_eq!(negate_s(&twin).as_slice(), sig.as_ref());
     for signature in [sig.as_ref(), twin.as_slice()] {
-        let m = open(&with_signature(signature, &json), &keys).unwrap();
+        let m = open(&with_signature(signature, &json), &keys, W).unwrap();
         assert_eq!(m.version, v("2.5.9"));
     }
 }
@@ -195,10 +197,10 @@ fn an_envelope_of_exactly_the_limit_opens_and_one_byte_more_does_not() {
     let padded = |extra: usize| format!("{good}{}", " ".repeat(extra));
     let at_limit = envelope(&signer, &padded(room));
     assert_eq!(at_limit.len(), MAX_ENVELOPE);
-    assert!(open(&at_limit, &keys).is_ok());
+    assert!(open(&at_limit, &keys, W).is_ok());
     let over = envelope(&signer, &padded(room + 1));
     assert_eq!(over.len(), MAX_ENVELOPE + 1);
-    assert_eq!(open(&over, &keys), Err(Refusal::TooLarge));
+    assert_eq!(open(&over, &keys, W), Err(Refusal::TooLarge));
 }
 
 #[test]
@@ -210,8 +212,8 @@ fn crlf_inside_the_json_is_signed_like_any_other_byte() {
     let lf = good.replace(",\"", ",\n\"");
     assert_ne!(crlf, good);
     // Signed with CRLF line ends: JSON whitespace, so it opens.
-    assert!(open(&envelope(&signer, &crlf), &keys).is_ok());
-    assert!(open(&envelope(&signer, &lf), &keys).is_ok());
+    assert!(open(&envelope(&signer, &crlf), &keys, W).is_ok());
+    assert!(open(&envelope(&signer, &lf), &keys, W).is_ok());
     // A checkout or editor that changed the line ends after signing changed signed bytes.
     let converted = |signed_as: &str, served_as: &str| {
         let env = envelope(&signer, signed_as);
@@ -219,11 +221,11 @@ fn crlf_inside_the_json_is_signed_like_any_other_byte() {
         [&env[..=at], served_as.as_bytes()].concat()
     };
     assert_eq!(
-        open(&converted(&lf, &crlf), &keys),
+        open(&converted(&lf, &crlf), &keys, W),
         Err(Refusal::BadSignature)
     );
     assert_eq!(
-        open(&converted(&crlf, &lf), &keys),
+        open(&converted(&crlf, &lf), &keys, W),
         Err(Refusal::BadSignature)
     );
 }
@@ -233,10 +235,13 @@ fn only_a_trusted_key_counts() {
     let json = good_json();
     let stranger = other_signer();
     let signed = envelope(&stranger, &json);
-    assert_eq!(open(&signed, &[DEV_TEST_KEY]), Err(Refusal::BadSignature));
-    assert_eq!(open(&signed, &[]), Err(Refusal::BadSignature));
+    assert_eq!(
+        open(&signed, &[DEV_TEST_KEY], W),
+        Err(Refusal::BadSignature)
+    );
+    assert_eq!(open(&signed, &[], W), Err(Refusal::BadSignature));
     // Either key of a list is enough, and the one that signed is named.
-    let m = open(&signed, &[DEV_TEST_KEY, key_of(&stranger, "backup")]).unwrap();
+    let m = open(&signed, &[DEV_TEST_KEY, key_of(&stranger, "backup")], W).unwrap();
     assert_eq!(m.signed_by, "backup");
 }
 
@@ -244,7 +249,7 @@ fn only_a_trusted_key_counts() {
 fn the_placeholder_keys_verify_nothing_and_a_release_build_has_no_test_key() {
     let signed = envelope(&test_signer(), &good_json());
     assert_eq!(
-        open(&signed, &[MAIN_KEY, BACKUP_KEY]),
+        open(&signed, &[MAIN_KEY, BACKUP_KEY], W),
         Err(Refusal::BadSignature)
     );
     assert_eq!(release_keys(), [MAIN_KEY, BACKUP_KEY]);
@@ -277,10 +282,10 @@ fn a_malformed_envelope_is_refused_before_any_key_is_tried() {
     let (line, rest) = good.split_at(at);
     let with_line = |line: &[u8]| [line, rest].concat();
 
-    assert_eq!(open(b"", &keys), Err(Refusal::NoSignatureLine));
-    assert_eq!(open(line, &keys), Err(Refusal::NoSignatureLine));
+    assert_eq!(open(b"", &keys, W), Err(Refusal::NoSignatureLine));
+    assert_eq!(open(line, &keys, W), Err(Refusal::NoSignatureLine));
     assert_eq!(
-        open(&vec![b' '; MAX_ENVELOPE + 1], &keys),
+        open(&vec![b' '; MAX_ENVELOPE + 1], &keys, W),
         Err(Refusal::TooLarge)
     );
     let b64 = &line[MAGIC.len()..];
@@ -296,7 +301,7 @@ fn a_malformed_envelope_is_refused_before_any_key_is_tried() {
     ];
     for bad in cases {
         assert_eq!(
-            open(&with_line(&bad), &keys),
+            open(&with_line(&bad), &keys, W),
             Err(Refusal::BadSignatureLine),
             "{}",
             String::from_utf8_lossy(&bad)
@@ -304,7 +309,7 @@ fn a_malformed_envelope_is_refused_before_any_key_is_tried() {
     }
     // A CRLF checkout's `\r` and surrounding spaces are trimmed.
     let crlf = with_line(&[b"  ", line, b" \r"].concat());
-    assert!(open(&crlf, &keys).is_ok());
+    assert!(open(&crlf, &keys, W).is_ok());
 }
 
 #[test]
@@ -516,9 +521,44 @@ fn urls_come_from_the_integers_and_two_built_in_hosts() {
         m.file_url(FileKind::Engine),
         "https://nomo.gg/downloads/v2.5.9/nomo-windows-x86_64.exe"
     );
-    for url in MANIFEST_URLS {
+    for url in [W, Platform::Macos].iter().flat_map(|p| p.manifest_urls()) {
         assert!(url.starts_with("https://") && !url.contains('?'), "{url}");
     }
+}
+
+/// NOM-341: the Mac file names its own product, its app is the tag's release asset, and its engine is the
+/// plugin's `nomo-darwin`. A file signed for one platform never opens as the other's.
+#[test]
+fn the_mac_file_is_its_own_product_and_its_app_comes_from_the_release() {
+    let signer = test_signer();
+    let keys = [key_of(&signer, "t")];
+    let mac_json = good_json().replacen("nomo-desktop-windows-x86_64", "nomo-desktop-macos", 1);
+    let mac = envelope(&signer, &mac_json);
+    let windows = envelope(&signer, &good_json());
+    assert_eq!(open(&mac, &keys, W), Err(Refusal::BadField("product")));
+    assert_eq!(
+        open(&windows, &keys, Platform::Macos),
+        Err(Refusal::BadField("product"))
+    );
+    let mut m = open(&mac, &keys, Platform::Macos).unwrap();
+    assert_eq!(m.platform, Platform::Macos);
+    assert_eq!(
+        m.file_url(FileKind::Desktop),
+        "https://github.com/KarrixLee/nomo/releases/download/v2.5.9/nomo-desktop-macos.zip"
+    );
+    assert_eq!(
+        m.file_url(FileKind::Engine),
+        "https://raw.githubusercontent.com/KarrixLee/nomo/v2.5.9/plugin/bin/nomo-darwin"
+    );
+    m.files_host = FilesHost::NomoGg;
+    assert_eq!(
+        m.file_url(FileKind::Desktop),
+        "https://nomo.gg/downloads/v2.5.9/nomo-desktop-macos.zip"
+    );
+    assert_eq!(
+        Platform::Macos.manifest_urls()[0],
+        "https://nomo.gg/update/v1/macos-universal.signed"
+    );
 }
 
 #[test]

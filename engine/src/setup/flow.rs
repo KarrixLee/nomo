@@ -973,7 +973,7 @@ fn mac_app_step(ctx: &Ctx) -> bool {
                 "nomo-ai: Nomo Desktop — FAILED\n  {e}\n  Your agents are set up; run `{}` again to retry, or download Nomo \
                  Desktop from {}",
                 ctx.runner,
-                super::macos_app::DOWNLOAD_PAGE
+                crate::desktop::mac_bundle::DOWNLOAD_PAGE
             ));
         }
     }
