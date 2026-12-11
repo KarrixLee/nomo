@@ -7,7 +7,8 @@ Two parts: the npm package `nomo-ai` (sections 1–5) and, from 2.5.5, the engin
 > exact name: `npx nomo-ai` fetches the release binaries from `raw.githubusercontent.com/KarrixLee/nomo`, and
 > Nomo Desktop's self-update (NOM-368) falls back to the same path when nomo.gg cannot serve its update file.
 > A renamed or private repo breaks both for every installed computer, and old copies cannot be told the new
-> name.
+> name. The nomo.gg download redirects point into its releases ([Publish the downloads](#publish-the-downloads))
+> and break the same way.
 
 ## Releasing `nomo-ai` to npm
 
@@ -222,7 +223,9 @@ Antigravity, Devin) clone `main` and run its engine. A publish that goes out ear
 
 1. `release/<version>` merged to `main`, with the release workflow's binaries and SHA256SUMS.
 2. Tag `v<version>` on a commit that has those binaries and that `main` contains, and push the tag.
-3. `npm publish` (or `bun publish`), from that commit.
+3. From 2.5.8, a release that ships Nomo Desktop: its files uploaded and the GitHub release published
+   ([Publish the downloads](#publish-the-downloads)).
+4. `npm publish` (or `bun publish`), from that commit.
 
 `package.json`'s `prepublishOnly` runs `tools/check-publish.ts`, which refuses the publish unless
 `plugin/bin/SHA256SUMS` lists exactly the five release engines and each matches the local file, tag
@@ -468,7 +471,8 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    done
    ```
 
-   Then attach both to the GitHub release for the tag when you publish it.
+   Then attach them, with the Windows installer and a `.sha256` for each, to the GitHub release when you
+   publish it: [Publish the downloads](#publish-the-downloads).
 6. Merge release → main. The pull request's `shipped-binaries` checks are red until step 2's commit is on
    the branch: never merge it red.
 7. Merge main → dev with the script, never a plain `git merge main` (NOM-251):
@@ -491,7 +495,8 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    A `release/<next>` branch cut from `dev` therefore has no binaries until its own release workflow run.
    If it reached `main` without that run, the merge would delete them from `main`: that is exactly what
    `shipped-binaries` turns red.
-8. Only now publish npm (`npm publish`, from `main` at the tag; [Publish order](#publish-order-enforced)).
+8. Only now publish npm (`npm publish`, from `main` at the tag; [Publish order](#publish-order-enforced)), and,
+   for a release that ships Nomo Desktop, only after [Publish the downloads](#publish-the-downloads) is done.
    Push the tag first (`git push origin v<version>`) and merge with a merge commit, not a squash, so
    `main` contains the tag: `tools/check-publish.ts` refuses otherwise.
 9. Once a release carries the owner's self-update keys: sign and publish Nomo Desktop's self-update file
@@ -580,6 +585,76 @@ exact version with `--locked` (crates.io checks every crate's checksum); zig as 
 installed with `pip install --require-hashes` against the SHA-256 of each Linux runner's wheel. To bump
 zig, change the version and both hashes in `release-build.yml` together, from the wheel list on
 `pypi.org/project/ziglang/<version>/#files` (the `manylinux` x86_64 and aarch64 files).
+
+### Publish the downloads
+
+From 2.5.8 (NOM-341), nomo.gg/download and docs.nomo.gg/setup/mac and /setup/windows link to
+`https://nomo.gg/download/mac`, `/download/windows` and their `.sha256`. Those are 302 redirects in nomo-site's
+`website/_redirects`, each pinned to one tag: `https://github.com/KarrixLee/nomo/releases/download/v<version>/<asset>`.
+Bump them only at a release that ships Nomo Desktop, and only after its files are checked and published on the new
+tag (below). A plugin-only release doesn't touch the redirects and needs none of these files.
+
+| Asset | Comes from |
+| --- | --- |
+| `nomo-desktop-macos.dmg`, `nomo-desktop-macos.zip` | the release run's `nomo-desktop-macos` artifact (step 5) |
+| `nomo-desktop-setup-windows-x86_64.exe` | the release run's `nomo-desktop-setup-windows-x86_64` artifact: `Nomo-Desktop-Setup-<version>.exe`, renamed so every release has the same asset names |
+| `nomo-desktop-macos.dmg.sha256`, `nomo-desktop-macos.zip.sha256`, `nomo-desktop-setup-windows-x86_64.exe.sha256` | written by the block below, one `<sha256>  <asset>` line each, after the checks |
+
+The artifacts expire after 90 days, so publish within that time of the release run. If an artifact is missing
+(the run warned "No Mac app in this release", "Mac app not attested" or "No Windows installer"), run the release
+workflow again before you publish Nomo Desktop, or ship the release as plugin-only and leave the redirects alone.
+
+What the block checks:
+- the Mac files against `plugin/bin/nomo-desktop-macos.sha256`, the sums the binary commit holds;
+- the installer against its own `.sha256` from the same artifact, which only proves the download wasn't damaged
+  (both came from the same place);
+- every file's attestation, with the strict identity step 5 uses. This is the real check: it ties each file to
+  `release.yml` on `release/<version>` at `<built>`. The attestation names the file's SHA-256, not its name, so the
+  renamed installer verifies the same.
+
+**npm comes last.** On a Mac, `npx nomo-ai` downloads `nomo-desktop-macos.zip` from the `v<version>` GitHub
+release and checks it against the sums file inside the npm package (NOM-341 slice 7). Publish npm only after
+step 3 below: a package published earlier gives new users a hash with no zip behind it, and the Mac app install
+is refused (their agents are still set up).
+
+In order:
+
+1. Create the release as a draft: `gh release create v<version> -R KarrixLee/nomo --verify-tag --draft` (the
+   release skill's GitHub release step, with `--draft` in place of `--latest`).
+2. In the nomo checkout at the tag, fill in `<run-id>` (the release run), `<version>` and `<built>` (as in step 5),
+   then paste the block whole: it stops at the first failed check and uploads nothing.
+
+   ```sh
+   (
+   set -eu
+   repo=$(git rev-parse --show-toplevel); cd "$(mktemp -d)"
+   gh run download <run-id> -R KarrixLee/nomo -n nomo-desktop-macos -D mac
+   gh run download <run-id> -R KarrixLee/nomo -n nomo-desktop-setup-windows-x86_64 -D win
+   (cd mac && shasum -a 256 -c "$repo/plugin/bin/nomo-desktop-macos.sha256")
+   (cd win && shasum -a 256 -c nomo-desktop-setup-windows-x86_64.sha256)
+   cp mac/nomo-desktop-macos.dmg mac/nomo-desktop-macos.zip .
+   cp win/Nomo-Desktop-Setup-<version>.exe nomo-desktop-setup-windows-x86_64.exe
+   for f in nomo-desktop-macos.dmg nomo-desktop-macos.zip nomo-desktop-setup-windows-x86_64.exe; do
+     gh attestation verify "$f" --repo KarrixLee/nomo \
+       --cert-identity "https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/<version>" \
+       --source-ref refs/heads/release/<version> --source-digest <built> --deny-self-hosted-runners
+     shasum -a 256 "$f" >"$f.sha256"
+   done
+   gh release upload v<version> -R KarrixLee/nomo \
+     nomo-desktop-macos.dmg nomo-desktop-macos.zip nomo-desktop-setup-windows-x86_64.exe \
+     nomo-desktop-macos.dmg.sha256 nomo-desktop-macos.zip.sha256 nomo-desktop-setup-windows-x86_64.exe.sha256
+   )
+   ```
+
+3. Publish it: `gh release edit v<version> -R KarrixLee/nomo --draft=false --latest`.
+4. Bump the redirects: in nomo-site, change `v<old>` to `v<version>` on all four lines of `website/_redirects`,
+   merge, and `bun run deploy`. Then `curl -sI https://nomo.gg/download/mac` shows
+   `location: https://github.com/KarrixLee/nomo/releases/download/v<version>/nomo-desktop-macos.dmg`, and the file
+   behind `https://nomo.gg/download/mac.sha256` matches the line you uploaded.
+
+The docs pages tell users to check a download with `shasum -a 256` / `Get-FileHash` against these `.sha256`
+files, and with `gh attestation verify <file> --repo KarrixLee/nomo --signer-workflow
+KarrixLee/nomo/.github/workflows/release.yml`.
 
 ### Self-update keys
 
