@@ -30,17 +30,23 @@ const USER_INSTALL_DIRS: [(&str, &str); 3] = [
 /// Windows: Claude Code's own installer (`%USERPROFILE%\.local\bin\claude.exe`), bun's global `.exe` shims,
 /// Google's agy installer (`%LOCALAPPDATA%\agy\bin`, measured on the owner's PC), and npm's global prefix
 /// (`%APPDATA%\npm`: only `.cmd` shims, never chosen here, but setup finds the native `claude.exe` npm puts
-/// behind its `claude.cmd` there, `setup::agents::npm_native_claude`), then Git for Windows' `git.exe` (NOM-400:
-/// Claude Code clones its marketplace with it), installed for everyone (`%ProgramFiles%\Git\cmd`, writable only
-/// by an administrator) or for this user (`%LOCALAPPDATA%\Programs\Git\cmd`). Each installer adds its folder to
-/// the `PATH`, but a process started before the install, or by an installer, has the old one: Nomo Desktop runs
-/// from sign-in, and "Try again" after installing Git must find it.
+/// behind its `claude.cmd` there, `setup::agents::npm_native_claude`). Each installer adds its folder to the
+/// user's `PATH`, but a process started before the install, or by an installer, has the old one.
 #[cfg(windows)]
-const USER_INSTALL_DIRS: [(&str, &str); 6] = [
+const USER_INSTALL_DIRS: [(&str, &str); 4] = [
     ("USERPROFILE", r".local\bin"),
     ("USERPROFILE", r".bun\bin"),
     ("LOCALAPPDATA", r"agy\bin"),
     ("APPDATA", "npm"),
+];
+
+/// Windows, searched last and for `git` ONLY (no other name resolves from them): Git for Windows' `git.exe`
+/// (NOM-400: Claude Code clones its marketplace with it), installed for everyone (`%ProgramFiles%\Git\cmd`,
+/// writable only by an administrator) or for this user (`%LOCALAPPDATA%\Programs\Git\cmd`). Its installer adds
+/// the folder to `PATH` only for programs started after it: Nomo Desktop runs from sign-in, and "Try again"
+/// after installing Git must find it.
+#[cfg(windows)]
+const GIT_INSTALL_DIRS: [(&str, &str); 2] = [
     ("ProgramFiles", r"Git\cmd"),
     ("LOCALAPPDATA", r"Programs\Git\cmd"),
 ];
@@ -117,8 +123,16 @@ pub fn find_program(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
         return Err(not_found());
     }
     let exts = program_exts(env);
-    search_dirs(env)
-        .iter()
+    let mut dirs = search_dirs(env);
+    if name.eq_ignore_ascii_case("git") {
+        dirs.extend(
+            GIT_INSTALL_DIRS
+                .iter()
+                .filter_map(|(base, sub)| env(base).map(|b| Path::new(&b).join(sub)))
+                .filter(|dir| dir.is_absolute()),
+        );
+    }
+    dirs.iter()
         .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
         .find(|candidate| is_executable_file(candidate))
         .ok_or_else(not_found)
@@ -484,15 +498,18 @@ mod windows_tests {
                 profile.join(r".bun\bin"),
                 local.join(r"agy\bin"),
                 roaming.join("npm"),
-                program_files.join(r"Git\cmd"),
-                local.join(r"Programs\Git\cmd"),
             ]
         );
         assert_eq!(find_program("claude", &env).unwrap(), claude);
-        // NOM-400: Git installed for this user, after this process started; one for everyone comes first.
+        // NOM-400: Git installed for this user, after this process started; one for everyone comes first. Only
+        // `git` resolves from Git's folders: its other programs (and anything planted beside them) never do.
         assert_eq!(find_program("git", &env).unwrap(), user_git);
         let machine_git = plant(&program_files.join(r"Git\cmd"), "git.exe");
         assert_eq!(find_program("git", &env).unwrap(), machine_git);
+        plant(&program_files.join(r"Git\cmd"), "scalar.exe");
+        plant(&local.join(r"Programs\Git\cmd"), "codex.exe");
+        assert!(find_program("scalar", &env).is_err());
+        assert!(find_program("codex", &env).is_err());
         assert_eq!(find_program("agy", &env).unwrap(), agy);
         assert!(find_program("codex", &env).is_err());
         let first = plant(&dir.path().join("first"), "claude.exe");
