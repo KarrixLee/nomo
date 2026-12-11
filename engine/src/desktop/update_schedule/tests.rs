@@ -316,7 +316,7 @@ fn a_busy_computer_is_looked_at_again_after_ten_minutes() {
     assert_eq!(host.checks, [t0 + m(5) + QUIET]);
 }
 
-/// Placeholder keys (or a developer's build without its seam) give no source, and no source starts no thread,
+/// A developer's build without its seam (or placeholder keys) gives no source, and no source starts no thread,
 /// so no check is ever spawned. `NOMO_DISABLE_AUTOUPDATE` starts none either.
 #[test]
 fn no_source_or_the_off_variable_starts_no_schedule() {
@@ -328,11 +328,17 @@ fn no_source_or_the_off_variable_starts_no_schedule() {
     assert!(!scheduled(&off, true));
     assert!(scheduled(&zero, true));
 
-    // The real decision, in this build: placeholder keys mean no source, so `start` returns without a thread.
-    assert!(!has_source(&no_env) || crate::hook::shim_upkeep::DEV_BUILD);
+    // The real decision, in this build: a release build has the owner's key, so a source; a developer's build
+    // without its seam has none. `start` makes no thread without a source, nor with the off variable (never a
+    // real schedule from a test).
+    let dev = crate::hook::shim_upkeep::DEV_BUILD;
+    assert_eq!(has_source(&no_env), !dev);
     let (_dir, paths) = state("sched-nokeys");
-    let started = start(&paths, &paths.root().join("nomo"), &no_env);
-    assert!(started.is_none() || !update_keys::main_key_is_placeholder());
+    let engine = paths.root().join("nomo");
+    assert!(start(&paths, &engine, &off).is_none());
+    if dev {
+        assert!(start(&paths, &engine, &no_env).is_none());
+    }
 }
 
 /// The schedule's own "is there a source" (no key parse, NOM-371) makes `Source::from_env`'s choice in both kinds

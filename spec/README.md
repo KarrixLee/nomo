@@ -234,7 +234,9 @@ grandchild holding them never delays `done`).
 
 Plan §6.3; each one's default and exactly what it touches are in `engine/src/base/seams.rs` (the one place
 they are defined, also listed in the main README). The engine honours every `NOMO_TEST_*` and `NOMO_*_TEST_*`
-switch in a developer's build only (`tools/dev-bin.sh`); a release engine reads them as unset (NOM-388):
+switch, and the older names in `UNNAMED_SEAMS` (engine/src/base/paths.rs: `NOMO_POLL_MS`, `NOMO_SKIP_WATCHDOG`,
+`NOMO_OUTBOX`, `NOMO_WORKER_URL`…), in a developer's build only (`tools/dev-bin.sh`); a release engine reads
+them as unset (NOM-388, NOM-389):
 
 | Switch | Use it for |
 | -- | -- |

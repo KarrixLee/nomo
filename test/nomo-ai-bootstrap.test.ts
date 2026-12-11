@@ -10,6 +10,7 @@ import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writ
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createProcessHygiene, isolatedTestEnv } from "../src/test/process-hygiene";
 
@@ -192,13 +193,34 @@ describe.skipIf(process.platform === "win32")("nomo-ai bootstrap", () => {
   test("a body past the size cap with no Content-Length is cut off, never buffered whole", async () => {
     const b = await box();
     const mb = new Uint8Array(1024 * 1024);
-    let sent = 0;
-    // Chunked (no Content-Length), 1 MB a pull, for as long as it is read.
-    b.serve(() => new ReadableStream({ pull(c) { sent++; c.enqueue(mb); } }));
-    const r = await run(b, []);
+    // Chunked (no Content-Length), 1 MB a pull, for as long as it is read: a client that never stops hangs here.
+    b.serve(() => new ReadableStream({ pull(c) { c.enqueue(mb); } }));
+    // Counted in the client, as the bootstrap takes each chunk. What the server has sent also holds what sits in
+    // the TCP buffers, which grow to ~10 MB on a fast loopback (NOM-396), so it says nothing about the cap.
+    const taken = join(b.tmp, "taken");
+    const counter = join(b.tmp, "count-body.mjs");
+    await writeFile(counter, `import { writeFileSync } from "node:fs";
+let n = 0;
+const fetch0 = globalThis.fetch;
+globalThis.fetch = async (...a) => {
+  const res = await fetch0(...a);
+  const reader = res.body.getReader();
+  const body = new ReadableStream({
+    async pull(c) { const { done, value } = await reader.read(); if (done) c.close(); else { n += value.length; c.enqueue(value); } },
+    cancel(why) { return reader.cancel(why); },
+  }, { highWaterMark: 0 });
+  Object.defineProperty(res, "body", { value: body });
+  return res;
+};
+process.on("exit", () => writeFileSync(${JSON.stringify(taken)}, String(n)));
+`);
+    const r = await run(b, [], { env: { NODE_OPTIONS: `--import=${pathToFileURL(counter).href}` } });
     expect(r.code).toBe(1);
     expect(r.err).toContain(`could not download ${b.base}/${ENGINE}: the file is too large to be Nomo`);
-    expect(sent).toBeLessThan(110); // read up to the cap (100 MB), then cancelled
+    // Read up to the cap (100 MB), then stopped within the chunk that crossed it.
+    const n = Number(await readFile(taken, "utf8"));
+    expect(n).toBeGreaterThan(100 * 1024 * 1024);
+    expect(n).toBeLessThanOrEqual(101 * 1024 * 1024);
     expect(existsSync(join(b.cache, "nomo-ai", sha(FAKE), ENGINE))).toBe(false);
   }, 30_000);
 

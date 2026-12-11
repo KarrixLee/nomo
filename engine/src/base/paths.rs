@@ -32,15 +32,44 @@ pub fn process_env(name: &str) -> Option<String> {
 /// (a developer's shell profile) cannot move a user's clock, platform, uid or process view, or stall a gate.
 pub(crate) const SEAMS_HONOURED: bool = crate::hook::shim_upkeep::DEV_BUILD || cfg!(test);
 
-/// A test seam's name: `NOMO_TEST_*` or `NOMO_*_TEST_*` (`NOMO_CURSOR_INSTALL_TEST_GATE`), in any case, as
-/// Windows matches names.
+/// A test seam's name: `NOMO_TEST_*`, `NOMO_*_TEST_*` (`NOMO_CURSOR_INSTALL_TEST_GATE`) or one of
+/// [`UNNAMED_SEAMS`], in any case, as Windows matches names.
 pub fn is_test_seam(name: &str) -> bool {
     let bytes = name.as_bytes();
-    bytes
+    (bytes
         .get(..5)
         .is_some_and(|p| p.eq_ignore_ascii_case(b"NOMO_"))
-        && bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"_TEST_"))
+        && bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"_TEST_")))
+        || UNNAMED_SEAMS.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
+
+/// The test seams named before the `TEST` rule (NOM-389). Only the spec suite, the engine's tests, the
+/// upgrade test and the staging rig set them, all on a developer's build; no install, launcher or document
+/// for users does. Not here, and so honoured in a release: `NOMO_CC_DIR` (the shell launchers read it too,
+/// and the engine refuses one outside the user's folder), the per-hook markers our own scripts set
+/// (`NOMO_HOOK_PPID`, `NOMO_AGY_SYNC`, `NOMO_AI_*`) and the user's settings (`NOMO_DISABLE_AUTOUPDATE`,
+/// `NOMO_ALLOW_ELEVATED`).
+pub const UNNAMED_SEAMS: [&str; 15] = [
+    // base/seams.rs: timings (`NOMO_POLL_MS=0` would spin the helper), services, the outbox, the helper spawn
+    "NOMO_POLL_MS",
+    "NOMO_IDLE_GRACE_MS",
+    "NOMO_HOLD_POLL_MS",
+    "NOMO_TIME_SCALE",
+    "NOMO_NO_SERVICES",
+    "NOMO_CODEX_REQUIREMENTS_PATH",
+    "NOMO_SKIP_WATCHDOG",
+    "NOMO_OUTBOX",
+    "NOMO_NOTIFY_DEFER_MS",
+    // read elsewhere
+    "NOMO_APPROVE_ENTRY_CAP_MS",
+    "NOMO_APPROVE_HOLD_DEADLINE_MS",
+    "NOMO_DEVIN_CONFIG",
+    // The relay `nomo pair` pairs with: a stray shell profile must not pair a user's computer with another
+    // server (plain `http` included). Staging is tested with a developer's build.
+    "NOMO_WORKER_URL",
+    "NOMO_NO_OPEN",
+    "NOMO_DEV_UPKEEP",
+];
 
 /// `env(name)`, except a test seam when `seams` is off: [`process_env`]'s gate, apart so a test can run it as
 /// a release build does.
@@ -788,7 +817,11 @@ mod tests {
         let release = |name: &str| seam_gated(&set, name, false);
         let dev = |name: &str| seam_gated(&set, name, true);
 
-        for name in ["NOMO_TEST_PANIC", "NOMO_CURSOR_INSTALL_TEST_GATE"] {
+        for name in [
+            "NOMO_TEST_PANIC",
+            "NOMO_CURSOR_INSTALL_TEST_GATE",
+            "NOMO_POLL_MS",
+        ] {
             assert_eq!(release(name), None, "{name}");
             assert!(dev(name).is_some(), "{name}");
         }
@@ -802,8 +835,8 @@ mod tests {
         assert_eq!(seams.hostname, None);
         assert_eq!(seams.write_gate, None);
         assert!(
-            (seams.poll_ms - 100.0).abs() < f64::EPSILON,
-            "not a test seam"
+            (seams.poll_ms - Seams::DEFAULT_POLL_MS).abs() < f64::EPSILON,
+            "an unnamed seam (NOM-389)"
         );
 
         let seams = Seams::from_env(&dev);
@@ -813,17 +846,22 @@ mod tests {
     }
 
     #[test]
-    fn test_seams_are_named_nomo_test_or_nomo_something_test() {
+    fn test_seams_are_named_nomo_test_or_nomo_something_test_or_listed() {
         for seam in [
             "NOMO_TEST_NOW_MS",
             "nomo_test_uid",
             "NOMO_DEVIN_INSTALL_TEST_GATE",
             "NOMO_TEST_",
+            "NOMO_WORKER_URL",
+            "nomo_skip_watchdog",
         ] {
             assert!(is_test_seam(seam), "{seam}");
         }
         for not in [
             "NOMO_CC_DIR",
+            "NOMO_HOOK_PPID",
+            "NOMO_DISABLE_AUTOUPDATE",
+            "NOMO_WORKER_URL_X",
             "NOMO_TESTS",
             "MY_TEST_VAR",
             "NOMOX_TEST_Y",
@@ -833,6 +871,68 @@ mod tests {
         ] {
             assert!(!is_test_seam(not), "{not}");
         }
+    }
+
+    /// NOM-389: every `"NOMO_…"` literal in the engine's source is a test seam ([`is_test_seam`]) or on this
+    /// keep-list, so a new variable cannot be read in a release build until someone decides it should be.
+    #[test]
+    fn every_nomo_variable_in_the_engine_is_a_seam_or_kept() {
+        const KEPT: [&str; 17] = [
+            // Read in a release build on purpose: the state folder (the shell launchers read it too), the
+            // markers our own launchers set for their children, the user's settings.
+            "NOMO_CC_DIR",
+            "NOMO_HOOK_PPID",
+            "NOMO_AGY_SYNC",
+            "NOMO_AI_*",
+            "NOMO_DISABLE_AUTOUPDATE",
+            "NOMO_ALLOW_ELEVATED",
+            // Gated on their own (`SEAMS_HONOURED`, `DEV_BUILD`), or test code only.
+            "NOMO_AGY_BIN",
+            "NOMO_UPDATE_MANIFEST_URL",
+            "NOMO_CQ_*",
+            // Compile time (`env!`), never read from a running process.
+            "NOMO_DEV_BUILD",
+            "NOMO_PLUGIN_VERSION",
+            "NOMO_OS_ARCH",
+            "NOMO_BUILD_STAMP",
+            "NOMO_VERSION",
+            // The tests' own examples of names that are not seams.
+            "NOMO_TESTS",
+            "NOMO_WORKER_URL_X",
+            "NOMO_SOME_FUTURE_SETTING",
+        ];
+        let kept = |name: &str| {
+            KEPT.iter().any(|k| {
+                k.strip_suffix('*')
+                    .map_or(*k == name, |prefix| name.starts_with(prefix))
+            })
+        };
+        let mut dirs = vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        let (mut seen, mut ungated) = (0, Vec::new());
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // A piece between two quotes that is wholly a variable name is that literal.
+                    for name in text.split('"').filter(|p| {
+                        p.len() > 5
+                            && p.starts_with("NOMO_")
+                            && p.bytes()
+                                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                    }) {
+                        seen += 1;
+                        if !is_test_seam(name) && !kept(name) {
+                            ungated.push(format!("{name} ({})", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen > 100, "found only {seen} names");
+        assert!(ungated.is_empty(), "neither a seam nor kept: {ungated:?}");
     }
 
     #[cfg(unix)] // HOME, `/` roots, modes and links: Unix paths

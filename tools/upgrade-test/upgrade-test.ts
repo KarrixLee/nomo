@@ -2,7 +2,7 @@
 // the Rust-engine build, and back, in a sandbox. Development only, never shipped.
 //
 //   bun tools/upgrade-test/upgrade-test.ts                 build the engine as 2.5.5 and run every scenario
-//   bun tools/upgrade-test/upgrade-test.ts --bin <nomo>    use a binary you built or downloaded (the final build)
+//   bun tools/upgrade-test/upgrade-test.ts --bin <nomo>    use a developer's build you made (tools/dev-bin.sh)
 //     --new-version 2.5.5   the version a fresh build reports (default 2.5.5; ignored with --bin)
 //     --out <dir>           where report.json and report.md go (default: a new $TMPDIR/nomo-upgrade-* dir)
 //     --keep                keep every sandbox (/tmp/nomo-spec-*) to poke at afterwards
@@ -119,6 +119,10 @@ function prepare(): Trees {
     }
     bin = join(REPO, "engine", "target", "upgrade-test", "release", "nomo");
   }
+  // The sandbox steers the engine with test seams (the fake relay, no browser), which a release build ignores:
+  // it would pair with api.nomo.gg (NOM-389).
+  const dev = spawnSync(bin, ["--dev-build"]);
+  if (dev.status !== 0) throw new Error(`${bin} is not a developer's build (--dev-build exited ${dev.status ?? dev.signal}): use tools/dev-bin.sh's recipe, or leave out --bin`);
   const version = spawnSync(bin, ["--version"], { encoding: "utf8" }).stdout.trim();
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${bin} --version said "${version}"`);
 
