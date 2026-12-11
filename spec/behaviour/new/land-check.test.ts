@@ -47,7 +47,9 @@ spec("BS-NEW-2872", "a POST times out and both probes get no response (a drop, t
   expect(sb.relay.find("POST /v1/cc/decision")).toHaveLength(1);
   const gotten = sb.relay.find("GET /v1/cc/decision/:id");
   expect(gotten.map((g) => g.dropped === true)).toEqual([true, false]);
-  expect(gotten[1]!.abortedAt).toEqual(expect.any(Number));
+  // The timed-out probe is the last request before exit, so the relay can see its socket close just after the run
+  // returns: wait for it rather than read it.
+  await sb.waitFor(() => gotten[1]!.abortedAt !== undefined || null, { what: "the relay to see the second probe given up" });
   expect(trace(sb, "poll-begin").map((t) => t.seq)).toEqual([0, 0]);
   expect(trace(sb, "exit").at(-1)).toMatchObject({ reason: "post-error", stalled: true });
   expect(sb.file("sessions/s1.json").json().attentionStalledAt).toEqual(expect.any(Number));

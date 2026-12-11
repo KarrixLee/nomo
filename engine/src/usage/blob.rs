@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use super::{Group, Provider, ProviderState, ReadState, Why};
+use super::{Bucket, Group, Provider, ProviderState, ReadState, Why};
 use crate::base::config::Config;
 use crate::base::json::to_js_json;
 use crate::base::version::PluginVersion;
@@ -75,9 +75,49 @@ struct Plain<'a> {
     providers: &'a [Entry<'a>],
 }
 
+/// What the change hash sees of a bucket: everything but the reset time of a full one. agy reports an
+/// unused window's reset as "7 days from now", so it moves on every read and says nothing (the window
+/// starts at first use); hashed, it would upload every read. A used bucket's reset time is hashed: a reset
+/// that moves there is news. The plaintext always carries the latest reset time, so the heartbeat, a
+/// changed number and the phone's refresh still send it.
+#[derive(Serialize)]
+struct HashedBucket<'a> {
+    id: &'a str,
+    window: Option<&'a str>,
+    left: Option<f64>,
+    resets: Option<&'a str>,
+    name: Option<&'a str>,
+}
+
+impl<'a> HashedBucket<'a> {
+    fn of(b: &'a Bucket) -> Self {
+        let full = b.left.is_some_and(|left| left >= 1.0);
+        HashedBucket {
+            id: &b.id,
+            window: b.window.as_deref(),
+            left: b.left,
+            resets: b.resets.as_deref().filter(|_| !full),
+            name: b.name.as_deref(),
+        }
+    }
+}
+
+/// [`HashedBucket`]s by group, in order.
+fn hashed_groups(groups: &[Group]) -> Vec<(&str, Vec<HashedBucket<'_>>)> {
+    groups
+        .iter()
+        .map(|g| {
+            (
+                g.name.as_str(),
+                g.buckets.iter().map(HashedBucket::of).collect(),
+            )
+        })
+        .collect()
+}
+
 /// The plaintext and the hash of what it says (machine name and id, state, version, numbers and reason;
-/// never a timestamp), so an unchanged reading is not uploaded again before the heartbeat, and a renamed
-/// computer or a new machine id reaches the phone on the next read.
+/// never a timestamp, nor a full bucket's reset time), so an unchanged reading is not uploaded again before
+/// the heartbeat, and a renamed computer or a new machine id reaches the phone on the next read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Built {
     pub text: String,
@@ -119,7 +159,7 @@ pub fn build(
     }
     let said: Vec<_> = hash_of
         .iter()
-        .map(|e| (e.p, e.state, e.ver, e.groups, e.why))
+        .map(|e| (e.p, e.state, e.ver, e.groups.map(hashed_groups), e.why))
         .collect();
     let hash = crate::crypto::kdf::sha256_hex(&to_js_json(&(mid, machine, said)).ok()?);
     Some(Built { text, hash })
@@ -164,7 +204,7 @@ mod tests {
     use super::*;
     use crate::base::json::parse_object;
     use crate::crypto::vectors::{bytes_at, rows, str_at};
-    use crate::usage::Bucket;
+    use crate::usage::{UploadState, upload_due};
 
     fn weekly(left: f64) -> Vec<Group> {
         vec![Group {
@@ -317,6 +357,57 @@ mod tests {
             with(None, "m"),
             with(Some("id"), "m"),
             "a new machine id counts"
+        );
+    }
+
+    /// Recorded on a Windows PC (agy 1.5.27, 2026-12-11): an unused window's reset is "7 days from now",
+    /// 33 s later on the next read. That alone must not upload; a used bucket's moved reset, or a changed
+    /// number, must.
+    #[test]
+    fn a_full_buckets_moving_reset_time_is_not_a_change() {
+        let at = |left: f64, resets: &str| {
+            let mut groups = weekly(left);
+            for b in groups.iter_mut().flat_map(|g| g.buckets.iter_mut()) {
+                b.resets = Some(resets.to_owned());
+            }
+            ProviderState {
+                groups,
+                ..ok_state()
+            }
+        };
+        let hash = |s: &ProviderState| {
+            let e = [Entry::of(Provider::Antigravity, s).unwrap()];
+            build(1, None, "m", &e).unwrap()
+        };
+        let first = hash(&at(1.0, "2026-12-17T22:27:47Z"));
+        let next = hash(&at(1.0, "2026-12-17T22:28:20Z"));
+        assert_eq!(
+            first.hash, next.hash,
+            "a full bucket's reset drift is no change"
+        );
+        assert!(
+            next.text.contains("2026-12-17T22:28:20Z"),
+            "the plaintext keeps the latest reset"
+        );
+        let mut u = UploadState {
+            at: Some(1),
+            hash: Some(first.hash.clone()),
+            pairing: Some("p".to_owned()),
+            ..UploadState::default()
+        };
+        assert!(!upload_due(&u, &next.hash, "p", 2, false), "no upload");
+        assert!(
+            upload_due(&u, &next.hash, "p", 2, true),
+            "the phone's refresh still sends it"
+        );
+        let used = hash(&at(0.9, "2026-12-17T22:27:47Z"));
+        assert_ne!(first.hash, used.hash, "a number changed");
+        assert!(upload_due(&u, &used.hash, "p", 2, false), "upload");
+        u.hash = Some(used.hash);
+        let moved = hash(&at(0.9, "2026-12-18T00:00:00Z"));
+        assert!(
+            upload_due(&u, &moved.hash, "p", 2, false),
+            "a used bucket's reset moved"
         );
     }
 

@@ -311,9 +311,10 @@ Antigravity's own command-line tool for your usage limits: `agy usage --json` (a
 older agy, or one that is signed out, is reported as just that, and nothing else is tried; a computer
 without agy sends nothing).
 It never runs inside a hook, so no agent waits for it, and it runs only while the watchdog does. It reads
-about every 15 minutes while Antigravity was used in the last 2 hours, otherwise every 3 hours, and backs
-off up to 6 hours after a failure (1 hour while agy is signed out, so signing back in shows within the
-hour). It never reads more often than every 5 minutes on its own; only your phone's refresh can ask sooner.
+about every 15 minutes while Antigravity was used in the last 2 hours, otherwise every 3 hours, once more a
+minute after a limit's reset time passes, and backs off up to 6 hours after a failure (1 hour while agy is
+signed out, so signing back in shows within the hour). It never reads more often than every 5 minutes on
+its own; only your phone's refresh can ask sooner.
 A missing or too-old agy is looked at once a day. **agy reads its own
 sign-in, inside its own process.** Nomo never reads agy's or the Antigravity app's credentials, and never
 talks to the Antigravity app or its local server. The one child runs at a time, with no environment but
@@ -1011,6 +1012,18 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   paired) and Nomo Desktop adds it back, with the on/off switch you left
   in Task Manager (Windows keeps that switch apart from the value; if another tool deleted the switch too,
   the item comes back on).
+  **On macOS** Nomo Desktop starts at login through Apple's `SMAppService` (macOS 13 or later), so System
+  Settings > General > Login Items ("Login Items & Extensions" from macOS 15) lists it as "Nomo Desktop";
+  there is no LaunchAgent file anywhere. Only
+  the copy inside an installed `Nomo Desktop.app` adds it: never one opened straight from the disk image or
+  from a translocated copy (a downloaded app macOS runs from a temporary place until you move it), and
+  never on macOS 12. The rule is the same as on Windows: on while paired, unless you turned it off. If you
+  switch it off in Login Items, the menu says "turned off in System Settings" and Nomo never switches it
+  back on, not after an update and not after you pair again; switch it on there again. Unpairing removes it
+  from Login Items; once it is no longer listed there, the menu shows plain off and ticking it adds it back.
+  If macOS asks you to allow it first, the menu says where. If it was still waiting for your OK when you
+  unpaired, it is not added again by itself (macOS reports "allowed, then switched off" the same way); tick
+  it in the menu.
   Both programs start with no console window. A watchdog is asked to stop through `watchdog.stop`, an older
   Nomo Desktop through `companion.stop`, and either is stopped hard only if it is still running 5 s later.
   Nomo Desktop shows a menu bar icon on macOS and a tray icon on Windows (no Dock or taskbar button, no

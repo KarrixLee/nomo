@@ -14,6 +14,8 @@ use nomo::base::seams::Seams;
 use nomo::base::trace::TraceFile;
 use nomo::desktop::{self, login_item};
 
+#[cfg(target_os = "macos")]
+mod app_service;
 #[cfg(windows)]
 mod run_key;
 #[cfg(any(target_os = "macos", windows))]
@@ -82,7 +84,7 @@ fn main() {
 }
 
 /// Keep the helper running, forever, and start at login in line with the rule: the Run key on Windows when
-/// this is the installed companion (NOM-328); the Mac app's login item comes with NOM-341. The installed
+/// this is the installed companion (NOM-328), `SMAppService` when this is the Mac app's (NOM-341). The installed
 /// Windows companion also checks for its own signed update about daily (NOM-368; the Mac app updates with the
 /// app): `engine` is then `<install>\nomo.exe`.
 fn keep(paths: &StatePaths, engine: &std::path::Path) -> ! {
@@ -91,6 +93,10 @@ fn keep(paths: &StatePaths, engine: &std::path::Path) -> ! {
         // Held for the companion's life: dropping it would end the schedule.
         let _updates = desktop::update_schedule::start(paths, engine, &process_env);
         desktop::keeper::keep_helper_running(paths, engine, &mut run_key)
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(mut app) = app_service::AppService::for_bundled_companion(paths) {
+        desktop::keeper::keep_helper_running(paths, engine, &mut app)
     }
     desktop::keeper::keep_helper_running(paths, engine, &mut login_item::Unsupported)
 }

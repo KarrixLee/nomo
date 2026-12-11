@@ -1484,8 +1484,9 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
     match login {
         Report::On => parts.push(format!("starts at {at}")),
         Report::OptedOut => parts.push(format!("start at {at} off")),
+        // macOS only (Windows never asks): where to allow it.
         Report::NeedsApproval => parts.push(format!(
-            "start at {at} waits for your approval in {settings}"
+            "start at {at} waits for your approval in {settings}, under General > Login Items"
         )),
         // Windows: Nomo Desktop lists a gone item again switched off (`login_item::Action::RestoreOff`); when it
         // could not, `reset` adds it back (`login_item::forget_turned_off`).
