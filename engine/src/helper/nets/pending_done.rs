@@ -121,7 +121,10 @@ pub fn should_pending_done_check(record: &Record) -> bool {
 }
 
 /// `pendingDoneSettleWrite(snapshot, fresh, settled)`: what to WRITE after a delivered done.
-///  - re-read unavailable → the `settled` snapshot rewrite (the guard can only ever REDUCE clobber);
+///  - re-read unavailable → nothing: a record that is GONE counts as moved (a `SessionEnd` deleted it during
+///    the POST, and writing would resurrect the row), as in [`super::snapshot::record_unmoved_at`].
+///    TypeScript wrote `settled` here; deliberately changed (NOM-384). A record that was there but could not
+///    be read keeps its debt, so the next sweep re-posts the same done, which the worker drops;
 ///  - unchanged → `settled`;
 ///  - moved and no longer done (a prompt landed mid-POST) → nothing: stamping the snapshot back would flip
 ///    a live `working` session to `done` and self-silence every net;
@@ -131,9 +134,7 @@ pub fn pending_done_settle_write(
     fresh: Option<Record>,
     settled: Record,
 ) -> Option<Record> {
-    let Some(mut fresh) = fresh else {
-        return Some(settled);
-    };
+    let mut fresh = fresh?;
     if !record_moved_since(snapshot, &fresh) {
         return Some(settled);
     }
@@ -332,8 +333,8 @@ pub async fn correct(
         PostOutcome::Revoked => Fix::Revoked,
         PostOutcome::Delivered => {
             // RE-READ before writing: the POST took up to 5 s, and a prompt landing in that window already
-            // flipped this record to `working`. A failed rewrite only re-POSTs the same done next sweep,
-            // which the worker drops.
+            // flipped this record to `working`, or a `SessionEnd` deleted it. A failed rewrite only re-POSTs
+            // the same done next sweep, which the worker drops. The counter file goes below either way.
             if let Some(write) = pending_done_settle_write(record, read_record_at(path), settled) {
                 let _ = write_record_at(path, &write);
             }

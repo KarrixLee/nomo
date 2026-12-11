@@ -464,7 +464,7 @@
       }
     },
     {
-      "name": "pendingDoneSettleWrite unreadable → settled",
+      "name": "pendingDoneSettleWrite unreadable → nothing (Rust, NOM-384; TypeScript wrote settled)",
       "input": {
         "snapshot": {
           "pid": 4242,
@@ -489,16 +489,7 @@
           "blob": "B"
         }
       },
-      "expected": {
-        "pid": 4242,
-        "machine": "mac",
-        "label": "proj",
-        "ts": 8940000,
-        "lastEvent": "done",
-        "op": "done",
-        "sentDone": true,
-        "blob": "B"
-      }
+      "expected": null
     },
     {
       "name": "pendingDoneSettleWrite moved to working → nothing",
