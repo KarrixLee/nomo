@@ -128,7 +128,8 @@ pub fn temp_base(app: &Path) -> PathBuf {
 }
 
 /// Where `nomo update` keeps the app it replaced, inside its work folder (`<`[`temp_base`]`>.<pid>.tmp/old.app`),
-/// once the forward swap finished (`mac_app::Work::take_in`): what [`recover`] reads as "the swap was done".
+/// once the forward swap finished (`mac_app::Work::take_in`): beside that run's own `.swap`, what [`recover`] reads
+/// as "its swap back was cut off" ([`restorable`]).
 pub const OLD_APP: &str = "old.app";
 
 /// Is there no app at `app`, but a copy of ours a killed run left that [`recover`] brings back ([`restorable`])?
@@ -136,33 +137,34 @@ pub fn stranded(app: &Path) -> bool {
     std::fs::symlink_metadata(app).is_err() && restorable(app).is_some()
 }
 
-/// The copy [`recover`] puts back at an empty `app`: ours (by identifier), a plain folder this account owns, left
-/// by a dead run. In this order, the newest (mtime, never the pid's text order) of each kind:
-/// 1. A dead work folder's [`OLD_APP`]. It only exists once a forward swap finished, so an empty path beside it
-///    can only be the two-rename swap BACK cut off after its first rename (or failed half way): that parked the
-///    NEW app, the one that failed its health check, as `<app>.<pid>.swap`, and `old.app` is the app that was
-///    installed and working. Restoring the `.swap` there would bring back the failed app and delete the good one
-///    with the work folder (NOM-380).
-/// 2. Else a `<app>.<pid>.swap`: a forward swap (`nomo update`'s, or `nomo setup`'s replace) cut off after its
-///    first rename parked the installed app there, its only copy; the work folder then holds only the unpacked
-///    new app (`new/` or `app/`), never an `old.app`.
+/// The copy [`recover`] puts back at an empty `app`, from a dead run's parked `<app>.<pid>.swap`: ours (by
+/// identifier), a plain folder this account owns.
+/// - When that same run's work folder (`<`[`temp_base`]`>.<pid>.tmp`, the same pid) holds an [`OLD_APP`]: that
+///   copy, not the `.swap`. `old.app` exists only once the run's forward swap finished, so its own `.swap` beside
+///   it can only be its swap BACK cut off after the first rename (or failed half way), which parked the NEW app,
+///   the one that failed its health check; `old.app` is the app that was installed and working (NOM-380).
+/// - Otherwise the `.swap` itself: a forward swap (`nomo update`'s, or `nomo setup`'s replace) cut off after its
+///   first rename parked the installed app there, its only copy. Another run's `old.app` never beats it: that
+///   run's leftovers were simply never put right, and its `old.app` is an older app (the #169 review).
+///
+/// No tie-break: every changer calls [`recover`] under `setup.lock` before it swaps (`nomo setup`'s install and
+/// uninstall, `mac_app::apply`), so at most one dead run's swap is ever left; the first by name is taken.
 fn restorable(app: &Path) -> Option<PathBuf> {
-    let newest = |found: Vec<PathBuf>| {
-        found
-            .into_iter()
-            .filter(|p| owned_dir(p) && is_ours(p))
-            .max_by_key(|p| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok())
-    };
-    let kept = crate::setup::leftovers(&temp_base(app).to_string_lossy())
+    crate::setup::leftovers(&app.to_string_lossy())
         .into_iter()
-        .filter(|(swap, work)| !swap && owned_dir(Path::new(work)))
-        .map(|(_, work)| Path::new(&work).join(OLD_APP))
-        .collect();
-    let parked = crate::setup::leftovers(&app.to_string_lossy())
-        .into_iter()
-        .filter_map(|(parked, left)| parked.then(|| PathBuf::from(left)))
-        .collect();
-    newest(kept).or_else(|| newest(parked))
+        .filter_map(|(parked, left)| parked.then_some(left))
+        .find_map(|left| {
+            let pid = left.strip_suffix(".swap")?.rsplit_once('.')?.1;
+            let mut work = temp_base(app).into_os_string();
+            work.push(format!(".{pid}.tmp"));
+            let work = PathBuf::from(work);
+            let old = work.join(OLD_APP);
+            if owned_dir(&work) && owned_dir(&old) && is_ours(&old) {
+                return Some(old);
+            }
+            let swap = PathBuf::from(left);
+            (owned_dir(&swap) && is_ours(&swap)).then_some(swap)
+        })
 }
 
 /// Put right what a killed run left beside `app` (every changer calls it, under `setup.lock`, before it looks at

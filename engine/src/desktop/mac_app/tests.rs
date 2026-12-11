@@ -332,43 +332,46 @@ fn a_killed_swap_back_restores_the_old_app() {
     mac.assert_untouched();
 }
 
-/// Several parked copies and no app (several runs killed): the newest (mtime) goes back, whatever the pids' text
-/// order; the rest go once the app is in place.
+/// The #169 review's case: update A was killed in its health wait (its work folder keeps `old.app`, an OLDER app)
+/// and its leftovers were never put right; update B's forward two-rename swap was then killed after its first
+/// rename, parking the installed app (B's only copy) as `<app>.<B>.swap`. A's `old.app` pairs only with A's own
+/// `.swap` (a swap back), so B's `.swap` goes back, and A's stale folder goes.
 #[test]
-fn of_several_parked_copies_the_newest_goes_back() {
-    let mac = mac("macapp-newest");
-    let me = std::process::id();
-    let at = |pid: u32| {
-        let mut p = mac.bundle.clone().into_os_string();
-        p.push(format!(".{pid}.swap"));
-        PathBuf::from(p)
-    };
-    let build = mac.tmp.path().join("build-newer");
-    std::fs::create_dir_all(&build).unwrap();
-    let newer = stand_in_app(&build, "2.5.10", "gg.nomo.desktop");
-    let now = std::time::SystemTime::now();
-    let age = |app: &Path, secs: u64| {
-        std::fs::File::open(app)
-            .unwrap()
-            .set_modified(now - Duration::from_secs(secs))
-            .unwrap();
-    };
-    // pid 99999 is above macOS's highest: a dead run's. Each order of names against each order of times.
-    for (newest, older, want) in [(99_999, me, "2.5.10"), (me, 99_999, "2.5.10")] {
-        std::fs::rename(&mac.bundle, at(older)).unwrap();
-        std::fs::rename(&newer, at(newest)).unwrap();
-        age(&at(older), 600);
-        age(&at(newest), 60);
-        recover(&mac.bundle);
-        assert_eq!(
-            mac.installed(),
-            (Version::parse(want), Vec::new()),
-            "newest {newest}"
-        );
-        // Back to the 2.5.9 install for the next round.
-        std::fs::rename(&mac.bundle, &newer).unwrap();
-        stand_in_app(mac.bundle.parent().unwrap(), "2.5.9", "gg.nomo.desktop");
-    }
+fn a_stale_old_app_never_beats_another_runs_parked_copy() {
+    let mac = mac("macapp-stale-old");
+    let parent = mac.bundle.parent().unwrap().to_owned();
+    let me = std::process::id(); // run B (under the lock a folder of this pid is a dead run's)
+    let stale = parent.join(format!(".{}.99999.tmp", ids::MACOS_APP_BUNDLE)); // run A: pid 99999 is dead
+    std::fs::create_dir_all(&stale).unwrap();
+    let older = stand_in_app(
+        &mac.tmp.path().join("build-older"),
+        "2.5.8",
+        "gg.nomo.desktop",
+    );
+    std::fs::rename(older, stale.join("old.app")).unwrap();
+    let mut parked = mac.bundle.clone().into_os_string();
+    parked.push(format!(".{me}.swap"));
+    std::fs::rename(&mac.bundle, &parked).unwrap();
+    let work = parent.join(format!(".{}.{me}.tmp", ids::MACOS_APP_BUNDLE));
+    stand_in_app(&work.join("new"), "2.5.10", "gg.nomo.desktop");
+    recover(&mac.bundle);
+    mac.assert_untouched();
+}
+
+/// `apply` recovers first, under the lock, whatever its caller did: a dead run's parked copy (no app at the
+/// path) goes back and is then updated, with nothing left beside it.
+#[test]
+fn apply_puts_a_dead_runs_swap_right_first() {
+    let mac = mac("macapp-apply-recovers");
+    let mut parked = mac.bundle.clone().into_os_string();
+    parked.push(".99999.swap"); // pid 99999 is above macOS's highest: a dead run's
+    std::fs::rename(&mac.bundle, &parked).unwrap();
+    let (zip, m) = mac.zip("gg.nomo.desktop", |_| {});
+    assert!(matches!(
+        mac.apply(&zip, &m, &test_checks()),
+        Ok(DesktopStart::Skipped)
+    ));
+    assert_eq!(mac.installed(), (Version::parse("2.5.10"), Vec::new()));
 }
 
 /// The two-rename swap end to end (forced: APFS always exchanges): a good app goes in whole with nothing left
@@ -737,7 +740,7 @@ fn a_failed_swap_back_keeps_the_old_app() {
     };
     assert!(
         why.contains(&format!(
-            "the previous app is at {} until the next update",
+            "the new app stays, and the previous app is at {} until Nomo next changes the app",
             kept.display()
         )),
         "{why}"

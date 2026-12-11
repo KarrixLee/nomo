@@ -19,7 +19,8 @@
 //!    bundles move whole. Only a volume that cannot exchange gets the two-rename swap, which parks the old app at
 //!    `<app>.<pid>.swap` for a moment; a run killed there is put right by the next run's `mac_bundle::recover`.
 //!    The old app then moves to the work folder's `old.app`: with no app at the path, `recover` restores a dead
-//!    run's `old.app` before any `.swap`, since only a swap back cut off half way leaves both.
+//!    run's `old.app` instead of that same run's `.swap` (only its swap back cut off half way leaves both), and a
+//!    `.swap` otherwise. `apply` recovers first itself, so it never swaps beside a dead run's leftovers.
 //! 4. Only when Nomo Desktop ran as the update began (one the user quit is never started): the new app is opened
 //!    with `/usr/bin/open -n -g` (Launch Services, as a login item or a double-click starts it), and the usual
 //!    handover follows: the new companion takes the slot and stops the older one (`claim_companion`). THE HEALTH
@@ -54,7 +55,7 @@ use super::update_manifest::{Manifest, Version};
 use crate::base::paths::{EnvLookup, StatePaths};
 use crate::base::procs::Pid;
 use crate::helper::ownership;
-use crate::setup::{self, Swapped};
+use crate::setup::{self, SwapFailed, Swapped};
 
 /// How the new app is checked and opened. Outside the tests always [`Checks::production`]: the tests put an
 /// ad-hoc-signed stand-in app and a stand-in `open` through the same steps.
@@ -141,6 +142,10 @@ pub fn apply(
     skip_start: bool,
 ) -> Result<DesktopStart, ApplyError> {
     let install = |why: String| ApplyError::Install(io::Error::other(why));
+    // Under the lock, before anything looks or swaps, whatever the caller did first (`self_update`'s early
+    // recover is skipped when another changer holds the lock then): this swap never runs beside a dead run's
+    // leftovers, so at most one dead run's swap is ever left to recover (`mac_bundle::recover`).
+    mac_bundle::recover(bundle);
     if !can_replace(bundle) || !is_ours(bundle) {
         return Err(install(
             "the installed app is not a Nomo Desktop this account may replace".to_owned(),
@@ -167,7 +172,7 @@ pub fn apply(
     // The old app lands where the new one was (inside the work folder), or where the two-rename swap parked it
     // (`<app>.<pid>.swap`); either way it then moves to the work folder's `old.app` (`Work::take_in`).
     // Stranded (no app at the path): the next run's `mac_bundle::recover` brings the parked one back.
-    let old = exchange(&new, bundle, checks).map_err(ApplyError::Install)?;
+    let old = exchange(&new, bundle, checks).map_err(|e| ApplyError::Install(e.into()))?;
     let old = work.take_in(old);
     if skip_start {
         return Ok(DesktopStart::Skipped);
@@ -187,20 +192,47 @@ pub fn apply(
     }) {
         stop_new(&stamp, paths);
     }
-    let roll_back = match exchange(&old, bundle, checks) {
-        Ok(bad) => {
-            work.also = (!bad.starts_with(&work.dir)).then_some(bad);
-            None
+    // On failure the old app may be the only good copy: kept where it is, never deleted with the work folder
+    // (`keep`). The next run's `mac_bundle::recover` puts it back if the path is empty, else deletes it.
+    let roll_back = if old == work.dir.join(mac_bundle::OLD_APP) {
+        match exchange(&old, bundle, checks) {
+            Ok(bad) if bad.starts_with(&work.dir) => {
+                // The failed app now sits at `old.app`: deleted at once, so that name only ever holds the good
+                // copy. If this fails, the work folder's drop deletes it.
+                let _ = std::fs::remove_dir_all(&bad);
+                None
+            }
+            Ok(bad) => {
+                work.also = Some(bad);
+                None
+            }
+            Err(SwapFailed::Unchanged(e)) => {
+                work.keep = true;
+                Some(format!(
+                    "putting the old app back failed: {e}; the new app stays, and the previous app is at {} until \
+                     Nomo next changes the app",
+                    old.display()
+                ))
+            }
+            Err(SwapFailed::Stranded { old: failed, error }) => {
+                work.keep = true;
+                Some(format!(
+                    "putting the old app back failed half way: {error}; no app is at {}: the previous app is at {}, \
+                     and Nomo puts it back the next time it changes the app (the new app that failed is at {failed})",
+                    bundle.display(),
+                    old.display()
+                ))
+            }
         }
-        Err(e) => {
-            // The old app may be the only good copy: kept where it is, never deleted with the work folder. The
-            // next run's `mac_bundle::recover` puts it back if the path is empty, else deletes it with the folder.
-            work.keep = true;
-            Some(format!(
-                "putting the old app back failed: {e}; the previous app is at {} until the next update",
-                old.display()
-            ))
-        }
+    } else {
+        // `take_in` could not move it to `old.app`: a two-rename swap back cut off half way would then leave the
+        // next `recover` nothing to tell the failed app from the old one by, so the new app stays.
+        work.keep = true;
+        Some(format!(
+            "the old app could not be set aside, so the new app stays; the previous app is at {} until Nomo next \
+             changes the app",
+            old.display()
+        ))
     };
     // Never a copy whose signature fails (it passed once; this asks again before starting it).
     if roll_back.is_none()
@@ -214,7 +246,11 @@ pub fn apply(
 
 /// `setup::exchange` of `new` and `bundle` (`setup::two_renames` when `checks` asks, in the tests); where the app
 /// that was at `bundle` is now.
-fn exchange(new: &Path, bundle: &Path, checks: &Checks) -> io::Result<PathBuf> {
+///
+/// # Errors
+///
+/// What did not happen, and where things are ([`SwapFailed`]).
+fn exchange(new: &Path, bundle: &Path, checks: &Checks) -> Result<PathBuf, SwapFailed> {
     let (a, b) = (new.to_string_lossy(), bundle.to_string_lossy());
     let swapped = if checks.two_renames && cfg!(test) {
         setup::two_renames(&a, &b)
