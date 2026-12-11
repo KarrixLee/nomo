@@ -17,7 +17,8 @@
 #   - the launcher pair (NOM-333) is committed, mode 100755: plugin/bin/nomo-hook is byte for byte
 #     engine/nomo-hook.sh and plugin/bin/nomo-hook.exe byte for byte nomo-windows-x86_64.exe (hooks.json runs
 #     bin/nomo-hook, which Windows completes with .exe), so neither is listed in SHA256SUMS;
-#   - plugin/bin/SHA256SUMS is committed, lists exactly those five, and every sum matches;
+#   - plugin/bin/SHA256SUMS is committed, lists exactly those five, and every sum matches, and nothing under
+#     plugin/bin changed after the commit that last touched SHA256SUMS (NOM-341);
 #   - engine/, rust-toolchain.toml and plugin/.claude-plugin/plugin.json are unchanged since the commit that
 #     last touched SHA256SUMS (NOM-266): this catches a stale build (binaries made from a source that changed
 #     after them). It does not prove who built a binary: the binary prints its own stamp, so a hand-made one
@@ -95,6 +96,9 @@ if [ -n "$app" ]; then
   printf '%s\n' "$app_sums" | grep -Eqx '[0-9a-f]{64}  nomo-desktop-macos\.dmg;[0-9a-f]{64}  nomo-desktop-macos\.zip;' ||
     fail "plugin/bin/nomo-desktop-macos.sha256 is not one SHA-256 each for nomo-desktop-macos.dmg and nomo-desktop-macos.zip"
 fi
+# Nothing in plugin/bin changed after the binary commit (NOM-341): no hand commit can add, keep or edit a file
+# there, the Mac app's sums included (the release workflow removes an earlier release's when it made no app).
+git diff --quiet "$built" HEAD -- plugin/bin || fail "plugin/bin changed after the binary commit $short ($(git diff --name-only "$built" HEAD -- plugin/bin | tr '\n' ' ')): only the release workflow writes it"
 cmp -s plugin/bin/nomo-hook engine/nomo-hook.sh || fail "plugin/bin/nomo-hook is not engine/nomo-hook.sh byte for byte: run the release workflow on this commit again"
 cmp -s plugin/bin/nomo-hook.exe plugin/bin/nomo-windows-x86_64.exe || fail "plugin/bin/nomo-hook.exe is not nomo-windows-x86_64.exe byte for byte: run the release workflow on this commit again"
 [ "$status" = 0 ] || exit 1

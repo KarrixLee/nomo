@@ -287,6 +287,16 @@ describe("NOM-266: the binaries belong to the source beside them, and nothing el
     expect(check(d).code).toBe(0);
   });
 
+  test("NOM-341: a hand commit to plugin/bin after the binary commit fails, naming the file (e.g. app sums added or kept)", async () => {
+    const d = await repo();
+    await releaseCommit(d, { appSums: null });
+    await writeFile(join(d, "plugin", "bin", APP_SUMS), appSums());
+    git(d, "add", "-f", `plugin/bin/${APP_SUMS}`);
+    git(d, "commit", "-qm", "sums by hand");
+    const r = check(d);
+    expect([r.code, r.out.includes(`plugin/bin changed after the binary commit`), r.out.includes(APP_SUMS)]).toEqual([1, true, true]);
+  });
+
   test("NOM-341: a release without the Mac app (its signing failed) still passes, with a notice", async () => {
     const d = await repo();
     await releaseCommit(d, { appSums: null });
@@ -476,16 +486,33 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
     return { ...r, d, app: (await readFile(output, "utf8")).includes("app=true"), summary: await readFile(summary, "utf8"), sums };
   }
 
-  test("the sign job uploads nomo-darwin before any app step, and no app step can fail the leg", () => {
-    const sign = (wf.jobs.sign as unknown as { steps: { name?: string; id?: string; run?: string; uses?: string; with?: Record<string, string>; "continue-on-error"?: boolean }[] }).steps;
-    const core = sign.findIndex((s) => s.with?.name === "nomo-darwin-signed-on-${{ matrix.leg }}");
-    const app = sign.findIndex((s) => s.id === "app");
-    expect(core).toBeGreaterThan(-1);
-    expect(app).toBeGreaterThan(core);
-    for (const s of sign.slice(0, core + 1)) expect(s.run ?? "").not.toContain("sign-macos.sh app");
-    const appSteps = sign.slice(app).filter((s) => s.id === "app" || s.id === "app-check" || s.with?.name === "nomo-desktop-macos-signed-on-${{ matrix.leg }}");
+  test("no app step can fail the leg, and every step that holds a secret runs before any step that executes build output (F2)", () => {
+    type Step = { name?: string; id?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, string>; "continue-on-error"?: boolean; "timeout-minutes"?: number };
+    const sign = (wf.jobs.sign as unknown as { steps: Step[] }).steps;
+    // A step executes build output when its script runs a file the build made: `"$f" --…` after `f=out/…`, or
+    // `out/…` or `unsigned/…` called directly with an argument. Reading one (codesign, lipo, cmp, shasum) is fine.
+    const runsBuild = (s: Step) => {
+      const run = s.run ?? "";
+      const f = /^\s*f=(?:out|unsigned)\//m.test(run) && /"\$f" --/.test(run);
+      return f || /(^|[\s;(&|])"?(?:\.\/)?(?:out|unsigned)\/[^\s"]+"? --/m.test(run);
+    };
+    const usesSecret = (s: Step) => JSON.stringify(s).includes("secrets.");
+    const firstRun = sign.findIndex(runsBuild);
+    const secretSteps = sign.flatMap((s, i) => (usesSecret(s) ? [i] : []));
+    expect(firstRun).toBeGreaterThan(-1); // the check step runs nomo-darwin --version
+    expect(secretSteps.length).toBe(2); // sign, and the app
+    for (const i of secretSteps) expect([sign[i]!.name, i < firstRun]).toEqual([sign[i]!.name, true]);
+    // Each secret step's own cleanup runs right after it, whatever happened.
+    for (const i of secretSteps) expect([sign[i + 1]!.name?.startsWith("delete the keychain and key files"), (sign[i + 1] as { if?: string }).if]).toEqual([true, "${{ always() }}"]);
+    // The app's steps can never fail the leg, and a hung notarisation is bounded.
+    const appSteps = sign.filter((s) => s.id === "app" || s.id === "app-check" || s.with?.name === "nomo-desktop-macos-signed-on-${{ matrix.leg }}");
     expect(appSteps.length).toBe(3);
     for (const s of appSteps) expect([s.id ?? s.with?.name, s["continue-on-error"]]).toEqual([s.id ?? s.with?.name, true]);
+    expect(sign.find((s) => s.id === "app")!["timeout-minutes"]).toBe(60);
+    // The engine's own upload is no app step, and comes after its check.
+    const core = sign.findIndex((s) => s.with?.name === "nomo-darwin-signed-on-${{ matrix.leg }}");
+    expect([core > firstRun, sign[core]!["continue-on-error"]]).toEqual([true, undefined]);
+    for (const s of sign) if (s.id !== "app") expect(s.run ?? "").not.toContain("sign-macos.sh app");
   });
   test("only the Intel leg signed: its nomo-darwin and its app's sums are taken", async () => {
     expect(step.run).toBeDefined();
@@ -519,34 +546,20 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
     expect((await run(["arm64"], ["arm64"], { tamper: true })).code).not.toBe(0);
   });
 });
-describe("NOM-341: ci.yml's optional-artifacts job fails the combined dry run when the Mac app artifact is missing", () => {
-  const ci = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8")) as {
-    jobs: Record<string, { needs?: string; steps: { name?: string; run?: string }[] }>;
-  };
-  const build = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as {
-    jobs: Record<string, { steps: { with?: Record<string, string> }[] }>;
-  };
-  const job = ci.jobs["optional-artifacts"]!;
-  const step = job.steps.find((s) => s.name === "every optional artifact is there")!;
-  const run = async (present: string[]) => {
-    const d = await mkdtemp(join(tmpdir(), "nomo-optional-artifacts-"));
-    dirs.push(d);
-    for (const a of present) {
-      await mkdir(join(d, "artifacts", a), { recursive: true });
-      await writeFile(join(d, "artifacts", a, "file"), "x");
-    }
-    return sh(d, ["bash", "--noprofile", "--norc", "-e", "-c", step.run!]);
-  };
-
-  test("it follows the dry run and lists the artifact release-build.yml uploads for the Mac app", () => {
+describe("NOM-341: a [spec-gate] run still fails without the Mac app (ci.yml's optional-artifacts)", () => {
+  type Step = { uses?: string; with?: Record<string, string>; "continue-on-error"?: boolean };
+  type Job = { needs?: string; strategy?: { matrix?: { artifact?: string[] } }; steps: Step[] };
+  test("the dry run's Mac app artifact is in the list, downloaded by name (missing fails natively)", () => {
+    const ci = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8")) as { jobs: Record<string, Job> };
+    const build = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as { jobs: Record<string, Job> };
+    const job = ci.jobs["optional-artifacts"]!;
     expect(job.needs).toBe("release-build-dry-run");
+    expect(job.strategy!.matrix!.artifact).toContain("nomo-desktop-macos-adhoc");
     expect(build.jobs.macos!.steps.some((s) => s.with?.name === "nomo-desktop-macos-adhoc")).toBe(true);
-    expect(step.run).toContain("nomo-desktop-macos-adhoc");
-  });
-  test("a missing Mac app artifact fails, naming it; present passes", async () => {
-    const missing = await run(["nomo-darwin-unsigned"]);
-    expect([missing.code, missing.out.includes("uploaded no: nomo-desktop-macos-adhoc")]).toEqual([1, true]);
-    expect((await run(["nomo-darwin-unsigned", "nomo-desktop-macos-adhoc"])).code).toBe(0);
+    const dl = job.steps.find((s) => s.uses?.startsWith("actions/download-artifact@"))!;
+    expect(dl.uses).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/);
+    expect(dl.with!.name).toBe("${{ matrix.artifact }}");
+    expect(job.steps.some((s) => s["continue-on-error"])).toBe(false);
   });
 });
 

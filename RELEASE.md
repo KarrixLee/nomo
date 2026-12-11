@@ -530,12 +530,14 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
     branch learns about a broken build or budget before its `[release-build]` commit.
 - **sign:** checks the macOS files' SHA-256, then `tools/sign-macos.sh sign` joins them with `lipo`, runs
   the path check, signs with hardened runtime and notarises. Then `codesign --verify`, `--version` and
-  `--dev-build` on the signed file, and its upload. Only then, in steps that cannot fail the leg
-  (`continue-on-error`), `tools/sign-macos.sh app` (NOM-341) puts that signed `nomo-darwin`, byte for byte,
-  into the app, signs the app (hardened runtime; this signs `nomo-desktop`), notarises and staples it, zips
-  it, builds the dmg with `hdiutil` (one retry), signs, notarises and staples that. Its own check step
-  re-verifies both (`codesign --verify --deep --strict`, `stapler validate`, the inner `nomo` equal to
-  `nomo-darwin`) before the separate `nomo-desktop-macos-signed-on-<leg>` upload.
+  `--dev-build` on the signed file, and its upload. Between the signature and that check, in steps that
+  cannot fail the leg (`continue-on-error`; the app step is capped at 60 minutes), `tools/sign-macos.sh app`
+  (NOM-341) puts that signed `nomo-darwin`, byte for byte, into the app, signs the app (hardened runtime;
+  this signs `nomo-desktop`), notarises and staples it, zips it, builds the dmg with `hdiutil` (one retry),
+  signs, notarises and staples that. Its own check (`codesign --verify --deep --strict`, `stapler
+  validate`, the inner `nomo` equal to `nomo-darwin`) gates the separate `nomo-desktop-macos-signed-on-<leg>`
+  upload. The order is the F2 rule: every step holding a secret ends before the first step that runs
+  anything the build made (the check's `--version`), so build output never runs while a secret exists.
 - **commit:** checks every file's SHA-256, writes `plugin/bin/SHA256SUMS` and `plugin/bin/BUILD_STAMP` (the
   Linux x86_64 engine's `--build-stamp`, which must equal the source's), copies the hook launcher pair
   (`engine/nomo-hook.sh` to `nomo-hook`, the Windows engine to `nomo-hook.exe`), then `git add -f` the five

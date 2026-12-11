@@ -163,29 +163,20 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/nomo-sign.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
-      - name: check
-        run: |
-          f=out/nomo-darwin
-          codesign --verify --strict --verbose=2 "$f"
-          test "$(lipo -archs "$f")" = "x86_64 arm64"
-          want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
-          test "$("$f" --version)" = "$want"
-          if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
-          (cd out && shasum -a 256 nomo-darwin >nomo-darwin.sha256 && cat nomo-darwin.sha256)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: nomo-darwin-signed-on-${{ matrix.leg }}
-          path: out/
-          if-no-files-found: error
-      # NOM-341: Nomo Desktop.app and its dmg, AFTER the engine's upload and never able to fail this leg
-      # (continue-on-error on each step): an Apple rejection of the app or an hdiutil failure must not stop
-      # the engines, the plugin and Windows from shipping. The commit job takes the app only from the leg whose
-      # nomo-darwin it commits, and says so loudly when that leg has none. Same secret rules as above: the
-      # secrets in this one step's env, 0600 key files removed on exit and by the cleanup step after it, the
-      # keychain only around each codesign. The inner nomo is the nomo-darwin just signed (never re-signed).
+      # NOM-341: Nomo Desktop.app and its dmg, never able to fail this leg (continue-on-error on each app step):
+      # an Apple rejection of the app or an hdiutil failure must not stop the engines, the plugin and Windows
+      # from shipping. The commit job takes the app only from the leg whose nomo-darwin it commits, and says so
+      # loudly when that leg has none. Same secret rules as above: the secrets in this one step's env, 0600 key
+      # files removed on exit and by the cleanup step after it, the keychain only around each codesign. The
+      # inner nomo is the nomo-darwin just signed (never re-signed).
+      # ORDER (review F2): every step that holds a secret runs BEFORE the first step that executes anything the
+      # build made (the `check` step runs nomo-darwin): build output never runs on this runner while a secret
+      # exists, or before one is decoded. The app checks below use codesign, stapler, cmp and ditto only.
       - name: Nomo Desktop.app and dmg (sign, notarise, staple)
         id: app
         continue-on-error: true
+        # A hung `notarytool --wait` must not eat the job's whole timeout.
+        timeout-minutes: 60
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -207,7 +198,7 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/nomo-sign.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
-      # The app as the zip holds it, and the dmg: intact, stapled, and the nomo inside is the one uploaded above.
+      # The app as the zip holds it, and the dmg: intact, stapled, and the nomo inside is the nomo-darwin signed above.
       - name: check the app
         id: app-check
         if: ${{ steps.app.outcome == 'success' }}
@@ -221,6 +212,20 @@ jobs:
           xcrun stapler validate "$a"
           codesign --verify --strict --verbose=2 out-app/nomo-desktop-macos.dmg
           xcrun stapler validate out-app/nomo-desktop-macos.dmg
+      - name: check
+        run: |
+          f=out/nomo-darwin
+          codesign --verify --strict --verbose=2 "$f"
+          test "$(lipo -archs "$f")" = "x86_64 arm64"
+          want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
+          test "$("$f" --version)" = "$want"
+          if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
+          (cd out && shasum -a 256 nomo-darwin >nomo-darwin.sha256 && cat nomo-darwin.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-darwin-signed-on-${{ matrix.leg }}
+          path: out/
+          if-no-files-found: error
       - if: ${{ steps.app-check.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -228,7 +233,6 @@ jobs:
           name: nomo-desktop-macos-signed-on-${{ matrix.leg }}
           path: out-app/
           if-no-files-found: error
-
   # TODO(NOM-324): Authenticode-sign nomo-windows-x86_64.exe HERE, in its own job shaped like `sign` above:
   # needs: build, environment: release, on a Windows runner, no cargo and no build tool; download the
   # nomo-windows-x86_64.exe and nomo-desktop-windows-x86_64.exe artifacts, check their .sha256, sign with signtool (OV certificate + timestamp),
