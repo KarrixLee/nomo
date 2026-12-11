@@ -66,6 +66,32 @@ pub fn version_core(v: &str) -> Option<Vec<f64>> {
         .collect()
 }
 
+/// A macOS app bundle's `CFBundleShortVersionString` (`<app>/Contents/Info.plist`, XML, as Cursor's app and Nomo
+/// Desktop's ship it): `None` when unreadable or not a plain version (at most 32 of `[A-Za-z0-9.-]`).
+pub fn bundle_version(app: &std::path::Path) -> Option<String> {
+    bundle_string(app, "CFBundleShortVersionString").filter(|v| v.len() <= 32)
+}
+
+/// The string value of `key` in a macOS app bundle's `<app>/Contents/Info.plist` (XML): `None` when unreadable
+/// or not plain (at most 255 of `[A-Za-z0-9.-]`, which a version or a bundle identifier is). Unsigned: what it
+/// says is only as good as whoever wrote the bundle.
+pub fn bundle_string(app: &std::path::Path, key: &str) -> Option<String> {
+    let plist =
+        super::fsx::read_limited(&app.join("Contents").join("Info.plist"), 256 * 1024).ok()?;
+    let after = plist.split(&format!("<key>{key}</key>")).nth(1)?;
+    let value = after
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split("</string>")
+        .next()?;
+    let ok = !value.is_empty()
+        && value.len() <= 255
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    ok.then(|| value.to_owned())
+}
+
 /// May a build stamped `mine` evict a live helper stamped `incumbent`? The ONLY place versions are
 /// ordered, and every rule is fail-safe (when in doubt, leave the running helper alone):
 /// - incumbent version absent (a bare-pid pidfile from a pre-stamp build) → older by construction → yes;

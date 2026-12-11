@@ -9,7 +9,8 @@
   },
   "files": [
     "bin/",
-    "plugin/bin/SHA256SUMS"
+    "plugin/bin/SHA256SUMS",
+    "plugin/bin/nomo-desktop-macos.sha256"
   ],
   "engines": {
     "node": ">=18"

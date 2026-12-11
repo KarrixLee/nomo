@@ -321,7 +321,8 @@ pub fn detached_command(program: &Path, args: &[&str]) -> std::process::Command 
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         // The hashes `nomo setup` was handed are for that install alone; a child running for days never needs them.
-        .env_remove(crate::setup::windows::HASHES_VAR);
+        .env_remove(crate::setup::windows::HASHES_VAR)
+        .env_remove(crate::setup::macos_app::HASH_VAR);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -837,6 +838,23 @@ pub fn release_single_instance(pidfile_path: &Path) {
 #[cfg(unix)]
 mod tests {
     use super::*;
+
+    /// A long-lived child never carries the install hashes `nomo setup` was handed (Windows' and the Mac app's).
+    #[test]
+    fn detached_children_drop_the_install_hashes() {
+        let command = detached_command(Path::new("/bin/true"), &[]);
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_owned())
+            .collect();
+        for var in [
+            crate::setup::windows::HASHES_VAR,
+            crate::setup::macos_app::HASH_VAR,
+        ] {
+            assert!(removed.iter().any(|k| k == var), "{var}");
+        }
+    }
     use crate::crypto::vectors::{rows, str_at};
 
     #[test]

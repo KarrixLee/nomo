@@ -18,6 +18,7 @@ pub mod ctx;
 pub mod flow;
 pub mod installed;
 pub mod jsonfile;
+pub mod macos_app;
 pub mod out;
 pub mod picker;
 pub mod style;

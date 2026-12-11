@@ -18,6 +18,11 @@
 //! everywhere, `unsupported` for the rest. There, `uninstall --<agent>` answers removed | failed (OpenCode),
 //! manual (Claude Code, Codex) or unsupported (the rest, which removes nothing and fails nothing).
 //!
+//! macOS (NOM-341) adds the same `nomo` row for Nomo Desktop.app, only through `npx nomo-ai` (its bootstrap passes
+//! the zip's checksum, `macos_app::HASH_VAR`) and never with `--agents-only`: installed | updated |
+//! already-installed | skipped (with `reason`) | failed (with `error`) | would-install. A bare `uninstall` with the
+//! app there answers removed | failed | would-remove.
+//!
 //! `--desktop-only` (Windows, the Inno Setup installer, NOM-341): Nomo itself and no agent, so the only row is
 //! Nomo's. `setup --desktop-only --json --sha256 <engine>,<companion>` installs the two files beside the
 //! running engine into the install folder, each checked against its hash there, and starts nothing: the installer
@@ -55,8 +60,9 @@ struct Args {
     desktop_only: bool,
     /// `--start-only` (with `--desktop-only`): start the Nomo Desktop beside this engine, install nothing.
     start_only: bool,
-    /// `--agents-only` (Nomo Desktop's own runs, NOM-341): Windows sets up the agents and leaves Nomo itself
-    /// alone, so the tray never reinstalls or restarts itself. Elsewhere setup never installs Nomo itself anyway.
+    /// `--agents-only` (Nomo Desktop's own runs, NOM-341): the agents, and Nomo itself left alone, so the tray
+    /// never reinstalls or restarts itself (Windows: the install folder; macOS: Nomo Desktop.app). Also the way
+    /// to skip the app on a Mac.
     agents_only: bool,
 }
 
@@ -209,7 +215,7 @@ impl Ctx {
                 "                          instead of git; replaces a git checkout of Nomo once",
                 "      --json              for the Nomo app and installers: no prompts, never pairs; one",
                 "                          JSON result per agent on stdout (needs agents or --yes)",
-                "      --agents-only       Windows: the agents only, not Nomo itself (Nomo Desktop's own runs)",
+                "      --agents-only       the agents only, not Nomo Desktop itself (Nomo Desktop's own runs)",
                 "  -h, --help              this",
                 "  -v, --version           print the version",
                 "",
@@ -467,8 +473,15 @@ impl Ctx {
         self.say("");
     }
 
-    /// An agent flag is REQUIRED: removing is the one action a stray Enter must never do.
+    /// An agent flag is REQUIRED: removing is the one action a stray Enter must never do. On macOS a bare
+    /// `uninstall` takes out Nomo Desktop.app when it is there ([`uninstall_mac_app`]), and only that.
     fn uninstall(&self, selected: &[AgentId]) -> i32 {
+        if selected.is_empty()
+            && cfg!(target_os = "macos")
+            && let Some(code) = uninstall_mac_app(self)
+        {
+            return code;
+        }
         if selected.is_empty() {
             self.err("nomo-ai: --uninstall needs to know which agent — name it, e.g.:");
             self.err(&format!(
@@ -876,6 +889,98 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
     install(ctx, &args, picked, explicit)
 }
 
+/// A bare `uninstall` on macOS when Nomo Desktop.app is installed (NOM-341): the app out, as on Windows Nomo
+/// itself, and the agents left alone (they need their flags, as before). `None`: no app, so a bare `uninstall`
+/// is the usage error it always was.
+fn uninstall_mac_app(ctx: &Ctx) -> Option<i32> {
+    let outcome = ctx.remove_mac_app()?;
+    ctx.say(&ctx.bold("Nomo Desktop"));
+    match &outcome {
+        Ok((lines, _)) => {
+            for line in lines {
+                ctx.say(&format!("  {line}"));
+            }
+            ctx.say(&format!(
+                "  {}",
+                if ctx.dry { "ok (dry run)" } else { "ok" }
+            ));
+        }
+        Err(e) => {
+            ctx.say(&format!("  {}", ctx.bold("FAILED")));
+            ctx.err(&format!("nomo-ai: Nomo Desktop — FAILED\n  {e}"));
+        }
+    }
+    ctx.result(&Report {
+        agent: "nomo",
+        ok: outcome.is_ok(),
+        action: match &outcome {
+            Ok((_, false)) => "skipped",
+            Ok(_) if ctx.dry => "would-remove",
+            Ok(_) => "removed",
+            Err(_) => "failed",
+        },
+        update: None,
+        reason: matches!(outcome, Ok((_, false))).then_some("no copy of Nomo Desktop to remove"),
+        error: outcome.as_ref().err().map(String::as_str),
+        hint: None,
+    });
+    ctx.say("");
+    ctx.say(&ctx.dim(&format!(
+        "Your agents keep Nomo. To take it out of one too: {} uninstall --<agent> (see --help)",
+        ctx.cmd
+    )));
+    Some(i32::from(outcome.is_err()))
+}
+
+/// Nomo Desktop.app on macOS, after the agents (as `windows_flow` puts Nomo itself after them), under its heading
+/// with its `--json` row. Only through `npx nomo-ai`, whose bootstrap passes the release's checksum
+/// (`macos_app::HASH_VAR`); never for `--agents-only`. True when it failed.
+fn mac_app_step(ctx: &Ctx) -> bool {
+    use super::macos_app::{Checksum, HASH_VAR, checksum};
+    let want = checksum(process_env(HASH_VAR).as_deref());
+    if want == Checksum::NotAsked {
+        return false;
+    }
+    ctx.say(&ctx.bold("Nomo Desktop"));
+    let outcome = ctx.install_mac_app(&want);
+    let (action, reason) = match &outcome {
+        Ok(done) => (
+            done.action(),
+            match done {
+                super::macos_app::Done::Skipped(why) => Some(*why),
+                _ => None,
+            },
+        ),
+        Err(_) => ("failed", None),
+    };
+    ctx.result(&Report {
+        agent: "nomo",
+        ok: outcome.is_ok(),
+        action,
+        update: None,
+        reason,
+        error: outcome.as_ref().err().map(String::as_str),
+        hint: None,
+    });
+    match &outcome {
+        Ok(_) => ctx.say(&format!(
+            "  {}",
+            if ctx.dry { "ok (dry run)" } else { "ok" }
+        )),
+        Err(e) => {
+            ctx.say(&format!("  {}", ctx.bold("FAILED")));
+            ctx.err(&format!(
+                "nomo-ai: Nomo Desktop — FAILED\n  {e}\n  Your agents are set up; run `{}` again to retry, or download Nomo \
+                 Desktop from {}",
+                ctx.runner,
+                super::macos_app::DOWNLOAD_PAGE
+            ));
+        }
+    }
+    ctx.say("");
+    outcome.is_err()
+}
+
 /// Windows (NOM-331, NOM-333, NOM-334): Claude Code and OpenCode get their legs, as on macOS and Linux (the
 /// host's own `claude plugin` commands; the `~/.nomo` checkout and its `opencode-install`); every other agent one
 /// plain line (`windows::agent_line`). The named agents, else those detected, in the usual order; then Nomo
@@ -1216,8 +1321,9 @@ fn install(ctx: &mut Ctx, args: &Args, mut picked: Vec<AgentId>, explicit: bool)
         }
         ctx.say("");
     }
+    let app_failed = cfg!(target_os = "macos") && !args.agents_only && mac_app_step(ctx);
 
-    finish(ctx, args, &done, &failures)
+    finish(ctx, args, &done, &failures).max(i32::from(app_failed))
 }
 
 /// The failed legs again, at the end, where they are read: what went wrong and what to run by hand.
@@ -1347,7 +1453,7 @@ mod tests {
             "  --devin                 Devin (CLI + Devin Desktop's Devin Local)",
             "      --from <folder>     fill ~/.nomo from this plugin folder (the Nomo app's own copy)",
             "      --json              for the Nomo app and installers: no prompts, never pairs; one",
-            "      --agents-only       Windows: the agents only, not Nomo itself (Nomo Desktop's own runs)",
+            "      --agents-only       the agents only, not Nomo Desktop itself (Nomo Desktop's own runs)",
         ] {
             assert!(help.lines().any(|l| l == line), "missing: {line}\n{help}");
         }

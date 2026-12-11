@@ -758,10 +758,10 @@ fn download_checked(
     })
 }
 
-/// A file that hashes what is written to it.
-struct Hashing {
-    file: std::fs::File,
-    hash: Sha256,
+/// A file that hashes what is written to it (also `setup::macos_app`'s download).
+pub(crate) struct Hashing {
+    pub(crate) file: std::fs::File,
+    pub(crate) hash: Sha256,
 }
 
 impl io::Write for Hashing {
