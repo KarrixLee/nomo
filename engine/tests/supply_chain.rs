@@ -109,11 +109,14 @@ fn no_http2_in_the_dependency_tree() {
     );
 }
 
-/// The engine's only `unsafe` is two audited calls, each one lint opt-in and one `unsafe {` block in a module of
-/// its own: `sysctl(KERN_PROCARGS2)` in `base/procs/macos_argv.rs` (owner decision, NOM-227) and
-/// `SetHandleInformation` in `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101).
+/// The engine's only `unsafe` is three audited functions, each one lint opt-in in a module of its own:
+/// `sysctl(KERN_PROCARGS2)` in `base/procs/macos_argv.rs` (owner decision, NOM-227) and `SetHandleInformation` in
+/// `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101), one `unsafe {` block each; and
+/// the one-pid process read in `base/procs/windows_direct.rs` (owner decision 2026-12-11, NOM-374), one block per
+/// FFI call: `OpenProcess`, two `OwnedHandle::from_raw_handle`, two `NtQueryInformationProcess`,
+/// `GetProcessTimes`, `OpenProcessToken`, `GetTokenInformation`. A new block anywhere fails here.
 #[test]
-fn unsafe_lives_only_in_the_two_audited_places() {
+fn unsafe_lives_only_in_the_audited_places() {
     fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
@@ -148,18 +151,23 @@ fn unsafe_lives_only_in_the_two_audited_places() {
             ));
         }
     }
-    let audited = ["src/base/procs/macos_argv.rs:", "src/base/no_inherit.rs:"];
-    for place in audited {
+    // Each place: its one opt-in line plus its blocks.
+    let audited = [
+        ("src/base/procs/macos_argv.rs:", 1 + 1),
+        ("src/base/no_inherit.rs:", 1 + 1),
+        ("src/base/procs/windows_direct.rs:", 1 + 8),
+    ];
+    for (place, lines) in audited {
         assert_eq!(
             hits.iter().filter(|h| h.starts_with(place)).count(),
-            2,
-            "{place} holds other than one opt-in and one block:\n{}",
+            lines,
+            "{place} holds other than one opt-in and its audited blocks:\n{}",
             hits.join("\n")
         );
     }
     assert_eq!(
         hits.len(),
-        4,
+        audited.iter().map(|(_, lines)| lines).sum::<usize>(),
         "unsafe outside the audited places:\n{}",
         hits.join("\n")
     );
