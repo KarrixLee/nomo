@@ -17,7 +17,7 @@ const ev = (type: string, extra: object = {}) => ({ timestamp: at(), type: "even
 const sealed = (sb: Sandbox, status = "working") =>
   sb.phone.seal({ status, title: "T", machine: "Test Mac", label: "proj", pluginVersion: PLUGIN_VERSION });
 
-spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, done debt (woken, still done, failed, failed while still done, ended), update debt, interrupt (delivered, failed), pending approval and idle provisional", async (sb) => {
+spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, done debt (woken, still done, failed, failed while still done, ended, ended and failed), update debt, interrupt (delivered, failed), pending approval and idle provisional", async (sb) => {
   const now = Date.now();
   sb.record("r1", { ts: now - 31 * MIN }); // idle reap; its done fails
   sb.record("d1", debt(now - 10_000)); // done debt; the hook wakes it to working
@@ -25,6 +25,7 @@ spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, don
   sb.record("d3", debt(now - 10_000)); // done debt; the hook wakes it and the re-post fails
   sb.record("d4", debt(now - 10_000)); // done debt; the hook's own done lands (still owing) and the re-post fails (NOM-384)
   sb.record("d5", debt(now - 10_000)); // done debt; a SessionEnd deletes the record and the re-post lands (NOM-384)
+  sb.record("d6", debt(now - 10_000)); // done debt; a SessionEnd deletes the record and the re-post fails: an orphan counter
   sb.record("u1", { lastEvent: "working", op: "update", prio: 0, ts: now - 2_000, blob: await sealed(sb), updatePending: true });
   const interrupted = sb.claudeTranscript([
     { type: "user", message: { role: "user", content: "fix it" } },
@@ -60,10 +61,10 @@ spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, don
   const hook: Record<string, string> = {};
   sb.relay.on("POST /v1/cc/event", (req) => {
     const id = req.json.sessionId as string;
-    if (id === "d5" && !("d5" in hook)) {
-      hook.d5 = "";
-      rmSync(sb.path("sessions/d5.json")); // the session ends mid-POST
-      return { delayMs: 300 };
+    if ((id === "d5" || id === "d6") && !(id in hook)) {
+      hook[id] = "";
+      rmSync(sb.path(`sessions/${id}.json`)); // the session ends mid-POST
+      return id === "d6" ? { status: 503, delayMs: 300 } : { delayMs: 300 };
     }
     if (!(id in hookWrites) || id in hook) return undefined;
     hook[id] = sb.file(sb.record(id, { ...hookWrites[id], ts: Date.now() })).text; // the user's prompt arrives mid-POST
@@ -71,7 +72,7 @@ spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, don
   });
   await sb.helper.sweepOnce({ env: quiet });
 
-  expect(Object.keys(hook).sort()).toEqual([pv, "a1", "d1", "d2", "d3", "d4", "d5", "i1", "i2", "r1", "u1"].sort());
+  expect(Object.keys(hook).sort()).toEqual([pv, "a1", "d1", "d2", "d3", "d4", "d5", "d6", "i1", "i2", "r1", "u1"].sort());
   // Every row is checked before asserting, so one broken net never hides the others.
   const sent = (id: string) => postsFor(sb, id).map((r) => `${r.json.op}:${r.json.prio}:${r.status}`);
   expect({ r1: sent("r1"), d3: sent("d3"), d4: sent("d4"), i1: sent("i1"), i2: sent("i2"), a1: sent("a1"), pv: sent(pv) }).toEqual({
@@ -86,11 +87,14 @@ spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, don
   expectJson(sb.file("sessions/d2.json").json(), settled); // the hook's fresh fields, only the debt dropped
   // d5: a delivered done never brings back a record the hook deleted meanwhile (NOM-384).
   expect({ d5: sent("d5"), recreated: sb.file("sessions/d5.json").exists }).toEqual({ d5: ["done:0:200"], recreated: false });
+  // d6: the failed try counts in its own file, now an orphan (its record is gone); the next sweep removes it.
+  expect({ d6: sent("d6"), recreated: sb.file("sessions/d6.json").exists, counter: sb.file("sessions/d6.done-attempts").exists })
+    .toEqual({ d6: ["done:0:503"], recreated: false, counter: true });
 
-  // The woken debts are no longer debts: nothing more is posted for them.
+  // The woken debts are no longer debts: nothing more is posted for them, and the orphan counter is pruned.
   await sb.helper.sweepOnce({ env: quiet });
-  const resent = ["r1", "d1", "d3", "i1", "i2", "a1", pv].filter((id) => postsFor(sb, id).length !== 1);
-  expect(resent).toEqual([]);
+  const resent = ["r1", "d1", "d3", "d6", "i1", "i2", "a1", pv].filter((id) => postsFor(sb, id).length !== 1);
+  expect({ resent, orphanCounter: sb.file("sessions/d6.done-attempts").exists }).toEqual({ resent: [], orphanCounter: false });
 });
 
 spec("BS-WDB-46", "a Codex row is idle-reaped only with a live owned TUI and an idle exact rollout, never on the 20 s clock", async (sb) => {

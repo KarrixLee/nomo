@@ -1,5 +1,5 @@
 //! The undelivered-done net (`correctPendingDone`, `shouldPendingDoneCheck`, `pendingDoneSettleWrite`,
-//! `pendingDoneRetryWrite`; `cc-watchdog.ts:2942-3156`, `:189-214`).
+//! `pendingDoneRetryWrite` (retired, NOM-384); `cc-watchdog.ts:2942-3156`, `:189-214`).
 //!
 //! The hook writes the done record BEFORE its own 2 s POST and stamps `donePending` when that POST fails;
 //! this net pays the debt. SCOPE: done ONLY. An `op:"end"` DELETES the record, so a failed end has no local
