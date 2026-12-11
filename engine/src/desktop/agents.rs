@@ -1,0 +1,463 @@
+//! The menu's "Coding agents" (NOM-341): which agents Nomo Desktop lists and in what state, when it sets them
+//! up by itself (its first launch; on macOS also the first start after an app update), and the `nomo setup`
+//! command line for each run. No UI and no process here: the icon (`src/bin/nomo-desktop/tray.rs`) starts the
+//! runs and turns [`Rows`] into menu items ([`super::menu::entries`]).
+//!
+//! The rows come from the agents' own files (`nomo setup`'s detection: no process, no network), plus the list
+//! of agents whose last run from here failed. "Setting up…" lives only in the running Nomo Desktop: after a
+//! crash mid-run, the next start shows each agent's live state.
+
+use std::path::{Path, PathBuf};
+
+use crate::base::fsx;
+use crate::base::paths::StatePaths;
+use crate::setup::agents::{ALL, AgentId};
+use crate::setup::ctx::Ctx;
+use crate::setup::out::Out;
+
+/// One value per agent, in [`ALL`]'s order (the picker's, the menu's).
+pub type PerAgent<T> = [T; ALL.len()];
+
+/// One agent's row in the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    SettingUp,
+    SetUp,
+    NotSetUp,
+    /// The last run from here failed, and it is still not set up.
+    Failed,
+    /// Detected, but Nomo cannot set it up on this OS yet (Windows: all but Claude Code and OpenCode).
+    NotOnThisOs,
+}
+
+/// What the menu lists: `None` for an agent not on this computer (left out).
+pub type Rows = PerAgent<Option<State>>;
+
+/// What the agent's files say.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Found {
+    pub detected: bool,
+    /// Nomo is set up for it.
+    pub installed: bool,
+}
+
+/// Nomo can set `agent` up on this OS.
+pub const fn on_this_os(agent: AgentId) -> bool {
+    !cfg!(windows) || agent.on_windows()
+}
+
+/// One agent's row. Live facts win over the failure list: an agent set up since (by a person, in a terminal)
+/// reads "set up".
+pub const fn state(agent: AgentId, found: Found, failed: bool, running: bool) -> Option<State> {
+    if !found.detected && !found.installed {
+        return None;
+    }
+    Some(if !on_this_os(agent) {
+        State::NotOnThisOs
+    } else if running {
+        State::SettingUp
+    } else if found.installed {
+        State::SetUp
+    } else if failed {
+        State::Failed
+    } else {
+        State::NotSetUp
+    })
+}
+
+/// The agents' files now: the same detection `nomo setup` runs (file checks and program lookups, no process).
+/// Read only as the menu opens and after an action, never on a doorbell ring (hook events ring all day).
+pub fn read_found() -> PerAgent<Found> {
+    let ctx = Ctx::new(Out::new(true));
+    ALL.map(|agent| Found {
+        detected: ctx.detect(agent),
+        installed: ctx.installed(agent).yes(),
+    })
+}
+
+/// The rows for the menu, `running`: the agents a run from here is setting up now.
+pub fn read_rows(paths: &StatePaths, running: &PerAgent<bool>) -> Rows {
+    rows(&read_found(), &read_failed(paths), running)
+}
+
+pub fn rows(found: &PerAgent<Found>, failed: &PerAgent<bool>, running: &PerAgent<bool>) -> Rows {
+    let mut rows = [None; ALL.len()];
+    for ((((row, agent), found), failed), running) in
+        rows.iter_mut().zip(ALL).zip(found).zip(failed).zip(running)
+    {
+        *row = state(agent, *found, *failed, *running);
+    }
+    rows
+}
+
+/// The agents whose last run from here failed ([`StatePaths::agents_failed`]); a missing or unreadable file
+/// lists none. A state file: only known ids count.
+pub fn read_failed(paths: &StatePaths) -> PerAgent<bool> {
+    let text = fsx::read_limited(&paths.agents_failed(), 256).unwrap_or_default();
+    ALL.map(|agent| text.lines().any(|l| l.trim() == agent.id()))
+}
+
+/// What one setup run did for one agent, as the menu needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    SetUp,
+    Failed,
+    /// Skipped, unsupported: the failure list keeps what it said.
+    Other,
+}
+
+/// One `nomo setup --json` result line ([`crate::setup::flow`]'s header): the agent, what happened, and the
+/// error to trace. `None` for a line that is not an agent's result (Nomo's own Windows row, anything else).
+pub fn parse_result(line: &str) -> Option<(AgentId, Outcome, Option<String>)> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        agent: String,
+        action: String,
+        error: Option<String>,
+    }
+    let row: Row = serde_json::from_str(line).ok()?;
+    let agent = AgentId::from_id(&row.agent)?;
+    let outcome = match row.action.as_str() {
+        "installed" | "updated" | "already-installed" => Outcome::SetUp,
+        "failed" => Outcome::Failed,
+        _ => Outcome::Other,
+    };
+    Some((agent, outcome, row.error))
+}
+
+/// `failed` after a run's results: a failure adds the agent, a success removes it, the rest leave it.
+pub fn after_run(mut failed: PerAgent<bool>, results: &[(AgentId, Outcome)]) -> PerAgent<bool> {
+    for &(agent, outcome) in results {
+        if let Some(flag) = failed.get_mut(agent.index()) {
+            match outcome {
+                Outcome::SetUp => *flag = false,
+                Outcome::Failed => *flag = true,
+                Outcome::Other => {}
+            }
+        }
+    }
+    failed
+}
+
+/// Save the failure list ([`after_run`]); an empty one removes the file.
+///
+/// # Errors
+///
+/// Writing or removing the file failed.
+pub fn write_failed(paths: &StatePaths, failed: &PerAgent<bool>) -> std::io::Result<()> {
+    let mut text = String::new();
+    for (agent, _) in ALL.into_iter().zip(failed).filter(|(_, failed)| **failed) {
+        text.push_str(agent.id());
+        text.push('\n');
+    }
+    if text.is_empty() {
+        fsx::remove_if_present(&paths.agents_failed());
+        return Ok(());
+    }
+    fsx::atomic_write(
+        &paths.agents_failed(),
+        text.as_bytes(),
+        Some(fsx::MODE_OWNER_ONLY),
+    )
+}
+
+/// The run a start of Nomo Desktop begins by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    Nothing,
+    /// First launch: every detected agent (`--yes`), and the pairing page when not paired.
+    FirstLaunch,
+    /// macOS, the first start after an app update: only the agents set up now, so `~/.nomo` is refreshed from
+    /// the new app's copy. An agent the user removed Nomo from is not set up, so it is never put back.
+    Refresh(PerAgent<bool>),
+}
+
+/// What this start runs. `marker`: the version that last set up agents ([`StatePaths::desktop_setup`],
+/// written by every `nomo setup` install, this app's own runs included); `set_up`: the agents set up now;
+/// `refresh_on_update`: macOS only (on Windows the installer refreshes the plugin copy; the signed self-update
+/// carries no plugin yet).
+pub fn at_start(
+    marker: Option<&str>,
+    version: &str,
+    set_up: &PerAgent<bool>,
+    refresh_on_update: bool,
+) -> Start {
+    match marker {
+        None => Start::FirstLaunch,
+        Some(v) if v == version => Start::Nothing,
+        Some(_) if refresh_on_update && set_up.iter().any(|s| *s) => Start::Refresh(*set_up),
+        Some(_) => Start::Nothing,
+    }
+}
+
+/// The marker's version; `None` when there is none (or it cannot be read: a first launch then sets up the
+/// detected agents, which keeps every install that is already there).
+pub fn read_marker(paths: &StatePaths) -> Option<String> {
+    let text = fsx::read_limited(&paths.desktop_setup(), 64).ok()?;
+    let version = text.trim();
+    (!version.is_empty()).then(|| version.to_owned())
+}
+
+/// Which agents one run sets up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    /// Every detected agent (`--yes`).
+    Detected,
+    Only(PerAgent<bool>),
+}
+
+/// The agents a run of `which` shows as "setting up…": the detected ones Nomo can set up here, or the named.
+pub fn running(which: Which, found: &PerAgent<Found>) -> PerAgent<bool> {
+    match which {
+        Which::Detected => {
+            let mut running = [false; ALL.len()];
+            for ((flag, agent), found) in running.iter_mut().zip(ALL).zip(found) {
+                *flag = found.detected && on_this_os(agent);
+            }
+            running
+        }
+        Which::Only(agents) => agents,
+    }
+}
+
+/// `nomo setup`'s command line for `which`: machine-readable, never asks or pairs, never Nomo itself on
+/// Windows (`--agents-only`), filled from the app's own plugin copy when it has one (`from`).
+pub fn setup_args(which: Which, from: Option<&str>) -> Vec<&str> {
+    let mut args = vec!["setup", "--json", "--agents-only"];
+    match which {
+        Which::Detected => args.push("--yes"),
+        Which::Only(agents) => args.extend(
+            ALL.into_iter()
+                .zip(agents)
+                .filter(|(_, named)| *named)
+                .map(|(agent, _)| flag(agent)),
+        ),
+    }
+    if let Some(from) = from {
+        args.extend(["--from", from]);
+    }
+    args
+}
+
+const fn flag(agent: AgentId) -> &'static str {
+    match agent {
+        AgentId::Claude => "--claude",
+        AgentId::Codex => "--codex",
+        AgentId::OpenCode => "--opencode",
+        AgentId::Cursor => "--cursor",
+        AgentId::Antigravity => "--antigravity",
+        AgentId::Devin => "--devin",
+    }
+}
+
+/// The app's own plugin copy, beside the engine it runs (`engine`): `Nomo Desktop.app/Contents/Resources/plugin`
+/// on macOS (engine in `Contents/MacOS`), `<install folder>\plugin` on Windows. `None` outside an app (a
+/// developer build, an `npx`-installed companion): setup then fetches the plugin as `npx nomo-ai` does.
+pub fn plugin_copy(engine: &Path) -> Option<PathBuf> {
+    let dir = engine.parent()?;
+    let copy = if cfg!(target_os = "macos") {
+        dir.parent()?.join("Resources").join("plugin")
+    } else {
+        dir.join("plugin")
+    };
+    copy.is_dir().then_some(copy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    const NONE: PerAgent<bool> = [false; ALL.len()];
+
+    fn only(agents: &[AgentId]) -> PerAgent<bool> {
+        ALL.map(|a| agents.contains(&a))
+    }
+
+    #[test]
+    fn a_row_shows_live_state_first_and_hides_agents_not_here() {
+        let here = Found {
+            detected: true,
+            installed: false,
+        };
+        let set_up = Found {
+            detected: true,
+            installed: true,
+        };
+        let claude = AgentId::Claude;
+        assert_eq!(state(claude, Found::default(), true, true), None);
+        assert_eq!(state(claude, here, false, false), Some(State::NotSetUp));
+        assert_eq!(state(claude, here, true, false), Some(State::Failed));
+        assert_eq!(state(claude, here, true, true), Some(State::SettingUp));
+        assert_eq!(
+            state(claude, set_up, true, false),
+            Some(State::SetUp),
+            "set up since the failure"
+        );
+        // Set up, though its program is gone from this computer: still listed.
+        let gone = Found {
+            detected: false,
+            installed: true,
+        };
+        assert_eq!(state(claude, gone, false, false), Some(State::SetUp));
+        let cursor = state(AgentId::Cursor, here, false, true);
+        if cfg!(windows) {
+            assert_eq!(cursor, Some(State::NotOnThisOs));
+        } else {
+            assert_eq!(cursor, Some(State::SettingUp));
+        }
+    }
+
+    #[test]
+    fn the_first_launch_runs_once_and_an_update_refreshes_only_what_is_set_up() {
+        let set_up = only(&[AgentId::Claude, AgentId::Cursor]);
+        assert_eq!(at_start(None, "2.5.8", &set_up, true), Start::FirstLaunch);
+        assert_eq!(at_start(None, "2.5.8", &NONE, false), Start::FirstLaunch);
+        for refresh in [false, true] {
+            assert_eq!(
+                at_start(Some("2.5.8"), "2.5.8", &set_up, refresh),
+                Start::Nothing
+            );
+        }
+        assert_eq!(
+            at_start(Some("2.5.7"), "2.5.8", &set_up, true),
+            Start::Refresh(set_up)
+        );
+        assert_eq!(
+            at_start(Some("2.5.7"), "2.5.8", &set_up, false),
+            Start::Nothing,
+            "Windows: the installer refreshes"
+        );
+        assert_eq!(
+            at_start(Some("2.5.7"), "2.5.8", &NONE, true),
+            Start::Nothing,
+            "nothing set up, nothing to refresh"
+        );
+    }
+
+    /// Codex had Nomo removed by the user: an update names only the agents still set up.
+    #[test]
+    fn an_update_never_puts_back_an_agent_the_user_removed() {
+        let set_up = only(&[AgentId::Claude, AgentId::OpenCode]);
+        let Start::Refresh(agents) = at_start(Some("2.5.7"), "2.5.8", &set_up, true) else {
+            panic!("an update with agents set up refreshes them");
+        };
+        assert_eq!(
+            setup_args(Which::Only(agents), Some("/App/plugin")),
+            [
+                "setup",
+                "--json",
+                "--agents-only",
+                "--claude",
+                "--opencode",
+                "--from",
+                "/App/plugin"
+            ]
+        );
+    }
+
+    #[test]
+    fn every_run_is_machine_readable_and_leaves_nomo_itself_alone() {
+        assert_eq!(
+            setup_args(Which::Detected, None),
+            ["setup", "--json", "--agents-only", "--yes"]
+        );
+        assert_eq!(
+            setup_args(Which::Only(only(&[AgentId::Devin])), None),
+            ["setup", "--json", "--agents-only", "--devin"]
+        );
+    }
+
+    #[test]
+    fn a_run_of_every_detected_agent_shows_those_nomo_can_set_up_here() {
+        let mut found = [Found::default(); ALL.len()];
+        for agent in [AgentId::Claude, AgentId::Cursor] {
+            if let Some(f) = found.get_mut(agent.index()) {
+                f.detected = true;
+            }
+        }
+        let want = if cfg!(windows) {
+            only(&[AgentId::Claude])
+        } else {
+            only(&[AgentId::Claude, AgentId::Cursor])
+        };
+        assert_eq!(running(Which::Detected, &found), want);
+        let devin = only(&[AgentId::Devin]);
+        assert_eq!(running(Which::Only(devin), &found), devin);
+    }
+
+    #[test]
+    fn results_parse_from_setup_json_and_keep_the_failure_list() {
+        assert_eq!(
+            parse_result(r#"{"agent":"cursor","ok":true,"action":"installed"}"#),
+            Some((AgentId::Cursor, Outcome::SetUp, None))
+        );
+        assert_eq!(
+            parse_result(
+                r#"{"agent":"claude","ok":true,"action":"already-installed","update":"claude plugin update nomo-cc@nomo"}"#
+            ),
+            Some((AgentId::Claude, Outcome::SetUp, None))
+        );
+        assert_eq!(
+            parse_result(
+                r#"{"agent":"codex","ok":false,"action":"failed","error":"boom","hint":"h"}"#
+            ),
+            Some((AgentId::Codex, Outcome::Failed, Some("boom".to_owned())))
+        );
+        assert_eq!(
+            parse_result(r#"{"agent":"devin","ok":true,"action":"skipped","reason":"r"}"#),
+            Some((AgentId::Devin, Outcome::Other, None))
+        );
+        assert_eq!(
+            parse_result(r#"{"agent":"nomo","ok":true,"action":"installed"}"#),
+            None
+        );
+        assert_eq!(parse_result("not json"), None);
+
+        let failed = after_run(
+            only(&[AgentId::Cursor, AgentId::Devin]),
+            &[
+                (AgentId::Cursor, Outcome::SetUp),
+                (AgentId::Codex, Outcome::Failed),
+                (AgentId::Devin, Outcome::Other),
+            ],
+        );
+        assert_eq!(failed, only(&[AgentId::Codex, AgentId::Devin]));
+    }
+
+    #[test]
+    fn the_failure_list_and_the_marker_round_trip_through_the_state_folder() {
+        let dir = TestDir::new("desktop-agents");
+        let paths = StatePaths::at(dir.path());
+        assert_eq!(read_failed(&paths), NONE);
+        assert_eq!(read_marker(&paths), None);
+        let failed = only(&[AgentId::Codex, AgentId::OpenCode]);
+        write_failed(&paths, &failed).unwrap();
+        assert_eq!(read_failed(&paths), failed);
+        write_failed(&paths, &NONE).unwrap();
+        assert!(!paths.agents_failed().exists(), "an empty list is no file");
+        std::fs::write(paths.desktop_setup(), "2.5.8\n").unwrap();
+        assert_eq!(read_marker(&paths).as_deref(), Some("2.5.8"));
+    }
+
+    #[test]
+    fn the_plugin_copy_is_the_apps_own_or_none() {
+        let dir = TestDir::new("desktop-plugin-copy");
+        let (exe_dir, copy) = if cfg!(target_os = "macos") {
+            (
+                dir.path().join("Nomo Desktop.app/Contents/MacOS"),
+                dir.path()
+                    .join("Nomo Desktop.app/Contents/Resources/plugin"),
+            )
+        } else {
+            (
+                dir.path().join("Nomo Desktop"),
+                dir.path().join("Nomo Desktop/plugin"),
+            )
+        };
+        let engine = exe_dir.join("nomo");
+        assert_eq!(plugin_copy(&engine), None, "a developer build has none");
+        std::fs::create_dir_all(&copy).unwrap();
+        assert_eq!(plugin_copy(&engine), Some(copy));
+    }
+}

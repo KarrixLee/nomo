@@ -252,6 +252,7 @@ impl Ctx {
         // clear) is refused, never merged into.
         let built = fs::create_dir(&tmp)
             .and_then(|()| super::copy_tree(Path::new(from), Path::new(&format!("{tmp}/plugin"))))
+            .and_then(|()| add_running_engine(from, &format!("{tmp}/plugin")))
             .and_then(|()| fs::write(format!("{tmp}/{APP_MARK}"), app_mark_text(from)));
         if let Err(e) = built {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -363,14 +364,10 @@ impl Ctx {
     /// What `~/.nomo` is, if the app's copy at `from` may replace it.
     fn fillable(&self, from: &str) -> Result<Checkout, Failure> {
         let co = &self.checkout;
-        let engine = engine_name().unwrap_or("nomo");
-        if !Path::new(&format!("{from}/bin/{engine}")).is_file()
-            || !Path::new(&format!("{from}/scripts/run.sh")).is_file()
-        {
+        // No bin/ is fine: the apps ship their plugin copy without it (add_running_engine).
+        if !Path::new(&format!("{from}/scripts/run.sh")).is_file() {
             return Err(Failure::new(
-                format!(
-                    "{from} does not look like a Nomo plugin folder (no bin/{engine} or scripts/run.sh)"
-                ),
+                format!("{from} does not look like a Nomo plugin folder (no scripts/run.sh)"),
                 "Reinstall the Nomo app, then open it again.",
             ));
         }
@@ -529,6 +526,22 @@ fn lock_failed(path: &str, e: &std::io::Error) -> Failure {
 }
 
 /// `~/.nomo.git-backup-<UTC yyyymmdd-hhmmss>`, with `-<n>` when that exists already.
+/// The apps ship their plugin copy without bin/ (NOM-341: the Mac app's `Contents/Resources/plugin`, the
+/// Windows installer's `{app}\plugin`), so as not to carry every platform's engine twice: the engine for this
+/// computer is the one running this setup, which the app keeps beside Nomo Desktop. It goes into the copy's
+/// `bin/` under the name the hooks run. A copy that has its own engine keeps it.
+fn add_running_engine(from: &str, plugin: &str) -> std::io::Result<()> {
+    let Some(name) = engine_name() else {
+        return Ok(());
+    };
+    if Path::new(&format!("{from}/bin/{name}")).is_file() {
+        return Ok(());
+    }
+    let bin = Path::new(plugin).join("bin");
+    crate::base::fsx::create_private_dir_all(&bin)?;
+    fs::copy(std::env::current_exe()?, bin.join(name)).map(drop)
+}
+
 fn backup_name(co: &str) -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

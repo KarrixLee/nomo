@@ -17,7 +17,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { rustBinary, type Sandbox, spec } from "../../harness";
+import { PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
 import { INSTALLER, pluginCopy } from "./cli-kit";
 
 const WINDOWS = { ...INSTALLER, platforms: ["win32" as const] };
@@ -79,6 +79,21 @@ spec("BS-AG-807", "installer on Windows: Claude Code's leg and one plain line fo
   expect([status.exitCode, status.stdout]).toEqual([0, expect.stringContaining("Usage from this computer: OFF")]);
   const on = await sb.exec([p.engine, "setup", "usage", "on"], { env: p.env });
   expect([on.exitCode, on.stdout, existsSync(noUsage)]).toEqual([0, expect.stringContaining("Usage from this computer is ON"), false]);
+});
+
+spec("BS-AG-821", "installer on Windows: --agents-only (Nomo Desktop's own runs) sets up the agents and never touches Nomo itself: no Nomo row, nothing in the install folder, Nomo Desktop never started", WINDOWS, async (sb) => {
+  const p = profile(sb);
+  fakeClaude(sb);
+  const r = await sb.exec([p.engine, "setup", "--json", "--yes", "--agents-only"], { env: p.env });
+
+  expect(r.exitCode).toBe(0);
+  expect(rows(r.stdout)).toEqual([
+    { agent: "claude", ok: true, action: "installed" },
+    { agent: "antigravity", ok: false, action: "unsupported", error: expect.any(String) },
+  ]);
+  expect(existsSync(p.installed)).toBe(false);
+  expect(r.stderr).not.toContain("not starting Nomo Desktop");
+  expect(readFileSync(join(p.env.NOMO_CC_DIR, "desktop-setup"), "utf8")).toBe(PLUGIN_VERSION); // agents set up by this version
 });
 
 spec("BS-AG-808", "installer on Windows: --json gives one `unsupported` result per named agent that is not set up on Windows, a `failed` Claude Code row with no claude.exe on PATH (Nomo still installed, exit 1); --dry-run writes nothing; no Nomo Desktop beside the engine fails with exit 1", WINDOWS, async (sb) => {

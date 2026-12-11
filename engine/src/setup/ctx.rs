@@ -182,6 +182,23 @@ impl Ctx {
             .unwrap_or_else(|| format!("{}/.config/cc-status", self.home))
     }
 
+    /// Record that this version is setting up agents ([`crate::base::paths::StatePaths::desktop_setup`]), so
+    /// Nomo Desktop's first launch leaves them to this run. Not fatal: without it, the first launch sets up the
+    /// detected agents once more (an install that is already there is kept as it is).
+    pub fn mark_agents_set_up(&self) {
+        let marker = crate::base::paths::StatePaths::at(self.cc_dir()).desktop_setup();
+        if let Err(e) = crate::base::fsx::atomic_write(
+            &marker,
+            self.version.as_bytes(),
+            Some(crate::base::fsx::MODE_OWNER_ONLY),
+        ) {
+            self.err(&format!(
+                "nomo-ai: could not record {}: {e}",
+                marker.display()
+            ));
+        }
+    }
+
     /// `~/.nomo/plugin`.
     pub fn plugin(&self) -> String {
         format!("{}/plugin", self.checkout)

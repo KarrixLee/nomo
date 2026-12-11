@@ -42,6 +42,9 @@ struct Args {
     yes: bool,
     uninstall: bool,
     no_global: bool,
+    /// `--agents-only` (Nomo Desktop's own runs, NOM-341): Windows sets up the agents and leaves Nomo itself
+    /// alone, so the tray never reinstalls or restarts itself. Elsewhere setup never installs Nomo itself anyway.
+    agents_only: bool,
 }
 
 #[derive(Debug)]
@@ -193,6 +196,7 @@ impl Ctx {
                 "                          instead of git; replaces a git checkout of Nomo once",
                 "      --json              for the Nomo app and installers: no prompts, never pairs; one",
                 "                          JSON result per agent on stdout (needs agents or --yes)",
+                "      --agents-only       Windows: the agents only, not Nomo itself (Nomo Desktop's own runs)",
                 "  -h, --help              this",
                 "  -v, --version           print the version",
                 "",
@@ -253,6 +257,7 @@ impl Ctx {
                 // accepted. --json: read before parsing (it picks where the output goes).
                 "--global" | "--json" => {}
                 "--no-global" => a.no_global = true,
+                "--agents-only" => a.agents_only = true,
                 "--all" => {
                     a.all = true;
                     for ag in ALL {
@@ -846,6 +851,10 @@ fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
         if said_elevated_refusal(ctx) {
             return 1;
         }
+        // Before Nomo Desktop is started below (nomo_step): see install's.
+        if !ctx.dry {
+            ctx.mark_agents_set_up();
+        }
     }
     let agents: Vec<AgentId> = if args.uninstall {
         Vec::new()
@@ -888,6 +897,10 @@ fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
     let mut removal_failed = false;
     if args.uninstall {
         removal_failed = uninstall_agents_windows(ctx);
+    }
+    if args.agents_only && !args.uninstall {
+        report_failures(ctx, &failures);
+        return i32::from(!failures.is_empty());
     }
     let outcome = nomo_step(ctx, args.uninstall);
     report_failures(ctx, &failures);
@@ -1000,6 +1013,12 @@ fn unsupported_row(ctx: &Ctx, agent: AgentId, lead: &str) {
 /// Detect, pick, run each agent's leg, then [`finish`].
 fn install(ctx: &mut Ctx, args: &Args, mut picked: Vec<AgentId>, explicit: bool) -> i32 {
     ctx.runtime_floor();
+    // Before any leg: a person (or Nomo Desktop itself) is setting up agents now, so Nomo Desktop's first launch
+    // must not set them up again or open a second pairing page (NOM-341). Even a picker answered with nothing
+    // is that person's answer.
+    if !ctx.dry {
+        ctx.mark_agents_set_up();
+    }
 
     let found: Vec<AgentId> = ALL.into_iter().filter(|a| ctx.detect(*a)).collect();
     // The prompt opens with every DETECTED agent ticked (the set --yes installs). Agent flags replace it.
@@ -1225,6 +1244,7 @@ mod tests {
             "  --devin                 Devin (CLI + Devin Desktop's Devin Local)",
             "      --from <folder>     fill ~/.nomo from this plugin folder (the Nomo app's own copy)",
             "      --json              for the Nomo app and installers: no prompts, never pairs; one",
+            "      --agents-only       Windows: the agents only, not Nomo itself (Nomo Desktop's own runs)",
         ] {
             assert!(help.lines().any(|l| l == line), "missing: {line}\n{help}");
         }
