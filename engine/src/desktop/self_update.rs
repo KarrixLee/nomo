@@ -439,7 +439,9 @@ fn run_untraced(
         return (Outcome::DevBuild, None);
     };
     // The Mac: a swap a killed run left half done is put right first, under the lock (no other run is
-    // mid-swap then). Busy: the run holding it puts it right itself. `--check` changes nothing.
+    // mid-swap then), so the unlocked look below finds a stranded app (no app at the path reads as not
+    // installed). Busy: skipped; the recover under the install lock below is the one the swap relies on.
+    // `--check` changes nothing.
     #[cfg(target_os = "macos")]
     if source.platform == Platform::Macos
         && job.install
@@ -486,6 +488,13 @@ fn run_untraced(
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return (Outcome::Busy, None),
         Err(e) => return (Outcome::Failed(format!("lock: {e}")), None),
     };
+    // The Mac: put right what a dead run left, under the lock held through the swap and before anything locked
+    // looks, whether or not the early recover ran: `mac_app::apply` never swaps beside a dead run's leftovers, so
+    // at most one dead run's swap is ever left (`mac_bundle::recover`).
+    #[cfg(target_os = "macos")]
+    if source.platform == Platform::Macos && job.install {
+        super::mac_bundle::recover(job.dir);
+    }
     let (mut state, seen) = match State::read(job.paths) {
         Ok(read) => read,
         Err(why) => return (Outcome::Failed(why), None),

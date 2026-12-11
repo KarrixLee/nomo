@@ -60,3 +60,18 @@ fn the_system_applications_folder_is_a_seam_only_in_a_developers_build() {
         Path::new("/Applications/.Nomo Desktop.app")
     );
 }
+
+/// A program's error output is kept to 4 lines of at most [`RUN_LINE_MAX`] characters each, never half a
+/// character.
+#[cfg(unix)]
+#[test]
+fn a_failed_programs_lines_are_capped() {
+    let script = "printf 'é%.0s' $(seq 300) >&2; printf '\\nshort\\n3\\n4\\n5\\n' >&2; exit 3";
+    let why = run("/bin/sh", &["-c".as_ref(), script.as_ref()]).unwrap_err();
+    let said = why.split_once(": ").unwrap().1;
+    let lines: Vec<&str> = said.split(" / ").collect();
+    assert_eq!(lines.len(), 4, "{why}");
+    assert_eq!(lines[0].chars().count(), RUN_LINE_MAX, "{why}");
+    assert!(lines[0].ends_with('…'), "{why}");
+    assert_eq!(lines[1..], ["short", "3", "4"]);
+}
