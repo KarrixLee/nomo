@@ -311,9 +311,10 @@ Antigravity's own command-line tool for your usage limits: `agy usage --json` (a
 older agy, or one that is signed out, is reported as just that, and nothing else is tried; a computer
 without agy sends nothing).
 It never runs inside a hook, so no agent waits for it, and it runs only while the watchdog does. It reads
-about every 15 minutes while Antigravity was used in the last 2 hours, otherwise every 3 hours, and backs
-off up to 6 hours after a failure (1 hour while agy is signed out, so signing back in shows within the
-hour). It never reads more often than every 5 minutes on its own; only your phone's refresh can ask sooner.
+about every 15 minutes while Antigravity was used in the last 2 hours, otherwise every 3 hours, once more a
+minute after a limit's reset time passes, and backs off up to 6 hours after a failure (1 hour while agy is
+signed out, so signing back in shows within the hour). It never reads more often than every 5 minutes on
+its own; only your phone's refresh can ask sooner.
 A missing or too-old agy is looked at once a day. **agy reads its own
 sign-in, inside its own process.** Nomo never reads agy's or the Antigravity app's credentials, and never
 talks to the Antigravity app or its local server. The one child runs at a time, with no environment but
