@@ -26,6 +26,9 @@ pub const REBUILD_MENU_ON_RING: bool = false;
 /// it (`NOTIFYICONDATAW` docs, Troubleshooting 1): the tooltip stays the name; the glyph says the state.
 pub const TOOLTIP_FOLLOWS_LINK: bool = false;
 
+/// Help: how to find the icon among the hidden icons and keep it by the clock.
+pub const HELP_PAGE: &str = "https://docs.nomo.gg/setup/windows#cant-see-icon";
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// The way into the main thread's loop, from any thread.

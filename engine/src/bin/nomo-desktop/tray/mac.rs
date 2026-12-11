@@ -17,6 +17,14 @@ pub const REBUILD_MENU_ON_RING: bool = true;
 /// The tooltip says the link state.
 pub const TOOLTIP_FOLLOWS_LINK: bool = true;
 
+/// Help: the notch, System Settings' "Allow in the Menu Bar" (macOS 26 and later), and Command-drag.
+pub const HELP_PAGE: &str = "https://docs.nomo.gg/setup/mac#cant-see-icon";
+
+/// The key `AppKit` keeps a Command-dragged icon's place under (`NSStatusItem Preferred Position <name>` in the
+/// app's defaults). Without one it numbers status items by creation order (`Item-0`), which holds only while
+/// this stays the one icon made once per launch. Never rename it: the place saved under the old name is lost.
+pub const AUTOSAVE_NAME: &str = "gg.nomo.desktop.menubar";
+
 /// `AppKit`'s app, made on the main thread.
 pub struct Platform {
     app: Retained<NSApplication>,
@@ -66,7 +74,7 @@ pub fn login_item(paths: &StatePaths) -> Box<dyn LoginItemOs> {
     }
 }
 
-/// No GUID: macOS remembers the status item by the app.
+/// No GUID: macOS remembers the status item by the app and [`AUTOSAVE_NAME`].
 pub fn guid() -> Option<u128> {
     None
 }
