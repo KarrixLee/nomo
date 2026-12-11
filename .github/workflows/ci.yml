@@ -399,6 +399,31 @@ jobs:
       contents: read
     uses: ./.github/workflows/release-build.yml
 
+  # The release keeps its optional files from ever stopping the core release (NOM-341): release-build.yml only
+  # warns when one is missing. A `[spec-gate]` run must still catch it: each name below has to be among the dry run's
+  # artifacts, or this job fails. One entry per optional file; add new ones to the list.
+  optional-artifacts:
+    needs: release-build-dry-run
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact:
+          - nomo-desktop-macos-adhoc
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.artifact }}
+          path: got
+      - name: present
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          [ -n "$(ls -A got)" ] || { echo "::error title=Missing optional artifact::$ARTIFACT is empty: see release-build's steps for it" >&2; exit 1; }
+          ls -l got
+
   # The upgrade test (plan 6.7, NOM-231) on Linux x64: the released 2.5.4 (git tag) → this branch's engine
   # (a developer's build reporting 2.5.5) → 2.5.4 again, in a sandbox with the fake relay and phone. The
   # tag needs the full history (fetch-depth 0 brings the tags). Prints the report either way.
