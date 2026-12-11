@@ -164,11 +164,11 @@ pub struct Item {
 pub enum Entry {
     Item(Item),
     Separator,
-    /// A two-step action: the submenu, then its one item.
+    /// A two-step action: the submenu, then its items (one, or two for an agent that needs Git).
     Submenu {
         text: Cow<'static, str>,
         enabled: bool,
-        item: Item,
+        items: Vec<Item>,
     },
 }
 
@@ -190,6 +190,17 @@ const LOGIN_NEEDS_APPROVAL_TEXT: &str =
 
 /// macOS: the app cannot update itself where it is (`Facts::update_by_hand`); the click opens the download page.
 const UPDATE_BY_HAND_TEXT: &str = "Update available: download the new Nomo Desktop…";
+
+/// An agent that needs Git (NOM-400): Windows opens Git for Windows' download page ([`GET_GIT_PAGE`]); macOS
+/// asks the system to install Apple's command line tools, which hold Git.
+const GET_GIT_TEXT: &str = if cfg!(windows) {
+    "Get Git for Windows…"
+} else {
+    "Get Git…"
+};
+
+/// Where "Get Git for Windows…" goes.
+pub const GET_GIT_PAGE: &str = "https://git-scm.com/download/win";
 
 /// A plain item with fixed text.
 fn item(id: &'static str, text: &'static str, enabled: bool) -> Entry {
@@ -235,12 +246,12 @@ pub fn entries(view: View) -> Vec<Entry> {
         Entry::Submenu {
             text: Cow::Borrowed("Unpair"),
             enabled: idle,
-            item: Item {
+            items: vec![Item {
                 id: "unpair",
                 text: Cow::Borrowed("Unpair this computer"),
                 enabled: idle,
                 checked: None,
-            },
+            }],
         }
     } else {
         item("pair", "Pair with iPhone…", idle)
@@ -330,15 +341,16 @@ fn agent_entries(agents: Rows) -> Vec<Entry> {
                 checked,
             })
         };
-        let submenu = |text: String, action_text: Cow<'static, str>| Entry::Submenu {
+        let action_item = |id, text| Item {
+            id,
+            text,
+            enabled: !running,
+            checked: None,
+        };
+        let submenu = |text: String, items| Entry::Submenu {
             text: Cow::Owned(text),
             enabled: !running,
-            item: Item {
-                id: action,
-                text: action_text,
-                enabled: !running,
-                checked: None,
-            },
+            items,
         };
         entries.push(match state {
             State::SettingUp => shown(format!("{name}: setting up…"), None),
@@ -346,11 +358,18 @@ fn agent_entries(agents: Rows) -> Vec<Entry> {
             State::NotOnThisOs => shown(format!("{name}: not on Windows yet"), None),
             State::NotSetUp => submenu(
                 format!("{name}: not set up"),
-                Cow::Owned(format!("Set up {name}")),
+                vec![action_item(action, Cow::Owned(format!("Set up {name}")))],
             ),
             State::Failed => submenu(
                 format!("{name}: couldn't set up"),
-                Cow::Borrowed("Try again"),
+                vec![action_item(action, Cow::Borrowed("Try again"))],
+            ),
+            State::NeedsGit => submenu(
+                format!("{name}: needs Git"),
+                vec![
+                    action_item("get-git", Cow::Borrowed(GET_GIT_TEXT)),
+                    action_item(action, Cow::Borrowed("Try again")),
+                ],
             ),
         });
     }
@@ -548,9 +567,10 @@ mod mapping {
     fn items(view: View) -> Vec<Item> {
         entries(view)
             .into_iter()
-            .filter_map(|e| match e {
-                Entry::Item(item) | Entry::Submenu { item, .. } => Some(item),
-                Entry::Separator => None,
+            .flat_map(|e| match e {
+                Entry::Item(item) => vec![item],
+                Entry::Submenu { items, .. } => items,
+                Entry::Separator => Vec::new(),
             })
             .collect()
     }
@@ -645,7 +665,7 @@ mod mapping {
         // Unpair takes two steps: a submenu, then its item.
         assert!(entries(view(FACTS)).iter().any(|e| matches!(
             e,
-            Entry::Submenu { text, enabled: true, item } if text == "Unpair" && item.id == "unpair"
+            Entry::Submenu { text, enabled: true, items } if text == "Unpair" && items.iter().map(|i| i.id).eq(["unpair"])
         )));
 
         let unpaired = Facts {
@@ -800,6 +820,7 @@ mod mapping {
             (AgentId::OpenCode, State::NotSetUp),
             (AgentId::Cursor, State::Failed),
             (AgentId::Antigravity, State::NotOnThisOs),
+            (AgentId::Devin, State::NeedsGit),
         ]));
         let section: Vec<Entry> = shown
             .iter()
@@ -815,16 +836,17 @@ mod mapping {
                 checked,
             })
         };
-        // Codex is setting up: no other run may start, so both actions wait.
-        let submenu = |text: &'static str, id, action: &'static str| Entry::Submenu {
+        // Codex is setting up: no other run may start, so every action waits.
+        let action = |id, text: &'static str| Item {
+            id,
             text: Cow::Borrowed(text),
             enabled: false,
-            item: Item {
-                id,
-                text: Cow::Borrowed(action),
-                enabled: false,
-                checked: None,
-            },
+            checked: None,
+        };
+        let submenu = |text: &'static str, items| Entry::Submenu {
+            text: Cow::Borrowed(text),
+            enabled: false,
+            items,
         };
         assert_eq!(
             section,
@@ -832,13 +854,31 @@ mod mapping {
                 row("agents", "Coding agents", None),
                 row("agent-claude", "Claude Code: set up", Some(true)),
                 row("agent-codex", "OpenAI Codex: setting up…", None),
-                submenu("OpenCode: not set up", "setup-opencode", "Set up OpenCode"),
-                submenu("Cursor: couldn't set up", "setup-cursor", "Try again"),
+                submenu(
+                    "OpenCode: not set up",
+                    vec![action("setup-opencode", "Set up OpenCode")]
+                ),
+                submenu(
+                    "Cursor: couldn't set up",
+                    vec![action("setup-cursor", "Try again")]
+                ),
                 row("agent-antigravity", "Antigravity: not on Windows yet", None),
+                // NOM-400: the reason, how to get Git, and the retry.
+                submenu(
+                    "Devin: needs Git",
+                    vec![
+                        action("get-git", GET_GIT_TEXT),
+                        action("setup-devin", "Try again")
+                    ]
+                ),
             ]
         );
+        let one = entries(with_agents(&[(AgentId::Claude, State::SetUp)]));
         assert!(
-            !shown.iter().any(|e| matches!(
+            !one.iter().any(|e| matches!(
+                e,
+                Entry::Submenu { text, .. } if text.starts_with("Devin")
+            ) || matches!(
                 e,
                 Entry::Item(Item {
                     id: "agent-devin",
@@ -852,18 +892,29 @@ mod mapping {
     #[test]
     fn an_action_is_offered_only_while_no_run_is_going() {
         let idle = entries(with_agents(&[
-            (AgentId::Claude, State::Failed),
+            (AgentId::Claude, State::NeedsGit),
             (AgentId::Devin, State::NotSetUp),
         ]));
         let actions: Vec<(&str, bool)> = idle
             .iter()
             .filter_map(|e| match e {
-                Entry::Submenu { enabled, item, .. } => Some((item.id, *enabled && item.enabled)),
+                Entry::Submenu { enabled, items, .. } => Some(
+                    items
+                        .iter()
+                        .map(|item| (item.id, *enabled && item.enabled))
+                        .collect::<Vec<_>>(),
+                ),
                 _ => None,
             })
+            .flatten()
             .filter(|(id, _)| id.starts_with("setup-"))
             .collect();
         assert_eq!(actions, [("setup-claude", true), ("setup-devin", true)]);
+        assert_eq!(
+            agent_to_set_up("get-git"),
+            None,
+            "opens a page, never a setup"
+        );
         assert_eq!(agent_to_set_up("setup-devin"), Some(AgentId::Devin));
         assert_eq!(agent_to_set_up("setup-nomo"), None);
         assert_eq!(agent_to_set_up("agent-devin"), None);

@@ -23,3 +23,29 @@ spec("BS-AG-74", "installer: a fresh Codex install adds the marketplace then the
   expect(missing.exitCode).toBe(1);
   expect(missing.stderr).toContain("  `codex` is not on PATH\n  Install the Codex CLI (>= 0.142), then run:\n");
 });
+
+spec("BS-AG-830", "installer without Git (NOM-400): the Claude Code and Codex legs run nothing and say why and where to get Git, in the terminal and in --json (`needs: \"git\"`, which Nomo Desktop's menu shows as \"needs Git\")", INSTALLER, async (sb) => {
+  const cli = installer(sb);
+  sb.write("~/.codex/.keep", "");
+  sb.fakeBin("claude");
+  sb.fakeBin("codex");
+  rmSync(`${sb.binDir}/git`);
+  const noGit = { env: { PATH: sb.binDir } }; // not /usr/bin either: no Git anywhere
+  const error = (who: string) => `Git isn't installed on this computer, and setting up ${who} needs it`;
+  const hint = process.platform === "darwin"
+    ? "Install Apple's free command line tools, which include Git: run `xcode-select --install`\nand click Install, then run this again."
+    : "Install Git (for example `sudo apt install git`), then run this again.";
+
+  const json = await cli.run(["--json", "--claude", "--codex"], noGit);
+  expect(json.exitCode).toBe(1);
+  expect(json.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l))).toEqual([
+    { agent: "claude", ok: false, action: "failed", error: error("Claude Code"), hint, needs: "git" },
+    { agent: "codex", ok: false, action: "failed", error: error("Codex"), hint, needs: "git" },
+  ]);
+
+  const terminal = await cli.run(["--claude", "-y", "--no-global"], noGit);
+  expect(terminal.exitCode).toBe(1);
+  expect(terminal.stderr).toContain(`nomo-ai: Claude Code — FAILED\n  ${error("Claude Code")}\n  ${hint.replace("\n", "\n  ")}\n`);
+  expect(sb.fakeCalls("claude")).toEqual([]);
+  expect(sb.fakeCalls("codex")).toEqual([]);
+});

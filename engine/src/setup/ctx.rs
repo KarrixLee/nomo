@@ -1,10 +1,11 @@
 //! What one `nomo setup` run knows: its flags, where things live, how it prints, and the plumbing every part
 //! shares (running a program, a read-only git query, program lookups).
 
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::agents::{AgentId, Status};
+use super::agents::{AgentId, Failure, Status};
 use super::out::Out;
 use super::style::Style;
 use crate::base::paths::{home_text, process_env};
@@ -187,6 +188,39 @@ impl Ctx {
         find_program(name, &process_env).is_ok()
     }
 
+    /// The folder of a Git that works here, or `None` (NOM-400): Claude Code and Codex clone their marketplace
+    /// with it, and `~/.nomo` is a clone. Checked BEFORE their step, not read from their error, whose English
+    /// wording is theirs to change. [`find_program`] also looks in Git for Windows' install folders, so a Git
+    /// installed after Nomo Desktop started (its `PATH` is from before) is found; see [`path_with`].
+    pub fn git_folder() -> Option<PathBuf> {
+        let git = find_program("git", &process_env).ok()?;
+        // macOS: /usr/bin/git is only a stand-in until Apple's command line tools (or Xcode) are there, and
+        // fails until then. `xcode-select -p` tells, without the install prompt running git would show.
+        if cfg!(target_os = "macos") && git == Path::new("/usr/bin/git") {
+            let tools = Command::new("/usr/bin/xcode-select")
+                .arg("-p")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if !tools.is_ok_and(|s| s.success()) {
+                return None;
+            }
+        }
+        git.parent().map(Path::to_path_buf)
+    }
+
+    /// For a leg whose agent runs Git itself (Claude Code, Codex): the `PATH` to hand it ([`path_with`]; `None`
+    /// keeps this process's).
+    ///
+    /// # Errors
+    ///
+    /// No Git that works here: [`Failure::needs_git`], naming `who`.
+    pub fn path_for_git(who: &str) -> Result<Option<OsString>, Failure> {
+        let git = Self::git_folder().ok_or_else(|| Failure::needs_git(who))?;
+        Ok(path_with(&git))
+    }
+
     pub fn exists(path: &str) -> bool {
         Path::new(path).exists()
     }
@@ -270,6 +304,9 @@ impl Ctx {
         command.args(args);
         if let Some(dir) = opts.cwd {
             command.current_dir(dir);
+        }
+        if let Some(path) = opts.path {
+            command.env("PATH", path);
         }
         if opts.quiet {
             command.stdout(Stdio::null()).stderr(Stdio::null());
@@ -407,4 +444,45 @@ pub struct RunOpts<'a> {
     pub cwd: Option<&'a str>,
     /// Its output is noise (the short command's package manager): thrown away.
     pub quiet: bool,
+    /// The child's `PATH`, when it is not this process's ([`path_with`]).
+    pub path: Option<&'a OsStr>,
+}
+
+/// This process's `PATH` with `dir` added at the end, for an agent that looks up Git itself; `None` when `PATH`
+/// already holds it. Git for Windows adds its folder to `PATH` for programs started AFTER it, so Nomo Desktop,
+/// running since sign-in, hands the old one on: without this, "Try again" after installing Git would fail the
+/// same way (NOM-400). At the end, so nothing the user's own `PATH` picks changes.
+fn path_with(dir: &Path) -> Option<OsString> {
+    path_with_in(OsStr::new(&process_env("PATH").unwrap_or_default()), dir)
+}
+
+fn path_with_in(path: &OsStr, dir: &Path) -> Option<OsString> {
+    if std::env::split_paths(path).any(|entry| entry == dir) {
+        return None;
+    }
+    // Only a folder holding the separator (or a quote, on Windows) cannot be joined: Claude Code then says why.
+    std::env::join_paths(std::env::split_paths(path).chain(std::iter::once(dir.to_path_buf()))).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Git found outside `PATH` (installed after Nomo Desktop started) goes at its end; one already there adds nothing.
+    #[test]
+    fn path_with_adds_gits_folder_once_at_the_end() {
+        let (a, b, git) = if cfg!(windows) {
+            (r"C:\a", r"C:\b", r"C:\Program Files\Git\cmd")
+        } else {
+            ("/a", "/b", "/opt/git/bin")
+        };
+        let path = std::env::join_paths([a, b]).unwrap();
+        let joined = path_with_in(&path, Path::new(git)).unwrap();
+        assert_eq!(
+            std::env::split_paths(&joined).collect::<Vec<_>>(),
+            [a, b, git].map(PathBuf::from)
+        );
+        assert_eq!(path_with_in(&joined, Path::new(git)), None);
+        assert_eq!(path_with_in(&path, Path::new(b)), None);
+    }
 }

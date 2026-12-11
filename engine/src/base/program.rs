@@ -30,14 +30,19 @@ const USER_INSTALL_DIRS: [(&str, &str); 3] = [
 /// Windows: Claude Code's own installer (`%USERPROFILE%\.local\bin\claude.exe`), bun's global `.exe` shims,
 /// Google's agy installer (`%LOCALAPPDATA%\agy\bin`, measured on the owner's PC), and npm's global prefix
 /// (`%APPDATA%\npm`: only `.cmd` shims, never chosen here, but setup finds the native `claude.exe` npm puts
-/// behind its `claude.cmd` there, `setup::agents::npm_native_claude`). Each installer adds its folder to the
-/// user's `PATH`, but a process started before the install, or by an installer, has the old one.
+/// behind its `claude.cmd` there, `setup::agents::npm_native_claude`), then Git for Windows' `git.exe` (NOM-400:
+/// Claude Code clones its marketplace with it), installed for everyone (`%ProgramFiles%\Git\cmd`, writable only
+/// by an administrator) or for this user (`%LOCALAPPDATA%\Programs\Git\cmd`). Each installer adds its folder to
+/// the `PATH`, but a process started before the install, or by an installer, has the old one: Nomo Desktop runs
+/// from sign-in, and "Try again" after installing Git must find it.
 #[cfg(windows)]
-const USER_INSTALL_DIRS: [(&str, &str); 4] = [
+const USER_INSTALL_DIRS: [(&str, &str); 6] = [
     ("USERPROFILE", r".local\bin"),
     ("USERPROFILE", r".bun\bin"),
     ("LOCALAPPDATA", r"agy\bin"),
     ("APPDATA", "npm"),
+    ("ProgramFiles", r"Git\cmd"),
+    ("LOCALAPPDATA", r"Programs\Git\cmd"),
 ];
 
 /// The fixed install folders searched last: Homebrew (Apple silicon, then Intel, which is also the usual Linux
@@ -450,19 +455,23 @@ mod windows_tests {
         let profile = dir.path().join("profile");
         let local = dir.path().join("local");
         let roaming = dir.path().join("roaming");
+        let program_files = dir.path().join("program files");
         let claude = plant(&profile.join(r".local\bin"), "claude.exe");
         let agy = plant(&local.join(r"agy\bin"), "agy.exe");
+        let user_git = plant(&local.join(r"Programs\Git\cmd"), "git.exe");
         plant(&roaming.join("npm"), "codex.cmd");
         let sys = crate::base::paths::process_env("SystemRoot")
             .unwrap_or_else(|| r"C:\Windows".to_owned());
         let env_of = |path: String, profile: String| {
             let local = local.display().to_string();
             let roaming = roaming.display().to_string();
+            let program_files = program_files.display().to_string();
             move |k: &str| match k {
                 "PATH" => Some(path.clone()),
                 "USERPROFILE" => Some(profile.clone()),
                 "LOCALAPPDATA" => Some(local.clone()),
                 "APPDATA" => Some(roaming.clone()),
+                "ProgramFiles" => Some(program_files.clone()),
                 _ => None,
             }
         };
@@ -475,9 +484,15 @@ mod windows_tests {
                 profile.join(r".bun\bin"),
                 local.join(r"agy\bin"),
                 roaming.join("npm"),
+                program_files.join(r"Git\cmd"),
+                local.join(r"Programs\Git\cmd"),
             ]
         );
         assert_eq!(find_program("claude", &env).unwrap(), claude);
+        // NOM-400: Git installed for this user, after this process started; one for everyone comes first.
+        assert_eq!(find_program("git", &env).unwrap(), user_git);
+        let machine_git = plant(&program_files.join(r"Git\cmd"), "git.exe");
+        assert_eq!(find_program("git", &env).unwrap(), machine_git);
         assert_eq!(find_program("agy", &env).unwrap(), agy);
         assert!(find_program("codex", &env).is_err());
         let first = plant(&dir.path().join("first"), "claude.exe");

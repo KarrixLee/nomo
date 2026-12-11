@@ -86,13 +86,35 @@ pub static NO_STATUS: Status = Status {
 pub struct Failure {
     pub error: String,
     pub hint: String,
+    /// It failed because this computer has no Git ([`Ctx::git_folder`], NOM-400): `--json` says `"needs":"git"`,
+    /// and Nomo Desktop's menu offers to get it.
+    pub needs_git: bool,
 }
+
+/// What to do when Git is missing, in plain words: where to get it on this OS.
+const GET_GIT: &str = if cfg!(windows) {
+    "Install Git for Windows from https://git-scm.com/download/win (the standard options are fine),\nthen run this again."
+} else if cfg!(target_os = "macos") {
+    "Install Apple's free command line tools, which include Git: run `xcode-select --install`\nand click Install, then run this again."
+} else {
+    "Install Git (for example `sudo apt install git`), then run this again."
+};
 
 impl Failure {
     pub fn new(error: impl Into<String>, hint: impl Into<String>) -> Self {
         Self {
             error: error.into(),
             hint: hint.into(),
+            needs_git: false,
+        }
+    }
+
+    /// Setting up `who` needs Git, and this computer has none (NOM-400).
+    pub fn needs_git(who: &str) -> Self {
+        Self {
+            error: format!("Git isn't installed on this computer, and setting up {who} needs it"),
+            hint: GET_GIT.to_owned(),
+            needs_git: true,
         }
     }
 }
@@ -672,6 +694,12 @@ impl Ctx {
                 ));
             }
         };
+        // Claude Code clones its marketplace with Git; without one it fails with its own English line (NOM-400).
+        let path = Self::path_for_git("Claude Code")?;
+        let opts = RunOpts {
+            path: path.as_deref(),
+            ..RunOpts::default()
+        };
         // `marketplace update`: `add` keeps a marketplace already added at whatever it last fetched, so without
         // it an old `nomo` marketplace installs an old plugin. -y on install: REQUIRED whenever stdin/stdout is
         // not a TTY, which is exactly the CI shape.
@@ -681,7 +709,7 @@ impl Ctx {
             strings(&["plugin", "install", "nomo-cc@nomo", "-y"]),
         ]
         .iter()
-        .find_map(|args| self.run(&program, args, RunOpts::default()));
+        .find_map(|args| self.run(&program, args, opts));
         match fail {
             Some(error) => Err(Failure::new(
                 error,
@@ -710,19 +738,19 @@ impl Ctx {
                 ),
             ));
         }
+        // Codex clones a Git marketplace with Git too (a sparse checkout).
+        let path = Self::path_for_git("Codex")?;
+        let opts = RunOpts {
+            path: path.as_deref(),
+            ..RunOpts::default()
+        };
         let fail = self
             .run(
                 "codex",
                 &strings(&["plugin", "marketplace", "add", REPO]),
-                RunOpts::default(),
+                opts,
             )
-            .or_else(|| {
-                self.run(
-                    "codex",
-                    &strings(&["plugin", "add", "nomo@nomo"]),
-                    RunOpts::default(),
-                )
-            });
+            .or_else(|| self.run("codex", &strings(&["plugin", "add", "nomo@nomo"]), opts));
         match fail {
             Some(error) => Err(Failure::new(
                 error,
@@ -747,7 +775,7 @@ impl Ctx {
                 &strings(&["opencode-update", "--global"]),
                 RunOpts {
                     cwd: Some(&self.home),
-                    quiet: false,
+                    ..RunOpts::default()
                 },
             );
             return match fail {

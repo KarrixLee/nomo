@@ -329,8 +329,8 @@ impl Ctx {
             pm,
             rest,
             RunOpts {
-                cwd: None,
                 quiet: true,
+                ..RunOpts::default()
             },
         );
         if self.dry {

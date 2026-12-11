@@ -43,8 +43,17 @@ function profile(sb: Sandbox, opts: { companion?: boolean; cache?: string } = {}
   return { home, local, cache, engine, env, installed };
 }
 
-/** A `claude.exe` on PATH that exits 0 for `plugin …` (see the header). */
-const fakeClaude = (sb: Sandbox): void => copyFileSync(rustBinary(), join(sb.binDir, "claude.exe"));
+/** A `git.exe` in `dir` (default: on PATH), which Claude Code clones its marketplace with: setup only looks for it
+ *  (NOM-400), so this build's engine stands in. */
+const fakeGit = (sb: Sandbox, dir = sb.binDir): void => {
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(rustBinary(), join(dir, "git.exe"));
+};
+/** A `claude.exe` on PATH that exits 0 for `plugin …` (see the header), and the Git it needs. */
+const fakeClaude = (sb: Sandbox): void => {
+  copyFileSync(rustBinary(), join(sb.binDir, "claude.exe"));
+  fakeGit(sb);
+};
 
 const rows = (out: string) => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
@@ -493,8 +502,31 @@ spec("BS-AG-815", "installer on Windows, Claude Code installed with npm: the `cl
   });
 
   copyFileSync(rustBinary(), native); // what the postinstall puts there: the native build (here this engine, see the header)
+  fakeGit(sb);
   const r = await sb.exec([p.engine, "setup", "--claude"], { env });
   expect(r.exitCode).toBe(0);
   expect(r.stdout).toContain(`Claude Code\n  $ ${native} plugin marketplace add KarrixLee/nomo\n  $ ${native} plugin marketplace update nomo\n  $ ${native} plugin install nomo-cc@nomo -y\n  ok\n`);
   expect(r.stdout).not.toContain("Warning:");
+});
+
+spec("BS-AG-831", "installer on Windows without Git (NOM-400): Claude Code's leg runs nothing and says why and where to get Git for Windows, in the terminal and in --json (`needs: \"git\"`, which Nomo Desktop's menu shows as \"needs Git\"); a Git installed for this user after the caller's PATH was read (%LOCALAPPDATA%\\Programs\\Git\\cmd, not on PATH) is found, so \"Try again\" works", WINDOWS, async (sb) => {
+  const p = profile(sb);
+  fakeClaude(sb);
+  rmSync(join(sb.binDir, "git.exe"));
+  const error = "Git isn't installed on this computer, and setting up Claude Code needs it";
+  const hint = "Install Git for Windows from https://git-scm.com/download/win (the standard options are fine),\nthen run this again.";
+
+  const json = await sb.exec([p.engine, "setup", "--json", "--claude", "--agents-only"], { env: p.env });
+  expect(json.exitCode).toBe(1);
+  expect(rows(json.stdout)).toEqual([{ agent: "claude", ok: false, action: "failed", error, hint, needs: "git" }]);
+
+  const terminal = await sb.exec([p.engine, "setup", "--claude", "--agents-only"], { env: p.env });
+  expect(terminal.exitCode).toBe(1);
+  expect(terminal.stdout).not.toContain("plugin marketplace add");
+  expect(terminal.stderr).toContain(`Claude Code — FAILED\n  ${error}\n  ${hint.replace("\n", "\n  ")}\n`);
+
+  fakeGit(sb, join(p.local, "Programs", "Git", "cmd"));
+  const after = await sb.exec([p.engine, "setup", "--json", "--claude", "--agents-only"], { env: p.env });
+  expect(after.exitCode).toBe(0);
+  expect(rows(after.stdout)).toEqual([{ agent: "claude", ok: true, action: "installed" }]);
 });

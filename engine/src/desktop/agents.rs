@@ -27,6 +27,8 @@ pub enum State {
     NotSetUp,
     /// The last run from here failed, and it is still not set up.
     Failed,
+    /// Like [`State::Failed`], because this computer has no Git (NOM-400): the menu offers to get it.
+    NeedsGit,
     /// Detected, but Nomo cannot set it up on this OS yet (Windows: all but Claude Code and OpenCode).
     NotOnThisOs,
 }
@@ -47,9 +49,22 @@ pub const fn on_this_os(agent: AgentId) -> bool {
     !cfg!(windows) || agent.on_windows()
 }
 
+/// Why the last run from here failed for an agent, as the failure list keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failed {
+    Plain,
+    /// `nomo setup` said `"needs":"git"` (NOM-400).
+    NeedsGit,
+}
+
 /// One agent's row. Live facts win over the failure list: an agent set up since (by a person, in a terminal)
 /// reads "set up".
-pub const fn state(agent: AgentId, found: Found, failed: bool, running: bool) -> Option<State> {
+pub const fn state(
+    agent: AgentId,
+    found: Found,
+    failed: Option<Failed>,
+    running: bool,
+) -> Option<State> {
     if !found.detected && !found.installed {
         return None;
     }
@@ -59,8 +74,11 @@ pub const fn state(agent: AgentId, found: Found, failed: bool, running: bool) ->
         State::SettingUp
     } else if found.installed {
         State::SetUp
-    } else if failed {
-        State::Failed
+    } else if let Some(failed) = failed {
+        match failed {
+            Failed::Plain => State::Failed,
+            Failed::NeedsGit => State::NeedsGit,
+        }
     } else {
         State::NotSetUp
     })
@@ -81,7 +99,11 @@ pub fn read_rows(paths: &StatePaths, running: &PerAgent<bool>) -> Rows {
     rows(&read_found(), &read_failed(paths), running)
 }
 
-pub fn rows(found: &PerAgent<Found>, failed: &PerAgent<bool>, running: &PerAgent<bool>) -> Rows {
+pub fn rows(
+    found: &PerAgent<Found>,
+    failed: &PerAgent<Option<Failed>>,
+    running: &PerAgent<bool>,
+) -> Rows {
     let mut rows = [None; ALL.len()];
     for ((((row, agent), found), failed), running) in
         rows.iter_mut().zip(ALL).zip(found).zip(failed).zip(running)
@@ -91,18 +113,28 @@ pub fn rows(found: &PerAgent<Found>, failed: &PerAgent<bool>, running: &PerAgent
     rows
 }
 
-/// The agents whose last run from here failed ([`StatePaths::agents_failed`]); a missing or unreadable file
-/// lists none. A state file: only known ids count.
-pub fn read_failed(paths: &StatePaths) -> PerAgent<bool> {
+/// The word after an agent's id in the failure list when Git is what it needs (`claude needs-git`).
+const NEEDS_GIT: &str = "needs-git";
+
+/// The agents whose last run from here failed ([`StatePaths::agents_failed`]), one line each: the id, then
+/// ` needs-git` when that was why. A missing or unreadable file lists none. A state file: only known ids count
+/// (a version before NOM-400 reads a `needs-git` line as not failed: "not set up", which is still true).
+pub fn read_failed(paths: &StatePaths) -> PerAgent<Option<Failed>> {
     let text = fsx::read_limited(&paths.agents_failed(), 256).unwrap_or_default();
-    ALL.map(|agent| text.lines().any(|l| l.trim() == agent.id()))
+    ALL.map(|agent| {
+        text.lines().find_map(|l| match l.trim().split_once(' ') {
+            None if l.trim() == agent.id() => Some(Failed::Plain),
+            Some((id, NEEDS_GIT)) if id == agent.id() => Some(Failed::NeedsGit),
+            _ => None,
+        })
+    })
 }
 
 /// What one setup run did for one agent, as the menu needs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     SetUp,
-    Failed,
+    Failed(Failed),
     /// Skipped, unsupported: the failure list keeps what it said.
     Other,
 }
@@ -115,24 +147,29 @@ pub fn parse_result(line: &str) -> Option<(AgentId, Outcome, Option<String>)> {
         agent: String,
         action: String,
         error: Option<String>,
+        needs: Option<String>,
     }
     let row: Row = serde_json::from_str(line).ok()?;
     let agent = AgentId::from_id(&row.agent)?;
     let outcome = match row.action.as_str() {
         "installed" | "updated" | "already-installed" => Outcome::SetUp,
-        "failed" => Outcome::Failed,
+        "failed" if row.needs.as_deref() == Some("git") => Outcome::Failed(Failed::NeedsGit),
+        "failed" => Outcome::Failed(Failed::Plain),
         _ => Outcome::Other,
     };
     Some((agent, outcome, row.error))
 }
 
-/// `failed` after a run's results: a failure adds the agent, a success removes it, the rest leave it.
-pub fn after_run(mut failed: PerAgent<bool>, results: &[(AgentId, Outcome)]) -> PerAgent<bool> {
+/// `failed` after a run's results: a failure adds the agent (with why), a success removes it, the rest leave it.
+pub fn after_run(
+    mut failed: PerAgent<Option<Failed>>,
+    results: &[(AgentId, Outcome)],
+) -> PerAgent<Option<Failed>> {
     for &(agent, outcome) in results {
-        if let Some(flag) = failed.get_mut(agent.index()) {
+        if let Some(slot) = failed.get_mut(agent.index()) {
             match outcome {
-                Outcome::SetUp => *flag = false,
-                Outcome::Failed => *flag = true,
+                Outcome::SetUp => *slot = None,
+                Outcome::Failed(why) => *slot = Some(why),
                 Outcome::Other => {}
             }
         }
@@ -145,10 +182,17 @@ pub fn after_run(mut failed: PerAgent<bool>, results: &[(AgentId, Outcome)]) -> 
 /// # Errors
 ///
 /// Writing or removing the file failed.
-pub fn write_failed(paths: &StatePaths, failed: &PerAgent<bool>) -> std::io::Result<()> {
+pub fn write_failed(paths: &StatePaths, failed: &PerAgent<Option<Failed>>) -> std::io::Result<()> {
     let mut text = String::new();
-    for (agent, _) in ALL.into_iter().zip(failed).filter(|(_, failed)| **failed) {
+    for (agent, why) in ALL.into_iter().zip(failed) {
+        let Some(why) = why else {
+            continue;
+        };
         text.push_str(agent.id());
+        if *why == Failed::NeedsGit {
+            text.push(' ');
+            text.push_str(NEEDS_GIT);
+        }
         text.push('\n');
     }
     if text.is_empty() {
@@ -295,6 +339,10 @@ mod tests {
         ALL.map(|a| agents.contains(&a))
     }
 
+    fn failing(agents: &[(AgentId, Failed)]) -> PerAgent<Option<Failed>> {
+        ALL.map(|a| agents.iter().find(|(f, _)| *f == a).map(|(_, why)| *why))
+    }
+
     #[test]
     fn a_row_shows_live_state_first_and_hides_agents_not_here() {
         let here = Found {
@@ -306,12 +354,15 @@ mod tests {
             installed: true,
         };
         let claude = AgentId::Claude;
-        assert_eq!(state(claude, Found::default(), true, true), None);
-        assert_eq!(state(claude, here, false, false), Some(State::NotSetUp));
-        assert_eq!(state(claude, here, true, false), Some(State::Failed));
-        assert_eq!(state(claude, here, true, true), Some(State::SettingUp));
+        let plain = Some(Failed::Plain);
+        let git = Some(Failed::NeedsGit);
+        assert_eq!(state(claude, Found::default(), plain, true), None);
+        assert_eq!(state(claude, here, None, false), Some(State::NotSetUp));
+        assert_eq!(state(claude, here, plain, false), Some(State::Failed));
+        assert_eq!(state(claude, here, git, false), Some(State::NeedsGit));
+        assert_eq!(state(claude, here, git, true), Some(State::SettingUp));
         assert_eq!(
-            state(claude, set_up, true, false),
+            state(claude, set_up, git, false),
             Some(State::SetUp),
             "set up since the failure"
         );
@@ -320,8 +371,8 @@ mod tests {
             detected: false,
             installed: true,
         };
-        assert_eq!(state(claude, gone, false, false), Some(State::SetUp));
-        let cursor = state(AgentId::Cursor, here, false, true);
+        assert_eq!(state(claude, gone, None, false), Some(State::SetUp));
+        let cursor = state(AgentId::Cursor, here, None, true);
         if cfg!(windows) {
             assert_eq!(cursor, Some(State::NotOnThisOs));
         } else {
@@ -464,7 +515,21 @@ mod tests {
             parse_result(
                 r#"{"agent":"codex","ok":false,"action":"failed","error":"boom","hint":"h"}"#
             ),
-            Some((AgentId::Codex, Outcome::Failed, Some("boom".to_owned())))
+            Some((
+                AgentId::Codex,
+                Outcome::Failed(Failed::Plain),
+                Some("boom".to_owned())
+            ))
+        );
+        assert_eq!(
+            parse_result(
+                r#"{"agent":"claude","ok":false,"action":"failed","error":"no git","hint":"h","needs":"git"}"#
+            ),
+            Some((
+                AgentId::Claude,
+                Outcome::Failed(Failed::NeedsGit),
+                Some("no git".to_owned())
+            ))
         );
         assert_eq!(
             parse_result(r#"{"agent":"devin","ok":true,"action":"skipped","reason":"r"}"#),
@@ -477,26 +542,47 @@ mod tests {
         assert_eq!(parse_result("not json"), None);
 
         let failed = after_run(
-            only(&[AgentId::Cursor, AgentId::Devin]),
+            failing(&[
+                (AgentId::Claude, Failed::NeedsGit),
+                (AgentId::Cursor, Failed::Plain),
+                (AgentId::Devin, Failed::Plain),
+            ]),
             &[
+                (AgentId::Claude, Outcome::Failed(Failed::Plain)),
                 (AgentId::Cursor, Outcome::SetUp),
-                (AgentId::Codex, Outcome::Failed),
+                (AgentId::Codex, Outcome::Failed(Failed::NeedsGit)),
                 (AgentId::Devin, Outcome::Other),
             ],
         );
-        assert_eq!(failed, only(&[AgentId::Codex, AgentId::Devin]));
+        assert_eq!(
+            failed,
+            failing(&[
+                (AgentId::Claude, Failed::Plain),
+                (AgentId::Codex, Failed::NeedsGit),
+                (AgentId::Devin, Failed::Plain),
+            ])
+        );
     }
 
     #[test]
     fn the_failure_list_and_the_marker_round_trip_through_the_state_folder() {
         let dir = TestDir::new("desktop-agents");
         let paths = StatePaths::at(dir.path());
-        assert_eq!(read_failed(&paths), NONE);
+        assert_eq!(read_failed(&paths), [None; ALL.len()]);
         assert_eq!(read_marker(&paths), None);
-        let failed = only(&[AgentId::Codex, AgentId::OpenCode]);
+        let failed = failing(&[
+            (AgentId::Claude, Failed::NeedsGit),
+            (AgentId::Codex, Failed::Plain),
+            (AgentId::OpenCode, Failed::Plain),
+        ]);
         write_failed(&paths, &failed).unwrap();
         assert_eq!(read_failed(&paths), failed);
-        write_failed(&paths, &NONE).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(paths.agents_failed()).unwrap(),
+            "claude needs-git\ncodex\nopencode\n",
+            "a version before NOM-400 still reads the plain lines"
+        );
+        write_failed(&paths, &[None; ALL.len()]).unwrap();
         assert!(!paths.agents_failed().exists(), "an empty list is no file");
         write_marker(&paths, "2.5.8").unwrap();
         assert_eq!(read_marker(&paths).as_deref(), Some("2.5.8"));
