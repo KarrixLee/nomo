@@ -486,33 +486,81 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
     return { ...r, d, app: (await readFile(output, "utf8")).includes("app=true"), summary: await readFile(summary, "utf8"), sums };
   }
 
-  test("no app step can fail the leg, and every step that holds a secret runs before any step that executes build output (F2)", () => {
-    type Step = { name?: string; id?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, string>; "continue-on-error"?: boolean; "timeout-minutes"?: number };
-    const sign = (wf.jobs.sign as unknown as { steps: Step[] }).steps;
-    // A step executes build output when its script runs a file the build made: `"$f" --…` after `f=out/…`, or
-    // `out/…` or `unsigned/…` called directly with an argument. Reading one (codesign, lipo, cmp, shasum) is fine.
-    const runsBuild = (s: Step) => {
-      const run = s.run ?? "";
-      const f = /^\s*f=(?:out|unsigned)\//m.test(run) && /"\$f" --/.test(run);
-      return f || /(^|[\s;(&|])"?(?:\.\/)?(?:out|unsigned)\/[^\s"]+"? --/m.test(run);
-    };
-    const usesSecret = (s: Step) => JSON.stringify(s).includes("secrets.");
-    const firstRun = sign.findIndex(runsBuild);
-    const secretSteps = sign.flatMap((s, i) => (usesSecret(s) ? [i] : []));
-    expect(firstRun).toBeGreaterThan(-1); // the check step runs nomo-darwin --version
-    expect(secretSteps.length).toBe(2); // sign, and the app
-    for (const i of secretSteps) expect([sign[i]!.name, i < firstRun]).toEqual([sign[i]!.name, true]);
-    // Each secret step's own cleanup runs right after it, whatever happened.
-    for (const i of secretSteps) expect([sign[i + 1]!.name?.startsWith("delete the keychain and key files"), (sign[i + 1] as { if?: string }).if]).toEqual([true, "${{ always() }}"]);
-    // The app's steps can never fail the leg, and a hung notarisation is bounded.
+  // F2 (NOM-231) on the sign runner: no build output may run there before or while a signing secret exists. An
+  // ALLOWLIST, not a search for "runs a build file" (`./x --version`, `x version`, `$(…)` all slip past one): every
+  // step up to the app's cleanup is exactly one of these, with exactly these script lines, and no step after them,
+  // and nothing at job level, names `secrets` in any form (`secrets.X`, `secrets['X']`, `toJSON(secrets)`).
+  type SignStep = { name?: string; id?: string; run?: string; uses?: string; if?: string; env?: Record<string, string>; with?: Record<string, string>; "continue-on-error"?: boolean; "timeout-minutes"?: number };
+  type SignJob = { env?: unknown; steps: SignStep[] } & Record<string, unknown>;
+  const decode = [
+    "umask 077",
+    'export MACOS_CERT_P12_PATH="$RUNNER_TEMP/cert.p12" NOTARY_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"',
+    'export NOMO_KEYCHAIN="$RUNNER_TEMP/nomo-sign.keychain-db"',
+    `trap 'rm -f "$MACOS_CERT_P12_PATH" "$NOTARY_KEY_PATH"' EXIT`,
+    `printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode >"$MACOS_CERT_P12_PATH"`,
+    `printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode >"$NOTARY_KEY_PATH"`,
+    "unset MACOS_CERT_P12_BASE64 NOTARY_KEY_P8_BASE64",
+  ];
+  const cleanup = ['security delete-keychain "$RUNNER_TEMP/nomo-sign.keychain-db" 2>/dev/null || true', 'rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"'];
+  const SECRET_PREFIX: [string, string[]][] = [
+    ["actions/checkout", []],
+    ["actions/download-artifact nomo-darwin-unsigned", []],
+    ["verify the build's checksums", ["cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256"]],
+    ["lipo, sign, notarise", [...decode, "tools/sign-macos.sh sign unsigned/nomo-darwin-arm64 unsigned/nomo-darwin-x86_64 out/nomo-darwin"]],
+    ["delete the keychain and key files", cleanup],
+    ["Nomo Desktop.app and dmg (sign, notarise, staple)", [...decode, "tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip out/nomo-darwin out-app"]],
+    ["delete the keychain and key files (app)", cleanup],
+  ];
+  const SECRET = /\bsecrets\b/;
+  function f2Problems(job: SignJob): string[] {
+    const problems: string[] = [];
+    if (job.env !== undefined) problems.push("the sign job has a job-level env:");
+    const { steps, ...rest } = job;
+    if (SECRET.test(JSON.stringify(rest))) problems.push("the sign job names secrets outside its steps");
+    SECRET_PREFIX.forEach(([key, lines], i) => {
+      const s = steps[i];
+      const got = s ? (s.name ?? `${s.uses?.split("@")[0]} ${s.with?.name ?? ""}`.trim()) : "(none)";
+      if (got !== key) return problems.push(`step ${i} is '${got}', not '${key}'`);
+      const run = (s!.run ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+      if (JSON.stringify(run) !== JSON.stringify(lines)) problems.push(`step '${key}' runs ${JSON.stringify(run)}`);
+    });
+    for (const i of [4, 6]) if (steps[i]?.if !== "${{ always() }}") problems.push(`step ${i} (a cleanup) is not always()`);
+    steps.slice(SECRET_PREFIX.length).forEach((s, i) => {
+      if (SECRET.test(JSON.stringify(s))) problems.push(`step ${SECRET_PREFIX.length + i} ('${s.name ?? s.uses}') names secrets after the cleanups`);
+    });
+    return problems;
+  }
+  const signJob = () => structuredClone(wf.jobs.sign) as unknown as SignJob;
+
+  test("F2: the sign job's steps up to the app's cleanup are exactly the allowlist, and no secret is named after them", () => {
+    expect(f2Problems(signJob())).toEqual([]);
+  });
+  test("F2: build output run before or between the secret steps, or a secret named elsewhere, fails", () => {
+    const mutations: [string, (j: SignJob) => void][] = [
+      // The reviewer's two: an allowed step that also runs a build file, and a new step running one without dashes.
+      ["./x --version in an allowed step", (j) => { j.steps[2]!.run = `${j.steps[2]!.run}\ncd unsigned && ./nomo-darwin-arm64 --version\n`; }],
+      ["a new step running `x version`", (j) => { j.steps.splice(3, 0, { name: "peek", run: "unsigned/nomo-darwin-arm64 version" }); }],
+      ["toJSON(secrets) in a later step", (j) => { j.steps.at(-1)!.env = { ALL: "${{ toJSON(secrets) }}" }; }],
+      ["secrets['X'] in a later step", (j) => { j.steps.at(-2)!.run = "echo ${{ secrets['NOTARY_KEY_ID'] }}"; }],
+      ["a job-level env", (j) => { j.env = { K: "${{ secrets.NOTARY_KEY_P8_BASE64 }}" }; }],
+      ["the app step moved after the check", (j) => { const app = j.steps.splice(5, 2); j.steps.splice(j.steps.findIndex((s) => s.name === "check") + 1, 0, ...app); }],
+      ["a cleanup that is not always()", (j) => { delete j.steps[4]!.if; }],
+    ];
+    for (const [what, mutate] of mutations) {
+      const j = signJob();
+      mutate(j);
+      expect([what, f2Problems(j).length > 0]).toEqual([what, true]);
+    }
+  });
+  test("no app step can fail the leg, a hung notarisation is bounded, and the engine's upload is no app step", () => {
+    const sign = signJob().steps;
     const appSteps = sign.filter((s) => s.id === "app" || s.id === "app-check" || s.with?.name === "nomo-desktop-macos-signed-on-${{ matrix.leg }}");
     expect(appSteps.length).toBe(3);
     for (const s of appSteps) expect([s.id ?? s.with?.name, s["continue-on-error"]]).toEqual([s.id ?? s.with?.name, true]);
     expect(sign.find((s) => s.id === "app")!["timeout-minutes"]).toBe(60);
-    // The engine's own upload is no app step, and comes after its check.
+    const check = sign.findIndex((s) => s.name === "check");
     const core = sign.findIndex((s) => s.with?.name === "nomo-darwin-signed-on-${{ matrix.leg }}");
-    expect([core > firstRun, sign[core]!["continue-on-error"]]).toEqual([true, undefined]);
-    for (const s of sign) if (s.id !== "app") expect(s.run ?? "").not.toContain("sign-macos.sh app");
+    expect([check > SECRET_PREFIX.length - 1, core > check, sign[core]!["continue-on-error"]]).toEqual([true, true, undefined]);
   });
   test("only the Intel leg signed: its nomo-darwin and its app's sums are taken", async () => {
     expect(step.run).toBeDefined();
