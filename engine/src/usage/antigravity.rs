@@ -637,7 +637,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_hung_agy_is_an_error_after_the_timeout() {
         let dir = crate::base::fsx::testdir::TestDir::new("agy-usage-hang");
-        let root = std::env::var("SystemRoot").unwrap();
+        let root = crate::base::paths::process_env("SystemRoot").unwrap();
         let cmd = Path::new(&root).join(r"System32\cmd.exe");
         let hang = format!(r"{root}\System32\PING.EXE -n 60 127.0.0.1 >nul");
         let spec = ChildSpec {

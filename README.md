@@ -1332,7 +1332,8 @@ The behaviour suite is the release gate (three sequential runs per platform on C
 a case: `spec/README.md`. The golden vectors in `spec/vectors/` were generated from the TypeScript engine
 before the switch-over and are frozen fixtures now; `bun spec/gen-vectors.ts --check` checks their shape and
 that a Rust test still loads each one. The suite uses these test switches. Each does nothing unless set, and
-no real install sets them:
+no real install sets them. The engine reads every `NOMO_TEST_*` and `NOMO_*_TEST_*` one in a developer's build
+only (`NOMO_DEV_BUILD=1`, as `tools/dev-bin.sh` builds); a release engine reads them as unset (NOM-388):
 
 | Switch | Effect |
 | -- | -- |

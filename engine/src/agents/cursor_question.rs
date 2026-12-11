@@ -892,12 +892,15 @@ mod tests {
         reason = "a manual check: the verdict is its output"
     )]
     fn real_cursor_database_has_not_drifted() {
-        let (Ok(db), Ok(ids)) = (std::env::var("NOMO_CQ_DB"), std::env::var("NOMO_CQ_IDS")) else {
+        let (Some(db), Some(ids)) = (
+            crate::base::paths::process_env("NOMO_CQ_DB"),
+            crate::base::paths::process_env("NOMO_CQ_IDS"),
+        ) else {
             return;
         };
         let live: Vec<SessionId> = ids.split(',').map(id).collect();
         let result = QuestionWatch::new(PathBuf::from(&db)).poll(&live);
-        let version = cursor_version(&|k: &str| std::env::var(k).ok());
+        let version = cursor_version(&crate::base::paths::process_env);
         eprintln!(
             "cursor {version:?}: {result:?}; probe {:?}",
             probe(Path::new(&db), &live)

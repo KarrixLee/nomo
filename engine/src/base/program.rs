@@ -453,7 +453,8 @@ mod windows_tests {
         let claude = plant(&profile.join(r".local\bin"), "claude.exe");
         let agy = plant(&local.join(r"agy\bin"), "agy.exe");
         plant(&roaming.join("npm"), "codex.cmd");
-        let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let sys = crate::base::paths::process_env("SystemRoot")
+            .unwrap_or_else(|| r"C:\Windows".to_owned());
         let env_of = |path: String, profile: String| {
             let local = local.display().to_string();
             let roaming = roaming.display().to_string();

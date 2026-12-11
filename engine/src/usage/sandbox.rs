@@ -697,7 +697,7 @@ mod windows_tests {
     use std::path::PathBuf;
 
     fn system_root() -> String {
-        std::env::var("SystemRoot").unwrap()
+        crate::base::paths::process_env("SystemRoot").unwrap()
     }
 
     fn cmd() -> PathBuf {

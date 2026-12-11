@@ -176,7 +176,7 @@ pub async fn socket_accepts(_path: &std::path::Path) -> bool {
 
 impl RealBackend {
     pub fn new(paths: &StatePaths, seams: &Seams, disabled: bool) -> Self {
-        let home = codex_home(&|k: &str| std::env::var(k).ok());
+        let home = codex_home(&crate::base::paths::process_env);
         Self {
             socket: PathBuf::from(format!("{home}/app-server-control/app-server-control.sock")),
             trace_path: paths.session_trace(),

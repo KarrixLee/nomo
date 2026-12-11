@@ -17,4 +17,12 @@ disallowed-methods = [
     { path = "process_wrap::tokio::ChildWrapper::try_wait", reason = "JobObjectChild::try_wait reads the job's completion port; wait on the tokio child inside (sandbox::wait_leader)", allow-invalid = true },
     { path = "process_wrap::tokio::ChildWrapper::kill", reason = "the default kill awaits JobObjectChild::wait, which polls the job every 100 ms; terminate the job (GroupKill)", allow-invalid = true },
     { path = "process_wrap::tokio::ChildWrapper::wait_with_output", reason = "awaits JobObjectChild::wait, which polls the job every 100 ms; read the pipes and wait_leader", allow-invalid = true },
+    # The environment (NOM-388): read only through `base::paths::process_env`, which reads a test seam
+    # (`NOMO_TEST_*`, `NOMO_*_TEST_*`) as unset outside a developer's build. A direct read would let a seam
+    # work in a release. The exceptions, `#[expect]`ed: build.rs (build time) and update_schedule's list of
+    # NAMES to remove.
+    { path = "std::env::var", reason = "read the environment through base::paths::process_env (the test-seam gate, NOM-388)" },
+    { path = "std::env::var_os", reason = "read the environment through base::paths::process_env (the test-seam gate, NOM-388)" },
+    { path = "std::env::vars", reason = "read the environment through base::paths::process_env (the test-seam gate, NOM-388)" },
+    { path = "std::env::vars_os", reason = "read the environment through base::paths::process_env (the test-seam gate, NOM-388)" },
 ]

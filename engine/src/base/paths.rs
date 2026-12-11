@@ -15,9 +15,41 @@ use crate::base::fsx;
 pub trait EnvLookup: Fn(&str) -> Option<String> {}
 impl<F: Fn(&str) -> Option<String>> EnvLookup for F {}
 
-/// The real process environment (`process.env.X`). A value that is not valid UTF-8 reads as unset.
+/// The real process environment (`process.env.X`). A value that is not valid UTF-8 reads as unset, and so
+/// does a test seam ([`is_test_seam`]) outside a developer's build ([`SEAMS_HONOURED`]). The engine's ONE
+/// reader of the environment: clippy.toml bans `std::env::var` and its siblings everywhere else, so no seam
+/// can skip the gate (NOM-388).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place the engine reads the environment, behind the seam gate"
+)]
 pub fn process_env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
+    seam_gated(&|n: &str| std::env::var(n).ok(), name, SEAMS_HONOURED)
+}
+
+/// Whether this build honours the test seams: a developer's build (`DEV_BUILD`, from `NOMO_DEV_BUILD`; the
+/// spec suite's engines) and the unit tests. A release build reads every seam as unset, so a stray variable
+/// (a developer's shell profile) cannot move a user's clock, platform, uid or process view, or stall a gate.
+pub const SEAMS_HONOURED: bool = crate::hook::shim_upkeep::DEV_BUILD || cfg!(test);
+
+/// A test seam's name: `NOMO_TEST_*` or `NOMO_*_TEST_*` (`NOMO_CURSOR_INSTALL_TEST_GATE`), in any case, as
+/// Windows matches names.
+pub fn is_test_seam(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"NOMO_"))
+        && bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"_TEST_"))
+}
+
+/// `env(name)`, except a test seam when `seams` is off: [`process_env`]'s gate, apart so a test can run it as
+/// a release build does.
+fn seam_gated(env: &impl EnvLookup, name: &str, seams: bool) -> Option<String> {
+    if seams || !is_test_seam(name) {
+        env(name)
+    } else {
+        None
+    }
 }
 
 /// `${process.env.HOME}`, byte for byte: an unset HOME interpolates as the literal text `undefined`.
@@ -734,6 +766,73 @@ mod tests {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         move |name: &str| map.get(name).cloned()
+    }
+
+    /// NOM-388: a release build reads every test seam as unset, the user's own settings as set; a developer's
+    /// build reads both.
+    #[test]
+    fn a_release_build_reads_no_test_seam() {
+        use crate::base::seams::Seams;
+        let set = env_of(&[
+            ("NOMO_TEST_NOW_MS", "1000"),
+            ("NOMO_TEST_PLATFORM", "linux"),
+            ("NOMO_TEST_UID", "4242"),
+            ("NOMO_TEST_PROC_ROOT", "77"),
+            ("NOMO_TEST_HOSTNAME", "stand-in"),
+            ("NOMO_TEST_WRITE_GATE", "/x/gate"),
+            ("NOMO_TEST_PANIC", "cc-status"),
+            ("NOMO_CURSOR_INSTALL_TEST_GATE", "/x/dir"),
+            ("NOMO_CC_DIR", "/x/cc"),
+            ("NOMO_POLL_MS", "100"),
+        ]);
+        let release = |name: &str| seam_gated(&set, name, false);
+        let dev = |name: &str| seam_gated(&set, name, true);
+
+        for name in ["NOMO_TEST_PANIC", "NOMO_CURSOR_INSTALL_TEST_GATE"] {
+            assert_eq!(release(name), None, "{name}");
+            assert!(dev(name).is_some(), "{name}");
+        }
+        assert_eq!(release("NOMO_CC_DIR").as_deref(), Some("/x/cc"));
+
+        let seams = Seams::from_env(&release);
+        assert!(seams.clock.now().0 > 1_700_000_000_000, "the real clock");
+        assert_eq!(seams.test_platform, None);
+        assert_eq!(seams.test_uid, None);
+        assert_eq!(seams.proc_scope_root, None);
+        assert_eq!(seams.hostname, None);
+        assert_eq!(seams.write_gate, None);
+        assert!(
+            (seams.poll_ms - 100.0).abs() < f64::EPSILON,
+            "not a test seam"
+        );
+
+        let seams = Seams::from_env(&dev);
+        assert_eq!(seams.clock.now().0 / 100_000, 0, "the seam's clock");
+        assert_eq!(seams.test_platform.as_deref(), Some("linux"));
+        assert_eq!(seams.test_uid, Some(4242));
+    }
+
+    #[test]
+    fn test_seams_are_named_nomo_test_or_nomo_something_test() {
+        for seam in [
+            "NOMO_TEST_NOW_MS",
+            "nomo_test_uid",
+            "NOMO_DEVIN_INSTALL_TEST_GATE",
+            "NOMO_TEST_",
+        ] {
+            assert!(is_test_seam(seam), "{seam}");
+        }
+        for not in [
+            "NOMO_CC_DIR",
+            "NOMO_TESTS",
+            "MY_TEST_VAR",
+            "NOMOX_TEST_Y",
+            "NOMO",
+            "",
+            "TEST_",
+        ] {
+            assert!(!is_test_seam(not), "{not}");
+        }
     }
 
     #[cfg(unix)] // HOME, `/` roots, modes and links: Unix paths

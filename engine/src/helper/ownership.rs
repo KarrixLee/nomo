@@ -1351,7 +1351,7 @@ mod across_processes {
 
     #[tokio::test(flavor = "current_thread")]
     async fn one_helper_across_processes() {
-        if let Ok(spec) = std::env::var(INCUMBENT) {
+        if let Some(spec) = crate::base::paths::process_env(INCUMBENT) {
             let (kind, pidfile) = spec.split_once(':').unwrap();
             incumbent(Path::new(pidfile), kind).await;
             return;

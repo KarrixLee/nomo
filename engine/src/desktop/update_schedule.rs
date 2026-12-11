@@ -335,8 +335,7 @@ pub fn seam_vars(names: impl Iterator<Item = OsString>) -> Vec<OsString> {
         .filter(|name| {
             name.to_str().is_some_and(|n| {
                 let upper = n.to_ascii_uppercase();
-                upper.starts_with("NOMO_TEST_")
-                    || (upper.starts_with("NOMO_") && upper.contains("_TEST_"))
+                crate::base::paths::is_test_seam(n)
                     || upper == "NOMO_CC_DIR"
                     || SEAMS.contains(&upper.as_str())
             })
@@ -377,7 +376,12 @@ impl Host for Real {
             &self.engine,
             &[self_update::ENTRY, self_update::BACKGROUND],
         );
-        for name in seam_vars(std::env::vars_os().map(|(name, _)| name)) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "only the NAMES, to remove: no value is read, so no seam can act through it"
+        )]
+        let names = std::env::vars_os().map(|(name, _)| name);
+        for name in seam_vars(names) {
             command.env_remove(name);
         }
         if let Some(dir) = &self.state_dir {

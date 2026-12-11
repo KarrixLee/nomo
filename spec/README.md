@@ -233,7 +233,8 @@ grandchild holding them never delays `done`).
 ### Test switches
 
 Plan §6.3; each one's default and exactly what it touches are in `engine/src/base/seams.rs` (the one place
-they are defined, also listed in the main README):
+they are defined, also listed in the main README). The engine honours every `NOMO_TEST_*` and `NOMO_*_TEST_*`
+switch in a developer's build only (`tools/dev-bin.sh`); a release engine reads them as unset (NOM-388):
 
 | Switch | Use it for |
 | -- | -- |
