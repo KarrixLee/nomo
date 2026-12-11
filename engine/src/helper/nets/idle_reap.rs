@@ -174,15 +174,7 @@ pub(super) fn now_seconds(now: UnixMillis) -> f64 {
     floor_seconds(ms(now))
 }
 
-pub(super) use super::snapshot::{
-    read_record_at as read_at, record_moved_since, write_record_at as write_at,
-};
-
-/// THE STALE-SNAPSHOT GUARD: has the record on disk stayed what the sweep read? A record that is GONE
-/// counts as moved — a `SessionEnd` deleted it, and writing would resurrect the row.
-fn unmoved(path: &Path, snapshot: &Record) -> bool {
-    read_at(path).is_some_and(|fresh| !record_moved_since(snapshot, &fresh))
-}
+pub(super) use super::snapshot::{record_unmoved_at as unmoved, write_record_at as write_at};
 
 /// `correctIdleClaude`: the idle reap for one still-alive session (see [`correct_once`]). The sweep and
 /// the Antigravity settle tick can reach the same session: one reap at a time, so a done is never `POSTed`
@@ -392,7 +384,7 @@ fn pinned_done(record: &Record, blob: Option<&str>) -> Record {
 mod tests {
     use super::*;
     use crate::crypto::vectors::{rows, str_at};
-    use crate::helper::nets::snapshot::persisted_done_attempts;
+    use crate::helper::nets::snapshot::{persisted_done_attempts, record_moved_since};
     #[cfg(unix)]
     use crate::helper::run::HelperState;
     #[cfg(unix)]

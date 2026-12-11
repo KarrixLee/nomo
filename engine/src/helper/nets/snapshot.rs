@@ -1,13 +1,13 @@
 //! The stale-snapshot guard the nets share (`readRecordAt`, `recordMovedSince`, `isDoneState`, the persisted
 //! half of `effectiveDoneAttempts`; `cc-watchdog.ts:128-214`).
 //!
-//! Every net receives the record SNAPSHOT the sweep read at the top of its iteration, then awaits a POST (up
-//! to 5 s) before rewriting the file. A real hook can land in that window (a user prompt flipping the
-//! session to `working`, a Stop, a `SessionEnd` delete), and a blind `{...snapshot, …}` rewrite would
-//! RESURRECT the pre-POST state, stamping a live session back to `done` and silencing every self-heal net
-//! that gates itself off on a done record. The rule: RE-READ immediately before writing. What a net does
-//! with a re-read that is missing is NOT uniform (the done-debt net writes the snapshot, the idle reap
-//! stands down); each net keeps its own rule.
+//! Every net receives the record SNAPSHOT the sweep read at the top of its iteration, then awaits a POST (a
+//! few seconds at most) before rewriting the file. A real hook can land in that window (a user prompt
+//! flipping the session to `working`, a Stop, a `SessionEnd` delete), and a blind `{...snapshot, …}` rewrite
+//! would RESURRECT the pre-POST state, stamping a live session back to `done` and silencing every self-heal
+//! net that gates itself off on a done record. The rule: RE-READ immediately before writing. What a net does
+//! with a re-read that is missing is NOT uniform (the done-debt net writes the snapshot, the idle reap stands
+//! down); each net keeps its own rule.
 
 use std::io;
 use std::path::Path;
@@ -41,6 +41,14 @@ pub fn record_moved_since(snapshot: &Record, fresh: &Record) -> bool {
     ["ts", "lastEvent", "op"]
         .iter()
         .any(|key| !js_strict_eq(snapshot.field(key), fresh.field(key)))
+}
+
+/// THE STALE-SNAPSHOT GUARD: is the record on disk still what the snapshot says? A record that is GONE or
+/// unreadable counts as moved: a `SessionEnd` deleted it, and writing would resurrect the row. A re-read
+/// right before the write, not a lock (the hook path takes none), so the guard can only ever REDUCE
+/// clobber, never add it.
+pub fn record_unmoved_at(path: &Path, snapshot: &Record) -> bool {
+    read_record_at(path).is_some_and(|fresh| !record_moved_since(snapshot, &fresh))
 }
 
 /// `a === b` over two parsed JSON values (`None` = `undefined`): numbers by value, objects and arrays never
