@@ -1203,7 +1203,21 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   `NOMO_ALLOW_ELEVATED=1` to go ahead anyway. `nomo-ai uninstall` removes OpenCode's stub, prints Claude
   Code's own `claude plugin uninstall nomo-cc@nomo` when Claude Code lists Nomo, stops Nomo Desktop and the
   helper, removes the sign-in entry (in-process, no `reg.exe`) and the install folder; the pairing stays
-  (`unpair` ends it). `nomo-ai uninstall --opencode`
+  (`unpair` ends it). **The Windows installer** (`Nomo-Desktop-Setup-<version>.exe`, NOM-341; unsigned for now)
+  is the same install without a terminal: per user, no administrator prompt, `/VERYSILENT` for a silent run. It
+  unpacks the two programs into its own temp folder and runs that engine's `setup --desktop-only --json`, which
+  installs them into the folder above (each copy checked against the SHA-256 built into the installer); once
+  Setup's own files are in place, the installed engine starts Nomo Desktop (`setup --desktop-only --start-only`).
+  Over a running copy it is an upgrade in place, the same path. It installs only into that folder
+  (`/DIR=` elsewhere is refused) and refuses "Run as administrator". Inno Setup itself writes only a Start-menu
+  shortcut (`Nomo Desktop`), its uninstaller (`unins000.exe`, `unins000.dat`) and `plugin\` (the plugin's files
+  as git has them, without `bin/`: what Nomo Desktop sets your agents up from when it starts) in that folder,
+  and the Settings > Apps entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{196F6724-26C9-41A1-B2BF-2D8268353018}_is1`).
+  Uninstall from Settings > Apps runs a temp copy of the engine's `setup uninstall --desktop-only --json` (Nomo
+  Desktop and the helper stopped, the sign-in entry and Nomo's files removed), then removes `plugin\`, the
+  shortcut, the entry and the folder. Your agents' setup, the pairing and `~/.config/cc-status` stay: `unpair` first to end
+  the pairing, `nomo-ai uninstall --<agent>` for an agent. Nothing in it starts
+  `cmd.exe` or PowerShell. `nomo-ai uninstall --opencode`
   removes OpenCode's stub, and `--claude` prints Claude Code's own `claude plugin uninstall nomo-cc@nomo`. The checked download in
   `%LOCALAPPDATA%\nomo-ai` (about 20 MB, the program uninstall itself runs from) stays; delete that folder by
   hand if you want it gone. `nomo setup pair|status|reset|unpair` run the installed

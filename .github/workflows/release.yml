@@ -8,6 +8,9 @@
 # from shipping. Those two are too big for git (about 11 MB each, the zip carrying nomo-darwin a second time):
 # only their SHA-256s are committed (plugin/bin/nomo-desktop-macos.sha256); the files are attested and kept as
 # this run's `nomo-desktop-macos` artifact, which the owner attaches to the GitHub release (RELEASE.md).
+# Nomo Desktop's Windows installer (NOM-341) is optional: built and tested by release-build.yml after the core
+# files, checked and attested here in steps that can never stop the commit, and never committed: it stays in this
+# run's artifacts (nomo-desktop-setup-windows-x86_64) for the download page (RELEASE.md, "Windows installer").
 #
 #   gate ──> build (release-build.yml) ──> sign [environment: release] ──> commit [contents: write]
 #
@@ -344,6 +347,30 @@ jobs:
             artifacts/nomo-desktop-macos/nomo-desktop-macos.sha256
           if-no-files-found: error
           retention-days: 90
+      # NOM-341: the Windows installer, optional. release-build.yml uploads it only when it passed its test; here it is
+      # checked against its .sha256 and attested on its own, after the core files' attestation, and never committed
+      # (RELEASE.md, "Windows installer"). Neither step can stop the commit: a missing or broken installer means a
+      # release without it, with a warning.
+      - name: Windows installer
+        id: installer
+        continue-on-error: true
+        run: |
+          d=artifacts/nomo-desktop-setup-windows-x86_64
+          if [ ! -f "$d/nomo-desktop-setup-windows-x86_64.sha256" ]; then
+            msg="No Windows installer in this release run (release-build.yml's installer steps say why): the core files are committed without it."
+            echo "::warning title=No Windows installer::$msg"
+            printf '> [!WARNING]\n> %s\n' "$msg" >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          (cd "$d" && sha256sum -c nomo-desktop-setup-windows-x86_64.sha256)
+          echo "Windows installer: \`$(cat "$d/nomo-desktop-setup-windows-x86_64.sha256")\`" >>"$GITHUB_STEP_SUMMARY"
+          echo ok=true >>"$GITHUB_OUTPUT"
+      - name: build provenance attestation (Windows installer)
+        if: ${{ steps.installer.outputs.ok == 'true' && hashFiles('artifacts/nomo-desktop-setup-windows-x86_64/Nomo-Desktop-Setup-*.exe') != '' }}
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: artifacts/nomo-desktop-setup-windows-x86_64/Nomo-Desktop-Setup-*.exe
       - name: commit
         run: |
           git config user.name "github-actions[bot]"
