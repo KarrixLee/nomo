@@ -1,13 +1,13 @@
 //! The stale-snapshot guard the nets share (`readRecordAt`, `recordMovedSince`, `isDoneState`, the persisted
 //! half of `effectiveDoneAttempts`; `cc-watchdog.ts:128-214`).
 //!
-//! Every net receives the record SNAPSHOT the sweep read at the top of its iteration, then awaits a POST (up
-//! to 5 s) before rewriting the file. A real hook can land in that window (a user prompt flipping the
-//! session to `working`, a Stop, a `SessionEnd` delete), and a blind `{...snapshot, …}` rewrite would
-//! RESURRECT the pre-POST state, stamping a live session back to `done` and silencing every self-heal net
-//! that gates itself off on a done record. The rule: RE-READ immediately before writing. What a net does
-//! with a re-read that is missing is NOT uniform (the done-debt net writes the snapshot, the idle reap
-//! stands down); each net keeps its own rule.
+//! Every net receives the record SNAPSHOT the sweep read at the top of its iteration, then awaits a POST (a
+//! few seconds at most) before rewriting the file. A real hook can land in that window (a user prompt
+//! flipping the session to `working`, a Stop, a `SessionEnd` delete), and a blind `{...snapshot, …}` rewrite
+//! would RESURRECT the pre-POST state, stamping a live session back to `done` and silencing every self-heal
+//! net that gates itself off on a done record. The rule: RE-READ immediately before writing. What a net does
+//! with a re-read that is missing is NOT uniform (the done-debt net writes the snapshot, the idle reap stands
+//! down); each net keeps its own rule.
 
 use std::io;
 use std::path::Path;

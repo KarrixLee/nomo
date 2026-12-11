@@ -64,19 +64,22 @@ spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, don
   await sb.helper.sweepOnce({ env: quiet });
 
   expect(Object.keys(hook).sort()).toEqual([pv, "a1", "d1", "d2", "d3", "i1", "i2", "r1", "u1"].sort());
-  expect(postsFor(sb, "r1").map((r) => `${r.json.op}:${r.status}`)).toEqual(["done:503"]);
-  expect(postsFor(sb, "d3").map((r) => `${r.json.op}:${r.status}`)).toEqual(["done:503"]);
-  expect(postsFor(sb, "i1").map((r) => `${r.json.op}:${r.status}`)).toEqual(["done:200"]);
-  expect(postsFor(sb, "i2").map((r) => `${r.json.op}:${r.status}`)).toEqual(["done:503"]);
-  expect(postsFor(sb, "a1").map((r) => `${r.json.op}:${r.json.prio}:${r.status}`)).toEqual(["update:1:200"]);
-  expect(postsFor(sb, pv).map((r) => `${r.json.op}:${r.status}`)).toEqual(["done:200"]);
-  for (const id of ["r1", "d1", "d3", "u1", "i1", "i2", "a1", pv]) expect(sb.file(`sessions/${id}.json`).text).toBe(hook[id]!); // untouched: no done stamp, no counter, the hook's own debt kept
+  // Every row is checked before asserting, so one broken net never hides the others.
+  const sent = (id: string) => postsFor(sb, id).map((r) => `${r.json.op}:${r.json.prio}:${r.status}`);
+  expect({ r1: sent("r1"), d3: sent("d3"), i1: sent("i1"), i2: sent("i2"), a1: sent("a1"), pv: sent(pv) }).toEqual({
+    r1: ["done:0:503"], d3: ["done:0:503"], i1: ["done:0:200"], i2: ["done:0:503"], a1: ["update:1:200"], pv: ["done:0:200"],
+  });
+  const clobbered = ["r1", "d1", "d3", "u1", "i1", "i2", "a1", pv]
+    .map((id) => ({ id, hook: hook[id], disk: sb.file(`sessions/${id}.json`).text }))
+    .filter((row) => row.disk !== row.hook);
+  expect(clobbered).toEqual([]); // untouched: no done stamp, no counter, the hook's own debt kept
   const { donePending: _, ...settled } = JSON.parse(hook.d2!);
   expectJson(sb.file("sessions/d2.json").json(), settled); // the hook's fresh fields, only the debt dropped
 
   // The woken debts are no longer debts: nothing more is posted for them.
   await sb.helper.sweepOnce({ env: quiet });
-  for (const id of ["r1", "d1", "d3", "i1", "i2", "a1", pv]) expect(postsFor(sb, id)).toHaveLength(1);
+  const resent = ["r1", "d1", "d3", "i1", "i2", "a1", pv].filter((id) => postsFor(sb, id).length !== 1);
+  expect(resent).toEqual([]);
 });
 
 spec("BS-WDB-46", "a Codex row is idle-reaped only with a live owned TUI and an idle exact rollout, never on the 20 s clock", async (sb) => {

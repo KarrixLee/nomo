@@ -157,11 +157,12 @@ fn interrupt_confirmed(id: &SessionId, record: &Record, agent: &str, now: UnixMi
 ///    heartbeat that re-sends needsAttention. Past [`INTERRUPT_DONE_MAX_ATTEMPTS`] consecutive failures it
 ///    stops `POSTing` and pins the record done LOCALLY — ending the every-sweep flap.
 ///
-/// THE STALE-SNAPSHOT GUARD (NOM-383): `record` is what the sweep read at its top, and the POST below takes
-/// up to 2 s. The user's next prompt can land in that window, so every write re-reads first and writes
-/// nothing over a record that moved (or is gone): the hook's record is the truth. The return value does
-/// not change: this sweep's snapshot is stale either way, so the net still owns the session and the later
-/// nets (heartbeat included) stand down until the next sweep reads the fresh record.
+/// THE STALE-SNAPSHOT GUARD (NOM-383): `record` is what the sweep read at its top, and the POST below can
+/// take a few seconds (a re-introduction is done, start, done at 2 s each). The user's next prompt can
+/// land in that window, so every write re-reads first and writes nothing over a record that moved (or is
+/// gone): the hook's record is the truth. The return value does not change: this sweep's snapshot is stale
+/// either way, so the net still owns the session and the later nets (heartbeat included) stand down until
+/// the next sweep reads the fresh record.
 ///
 /// Returns `Corrected` (a done landed), `Pending` (confirmed, not delivered: retrying or capped — the
 /// caller still skips the heartbeat), `Uncorrected` (gate closed, no interrupt, unreadable, or held) or
