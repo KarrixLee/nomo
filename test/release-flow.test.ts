@@ -7,8 +7,8 @@
 //            that arrives by merge): dev's plugin-bin-guard fails and tools/dev-bin.sh dirties the tree.
 //            tools/merge-main-into-dev.sh is the merge that leaves them out.
 
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { chmod, copyFile, link, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -28,6 +28,31 @@ const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
+
+/** macOS vets every new executable file on its first exec: 0.3-1.2 s each on a loaded Mac, which put these
+ *  tests at bun's 5 s timeout (NOM-391). The check is per file, not per content, and it holds across processes:
+ *  a hard link to a file that already ran skips it. So every executable a test runs is a hard link to a cache
+ *  file named by its content and mode, kept between runs in a private folder of this user's. The cache files
+ *  are read-only: a write through a link fails instead of changing every link. */
+const EXEC_CACHE = join(tmpdir(), `nomo-release-flow-exec-${process.getuid!()}`);
+await mkdir(EXEC_CACHE, { recursive: true, mode: 0o700 });
+{
+  const st = lstatSync(EXEC_CACHE);
+  if (!st.isDirectory() || st.uid !== process.getuid!() || (st.mode & 0o077) !== 0) throw new Error(`${EXEC_CACHE} is not a private folder of this user's`);
+}
+async function cached(bytes: string | Buffer, mode = 0o755): Promise<string> {
+  const file = join(EXEC_CACHE, `${sum256(Buffer.from(bytes))}-${mode.toString(8)}`);
+  if (!existsSync(file)) {
+    await writeFile(`${file}.${process.pid}`, bytes, { mode: mode & 0o555 });
+    await rename(`${file}.${process.pid}`, file); // whole, even with another run writing the same file
+  }
+  return file;
+}
+async function executable(path: string, bytes: string | Buffer, mode = 0o755): Promise<void> {
+  const file = await cached(bytes, mode);
+  await rm(path, { force: true }); // a later release replaces the file, as the workflow's cp does
+  await link(file, path);
+}
 
 /** Run in `cwd` with no user or system git config (no hooks, signing or aliases of the machine's). */
 function sh(cwd: string, cmd: string[], env: Record<string, string> = {}): { code: number; out: string } {
@@ -59,8 +84,6 @@ async function repo(): Promise<string> {
   const d = await mkdtemp(join(tmpdir(), "nomo-release-flow-"));
   dirs.push(d);
   git(d, "init", "-q");
-  await codesignStub(d);
-  await writeFile(join(d, ".git", "info", "exclude"), "codesign-stub\n");
   await mkdir(join(d, "tools"));
   await mkdir(join(d, "plugin", ".claude-plugin"), { recursive: true });
   await writeFile(join(d, ".gitignore"), "plugin/bin/\n");
@@ -74,8 +97,7 @@ async function repo(): Promise<string> {
   await writeFile(join(d, "engine", "nomo-hook.sh"), "#!/bin/sh\nexit 0\n");
   await writeFile(join(d, "rust-toolchain.toml"), "[toolchain]\nchannel = \"1.92.0\"\n");
   for (const t of ["check-no-binaries.sh", "check-shipped-binaries.sh", "merge-main-into-dev.sh", "source-stamp.pl"]) {
-    await copyFile(join(REPO, "tools", t), join(d, "tools", t));
-    await chmod(join(d, "tools", t), 0o755);
+    await executable(join(d, "tools", t), readFileSync(join(REPO, "tools", t)));
   }
   git(d, "add", "-A");
   git(d, "commit", "-qm", "base");
@@ -94,8 +116,7 @@ async function releaseCommit(d: string, opts: { version?: string; mode?: number;
   const stamp = opts.stamp ?? sourceStamp(d);
   for (const n of NAMES) {
     const s = n.includes("windows") ? (opts.winStamp ?? stamp) : stamp;
-    await writeFile(join(d, "plugin", "bin", n), engine(opts.version ?? VERSION, opts.dev, `${n} ${opts.tag ?? ""}`, s, opts.noSetup));
-    await chmod(join(d, "plugin", "bin", n), opts.mode ?? 0o755);
+    await executable(join(d, "plugin", "bin", n), engine(opts.version ?? VERSION, opts.dev, `${n} ${opts.tag ?? ""}`, s, opts.noSetup), opts.mode);
   }
   const sums = sh(join(d, "plugin", "bin"), ["/bin/sh", "-c", `(command -v sha256sum >/dev/null && sha256sum ${NAMES.join(" ")}) || shasum -a 256 ${NAMES.join(" ")}`]).out;
   await writeFile(join(d, "plugin", "bin", "SHA256SUMS"), opts.badSum ? sums.replace(/^[0-9a-f]/, (c) => (c === "0" ? "1" : "0")) : sums);
@@ -116,22 +137,17 @@ async function releaseCommit(d: string, opts: { version?: string; mode?: number;
 /** A stand-in `codesign` (macOS's check, NOM-266): `--verify` passes unless STUB_VERIFY=fail; `-dv` reports
  *  STUB_TEAM (default the expected team) and STUB_FLAGS (default the hardened runtime). */
 const TEAM = "TEAMID1234";
-async function codesignStub(d: string): Promise<string> {
-  const path = join(d, "codesign-stub");
-  await writeFile(path, `#!/bin/sh
+const CODESIGN = await cached(`#!/bin/sh
 case "$1" in
   --verify) [ "\${STUB_VERIFY:-ok}" = ok ] || { echo "code object is not signed at all" >&2; exit 1; } ;;
   -dv) printf 'Identifier=gg.nomo.engine\\nTeamIdentifier=%s\\nCodeDirectory v=20500 size=9 flags=%s hashes=1+7 location=embedded\\n' "\${STUB_TEAM:-${TEAM}}" "\${STUB_FLAGS:-0x10000(runtime)}" >&2 ;;
 esac
 `);
-  await chmod(path, 0o755);
-  return path;
-}
 
 /** The check as CI runs it: the expected team from the repo variable, and on macOS the real codesign (a stub
  *  here, which any OS can run). `env` overrides, e.g. NOMO_CHECK_OS=Darwin to take the macOS path on Linux. */
 const check = (d: string, env: Record<string, string> = {}) =>
-  sh(d, [join(d, "tools", "check-shipped-binaries.sh")], { NOMO_CODESIGN: join(d, "codesign-stub"), NOMO_TEAM_ID: TEAM, ...env });
+  sh(d, [join(d, "tools", "check-shipped-binaries.sh")], { NOMO_CODESIGN: CODESIGN, NOMO_TEAM_ID: TEAM, ...env });
 
 describe("NOM-249: main never ships without the engine binaries (tools/check-shipped-binaries.sh)", () => {
   test("a main without them fails, naming each missing file", async () => {
@@ -196,8 +212,6 @@ describe("NOM-266: the binaries belong to the source beside them, and nothing el
     const shallow = await mkdtemp(join(tmpdir(), "nomo-release-flow-shallow-"));
     dirs.push(shallow);
     git(shallow, "clone", "-q", "--depth", "1", `file://${d}`, "c");
-    await copyFile(join(d, "codesign-stub"), join(shallow, "c", "codesign-stub"));
-    await chmod(join(shallow, "c", "codesign-stub"), 0o755);
     const r = check(join(shallow, "c"));
     expect([r.code, r.out.includes("is shallow")]).toEqual([1, true]);
   });
@@ -476,8 +490,7 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     await writeFile(summary, "");
     // sha256sum stands in for coreutils' on a Mac (the runner is Linux).
     await mkdir(join(d, "path"));
-    await writeFile(join(d, "path", "sha256sum"), '#!/bin/sh\nexec shasum -a 256 "$@"\n');
-    await chmod(join(d, "path", "sha256sum"), 0o755);
+    await executable(join(d, "path", "sha256sum"), '#!/bin/sh\nexec shasum -a 256 "$@"\n');
     const path = process.platform === "darwin" ? `${join(d, "path")}:${process.env.PATH}` : process.env.PATH!;
     const { code } = sh(d, ["bash", "-e", "-c", step.run!], { GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: summary, PATH: path });
     return { code, outputs: await readFile(outputs, "utf8"), summary: await readFile(summary, "utf8") };
@@ -590,7 +603,7 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
    *  after its sum was taken; `stale` commits an earlier release's app sums first. */
   async function run(legs: string[], appLegs: string[], opts: { inner?: string; tamper?: boolean; stale?: boolean } = {}) {
     const d = await repo();
-    await copyFile(join(REPO, "tools", "check-release-binary.sh"), join(d, "tools", "check-release-binary.sh"));
+    await executable(join(d, "tools", "check-release-binary.sh"), readFileSync(join(REPO, "tools", "check-release-binary.sh")));
     if (opts.stale) {
       await mkdir(join(d, "plugin", "bin"), { recursive: true });
       await writeFile(join(d, "plugin", "bin", APP_SUMS), appSums());
@@ -827,8 +840,7 @@ describe("NOM-368: release-build.yml's `update keys` step refuses the placeholde
     dirs.push(d);
     await mkdir(join(d, "out"));
     const exe = join(d, "out", "nomo-windows-x86_64.exe");
-    await writeFile(exe, says === null ? "#!/bin/sh\nexit 0\n" : `#!/bin/sh\n[ "$1" = --update-keys ] && printf '${says}\\r\\n'\n`);
-    await chmod(exe, 0o755);
+    await executable(exe, says === null ? "#!/bin/sh\nexit 0\n" : `#!/bin/sh\n[ "$1" = --update-keys ] && printf '${says}\\r\\n'\n`);
     const summary = join(d, "summary");
     await writeFile(summary, "");
     const r = sh(d, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.run!], { NOMO_UPDATE_KEYS: mode, GITHUB_STEP_SUMMARY: summary });
