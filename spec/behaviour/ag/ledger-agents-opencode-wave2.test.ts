@@ -80,8 +80,15 @@ spec("BS-AG-369", "a hold the relay GRANTED that then ends superseded sends Open
   await sb.waitFor(() => sb.trace("exit", "permission-trace.log").some((t) => t.reason === "superseded"), { what: "the hold to exit superseded" });
   await sb.waitFor(() => !sb.file(`sessions/${S}.hold`).exists, { what: "the hold marker to be retired" });
   await Bun.sleep(400); // the plugin's exit repaint runs on its send chain; a margin before looking
+  // The session's start frame and the hold race. The plugin sends the start on its send chain and posts the
+  // hold beside it (a hold never waits on that chain, by design), so on a slow runner the start reaches the
+  // relay AFTER the decision. The order doesn't matter to the worker: start and update take one path, and an
+  // older start that arrives late drops as stale. So the start is waited for and set aside here.
+  const starts = () => sb.relay.events().filter((e) => e.sessionId === S && e.op === "start");
+  await sb.waitFor(() => starts().length > 0, { what: "the session's start frame" });
+  expect(starts()).toHaveLength(1);
   // granted → the exit repaint is working-only: with the prompt still pending it paints nothing at all
-  expect(await eventsAfter(sb, S, decision.n)).toEqual([]);
+  expect((await eventsAfter(sb, S, decision.n)).filter((e) => !e.startsWith("start "))).toEqual([]);
   const mark = sb.relay.find("POST /v1/cc/event").at(-1)?.n ?? decision.n;
   sb.write(go, "");
   const { r, calls } = await run;
