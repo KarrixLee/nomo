@@ -340,9 +340,10 @@ aarch64 and macOS. It fails unless:
   `nomo-desktop-macos.zip`, which are not in git (Each release, step 5). Without it the check passes with a
   notice: the Mac app never holds back the engines;
 - `SHA256SUMS` lists exactly them and matches;
-- `engine/`, `rust-toolchain.toml` and `plugin.json` are unchanged since the commit that last touched
-  `SHA256SUMS`, so the binaries are the build of the source beside them (any change there needs the release
-  workflow again);
+- `engine/`, `rust-toolchain.toml` and `plugin/` (except `bin/`) are unchanged since the commit that last
+  touched `SHA256SUMS`, so the binaries are the build of the source beside them (any change there needs the
+  release workflow again). `plugin/` counts because the Windows engine carries the whole plugin copy (NOM-378):
+  a plugin change after the binaries commit needs the release workflow again;
 - each runner's own binary prints `plugin.json`'s version and is not a developer's build;
 - on macOS, `nomo-darwin` passes `codesign --verify --strict`, is signed by the release team, and has the
   hardened runtime (both read from `codesign -dv --verbose=4`). The team is **H79Y35YW74**, from the
@@ -450,8 +451,9 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    check as CI.
    The binary commit is pushed with the workflow's own token, and GitHub starts no workflow for such a
    push, so the pull request shows no checks on it yet. Push one commit of your own on top (any change
-   outside `engine/`, `rust-toolchain.toml` and `plugin.json`, or an empty commit) and the pull request's
-   checks, `shipped-binaries` included, run on the signed files.
+   outside `engine/`, `rust-toolchain.toml` and `plugin/` (except `bin/`), or an empty commit) and the pull
+   request's checks, `shipped-binaries` included, run on the signed files. A plugin change after the binaries
+   commit needs the release workflow again (NOM-378).
 5. Then tag. **Tag after the binary commit**, so the tag holds the files.
    Nomo Desktop for macOS (NOM-341, from 2.5.8) is not in git: the run's `nomo-desktop-macos` artifact holds
    the signed, notarised `nomo-desktop-macos.dmg` and `nomo-desktop-macos.zip` (kept 90 days). If the run

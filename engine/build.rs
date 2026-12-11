@@ -157,9 +157,10 @@ fn main() {
 }
 
 /// `plugin_files.rs` in `OUT_DIR` (NOM-378): the plugin folder as the build sees it, without `bin/`, as a table of
-/// `include_bytes!` the Windows engine carries (`setup::engine_copy`, `nomo setup --from-engine`). rustc tracks each
-/// file's bytes; cargo reruns this when the SET of files changes (every top-level entry but `bin/`, which builds
-/// write into). Not in the build stamp, like every file outside engine/: tools/check-shipped-binaries.sh holds a
+/// `include_bytes!` the Windows engine carries (`setup::engine_copy`, `nomo setup --from-engine`). Every tracked
+/// file belongs in it, dotfiles included (the Mac app's copy is `git archive`'s, and `engine_copy`'s test holds the
+/// table to `git ls-files plugin`). rustc tracks each file's bytes; cargo reruns this when a file is added or
+/// removed ([`walk_plugin`]). Not in the build stamp, like every file outside engine/: tools/check-shipped-binaries.sh holds a
 /// release's plugin/ to the binary commit's instead.
 #[cfg_attr(
     not(test),
@@ -170,15 +171,17 @@ fn main() {
 )]
 fn plugin_table(manifest_dir: &str, out_dir: &str) {
     let root = Path::new(manifest_dir).join("../plugin");
-    let bin = root.join("bin");
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
     let mut files = Vec::new();
-    for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path != bin {
-            println!("cargo:rerun-if-changed={}", path.display());
-            collect_plugin(&path, &mut files);
-        }
-    }
+    let mut problems = Vec::new();
+    walk_plugin(&root, &root.join("bin"), &mut files, &mut problems);
+    // The Windows engine must carry a whole copy, exactly the files: Nomo Desktop has no other source for
+    // `~/.nomo` there. Elsewhere the table is only the tests'.
+    assert!(
+        !windows || problems.is_empty(),
+        "the plugin copy cannot be read whole: {}",
+        problems.join("; ")
+    );
     let mut table: Vec<(String, String)> = files
         .iter()
         .filter_map(|file| {
@@ -190,8 +193,6 @@ fn plugin_table(manifest_dir: &str, out_dir: &str) {
         })
         .collect();
     table.sort();
-    // The Windows engine must carry a whole copy: Nomo Desktop has no other source for `~/.nomo` there.
-    let windows = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
     for needed in [".claude-plugin/plugin.json", "scripts/run.sh"] {
         assert!(
             !windows || table.iter().any(|(rel, _)| rel == needed),
@@ -215,20 +216,50 @@ fn plugin_table(manifest_dir: &str, out_dir: &str) {
     }
 }
 
-/// Every file at or under `path`, dot-directories included (`.claude-plugin/plugin.json` is the plugin's
-/// manifest), without Finder and editor droppings (`.DS_Store` and other dotfiles, `x~`, `#x#`).
-fn collect_plugin(path: &Path, out: &mut Vec<PathBuf>) {
-    if path.is_dir() {
-        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
-            collect_plugin(&entry.path(), out);
+/// Finder's and Explorer's droppings: never part of the plugin.
+const OS_DROPPINGS: [&str; 2] = [".DS_Store", "Thumbs.db"];
+
+/// Every file under `dir` but `bin` (what builds write into) and [`OS_DROPPINGS`], into `files`. A link is never
+/// followed, and it and any read error go into `problems`, never silently left out.
+///
+/// Every folder and file found is a `rerun-if-changed`: cargo scans a folder whole, so a file added or removed
+/// at any depth reruns this. Not `plugin/` itself, whose scan takes in `bin/`, which `tools/dev-bin.sh` and the
+/// release workflow write after each build (measured: a rebuild every time).
+// ponytail: a new top-level entry of plugin/ is not noticed until something else reruns this (a clean CI build
+// always does); watching plugin/ itself costs a rebuild per binary copy.
+fn walk_plugin(dir: &Path, bin: &Path, files: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return problems.push(format!("{}: {e}", dir.display())),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                problems.push(format!("{}: {e}", dir.display()));
+                continue;
+            }
+        };
+        let path = entry.path();
+        if path != bin {
+            println!("cargo:rerun-if-changed={}", path.display());
         }
-    } else if path.file_name().is_some_and(|name| {
-        let name = name.to_string_lossy();
-        !(name.starts_with('.')
-            || name.ends_with('~')
-            || (name.starts_with('#') && name.ends_with('#')))
-    }) {
-        out.push(path.to_owned());
+        match entry.file_type() {
+            Err(e) => problems.push(format!("{}: {e}", path.display())),
+            Ok(kind) if kind.is_symlink() => {
+                problems.push(format!("{}: a symbolic link", path.display()));
+            }
+            Ok(kind) if kind.is_dir() => {
+                if path != bin {
+                    walk_plugin(&path, bin, files, problems);
+                }
+            }
+            Ok(_) => {
+                if !OS_DROPPINGS.iter().any(|d| entry.file_name() == *d) {
+                    files.push(path);
+                }
+            }
+        }
     }
 }
 

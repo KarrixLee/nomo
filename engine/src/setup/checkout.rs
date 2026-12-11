@@ -607,11 +607,16 @@ fn utc_stamp(secs: u64) -> String {
 
 /// The marker's text: where the copy came from and its version (for a person reading the folder).
 fn app_mark_text(from: &AppCopy) -> String {
-    let version = match from {
-        AppCopy::Dir(dir) => super::commands::plugin_version(dir),
-        AppCopy::Engine => crate::base::version::PLUGIN_VERSION.to_owned(),
-    };
-    format!("Kept by the Nomo app (nomo setup --from). Copied from {from}, version {version}.\n")
+    match from {
+        AppCopy::Dir(dir) => format!(
+            "Kept by the Nomo app (nomo setup --from). Copied from {dir}, version {}.\n",
+            super::commands::plugin_version(dir)
+        ),
+        AppCopy::Engine => format!(
+            "Kept by the Nomo app (nomo setup --from-engine). Copied from {from}, version {}.\n",
+            crate::base::version::PLUGIN_VERSION
+        ),
+    }
 }
 
 /// Is `<co>/.git/config`'s `[remote "origin"]` url ours? Read as text: running git here could open the Xcode
@@ -804,7 +809,8 @@ mod tests {
         );
         let mark = fs::read_to_string(format!("{home}/.nomo/{APP_MARK}")).unwrap_or_default();
         assert!(
-            mark.contains("the plugin built into this engine")
+            mark.contains("nomo setup --from-engine")
+                && mark.contains("the plugin built into this engine")
                 && mark.contains(crate::base::version::PLUGIN_VERSION),
             "{mark}"
         );

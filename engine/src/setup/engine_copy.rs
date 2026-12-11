@@ -68,6 +68,30 @@ mod tests {
         assert!(FILES.iter().all(|(rel, _)| !rel.contains('\\')));
     }
 
+    /// The table is exactly what git tracks in plugin/ but bin/, dotfiles included: the Mac app's copy is
+    /// `git archive`'s, so the two apps never carry different plugins, and nothing untracked rides along. Skipped
+    /// where git cannot list the tree (no git, an exported source).
+    #[test]
+    fn the_table_is_what_git_tracks() {
+        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin");
+        let listed = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&plugin)
+            .args(["ls-files", "-z", "."])
+            .output();
+        let Some(out) = listed.ok().filter(|o| o.status.success()) else {
+            return;
+        };
+        let mut tracked: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .split('\0')
+            .filter(|rel| !rel.is_empty() && !rel.starts_with("bin/"))
+            .map(str::to_owned)
+            .collect();
+        tracked.sort();
+        let table: Vec<&str> = FILES.iter().map(|(rel, _)| *rel).collect();
+        assert_eq!(table, tracked);
+    }
+
     #[test]
     fn write_puts_every_file_in_place() {
         let dir = TestDir::new("engine-copy-write");
