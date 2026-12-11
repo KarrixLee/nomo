@@ -44,7 +44,11 @@ spec("BS-WDB-09", "a failing re-post is retried every sweep 5 times, then on the
   for (let n = 1; n <= 5; n++) {
     await sb.helper.sweepOnce({ env: quiet });
     expect(sb.relay.events()).toHaveLength(n);
-    expect(sb.file("sessions/s1.json").json()).toMatchObject({ donePending: true, doneAttempts: n });
+    // Counted beside the record, never in it: the record is the hook's (NOM-384). The count outlives the
+    // process, so the live helper below starts on the back-off.
+    expect(sb.file("sessions/s1.json").json()).toMatchObject({ donePending: true });
+    expect(sb.file("sessions/s1.json").json()).not.toHaveProperty("doneAttempts");
+    expect(sb.file("sessions/s1.done-attempts").json()).toMatchObject({ attempts: n });
   }
   // Past the fast attempts: one try per back-off window on a live helper (60 s cap = 12 polls, as in production).
   const POLL = 200;
@@ -66,6 +70,7 @@ spec("BS-WDB-09", "a failing re-post is retried every sweep 5 times, then on the
   await sb.helper.stop();
   expect(sb.trace("pending-done").at(-1)).toMatchObject({ outcome: "delivered", delivered: true, status: 200 });
   expect(Object.keys(sb.file("sessions/s1.json").json())).not.toContain("doneAttempts");
+  expect(sb.file("sessions/s1.done-attempts").exists).toBe(false);
 });
 spec("BS-WDB-10", "the re-post gets a 5 s budget: a 3 s answer is delivered, a 6 s one times out at 5 s", { timeoutMs: 40_000 }, async (sb) => {
   sb.record("s1", debt(Date.now() - 10_000));
@@ -84,7 +89,8 @@ spec("BS-WDB-10", "the re-post gets a 5 s budget: a 3 s answer is delivered, a 6
   expect(late).toMatchObject({ delivered: false, error: "timeout" });
   expect(late!.ms).toBeGreaterThanOrEqual(5000);
   expect(late!.ms).toBeLessThan(6000);
-  expect(sb.file("sessions/s2.json").json()).toMatchObject({ donePending: true, doneAttempts: 1 });
+  expect(sb.file("sessions/s2.json").json()).toMatchObject({ donePending: true });
+  expect(sb.file("sessions/s2.done-attempts").json()).toMatchObject({ attempts: 1 });
 });
 
 spec("BS-WDB-39", "while the courier still carries a frame of the session, the net sends no done of its own", async (sb) => {
@@ -219,11 +225,11 @@ spec("BS-WDB-420", "a done debt's failed tries do not follow the session into it
   sb.record("s1", debt(Date.now() - 10_000));
   sb.relay.sessions.set("s1", { lastTs: Date.now() - 60_000, ended: false }); // the relay holds the row (D78)
   await sb.helper.start({ env: { ...quiet, NOMO_POLL_MS: "200" } });
-  // A try's trace line is written BEFORE its counter write (re-read, then rewrite): wait for the fifth
-  // counter on disk too, or the prompt below can land between that re-read and rewrite and be overwritten
-  // by the old debt (run 48725169384), a window this test would otherwise aim at.
-  await sb.waitFor(() => (sb.trace("pending-done").filter((l) => l.sessionId === "s1" && l.outcome === "failed").length >= 5
-    && sb.file("sessions/s1.json").json().doneAttempts >= 5) || null, { what: "the five fast tries, all failed and counted" });
+  // A failed try no longer rewrites the record (NOM-384), so the prompt below may land any time after the
+  // fifth try's trace line; it used to be overwritten by the old debt when it landed between that try's
+  // re-read and its counter write (run 48725169384, NOM-382).
+  await sb.waitFor(() => sb.trace("pending-done").filter((l) => l.sessionId === "s1" && l.outcome === "failed").length >= 5 || null,
+    { what: "the five fast tries, all failed" });
 
   // The next prompt: the hook writes the record whole (no debt, no counter). The turn is then interrupted
   // with Esc, which fires no hook, so the record is a `working` one silent for over 20 s.

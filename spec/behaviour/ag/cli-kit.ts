@@ -13,7 +13,7 @@
 // copy of it (pluginCopy / pluginCopySh); fakeEngine stands in where the real one would reach github.com.
 
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, rmSync } from "node:fs";
+import { closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { PLUGIN, PLUGIN_VERSION, type PtyResult, type PtyStep, type RunOptions, type RunResult, rustBinary, type Sandbox } from "../../harness";
 
@@ -22,7 +22,7 @@ export type { PtyStep } from "../../harness";
 /** The JSON writers' test gate (`NOMO_<AGENT>_INSTALL_TEST_GATE=<dir>`, engine/src/setup/jsonfile.rs): attempt n
  *  writes `<dir>/attempt-<n>`, then blocks reading the FIFO `<dir>/go-<n>`. `reached(n)` waits for the marker;
  *  `release(n)` waits until the engine is blocked on `go-<n>` (a non-blocking open for writing succeeds only
- *  then) and lets it go. No timer in the engine. */
+ *  then) and writes the one byte it reads. No timer in the engine. */
 export function installerGate(sb: Sandbox, attempts: number): { dir: string; reached: (n: number) => Promise<unknown>; release: (n: number) => Promise<unknown> } {
   const dir = join(sb.root, "gate");
   mkdirSync(dir);
@@ -33,12 +33,20 @@ export function installerGate(sb: Sandbox, attempts: number): { dir: string; rea
     dir,
     reached: (n) => sb.waitFor(() => existsSync(join(dir, `attempt-${n}`)), { what: `the installer's attempt ${n + 1} in its gap`, timeoutMs: 10_000 }),
     release: (n) => sb.waitFor(() => {
+      let fd: number;
       try {
-        closeSync(openSync(join(dir, `go-${n}`), constants.O_WRONLY | constants.O_NONBLOCK));
-        return true;
+        fd = openSync(join(dir, `go-${n}`), constants.O_WRONLY | constants.O_NONBLOCK);
       } catch {
         return false; // ENXIO: the engine is not reading it yet
       }
+      // A byte, not just open + close: on macOS a close that beats the engine's wake-up from its open can
+      // leave its read waiting for an EOF that never comes (NOM-387). The engine reads exactly this byte.
+      try {
+        writeSync(fd, "g");
+      } finally {
+        closeSync(fd);
+      }
+      return true;
     }, { what: `the installer blocked on go-${n}`, timeoutMs: 10_000 }),
   };
 }

@@ -20,7 +20,7 @@
 //! these agents defines a lock for its file.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 
 use serde_json::Value;
@@ -60,7 +60,7 @@ pub struct Policy {
     /// Shape checks past "is an object", as refusals (`hooks` must be an object, …).
     pub validate: fn(&str, &JsonObject) -> Result<(), String>,
     /// TEST SEAM (`<dir>`): attempt n writes `<dir>/attempt-<n>`, then blocks reading the FIFO `<dir>/go-<n>`
-    /// until the test writes it.
+    /// until the test writes a byte into it. A developer's build only (`DEV_BUILD`): a release ignores it.
     pub gate_env: Option<&'static str>,
 }
 
@@ -322,6 +322,7 @@ fn write_attempt(
     }
     if let Some(dir) = policy
         .gate_env
+        .filter(|_| crate::hook::shim_upkeep::DEV_BUILD || cfg!(test))
         .and_then(process_env)
         .filter(|d| !d.is_empty())
     {
@@ -354,9 +355,13 @@ fn write_attempt(
 fn test_gate(dir: &Path, attempt: u32) {
     // A test seam: a marker that cannot be written only makes the test's own wait fail.
     let _ = fs::write(dir.join(format!("attempt-{attempt}")), "");
-    // `go-<n>` is a FIFO the test made: opening it for reading blocks until the test opens it to write (no
-    // timer, no polling). No FIFO there, no wait. Its content and any error are the test's business.
-    let _ = fs::read(dir.join(format!("go-{attempt}")));
+    // `go-<n>` is a FIFO the test made: opening it for reading blocks until the test opens it to write, and
+    // the one-byte read until the test's byte arrives (no timer, no polling). Never wait for EOF: on macOS a
+    // writer that opens and closes before this open has woken can leave the read blocked forever with no
+    // writer left (NOM-387). No FIFO there, no wait. Any error is the test's business.
+    if let Ok(mut go) = fs::File::open(dir.join(format!("go-{attempt}"))) {
+        let _ = go.read(&mut [0_u8; 1]);
+    }
 }
 
 /// JSONC → JSON (`stripJsonc`): drops `//` and `/* */` comments, then trailing commas, never inside strings.
