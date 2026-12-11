@@ -13,13 +13,17 @@ const PAIR_STEP = "Pair your phone: run `bunx nomo-ai pair` from any folder, the
 const PAIRED = { url: "https://relay.example", pairingId: "p", pcSecret: "s", e2eKeyB64: "k" };
 
 /** Claude Code detected, a fake `claude`, and an installed copy at ~/.nomo/plugin whose `pair wait` stands
- *  for a scan: it writes a completed config.json (and, with `slowWait`, first says so and sleeps). */
+ *  for a scan: it writes a completed config.json (with `slowWait`, it says waiting-for-scan and sleeps instead).
+ *  The slow wait is ONE process that prints its line only once it is the sleeper, so a Ctrl-C sent on that
+ *  line always lands on it. Not `echo …; sleep 20` in run.sh: dash (Ubuntu's sh) catches SIGINT in a script
+ *  and starts `sleep` with vfork under a blocked signal mask, so a Ctrl-C in that gap is swallowed and the
+ *  sleep runs its full 20 s, past the pty's 15 s (NOM-393). */
 function machine(sb: Sandbox, opts: { slowWait?: boolean } = {}) {
   const cli = installer(sb);
   sb.write("~/.claude/.keep", "");
   sb.fakeBin("claude");
   const wait = opts.slowWait
-    ? `echo waiting-for-scan; sleep 20`
+    ? `exec /usr/bin/perl -e '$|=1; print "waiting-for-scan\\n"; sleep 20'`
     : `printf '%s' '${JSON.stringify(PAIRED)}' > '${sb.path("config.json")}'`;
   const copy = fakeCopy(sb, sb.path("~/.nomo/plugin"), { body: `[ "$1" = wait ] && { ${wait}; }; exit 0` });
   return { cli, copy };

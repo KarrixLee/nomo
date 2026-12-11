@@ -791,7 +791,7 @@ mod across_processes {
 
     #[test]
     fn a_lock_another_process_holds_stands_this_one_off() {
-        if let Ok(dir) = std::env::var(HOLDER) {
+        if let Some(dir) = crate::base::paths::process_env(HOLDER) {
             // The other process: take the lock (and refresh it), say so, keep it until stdin closes.
             let dir = PathBuf::from(dir);
             let trace = TraceFile::new(dir.join("trace.log"));

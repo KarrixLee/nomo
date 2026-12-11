@@ -112,7 +112,7 @@ pub struct Source {
 
 impl Source {
     pub fn from_env(env: &impl EnvLookup, home: &str) -> Self {
-        Self::read(env, home, crate::hook::shim_upkeep::DEV_BUILD || cfg!(test))
+        Self::read(env, home, crate::base::paths::SEAMS_HONOURED)
     }
 
     fn read(env: &impl EnvLookup, home: &str, seams: bool) -> Self {

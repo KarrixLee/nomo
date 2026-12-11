@@ -100,8 +100,8 @@ impl Sandbox {
             env.push(("USERPROFILE", self.home.clone().into_os_string()));
             // Windows itself needs these two (Winsock and the loader read SystemRoot).
             for name in ["SystemRoot", "PATH"] {
-                if let Some(value) = std::env::var_os(name) {
-                    env.push((name, value));
+                if let Some(value) = process_env(name) {
+                    env.push((name, value.into()));
                 }
             }
         }

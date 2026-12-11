@@ -26,6 +26,14 @@ fn main() {
     // while this is the only thread.
     #[cfg(windows)]
     nomo::base::no_inherit::keep_std_handles_from_children();
+    // The release workflows' check that they never ship a developer's build, as `nomo --dev-build`: exit 1 for
+    // a release (NOM-388). Before anything else, so it never claims the companion or touches the state folder.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--dev-build")
+    {
+        std::process::exit(i32::from(!nomo::hook::shim_upkeep::DEV_BUILD));
+    }
     let paths = StatePaths::from_env(&process_env).anchored();
     // The state-folder guard every `nomo` entry passes first (plan D93, D94): never a linked, foreign or
     // world-writable folder. Nothing is written there then, not even a trace line.

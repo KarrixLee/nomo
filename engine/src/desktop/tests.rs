@@ -36,7 +36,7 @@ fn start_holder(root: &Path) -> Child {
 /// alone, and a second companion is refused while one runs.
 #[test]
 fn companion_alive_follows_the_holding_process() {
-    if let Some(root) = std::env::var_os(HOLDER) {
+    if let Some(root) = crate::base::paths::process_env(HOLDER) {
         let paths = StatePaths::at(PathBuf::from(root));
         let claim = claim_companion(&paths);
         assert!(claim.is_ok(), "the holder's claim");

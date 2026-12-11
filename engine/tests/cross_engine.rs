@@ -101,7 +101,7 @@ fn run_typescript_half(request: &Value) -> Value {
 
 #[test]
 fn rust_and_typescript_interoperate() {
-    if std::env::var("NOMO_SKIP_CROSS_ENGINE").as_deref() == Ok("1") {
+    if nomo::base::paths::process_env("NOMO_SKIP_CROSS_ENGINE").as_deref() == Some("1") {
         return;
     }
     let sent = build_request();

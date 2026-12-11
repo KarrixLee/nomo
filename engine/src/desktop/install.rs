@@ -804,7 +804,7 @@ mod tests {
     #[test]
     fn a_running_engine_is_replaced_and_its_copy_pruned_once_it_exited() {
         let tmp = TestDir::new("install-running");
-        let system = std::env::var_os("SystemRoot").unwrap();
+        let system = crate::base::paths::process_env("SystemRoot").unwrap();
         let ping = Path::new(&system).join(r"System32\PING.EXE");
         let other = tmp.path().join("other.exe");
         write(&other, "a new build");

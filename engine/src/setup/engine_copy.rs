@@ -83,7 +83,7 @@ mod tests {
             Ok(out) if out.status.success() => out,
             failed => {
                 assert!(
-                    std::env::var_os("CI").is_none(),
+                    crate::base::paths::process_env("CI").is_none(),
                     "git ls-files plugin failed in CI: {}",
                     failed.map_or_else(
                         |e| e.to_string(),

@@ -201,6 +201,10 @@ spec("BS-NEW-287", "D98: a slash command or skill whose plugin root is gone neve
   expect(lines.length).toBeGreaterThanOrEqual(25);
   const work = join(sb.root, "work");
   mkdirSync(work, { recursive: true });
+  // Our own shim is written once and renamed in and out of place. macOS vets a new executable on its first
+  // exec (0.3-1.2 s each on a loaded Mac): a fresh file per line spent the whole 30 s on that check alone.
+  const ours = join(sb.root, "our-shim");
+  writeFileSync(ours, `#!/bin/sh\ntouch '${work}/'"$1"\n`, { mode: 0o700 });
   for (const [rel, line] of lines) {
     const entry = /exec "\$NOMOS" ([a-z-]+)/.exec(line)![1]!;
     const env = { CLAUDE_PLUGIN_ROOT: gone };
@@ -211,8 +215,9 @@ spec("BS-NEW-287", "D98: a slash command or skill whose plugin root is gone neve
     expect([rel, foreign.exitCode, foreign.stdout.startsWith("Nomo could not find its installed files - "), readdirSync(work)]).toEqual([rel, 1, true, []]);
     // Control: our own executable at the same name runs.
     rmTree(sb.path("hook-shim.sh"));
-    writeFileSync(sb.path("hook-shim.sh"), `#!/bin/sh\ntouch '${work}/'"$1"\n`, { mode: 0o700 });
+    renameSync(ours, sb.path("hook-shim.sh"));
     expect([rel, (await shell(sb, line, { env, cwd: work })).exitCode]).toEqual([rel, 0]);
+    renameSync(sb.path("hook-shim.sh"), ours);
     expect([rel, readdirSync(work)]).toEqual([rel, [entry]]);
     rmTree(join(work, entry));
   }

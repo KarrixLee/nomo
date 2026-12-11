@@ -9,7 +9,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProcessHygiene, isolatedTestEnv } from "../test/process-hygiene";
-import { installedIsCurrent } from "./bridge";
+import { installedIsCurrent, seamBridge } from "./bridge";
 
 const { spawnTestProcess } = createProcessHygiene();
 const driver = join(import.meta.dir, "../test/opencode-plugin-driver.ts");
@@ -286,5 +286,21 @@ describe("the installed engine on Windows", () => {
     expect(installedIsCurrent("2.5.8+codex.1 x", "2.5.8")).toBe(true);
     expect(installedIsCurrent("2.5.8 x", "0.0.0-dev")).toBe(true);
     expect(installedIsCurrent("0.0.1 x", "not a version")).toBe(true); // an unreadable own version: as before
+  });
+});
+
+// NOM-388: the NOMO_TEST_OPENCODE_BRIDGE seam takes a fully absolute path only, on either system.
+describe("the bridge seam", () => {
+  test("takes a fully absolute path only: no bare name, no relative path, no Windows drive-relative one", () => {
+    for (const ok of ["C:\\x\\bridge.exe", "c:/x/bridge.exe", "\\\\srv\\share\\bridge.exe", "\\\\?\\C:\\x\\bridge.exe"]) {
+      expect([ok, seamBridge(ok, true)]).toEqual([ok, true]);
+    }
+    for (const no of ["\\nomo.exe", "/nomo.exe", "C:nomo.exe", "nomo.exe", "x\\nomo.exe", "", undefined]) {
+      expect([no, seamBridge(no, true)]).toEqual([no, false]);
+    }
+    expect(seamBridge("/tmp/x/bridge", false)).toBe(true);
+    for (const no of ["bridge", "tmp/bridge", "./bridge", "C:\\x\\bridge.exe", ""]) {
+      expect([no, seamBridge(no, false)]).toEqual([no, false]);
+    }
   });
 });

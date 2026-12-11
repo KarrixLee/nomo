@@ -1332,7 +1332,8 @@ The behaviour suite is the release gate (three sequential runs per platform on C
 a case: `spec/README.md`. The golden vectors in `spec/vectors/` were generated from the TypeScript engine
 before the switch-over and are frozen fixtures now; `bun spec/gen-vectors.ts --check` checks their shape and
 that a Rust test still loads each one. The suite uses these test switches. Each does nothing unless set, and
-no real install sets them:
+no real install sets them. The engine reads every `NOMO_TEST_*` and `NOMO_*_TEST_*` one in a developer's build
+only (`NOMO_DEV_BUILD=1`, as `tools/dev-bin.sh` builds); a release engine reads them as unset (NOM-388):
 
 | Switch | Effect |
 | -- | -- |
@@ -1348,7 +1349,7 @@ no real install sets them:
 | `NOMO_TEST_NUMBERED_PROMPT=1` | the installer uses its numbered fallback prompt instead of the arrow picker |
 | `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | lower the Antigravity / Devin approval hold's deadline and entry cap |
 | `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | the OpenCode bridge logs each full helper check to `<file>` |
-| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's `bin/nomo-<platform>` |
+| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's `bin/nomo-<platform>` (an absolute `<bin>` only; anything else is ignored) |
 | `NOMO_TEST_HOSTNAME=<name>` | the hostname used when `config.json` has no machine name |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook pauses between confirming the helper and writing its outbox frame while `<file>` exists |
 | `NOMO_TEST_HOLD_GATE=<file>` | an approval hold pauses right before its first card POST while `<file>` exists (at most 10 s), so a case can land a signal between the stdin read and the card |

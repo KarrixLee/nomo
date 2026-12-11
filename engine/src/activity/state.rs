@@ -142,7 +142,11 @@ impl Zone {
     /// `/etc/localtime`; on Windows, `TZ`, else the zone Windows itself is set to (see [`Zone::system_with`]).
     pub fn system() -> Zone {
         let files = ZoneFiles::from_env(&crate::base::paths::process_env);
-        Zone::system_with(&files, std::env::var_os("TZ").is_some(), Timestamp::now())
+        Zone::system_with(
+            &files,
+            crate::base::paths::process_env("TZ").is_some(),
+            Timestamp::now(),
+        )
     }
 
     /// [`Zone::system`] over explicit sources.
@@ -274,7 +278,7 @@ fn read_small(path: &std::path::Path) -> Option<Vec<u8>> {
 
 /// The zoneinfo directory jiff's database reads: `TZDIR`, else the first of its default directories.
 fn zoneinfo_root() -> Option<std::path::PathBuf> {
-    let tzdir = std::env::var_os("TZDIR").map(std::path::PathBuf::from);
+    let tzdir = crate::base::paths::process_env("TZDIR").map(std::path::PathBuf::from);
     tzdir
         .into_iter()
         .chain(
