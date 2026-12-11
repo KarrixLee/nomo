@@ -114,6 +114,9 @@ jobs:
           # installs both (NOM-331). Built by the same cargo run (both are [[bin]] targets of engine/).
           cp engine/target/x86_64-pc-windows-msvc/release/nomo-desktop.exe out-desktop/nomo-desktop-windows-x86_64.exe
       - name: check
+        # Bounds the nomo-desktop --dev-build call below: a desktop without the flag starts its event loop and
+        # never exits, so the timeout is what fails it (NOM-388). The rest of the step takes seconds.
+        timeout-minutes: 5
         run: |
           f=out/nomo-windows-x86_64.exe
           tools/check-release-binary.sh "$f"
@@ -121,7 +124,8 @@ jobs:
           test "$("$f" --version)" = "$want"
           if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
           "$f" --entries | tr -d '\r' | grep -qx setup || { echo "$f --entries does not list setup (NOM-340)" >&2; exit 1; }
-          # Nomo Desktop too (NOM-388): exactly 1, so a file that cannot run, or a desktop without the flag, fails.
+          # Nomo Desktop too (NOM-388): exactly 1, so a file that cannot run fails; one without the flag would hang
+          # in its event loop, which the step's timeout-minutes fails.
           d=out-desktop/nomo-desktop-windows-x86_64.exe; rc=0; "$d" --dev-build || rc=$?
           test "$rc" = 1 || { echo "$d --dev-build exited $rc, not 1 (a release)" >&2; exit 1; }
           # NOM-369: built from the LF source tree CI tests (tools/check-shipped-binaries.sh checks it again on main).
@@ -316,6 +320,9 @@ jobs:
           env -u NOMO_DEV_BUILD tools/sign-macos.sh build out
           tools/sign-macos.sh assemble out out/nomo-desktop-macos-unsigned.zip
       - name: check
+        # Bounds the nomo-desktop --dev-build call below: a desktop without the flag starts its event loop and
+        # never exits, so the timeout is what fails it (NOM-388). The rest of the step takes seconds.
+        timeout-minutes: 5
         run: |
           want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
           test "$(lipo -archs out/nomo-darwin-arm64)" = arm64
@@ -330,7 +337,8 @@ jobs:
             if "$f" --dev-build; then echo "$f: a developer's build" >&2; exit 1; fi
             "$f" --entries | grep -qx setup || { echo "$f --entries does not list setup (NOM-340)" >&2; exit 1; }
           done
-          # Nomo Desktop too (NOM-388): exactly 1, so a file that cannot run, or a desktop without the flag, fails.
+          # Nomo Desktop too (NOM-388): exactly 1, so a file that cannot run fails; one without the flag would hang
+          # in its event loop, which the step's timeout-minutes fails.
           for f in $(printf '%s\n' $runnable | sed 's/nomo-darwin/nomo-desktop/'); do
             rc=0; "$f" --dev-build || rc=$?
             test "$rc" = 1 || { echo "$f --dev-build exited $rc, not 1 (a release)" >&2; exit 1; }

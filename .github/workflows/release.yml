@@ -174,7 +174,9 @@ jobs:
       # inner nomo is the nomo-darwin just signed (never re-signed).
       # ORDER (review F2): every step that holds a secret runs BEFORE the first step that executes anything the
       # build made (the `check` step runs nomo-darwin): build output never runs on this runner while a secret
-      # exists, or before one is decoded. The app checks below use codesign, stapler, cmp and ditto only.
+      # exists, or before one is decoded. The app check below also RUNS build output (`nomo-desktop --dev-build`,
+      # NOM-388); that is safe only because it comes after every secret step, so no step that holds a secret may
+      # ever be added after it.
       - name: Nomo Desktop.app and dmg (sign, notarise, staple)
         id: app
         continue-on-error: true
@@ -206,6 +208,8 @@ jobs:
         id: app-check
         if: ${{ steps.app.outcome == 'success' }}
         continue-on-error: true
+        # Bounds `nomo-desktop --dev-build`: a desktop without the flag would sit in its event loop (NOM-388).
+        timeout-minutes: 5
         run: |
           (cd out-app && shasum -a 256 -c nomo-desktop-macos.sha256)
           ditto -x -k out-app/nomo-desktop-macos.zip "$RUNNER_TEMP/app"

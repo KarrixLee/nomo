@@ -111,10 +111,19 @@ function engineName(): string | undefined {
   } catch { return undefined; }
 }
 
+/** Whether a `NOMO_TEST_OPENCODE_BRIDGE` value is a FULLY absolute path (NOM-388): not a bare name (looked up on
+ *  OpenCode's PATH) and not relative (resolved against whatever folder OpenCode runs in). On Windows that is a
+ *  drive (`C:\` or `C:/`) or a UNC or `\\?\` path; `isAbsolute` also accepts `\nomo.exe`, which is relative to
+ *  the current drive. Spelled out rather than `resolve(raw) === raw` so the rule is the same on every machine
+ *  the tests run on. */
+export function seamBridge(raw: string | undefined, windows = process.platform === "win32"): raw is string {
+  if (!raw) return false;
+  return windows ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(raw) : raw.startsWith("/");
+}
+
 /** The child's command line.
  *  - `NOMO_TEST_OPENCODE_BRIDGE=<binary>` (test seam: a unit test's fake bridge, or a case pointing at
- *    nothing) runs `<binary> opencode-bridge`. An absolute path only (NOM-388): a bare name would be looked up
- *    on OpenCode's PATH, a relative one against whatever folder OpenCode runs in. Anything else is ignored.
+ *    nothing) runs `<binary> opencode-bridge`. A fully absolute path only ([`seamBridge`], NOM-388).
  *  - Otherwise this plugin root's engine, started DIRECTLY — this is in-process JavaScript, so no shell
  *    sits in between (NOM-245): `<root>/bin/nomo-<platform> opencode-bridge`.
  *  - When that binary is missing or not executable, the launcher every hook used:
@@ -124,7 +133,7 @@ function engineName(): string | undefined {
  *    like any other (fail-open). */
 function bridgeArgv(): string[] {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
-  if (forced && isAbsolute(forced)) return [forced, "opencode-bridge"];
+  if (seamBridge(forced)) return [forced, "opencode-bridge"];
   const dist = dirname(fileURLToPath(import.meta.url));
   const root = join(dist, "..");
   const name = engineName();

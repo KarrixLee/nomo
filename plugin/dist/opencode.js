@@ -269,9 +269,14 @@ function engineName() {
     return;
   }
 }
+function seamBridge(raw, windows = process.platform === "win32") {
+  if (!raw)
+    return false;
+  return windows ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(raw) : raw.startsWith("/");
+}
 function bridgeArgv() {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
-  if (forced && isAbsolute(forced))
+  if (seamBridge(forced))
     return [forced, "opencode-bridge"];
   const dist = dirname(fileURLToPath(import.meta.url));
   const root = join(dist, "..");
