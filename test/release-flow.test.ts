@@ -450,6 +450,109 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     expect(at).toBeGreaterThan(names.indexOf("SHA256SUMS and BUILD_STAMP"));
     expect(at).toBeLessThan(names.indexOf("commit"));
   });
+
+  // NOM-341: the Windows installer is optional. Built after the core files, checked and attested in steps of its own.
+  type Step = { name?: string; id?: string; if?: string; uses?: string; run?: string; with?: Record<string, string>; "continue-on-error"?: boolean; "timeout-minutes"?: number };
+  const commitSteps = () => (wf.jobs.commit as unknown as { steps: Step[] }).steps;
+  const SETUP_DIR = "artifacts/nomo-desktop-setup-windows-x86_64";
+  /** release.yml's "Windows installer" step, run for real in a stand-in checkout; its exit code and outputs. */
+  async function installerCheck(artifact: "none" | "good" | "bad"): Promise<{ code: number; outputs: string; summary: string }> {
+    const step = commitSteps().find((s) => s.id === "installer")!;
+    const d = await mkdtemp(join(tmpdir(), "nomo-release-installer-"));
+    dirs.push(d);
+    if (artifact !== "none") {
+      await mkdir(join(d, SETUP_DIR), { recursive: true });
+      const exe = `Nomo-Desktop-Setup-${VERSION}.exe`;
+      await writeFile(join(d, SETUP_DIR, exe), "MZ setup");
+      const sum = sh(join(d, SETUP_DIR), ["sh", "-c", `shasum -a 256 ${exe} 2>/dev/null || sha256sum ${exe}`]).out.trim();
+      await writeFile(join(d, SETUP_DIR, "nomo-desktop-setup-windows-x86_64.sha256"), `${sum}\n`);
+      if (artifact === "bad") await writeFile(join(d, SETUP_DIR, exe), "MZ tampered");
+    }
+    const [outputs, summary] = [join(d, "out"), join(d, "summary")];
+    await writeFile(outputs, "");
+    await writeFile(summary, "");
+    // sha256sum stands in for coreutils' on a Mac (the runner is Linux).
+    await mkdir(join(d, "path"));
+    await writeFile(join(d, "path", "sha256sum"), '#!/bin/sh\nexec shasum -a 256 "$@"\n');
+    await chmod(join(d, "path", "sha256sum"), 0o755);
+    const path = process.platform === "darwin" ? `${join(d, "path")}:${process.env.PATH}` : process.env.PATH!;
+    const { code } = sh(d, ["bash", "-e", "-c", step.run!], { GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: summary, PATH: path });
+    return { code, outputs: await readFile(outputs, "utf8"), summary: await readFile(summary, "utf8") };
+  }
+
+  test("NOM-341: installer failed → core binaries still committed", async () => {
+    const steps = commitSteps();
+    const names = steps.map((s) => s.name ?? s.uses ?? "");
+    // The core steps never look at the installer and never wait on it.
+    for (const core of ["SHA256SUMS and BUILD_STAMP", "commit"]) {
+      const s = steps[names.indexOf(core)]!;
+      expect(s.if).toBeUndefined();
+      expect(s.run).not.toContain("setup");
+    }
+    const coreAttest = steps.find((s) => s.uses?.startsWith("actions/attest-build-provenance@") && !s.if)!;
+    expect(coreAttest.with!["subject-path"]).not.toContain("setup");
+    // The installer's own steps cannot fail the job, and sit between the core attestation and the commit.
+    const check = steps.findIndex((s) => s.id === "installer");
+    const attest = steps.findIndex((s) => s.name === "build provenance attestation (Windows installer)");
+    for (const i of [check, attest]) {
+      expect(steps[i]!["continue-on-error"]).toBe(true);
+      expect(i).toBeGreaterThan(steps.indexOf(coreAttest));
+      expect(i).toBeLessThan(names.indexOf("commit"));
+    }
+    // No installer artifact (release-build.yml's installer steps failed): exit 0, a warning, nothing to attest.
+    const none = await installerCheck("none");
+    expect(none.code).toBe(0);
+    expect(none.outputs).not.toContain("ok=true");
+    expect(none.summary).toContain("No Windows installer");
+    // A broken one fails only its own (continue-on-error) step, and is not attested.
+    const bad = await installerCheck("bad");
+    expect(bad.code).not.toBe(0);
+    expect(bad.outputs).not.toContain("ok=true");
+    // release-build.yml: the installer is built, tested and uploaded after every core upload, on a 10-minute clock,
+    // never able to fail the job, and uploaded only when its test passed.
+    const rb = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as { jobs: Record<string, { steps: Step[] }> };
+    const win = Object.values(rb.jobs).find((j) => j.steps.some((s) => s.id === "installer"))!.steps;
+    const uploads = win.map((s, i) => [s, i] as const).filter(([s]) => s.uses?.startsWith("actions/upload-artifact@"));
+    const setupUpload = uploads.find(([s]) => s.with!.name === "nomo-desktop-setup-windows-x86_64")!;
+    const lastCore = Math.max(...uploads.filter(([s]) => s !== setupUpload[0]).map(([, i]) => i));
+    for (const id of ["installer", "installer-test"]) {
+      const i = win.findIndex((s) => s.id === id);
+      expect(i).toBeGreaterThan(lastCore);
+      expect(win[i]!["continue-on-error"]).toBe(true);
+      expect(win[i]!["timeout-minutes"]).toBe(10);
+    }
+    expect(setupUpload[0].if).toBe("${{ steps.installer-test.outcome == 'success' }}");
+    expect(setupUpload[0]["continue-on-error"]).toBe(true);
+    expect(win.find((s) => s.name === "no installer")!.run).toContain("::warning");
+  });
+
+  test("NOM-341: a [spec-gate] run still fails without the installer (ci.yml's optional-artifacts)", () => {
+    type Job = { needs?: string; strategy?: { matrix?: { artifact?: string[] } }; steps: Step[] };
+    const ci = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8")) as { jobs: Record<string, Job> };
+    const job = ci.jobs["optional-artifacts"]!;
+    expect(job.needs).toBe("release-build-dry-run");
+    expect(job.strategy!.matrix!.artifact).toContain("nomo-desktop-setup-windows-x86_64");
+    const dl = job.steps.find((s) => s.uses?.startsWith("actions/download-artifact@"))!;
+    expect(dl.uses).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/);
+    expect(dl.with!.name).toBe("${{ matrix.artifact }}");
+    expect(job.steps.some((s) => s["continue-on-error"])).toBe(false);
+  });
+
+  test("NOM-341: installer present → checked + attested", async () => {
+    const good = await installerCheck("good");
+    expect(good.code).toBe(0);
+    expect(good.outputs).toContain("ok=true");
+    expect(good.summary).toContain("Windows installer:");
+    const attest = commitSteps().find((s) => s.name === "build provenance attestation (Windows installer)")!;
+    expect(attest.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
+    expect(attest.with!["subject-path"]).toBe(`${SETUP_DIR}/Nomo-Desktop-Setup-*.exe`);
+    // Its `if:` with the check's output and GitHub's hashFiles stood in: attested only when checked and present.
+    const runIf = (ok: string, present: boolean) =>
+      new Function("steps", "hashFiles", `return (${expr(attest.if)});`)({ installer: { outputs: { ok } } }, () => (present ? "abc" : "")) as boolean;
+    expect(runIf("true", true)).toBe(true);
+    expect(runIf("", true)).toBe(false);
+    expect(runIf("true", false)).toBe(false);
+  });
   test("gate needs the marker job, and every later job needs gate", () => {
     expect(wf.jobs.gate!.needs).toBe("marker");
     expect(wf.jobs.build!.needs).toBe("gate");

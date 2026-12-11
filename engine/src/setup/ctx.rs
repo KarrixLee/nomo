@@ -71,6 +71,9 @@ pub struct Ctx {
     pub approvals: Option<OnOff>,
     /// `--from <plugin folder>`: fill `~/.nomo` from the Nomo app's own copy instead of git.
     pub from: Option<String>,
+    /// `--sha256 <engine>,<companion>`: what the Windows installer checks its two bundled files against
+    /// (`windows::expected_hashes`), in place of the npx bootstrap's `NOMO_AI_SHA256`.
+    pub hashes: Option<String>,
     pub home: String,
     /// `~/.nomo`.
     pub checkout: String,
@@ -115,6 +118,7 @@ impl Ctx {
             git_ref: None,
             approvals: None,
             from: None,
+            hashes: None,
             checkout: format!("{home}/.nomo"),
             home,
             runner,

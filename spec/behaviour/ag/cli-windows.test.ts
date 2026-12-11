@@ -149,7 +149,7 @@ spec("BS-AG-809", "installer on Windows: each copy is checked in the install fol
   // Hashes that are not two SHA-256s are refused, never read as "unchecked".
   const odd = await sb.exec([p.engine, "setup", "--yes"], { env: { ...p.env, NOMO_AI_SHA256: "not-a-hash" } });
   expect(odd.exitCode).toBe(1);
-  expect(odd.stderr).toContain("nomo-ai: Nomo — FAILED\n  NOMO_AI_SHA256 is not two SHA-256s, so the files cannot be checked. Run the bootstrap again.\n");
+  expect(odd.stderr).toContain("nomo-ai: Nomo — FAILED\n  NOMO_AI_SHA256 (or --sha256) is not two SHA-256s, so the files cannot be checked. Run the bootstrap or the installer again.\n");
 
   const dry = await sb.exec([p.engine, "setup", "uninstall", "--dry-run"], { env: p.env });
   expect(dry.exitCode).toBe(0);
