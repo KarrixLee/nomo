@@ -1,10 +1,11 @@
 //! What one `nomo setup` run knows: its flags, where things live, how it prints, and the plumbing every part
 //! shares (running a program, a read-only git query, program lookups).
 
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::agents::{AgentId, Status};
+use super::agents::{AgentId, Failure, Status};
 use super::out::Out;
 use super::style::Style;
 use crate::base::paths::{home_text, process_env};
@@ -187,6 +188,30 @@ impl Ctx {
         find_program(name, &process_env).is_ok()
     }
 
+    /// The folder of a Git that works here, or `None` (NOM-400): Claude Code and Codex clone their marketplace
+    /// with it, and `~/.nomo` is a clone. Checked BEFORE their step, not read from their error, whose English
+    /// wording is theirs to change. [`find_program`] also looks in Git for Windows' install folders, so a Git
+    /// installed after Nomo Desktop started (its `PATH` is from before) is found; see [`path_with`].
+    pub fn git_folder() -> Option<PathBuf> {
+        let git = find_program("git", &process_env).ok()?;
+        #[cfg(target_os = "macos")]
+        if git == Path::new("/usr/bin/git") && !apple_git_installed() {
+            return None;
+        }
+        git.parent().map(Path::to_path_buf)
+    }
+
+    /// For a leg whose agent runs Git itself (Claude Code, Codex): the `PATH` to hand it ([`path_with`]; `None`
+    /// keeps this process's).
+    ///
+    /// # Errors
+    ///
+    /// No Git that works here: [`Failure::needs_git`], naming `who`.
+    pub fn path_for_git(who: &str) -> Result<Option<OsString>, Failure> {
+        let git = Self::git_folder().ok_or_else(|| Failure::needs_git(who))?;
+        Ok(path_with(&git))
+    }
+
     pub fn exists(path: &str) -> bool {
         Path::new(path).exists()
     }
@@ -270,6 +295,9 @@ impl Ctx {
         command.args(args);
         if let Some(dir) = opts.cwd {
             command.current_dir(dir);
+        }
+        if let Some(path) = opts.path {
+            command.env("PATH", path);
         }
         if opts.quiet {
             command.stdout(Stdio::null()).stderr(Stdio::null());
@@ -407,4 +435,89 @@ pub struct RunOpts<'a> {
     pub cwd: Option<&'a str>,
     /// Its output is noise (the short command's package manager): thrown away.
     pub quiet: bool,
+    /// The child's `PATH`, when it is not this process's ([`path_with`]).
+    pub path: Option<&'a OsStr>,
+}
+
+/// macOS: `/usr/bin/git` is only a stand-in until Apple's command line tools (or Xcode) are there, and fails
+/// until then. `xcode-select -p` names the active developer folder without the install prompt running git would
+/// show; its `usr/bin/git` must be there too (tools deleted by hand leave the setting behind). Not covered by
+/// the spec suite: its sandbox always finds a git of its own first.
+#[cfg(target_os = "macos")]
+fn apple_git_installed() -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(out) = Command::new("/usr/bin/xcode-select")
+        .arg("-p")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    let dir = Path::new(OsStr::from_bytes(out.stdout.trim_ascii_end()));
+    out.status.success() && dir.is_absolute() && dir.join("usr/bin/git").is_file()
+}
+
+/// This process's `PATH` with `dir` added at the end, for an agent that looks up Git itself; `None` leaves the
+/// child's `PATH` as it is: `PATH` already holds `dir`, or cannot be read (unset, or not UTF-8: never replaced by
+/// a guess). Git for Windows adds its folder to `PATH` for programs started AFTER it, so Nomo Desktop, running
+/// since sign-in, hands the old one on: without this, "Try again" after installing Git would fail the same way
+/// (NOM-400). At the end, so nothing the user's own `PATH` picks changes.
+fn path_with(dir: &Path) -> Option<OsString> {
+    path_with_in(process_env("PATH").as_deref().map(OsStr::new), dir)
+}
+
+fn path_with_in(path: Option<&OsStr>, dir: &Path) -> Option<OsString> {
+    let path = path?;
+    if std::env::split_paths(path).any(|entry| entry == dir) {
+        return None;
+    }
+    // An empty entry means the current folder (security review F3, `base/program.rs`): dropped, never handed on.
+    let entries = std::env::split_paths(path).filter(|entry| !entry.as_os_str().is_empty());
+    // Only a folder holding the separator (or a quote, on Windows) cannot be joined: Claude Code then says why.
+    std::env::join_paths(entries.chain(std::iter::once(dir.to_path_buf()))).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Git found outside `PATH` (installed after Nomo Desktop started) goes at its end; one already there adds nothing.
+    #[test]
+    fn path_with_adds_gits_folder_once_at_the_end() {
+        let (a, b, git) = if cfg!(windows) {
+            (r"C:\a", r"C:\b", r"C:\Program Files\Git\cmd")
+        } else {
+            ("/a", "/b", "/opt/git/bin")
+        };
+        let path = std::env::join_paths([a, b]).unwrap();
+        let joined = path_with_in(Some(&path), Path::new(git)).unwrap();
+        assert_eq!(
+            std::env::split_paths(&joined).collect::<Vec<_>>(),
+            [a, b, git].map(PathBuf::from)
+        );
+        assert_eq!(path_with_in(Some(&joined), Path::new(git)), None);
+        assert_eq!(path_with_in(Some(&path), Path::new(b)), None);
+    }
+
+    /// An empty `PATH`, or an empty entry in one, never reaches the child: it would mean the current folder.
+    /// An unreadable `PATH` (unset, not UTF-8) is left alone rather than replaced by Git's folder alone.
+    #[test]
+    fn path_with_drops_empty_entries_and_leaves_an_unreadable_path_alone() {
+        let (a, git) = if cfg!(windows) {
+            (r"C:\a", r"C:\Program Files\Git\cmd")
+        } else {
+            ("/a", "/opt/git/bin")
+        };
+        let git_only = path_with_in(Some(OsStr::new("")), Path::new(git)).unwrap();
+        assert_eq!(git_only, OsStr::new(git));
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let gappy = format!("{sep}{a}{sep}{sep}");
+        let joined = path_with_in(Some(OsStr::new(&gappy)), Path::new(git)).unwrap();
+        assert_eq!(
+            std::env::split_paths(&joined).collect::<Vec<_>>(),
+            [a, git].map(PathBuf::from)
+        );
+        assert_eq!(path_with_in(None, Path::new(git)), None);
+    }
 }

@@ -73,7 +73,7 @@ spec("BS-AG-78", "installer: a ~/.nomo that is not a git checkout, or no git at 
   rmSync(`${sb.binDir}/git`);
   const noGit = await cli.run(["--opencode", "-y", "--no-global"], { env: { PATH: sb.binDir } });
   expect(noGit.exitCode).toBe(1);
-  expect(noGit.stderr).toContain("  `git` is not on PATH\n");
+  expect(noGit.stderr).toContain("  Git isn't installed on this computer, and setting up OpenCode needs it\n");
 });
 
 spec("BS-AG-79", "installer: an existing checkout on a branch is fast-forwarded before the leg's installer runs; a failed pull stops it", INSTALLER, async (sb) => {

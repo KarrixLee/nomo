@@ -30,7 +30,7 @@ use nomo::base::paths::StatePaths;
 use nomo::base::trace::TraceFile;
 use nomo::base::version::PLUGIN_VERSION;
 use nomo::base::watch::{Files, FolderWatch};
-use nomo::desktop::agents::{self, Outcome, PerAgent, Start, Which};
+use nomo::desktop::agents::{self, Failed, Outcome, PerAgent, Start, Which};
 use nomo::desktop::login_item::LoginItemOs;
 use nomo::desktop::menu::{self, Approvals, Busy, Entry, Link, Login, View};
 use nomo::helper::ownership::detached_command;
@@ -417,6 +417,17 @@ fn act(id: &str) {
             "help" => nomo::commands::pair::browser_program().map_or(Ok(()), |browser| {
                 run_in_background(detached_command(&browser, &[HELP_URL]))
             }),
+            // An agent that needs Git (NOM-400). Windows: Git for Windows' download page.
+            #[cfg(windows)]
+            "get-git" => nomo::commands::pair::browser_program().map_or(Ok(()), |browser| {
+                run_in_background(detached_command(&browser, &[menu::GET_GIT_PAGE]))
+            }),
+            // macOS: the system's own prompt to install Apple's command line tools, which hold Git.
+            #[cfg(target_os = "macos")]
+            "get-git" => run_in_background(detached_command(
+                Path::new("/usr/bin/xcode-select"),
+                &["--install"],
+            )),
             // macOS: offered only when the app cannot update itself where it is (`menu::Facts::update_by_hand`).
             #[cfg(target_os = "macos")]
             "update" => nomo::commands::pair::browser_program().map_or(Ok(()), |browser| {
@@ -599,7 +610,8 @@ fn run_setup(
             Ok((agent, outcome, error)) => {
                 let why = error.as_deref().unwrap_or(match outcome {
                     Outcome::SetUp => "set up",
-                    Outcome::Failed => "failed",
+                    Outcome::Failed(Failed::Plain) => "failed",
+                    Outcome::Failed(Failed::NeedsGit) => "needs git",
                     Outcome::Other => "left as it was",
                 });
                 note(trace, &format!("setup-{}", agent.id()), why);
@@ -626,7 +638,7 @@ fn run_setup(
         );
         for (agent, _) in ALL.into_iter().zip(running).filter(|(_, r)| *r) {
             if !results.iter().any(|(answered, _)| *answered == agent) {
-                results.push((agent, Outcome::Failed));
+                results.push((agent, Outcome::Failed(Failed::Plain)));
             }
         }
     }
@@ -661,11 +673,13 @@ fn build_menu(view: View) -> Menu {
             Entry::Submenu {
                 text,
                 enabled,
-                item,
+                items,
             } => {
                 let submenu = Submenu::new(text, enabled);
-                // A muda append fails only for an item already in another menu, which these never are.
-                let _ = submenu.append(native(item).as_ref());
+                for item in items {
+                    // A muda append fails only for an item already in another menu, which these never are.
+                    let _ = submenu.append(native(item).as_ref());
+                }
                 Box::new(submenu)
             }
         };
@@ -781,7 +795,7 @@ mod tests {
             results,
             [
                 (AgentId::Claude, Outcome::SetUp),
-                (AgentId::Codex, Outcome::Failed)
+                (AgentId::Codex, Outcome::Failed(Failed::Plain))
             ]
         );
         let traced = std::fs::read_to_string(trace_path).unwrap();
