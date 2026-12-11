@@ -454,8 +454,9 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    the signed, notarised `nomo-desktop-macos.dmg` and `nomo-desktop-macos.zip` (kept 90 days). If the run
    warned "No Mac app in this release" (an Apple rejection or an `hdiutil` failure on the leg whose
    `nomo-darwin` was committed), the engines shipped without it: read that leg's Nomo Desktop.app step, fix,
-   and run the release workflow again. Otherwise download it (`gh run download <run-id> -n nomo-desktop-macos`),
-   check it against the committed sums (`shasum -a 256 -c plugin/bin/nomo-desktop-macos.sha256`, run beside
+   and run the release workflow again. The same holds for "Mac app not attested" (the app's attestation or its
+   Sigstore call failed): the engines are committed and attested, the app's sums are not. Otherwise download it
+   (`gh run download <run-id> -n nomo-desktop-macos`), check it against the committed sums (`shasum -a 256 -c plugin/bin/nomo-desktop-macos.sha256`, run beside
    the two files) and against the attestation, with the same strict identity `tools/sign-update.sh` uses
    (`<built>` is the commit the run built, the parent of its binary commit):
 
