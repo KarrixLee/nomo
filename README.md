@@ -904,8 +904,9 @@ section is what runs and how it is kept safe.
 - **Self-update** (`npx nomo-ai update`, NOM-368). Nomo Desktop updates itself only from a file signed by
   the owner's key (ECDSA P-256). The public keys are compiled into
   [`engine/src/desktop/update_keys.rs`](engine/src/desktop/update_keys.rs) (`MAIN_KEY`, `BACKUP_KEY`).
-  **While they are all-zero placeholders, self-update is off**: `npx nomo-ai update` says self-update is
-  not set up yet and makes no network call. With real keys, Nomo Desktop checks 5 to 30 minutes after it
+  The owner's main key is in since 2.5.8; the backup slot is empty (all zeros, which verifies nothing). A
+  build with an all-zero main key has self-update off: `npx nomo-ai update` says self-update is not set up
+  yet and makes no network call. With the key, Nomo Desktop checks 5 to 30 minutes after it
   starts, then about once a day, only while no session is busy. It fetches the signed file from
   `nomo.gg`, then `raw.githubusercontent.com`, follows no redirect, and checks the signature before
   reading the file. It refuses an older signed file than one it already verified. Each program it offers
@@ -1025,7 +1026,7 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   unpaired, it is not added again by itself (macOS reports "allowed, then switched off" the same way); tick
   it in the menu.
   **Mac self-update** (NOM-341). `Nomo Desktop.app` updates itself through the same signed file and keys as
-  Windows (off while the keys are placeholders, as there), from `update/v1/macos-universal.signed`. The app's
+  Windows, from `update/v1/macos-universal.signed`. The app's
   zip comes from the release tag on GitHub (the one download that follows a redirect, and only over HTTPS to
   GitHub's own hosts), installed only when its size and SHA-256 match the signed ones. The app inside must
   pass `codesign --verify --strict` as a Developer ID app of team `H79Y35YW74` with the identifier

@@ -500,8 +500,8 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    for a release that ships Nomo Desktop, only after [Publish the downloads](#publish-the-downloads) is done.
    Push the tag first (`git push origin v<version>`) and merge with a merge commit, not a squash, so
    `main` contains the tag: `tools/check-publish.ts` refuses otherwise.
-9. Once a release carries the owner's self-update keys: sign and publish Nomo Desktop's self-update file
-   ([Self-update file](#self-update-file-go-live)). Until then there is nothing to sign.
+9. Sign and publish Nomo Desktop's self-update file ([Self-update file](#self-update-file-go-live)). Every
+   release from 2.5.8 carries the owner's self-update key.
 
 The jobs (review F2: building and signing never share a job, NOM-231):
 
@@ -527,7 +527,7 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
     (Git Bash; the C runtime linked in, so no Visual C++ Redistributable), the same checks, and no
     `vcruntime`/`msvcp` DLL named in the file. **Unsigned** until NOM-324 (Authenticode, OV certificate):
     release.yml marks where that signing job goes (`TODO(NOM-324)`).
-    Its `update keys` step asks the exe whether it carries the owner's self-update key (NOM-368, see
+    Its `update keys` step fails an exe without the owner's self-update key (NOM-368, see
     [Self-update keys](#self-update-keys)). Its `desktop links no AWS-LC` step fails a Nomo Desktop that
     carries AWS-LC (NOM-371: only `nomo.exe` verifies and downloads).
   - **size-budget:** the Windows exe may be at most the Linux x86_64 file plus 1 MB, and Nomo Desktop at most
@@ -660,41 +660,36 @@ KarrixLee/nomo/.github/workflows/release.yml`.
 ### Self-update keys
 
 Nomo Desktop on Windows updates itself (`nomo update`, NOM-368) only from a file signed with the owner's key.
-The public keys are compiled into `engine/src/desktop/update_keys.rs` (`MAIN_KEY`, `BACKUP_KEY`). Until the
-owner makes them (the one-time steps in PR #124), both are all-zero placeholders. `nomo update` then answers
-"not configured" and makes no network call.
+The public keys are compiled into `engine/src/desktop/update_keys.rs` (`MAIN_KEY`, `BACKUP_KEY`).
 
-The release build checks which it is. `nomo --update-keys` prints `placeholder` (all zeros), `configured` (a
-real P-256 point), or `invalid` (anything else: a mistyped paste), and the `update keys` step of
-`release-build.yml`'s windows job reads it. `invalid` fails the build in either mode. The switch `NOMO_UPDATE_KEYS`, at the top of
-`release-build.yml`, says what a placeholder means:
+- **Main key:** made in the owner's Mac's Secure Enclave with `tools/update-key` on 2026-12-12 (the steps in
+  PR #124), in since 2.5.8. SHA-256 of its 65 bytes:
+  `ee5497ea54eadc798393ba833a5ba7d1db3b300cbdb5782d30b56cd5f4ebd317`. The unit test
+  `the_main_key_is_the_owners` pins it: "a real point" is not "the owner's point", and the test catches a valid
+  key that is not his.
+- **Backup key:** none yet. Its slot is all zeros, which is not a point on the curve, so it verifies nothing.
+  One can be added later (PR #124, part B), in a release signed by the main key; pin its fingerprint the
+  same way.
 
-| `NOMO_UPDATE_KEYS` | Placeholder key | Owner's key |
-| -- | -- | -- |
-| `warn` (2.5.8) | passes, with a "Self-update is off" warning on the run's summary page | passes |
-| `required` | **the build fails** | passes |
+The release build checks the main key. `nomo --update-keys` prints `configured` (a real P-256 point),
+`placeholder` (all zeros) or `invalid` (anything else: a mistyped paste), and the `update keys` step of
+`release-build.yml`'s windows job passes only `configured`. `NOMO_UPDATE_KEYS: required`, at the top of
+`release-build.yml`, is the only value the step takes. The old `warn` mode (a placeholder passed with a
+warning, for a 2.5.8 before the key) is gone: never bring it back. A release that lost the key, say through
+a merge that brings back the zeros, would leave installed copies unable to update, with no error at release
+time.
 
-- **Why `warn` for 2.5.8:** the owner may ship 2.5.8 before the key ceremony and start self-update in 2.5.9.
-  A placeholder build is inert, not unsafe. An all-zero point is not a valid key, so nothing can verify, and
-  `nomo update` stops before any network call. It is only useless.
-- **What `required` prevents:** a later release that loses the keys (say, a merge that brings back the
-  zeros). Installed copies would then never update again, with no error at release time.
-- **When the keys land:** set `NOMO_UPDATE_KEYS: required` in the same PR that pastes the public keys, and
-  never set it back. That PR also adds a unit test that pins each pasted key's fingerprint (the SHA-256 of
-  its 65 bytes, as `update-key public` printed it at the ceremony): "a real point" is not "the owner's
-  point", and the test is what catches a valid key that is not his. Only the main key is checked. The backup
-  key is optional, and an all-zero backup key verifies nothing.
-- **Before the keys exist:** check one real attestation. The first `release/2.5.8` run after #137 attests its
+- **Before the first signing:** check one real attestation. The first `release/2.5.8` run after #137 attests its
   binaries; on a clean checkout of that branch, run
   `gh attestation verify plugin/bin/nomo-windows-x86_64.exe --repo KarrixLee/nomo --cert-identity https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/2.5.8 --source-ref refs/heads/release/2.5.8 --source-digest "$(git rev-parse <binaries commit>^)" --deny-self-hosted-runners`.
   It must pass, so the first real signing does not find a broken attestation step.
-- The test-key check (`tools/check-release-binary.sh`, NOM-368 L8) runs whatever the switch says.
+- The test-key check (`tools/check-release-binary.sh`, NOM-368 L8) runs on every release build.
 - When self-update goes live, the privacy page gets its line (nomo-site `website/privacy/index.html`,
   NOM-368 L6): the updater's requests carry no Nomo ids and no pairing data.
 
 ### Self-update file (go-live)
 
-Do this for each release once releases carry the owner's keys. Do it after step 8 of
+Do this for each release from 2.5.8 (the first with the owner's key). Do it after step 8 of
 [Each release](#each-release): `main` merged with a merge commit, the signed tag pushed, npm published. The
 signed file names a version whose binaries must already be on GitHub at its tag, so never sign earlier.
 

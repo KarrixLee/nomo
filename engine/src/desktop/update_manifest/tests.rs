@@ -246,7 +246,7 @@ fn only_a_trusted_key_counts() {
 }
 
 #[test]
-fn the_placeholder_keys_verify_nothing_and_a_release_build_has_no_test_key() {
+fn the_release_keys_refuse_a_test_signed_file_and_hold_no_test_key() {
     let signed = envelope(&test_signer(), &good_json());
     assert_eq!(
         open(&signed, &[MAIN_KEY, BACKUP_KEY], W),
@@ -268,9 +268,25 @@ fn only_a_real_p256_point_counts_as_a_configured_key() {
     let mut compressed = DEV_TEST_KEY.point;
     compressed[0] = 0x02;
     assert!(!is_p256_point(&compressed), "not the uncompressed form");
-    // This tree still carries the placeholder, so both say so (the key PR flips them, with a test pinning the key).
-    assert!(main_key_is_placeholder());
-    assert!(!release_keys_configured());
+    // This tree carries the owner's main key (`the_main_key_is_the_owners` pins which one).
+    assert!(!main_key_is_placeholder());
+    assert!(release_keys_configured());
+    assert!(
+        !is_p256_point(&BACKUP_KEY.point),
+        "no backup key yet: its slot verifies nothing"
+    );
+}
+
+/// "A real point" is not "the owner's point": the SHA-256 of the main key's 65 bytes, as `update-key create`
+/// printed the key at the ceremony (2026-12-12). A changed or swapped main key fails here.
+#[test]
+fn the_main_key_is_the_owners() {
+    use sha2::{Digest as _, Sha256};
+    assert_eq!(
+        crate::crypto::hex(&Sha256::digest(MAIN_KEY.point)),
+        "ee5497ea54eadc798393ba833a5ba7d1db3b300cbdb5782d30b56cd5f4ebd317"
+    );
+    assert_eq!(MAIN_KEY.name, "main");
 }
 
 #[test]

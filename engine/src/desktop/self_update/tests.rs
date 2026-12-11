@@ -545,25 +545,25 @@ fn a_redirect_to_another_host_is_not_followed() {
     assert_eq!(paths_asked(&elsewhere_hits), Vec::<String>::new());
 }
 
-/// Where update files come from. A release build: nothing while the owner key is a placeholder, the seam
-/// never read, the test key never trusted. A developer's build: nothing without the seam (the update file never
-/// comes from the real hosts), and with it only that URL, only the test key. No source: the run stops before
+/// Where update files come from. A release build: the real hosts with the owner's keys (nothing while the main
+/// key is a placeholder), the seam never read, the test key never trusted. A developer's build: nothing without
+/// the seam (the update file never comes from the real hosts), and with it only that URL, only the test key. No source: the run stops before
 /// anything.
 #[test]
 fn the_source_is_the_release_or_a_developers_seam_never_both() {
     let seam = |name: &str| (name == MANIFEST_URL_VAR).then(|| "http://127.0.0.1:9/u".to_owned());
     let none = |_: &str| None;
     assert!(
-        !manifest::release_keys_configured(),
-        "the owner's key landed: this test and PR 4's release check change with it"
+        manifest::release_keys_configured(),
+        "the owner's main key is in"
     );
     // The build's own choice: tests build as a release unless `NOMO_DEV_BUILD=1` is set.
     let expected = if crate::hook::shim_upkeep::DEV_BUILD {
-        Some(vec!["http://127.0.0.1:9/u".to_owned()])
+        vec!["http://127.0.0.1:9/u".to_owned()]
     } else {
-        None
+        Platform::THIS.manifest_urls().map(str::to_owned).to_vec()
     };
-    assert_eq!(Source::from_env(&seam).map(|s| s.urls), expected);
+    assert_eq!(Source::from_env(&seam).map(|s| s.urls), Some(expected));
     assert!(Source::release(false).is_none());
     assert!(!manifest::release_keys().contains(&DEV_TEST_KEY));
     // Once the owner's key is in: the real hosts, HTTPS only, the owner's keys only.
