@@ -122,6 +122,7 @@ impl Ctx {
         } else {
             crate::commands::NOMO_AI
         };
+        // Set by our own bootstrap (bin/nomo-ai.mjs), with NOMO_AI_RUNTIME and the NOMO_AI_*SHA256 sums.
         let invoked = if process_env("NOMO_AI_INVOKED").as_deref() == Some("nomo") {
             "nomo"
         } else {

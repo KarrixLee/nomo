@@ -37,13 +37,18 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(tag: &str) -> Self {
+    /// `None` in a release-kind build, so these tests pass there without running: the fast seams work in a
+    /// developer's build only (NOM-389). CI runs them as `NOMO_DEV_BUILD=1 cargo test --test companion`.
+    fn new(tag: &str) -> Option<Self> {
+        if !nomo::hook::shim_upkeep::DEV_BUILD {
+            return None;
+        }
         let sandbox = support::Sandbox::new(&format!("companion-{tag}"));
-        Rig {
+        Some(Rig {
             paths: StatePaths::at(sandbox.cc().to_path_buf()),
             children: Vec::new(),
             sandbox,
-        }
+        })
     }
 
     fn pair(&self) {
@@ -162,7 +167,9 @@ fn gone(pid: u32) -> bool {
 /// hard, and quitting the companion leaves the helper running (never signalled) until it idles out.
 #[test]
 fn the_companion_keeps_the_helper_running_and_quitting_it_stops_nothing() {
-    let mut rig = Rig::new("keep");
+    let Some(mut rig) = Rig::new("keep") else {
+        return;
+    };
     rig.pair();
     let companion = rig.start_companion();
     assert!(
@@ -205,7 +212,9 @@ fn the_companion_keeps_the_helper_running_and_quitting_it_stops_nothing() {
 /// Unpaired: nothing is started until a pairing appears; an unpair (the helper exits at once) is not undone.
 #[test]
 fn an_unpaired_companion_starts_nothing() {
-    let mut rig = Rig::new("unpaired");
+    let Some(mut rig) = Rig::new("unpaired") else {
+        return;
+    };
     rig.start_companion();
     std::thread::sleep(PAST_GRACE);
     assert_eq!(rig.helper(), None, "a helper was started while unpaired");
@@ -235,7 +244,9 @@ fn an_unpaired_companion_starts_nothing() {
 /// it lets go.
 #[test]
 fn the_helper_idles_out_only_without_a_companion() {
-    let mut rig = Rig::new("rule");
+    let Some(mut rig) = Rig::new("rule") else {
+        return;
+    };
     rig.pair();
     let claim = nomo::desktop::claim_companion(&rig.paths);
     assert!(claim.is_ok());
@@ -260,7 +271,9 @@ fn the_helper_idles_out_only_without_a_companion() {
 /// nothing starts it again.
 #[test]
 fn a_companion_killed_hard_lets_the_helper_idle_out() {
-    let mut rig = Rig::new("killed");
+    let Some(mut rig) = Rig::new("killed") else {
+        return;
+    };
     rig.pair();
     let companion = rig.start_companion();
     assert!(eventually(SOON, || rig.helper().is_some()));
@@ -290,7 +303,9 @@ fn the_companion_finds_the_engine_beside_itself() {
 /// exclusively, as a reset holds it, the blame goes to another reset.
 #[test]
 fn reset_gives_up_on_a_stuck_holder_of_the_reset_lock() {
-    let mut rig = Rig::new("reset-stuck");
+    let Some(mut rig) = Rig::new("reset-stuck") else {
+        return;
+    };
     rig.pair();
     rig.start_companion();
     assert!(eventually(SOON, || rig.helper().is_some()));
@@ -338,7 +353,9 @@ fn reset_gives_up_on_a_stuck_holder_of_the_reset_lock() {
 /// replays the frames reset is clearing and no second activity scan writes beside reset's.
 #[test]
 fn reset_and_the_companion_take_turns() {
-    let mut rig = Rig::new("reset");
+    let Some(mut rig) = Rig::new("reset") else {
+        return;
+    };
     rig.pair();
     rig.start_companion();
     assert!(eventually(SOON, || rig.helper().is_some()));
@@ -395,7 +412,9 @@ fn reset_and_the_companion_take_turns() {
 /// hook replaces it ONCE with a helper in its own, and the companion keeps that one: no fight.
 #[test]
 fn a_hook_replaces_a_helper_the_companion_started_once() {
-    let mut rig = Rig::new("handover");
+    let Some(mut rig) = Rig::new("handover") else {
+        return;
+    };
     rig.pair();
     rig.start_companion();
     assert!(eventually(SOON, || rig.helper().is_some()));
@@ -437,7 +456,9 @@ fn a_hook_replaces_a_helper_the_companion_started_once() {
 /// stand-in that does what one does: wait for the lock, then write its pidfile.
 #[test]
 fn a_newer_helper_wins_and_the_companion_does_not_fight_it() {
-    let mut rig = Rig::new("update");
+    let Some(mut rig) = Rig::new("update") else {
+        return;
+    };
     rig.pair();
     rig.start_companion();
     assert!(eventually(SOON, || rig.helper().is_some()));
@@ -484,7 +505,9 @@ fn a_newer_helper_wins_and_the_companion_does_not_fight_it() {
 /// under load (the companion took the dying helper for its successor and never started one).
 #[test]
 fn a_helper_still_exiting_after_it_let_go_of_its_lock_is_not_a_successor() {
-    let mut rig = Rig::new("exiting");
+    let Some(mut rig) = Rig::new("exiting") else {
+        return;
+    };
     rig.pair();
     rig.start_companion();
     assert!(eventually(SOON, || rig.helper().is_some()));
@@ -527,7 +550,9 @@ fn a_helper_still_exiting_after_it_let_go_of_its_lock_is_not_a_successor() {
 /// `START_WAIT` (20 s, longer than [`SOON`]) or for good. The stand-in lets go at once and exits 3 s later.
 #[test]
 fn a_start_takes_a_helper_that_let_go_of_its_lock_for_gone() {
-    let mut rig = Rig::new("letgo");
+    let Some(mut rig) = Rig::new("letgo") else {
+        return;
+    };
     rig.pair();
     let pidfile = rig.paths.watchdog_pid();
     let lock = instance_lock_path(&pidfile);
@@ -560,7 +585,9 @@ fn a_start_takes_a_helper_that_let_go_of_its_lock_for_gone() {
 /// the lock once it let go. The helper is left running throughout.
 #[test]
 fn a_newer_companion_takes_over_from_an_older_one() {
-    let mut rig = Rig::new("takeover");
+    let Some(mut rig) = Rig::new("takeover") else {
+        return;
+    };
     rig.pair();
     let old = rig.start_companion();
     let old_pid = rig.children[old].id();

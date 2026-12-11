@@ -256,7 +256,7 @@ valid. The page is deleted when pairing completes.
 
 | Destination | When | What |
 |---|---|---|
-| Relay Worker (`https://api.nomo.gg`, or `NOMO_WORKER_URL` at pair time) | every session event; approval holds; pairing; unpair; the activity summary; the sealed usage reading (plugin 2.5.8); presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping; one long-lived WebSocket, held while the helper runs and the computer is paired (plugin 2.5.6), that the relay pushes sealed phone commands down | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong`, `GET /v1/cc/commands/ws` |
+| Relay Worker (`https://api.nomo.gg`; a developer's build can pair elsewhere with `NOMO_WORKER_URL`) | every session event; approval holds; pairing; unpair; the activity summary; the sealed usage reading (plugin 2.5.8); presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping; one long-lived WebSocket, held while the helper runs and the computer is paired (plugin 2.5.6), that the relay pushes sealed phone commands down | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong`, `GET /v1/cc/commands/ws` |
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
 | `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update`; never when `~/.nomo` is the Nomo app's copy | clone / fetch / pull of this repo |
 | `raw.githubusercontent.com/KarrixLee/nomo` | `bunx nomo-ai`, when the installer program for this computer is not cached yet | `GET /v<version>/plugin/bin/<engine>` of the release the npm package came from; run only if its SHA-256 matches the package's `SHA256SUMS` |
@@ -1060,7 +1060,8 @@ the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` 
   response (~5–12 s). It is strictly additive: the relay leg runs in parallel and stays canonical, so
   any LAN failure means "the relay wins", never a lost command. Off by default; turned on in the app.
 
-State lives under `~/.config/cc-status/`. `NOMO_WORKER_URL` at pair time points at a staging Worker.
+State lives under `~/.config/cc-status/`. `NOMO_WORKER_URL` at pair time points a developer's build
+(`tools/dev-bin.sh`) at a staging Worker; a release build always pairs with `https://api.nomo.gg`.
 
 ### Claude Code integration
 
@@ -1332,8 +1333,10 @@ The behaviour suite is the release gate (three sequential runs per platform on C
 a case: `spec/README.md`. The golden vectors in `spec/vectors/` were generated from the TypeScript engine
 before the switch-over and are frozen fixtures now; `bun spec/gen-vectors.ts --check` checks their shape and
 that a Rust test still loads each one. The suite uses these test switches. Each does nothing unless set, and
-no real install sets them. The engine reads every `NOMO_TEST_*` and `NOMO_*_TEST_*` one in a developer's build
-only (`NOMO_DEV_BUILD=1`, as `tools/dev-bin.sh` builds); a release engine reads them as unset (NOM-388):
+no real install sets them. The engine reads every `NOMO_TEST_*` and `NOMO_*_TEST_*` one, and every one in
+`UNNAMED_SEAMS` (engine/src/base/paths.rs: the timings, `NOMO_NO_SERVICES`, `NOMO_SKIP_WATCHDOG`, `NOMO_OUTBOX`,
+`NOMO_NOTIFY_DEFER_MS`, `NOMO_DEVIN_CONFIG`, `NOMO_WORKER_URL`, `NOMO_NO_OPEN`…), in a developer's build only
+(`NOMO_DEV_BUILD=1`, as `tools/dev-bin.sh` builds); a release engine reads them as unset (NOM-388, NOM-389):
 
 | Switch | Effect |
 | -- | -- |
@@ -1355,6 +1358,7 @@ only (`NOMO_DEV_BUILD=1`, as `tools/dev-bin.sh` builds); a release engine reads 
 | `NOMO_TEST_HOLD_GATE=<file>` | an approval hold pauses right before its first card POST while `<file>` exists (at most 10 s), so a case can land a signal between the stdin read and the card |
 | `NOMO_TEST_UID=<uid>` | the state-folder owner checks compare against `<uid>` instead of the process's own uid: the engine's whole-folder guard (the state dir, `sessions/`, `cursor-ignored/`) and the outbox's (`outbox/`, `outbox-locks/`) |
 | `NOMO_DEV_UPKEEP=1` | a developer's engine build keeps the hook shim current (it skips that otherwise) |
+| `NOMO_WORKER_URL=<url>` | `nomo pair` pairs with this relay instead of `https://api.nomo.gg` (the spec suite's fake relay, the staging rig) |
 | `NOMO_TEST_PROC_TAG=<tag>` | process-table scans (Codex discovery and locate, herdr clients) see only processes whose command line starts with `<tag>`, tag removed |
 | `NOMO_TEST_INSTALL_DIRS=<dirs>` | a developer's build searches these `PATH`-style folders (absolute only, empty for none) instead of `/opt/homebrew/bin` and `/usr/local/bin` after `PATH` and the folders in your home; a release build ignores it |
 
@@ -1373,7 +1377,9 @@ floor). `plugin/bin/` is git-ignored: binaries are committed only on `release/*`
 and CI fails a branch that adds one. `tools/dev-bin.sh` makes a **developer's build** (`NOMO_DEV_BUILD=1`).
 Such a build never rewrites your real hook shim when you run it by hand from a checkout, and only such a
 build honours the test seam `NOMO_AGY_BIN` (which `agy` to run);
-`NOMO_DEV_UPKEEP=1` turns its shim upkeep back on, for sandboxes only. Release builds go through
+`NOMO_DEV_UPKEEP=1` turns its shim upkeep back on, for sandboxes only. `tests/companion.rs` and
+`tests/helper_windows.rs` run on the fast seams, so they pass without running unless `NOMO_DEV_BUILD=1 cargo test
+--test companion` (CI runs them that way). Release builds go through
 `engine/build-release.sh`, which strips builder paths from the binary and stamps the plugin version from
 `plugin.json`.
 

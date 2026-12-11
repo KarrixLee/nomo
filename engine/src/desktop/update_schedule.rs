@@ -297,35 +297,19 @@ fn source_in(dev_build: bool, placeholder_key: bool, env: &impl EnvLookup) -> bo
     }
 }
 
-/// The test seams and per-process markers the engine reads (`base/seams.rs` and the few read elsewhere), by
-/// name; every `NOMO_TEST_*` and `*_TEST_*` name is one too ([`seam_vars`]). A test checks that every name
-/// `base/seams.rs` reads is denied.
-const SEAMS: [&str; 19] = [
-    // base/seams.rs
-    "NOMO_POLL_MS",
-    "NOMO_IDLE_GRACE_MS",
-    "NOMO_HOLD_POLL_MS",
-    "NOMO_TIME_SCALE",
-    "NOMO_NO_SERVICES",
-    "NOMO_CODEX_REQUIREMENTS_PATH",
-    "NOMO_SKIP_WATCHDOG",
-    "NOMO_OUTBOX",
-    "NOMO_NOTIFY_DEFER_MS",
-    // read elsewhere
-    "NOMO_APPROVE_ENTRY_CAP_MS",
-    "NOMO_APPROVE_HOLD_DEADLINE_MS",
+/// The per-process markers and the one seam gated on its own (`NOMO_AGY_BIN`) the check must not inherit, by
+/// name; every test seam is one too ([`crate::base::paths::is_test_seam`]: `NOMO_TEST_*`, `*_TEST_*` and the
+/// unnamed ones). A test checks that every name `base/seams.rs` reads is denied.
+const SEAMS: [&str; 5] = [
     "NOMO_AGY_BIN",
     "NOMO_AGY_SYNC",
-    "NOMO_DEVIN_CONFIG",
-    "NOMO_WORKER_URL",
-    "NOMO_DEV_UPKEEP",
     "NOMO_CQ_DB",
     "NOMO_CQ_IDS",
     "NOMO_HOOK_PPID",
 ];
 
-/// The variables the check must not inherit: the test seams (a DENY-list, [`SEAMS`] plus every `NOMO_TEST_*`
-/// and `*_TEST_*`: `NOMO_SKIP_WATCHDOG` would make the update skip restarting Nomo Desktop), and the state
+/// The variables the check must not inherit: the test seams (a DENY-list, [`SEAMS`] plus every test seam:
+/// `NOMO_SKIP_WATCHDOG` would make the update skip restarting Nomo Desktop), and the state
 /// folder, which is set again explicitly. Everything else passes, the user's own settings included:
 /// `NOMO_ALLOW_ELEVATED` (an account that always runs elevated, the built-in Administrator or a remote `WinRM` session, would fail
 /// every check without it), the developer's update seam, the proxy, `SystemRoot`; the restarted Nomo Desktop

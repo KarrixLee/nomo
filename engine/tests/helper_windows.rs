@@ -32,13 +32,18 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(tag: &str) -> Self {
+    /// `None` in a release-kind build, so these tests pass there without running: the fast seams work in a
+    /// developer's build only (NOM-389). CI runs them as `NOMO_DEV_BUILD=1 cargo test --test helper_windows`.
+    fn new(tag: &str) -> Option<Self> {
+        if !nomo::hook::shim_upkeep::DEV_BUILD {
+            return None;
+        }
         let sandbox = support::Sandbox::new(&format!("helper-win-{tag}"));
-        Rig {
+        Some(Rig {
             paths: StatePaths::at(sandbox.cc().to_path_buf()),
             children: Vec::new(),
             sandbox,
-        }
+        })
     }
 
     fn pair(&self) {
@@ -132,7 +137,9 @@ fn eventually(within: Duration, mut cond: impl FnMut() -> bool) -> bool {
 #[test]
 fn a_started_helper_keeps_none_of_its_starters_pipes() {
     use std::io::Read as _;
-    let rig = Rig::new("pipes");
+    let Some(rig) = Rig::new("pipes") else {
+        return;
+    };
     rig.pair();
     let mut companion = Rig::command(rig.sandbox.nomo_desktop(), 100)
         .stdout(Stdio::piped())
@@ -168,7 +175,9 @@ fn a_started_helper_keeps_none_of_its_starters_pipes() {
 /// hard, and once unpaired the helper leaves and nothing starts another.
 #[test]
 fn the_companion_keeps_the_helper_running_while_paired() {
-    let mut rig = Rig::new("keep");
+    let Some(mut rig) = Rig::new("keep") else {
+        return;
+    };
     rig.pair();
     rig.start_companion();
     assert!(
@@ -195,7 +204,9 @@ fn the_companion_keeps_the_helper_running_while_paired() {
 /// Two helpers started at the same moment: one runs, the other leaves.
 #[test]
 fn two_helpers_started_at_once_leave_one() {
-    let mut rig = Rig::new("twins");
+    let Some(mut rig) = Rig::new("twins") else {
+        return;
+    };
     rig.pair();
     let started = Instant::now();
     let (a, b) = (rig.start_helper(100), rig.start_helper(100));
@@ -219,7 +230,9 @@ fn two_helpers_started_at_once_leave_one() {
 /// same pid), is ignored. The request goes with the helper.
 #[test]
 fn a_stop_request_stops_the_helper_it_names() {
-    let mut rig = Rig::new("stop");
+    let Some(mut rig) = Rig::new("stop") else {
+        return;
+    };
     rig.pair();
     let child = rig.start_helper(60_000);
     let pid = rig.children[child].id();
@@ -256,7 +269,9 @@ fn a_stop_request_stops_the_helper_it_names() {
 /// before the grace after which it would be stopped hard.
 #[test]
 fn a_newer_helper_asks_the_outranked_one_to_stop() {
-    let mut rig = Rig::new("outranked");
+    let Some(mut rig) = Rig::new("outranked") else {
+        return;
+    };
     rig.pair();
     let old = rig.start_helper(60_000);
     let old_pid = rig.children[old].id();
@@ -287,7 +302,9 @@ fn a_newer_helper_asks_the_outranked_one_to_stop() {
 /// (exit 0; `taskkill /F` exits 1) well inside the grace, and the request goes with it.
 #[test]
 fn a_newer_companion_asks_the_outranked_one_to_quit() {
-    let mut rig = Rig::new("companion-update");
+    let Some(mut rig) = Rig::new("companion-update") else {
+        return;
+    };
     let old = rig.start_companion();
     let old_pid = rig.children[old].id();
     let pidfile = rig.paths.companion_pid();
@@ -326,7 +343,9 @@ fn a_newer_companion_asks_the_outranked_one_to_quit() {
 /// exits 1).
 #[test]
 fn reset_asks_the_helper_to_stop() {
-    let mut rig = Rig::new("reset");
+    let Some(mut rig) = Rig::new("reset") else {
+        return;
+    };
     rig.pair();
     let child = rig.start_helper(60_000);
     let pid = rig.children[child].id();
