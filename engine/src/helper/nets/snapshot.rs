@@ -5,9 +5,9 @@
 //! few seconds at most) before rewriting the file. A real hook can land in that window (a user prompt
 //! flipping the session to `working`, a Stop, a `SessionEnd` delete), and a blind `{...snapshot, …}` rewrite
 //! would RESURRECT the pre-POST state, stamping a live session back to `done` and silencing every self-heal
-//! net that gates itself off on a done record. The rule: RE-READ immediately before writing. What a net does
-//! with a re-read that is missing is NOT uniform (the done-debt net writes the snapshot, the idle reap stands
-//! down); each net keeps its own rule.
+//! net that gates itself off on a done record. The rule: RE-READ immediately before writing. A re-read that
+//! finds no record counts as moved: a `SessionEnd` deleted it, and writing would resurrect the row (TypeScript's
+//! done-debt settle wrote its snapshot there; Rust writes nothing, NOM-384).
 
 use std::io;
 use std::path::Path;
