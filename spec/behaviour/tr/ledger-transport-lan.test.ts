@@ -1,15 +1,15 @@
 // TR: LAN frame store (v1 `frames`, v2 `state`) and the state / read ops — ledger GAP fills
 // (checklist TR-63, TR-75, TR-84, TR-96, TR-97, TR-99, TR-100, TR-102).
 import { expect } from "bun:test";
-import { unlinkSync, utimesSync } from "node:fs";
+import { mkdirSync, rmSync, unlinkSync, utimesSync } from "node:fs";
 import { crypto, expectJson, spec, type Sandbox } from "../../harness";
 
 const lan = (poll: number, scale?: number) => ({
   NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: String(poll), ...(scale ? { NOMO_TIME_SCALE: String(scale) } : {}),
 });
 
-async function startLan(sb: Sandbox, poll = 100, scale?: number): Promise<void> {
-  await sb.helper.start({ env: lan(poll, scale) });
+async function startLan(sb: Sandbox, poll = 100, scale?: number, env: Record<string, string> = {}): Promise<void> {
+  await sb.helper.start({ env: { ...lan(poll, scale), ...env } });
   await sb.waitFor(async () => sb.file("lan.json").exists && (await sb.phone.lan("ping")).status === 200, { what: "the LAN listener" });
 }
 
@@ -319,7 +319,18 @@ spec("BS-TR-142", "agent rows on state: Antigravity/OpenCode done blobs keep the
   sb.record("oc2", { ...oc, blob: await seal({ status: "working", controls: ["reply"], outcome: "failed" }) });
   sb.record("cxa", { agent: "codex", ts: T, tuiPid: await sb.deadPid(), blob: await seal({ status: "working", id: "cxa" }) }); // pid = a live app-server
   sb.record("cxb", { agent: "codex", ts: T, blob: await seal({ status: "working", id: "cxb" }) });
-  await startLan(sb);
+  // The sweep reaps (unlinks) cxa, and a record the store never listed is not announced, so the store's first
+  // pass must come before the first sweep. The listener is keyed before the `sweep` gate: holding it orders
+  // them (as BS-TR-38).
+  const gates = sb.path("~/gates");
+  mkdirSync(gates);
+  sb.write(`${gates}/sweep`, "");
+  await startLan(sb, 100, undefined, { NOMO_TEST_COURIER_GATES: gates });
+  expect(await sb.waitFor(async () => {
+    const r = await stateOf(sb, "cxa");
+    return r?.terminal ? r : null;
+  }, { what: "cxa terminal" })).toMatchObject({ terminal: true, why: "reap", agent: "codex" });
+  rmSync(`${gates}/sweep`);
   await sb.waitFor(() => stateOf(sb, "agy"), { what: "the agy row before its receipts" });
 
   // Same record ts, only the blob gained `replies` (what the reply-receipt publisher writes).
@@ -338,11 +349,6 @@ spec("BS-TR-142", "agent rows on state: Antigravity/OpenCode done blobs keep the
   const oc2 = await sb.phone.open(row("oc2").blob);
   expect(oc2).toMatchObject({ status: "done", controls: ["reply"] });
   expect(oc2).not.toHaveProperty("outcome");
-
-  expect(await sb.waitFor(async () => {
-    const r = await stateOf(sb, "cxa");
-    return r?.terminal ? r : null;
-  }, { what: "cxa terminal" })).toMatchObject({ terminal: true, why: "reap", agent: "codex" });
   expect(row("cxb")).toMatchObject({ terminal: false, why: "work/cx", agent: "codex" });
 });
 
