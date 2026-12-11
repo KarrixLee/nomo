@@ -45,8 +45,12 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
+        # A pull request's HEAD is refs/pull/N/merge: its head merged into the base tip GitHub saw at checkout.
+        # Diff against that tip (HEAD^1), not the event's base.sha: base.sha is the tip at the PR's last push and
+        # goes stale when the base moves, so a release run's binaries commit on the base got blamed on the PR (#152).
         run: |
-          if [ "$EVENT" = pull_request ]; then base=$(git merge-base "$PR_BASE" HEAD)
+          if [ "$EVENT" = pull_request ]; then
+            if git rev-parse -q --verify HEAD^2 >/dev/null; then base=HEAD^1; else base=$(git merge-base "$PR_BASE" HEAD); fi
           elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then base=$BEFORE
           else base=$(git merge-base origin/main HEAD); fi
           tools/check-no-binaries.sh "$base" HEAD
