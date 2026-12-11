@@ -59,14 +59,20 @@ function proxy(): void {
   const write = (bytes: Uint8Array | string): void => { if (!stdoutEnded) process.stdout.write(bytes); };
   // `process.stdout.end()` does not close the pipe: bun keeps its own dup of fd 1, so the helper read no EOF
   // until the proxy died (its next answer wrote after end and crashed it), and then EOF and exit raced
-  // (BS-HD-54). Close every descriptor on the stdout pipe: EOF now, with the proxy still alive.
+  // (BS-HD-54). Close fd 1 and bun's dup of it (found by the pipe's identity): EOF now, with the proxy alive.
+  // Never fd 0 or fd 2 (stderr is its own pipe; the helper only keeps its tail for an exit message). When the
+  // identity is unknown (ino 0, as libuv reports for a Windows pipe) or stderr shares stdout's pipe, there is
+  // no safe way to find the dup: plain end(). (The helper never spawns the proxy on Windows: no Codex bridge.)
   const endStdout = (): void => {
     stdoutEnded = true;
-    const { dev, ino } = fstatSync(1);
-    // ponytail: scans fds 1..255; a stand-in has a handful open.
-    for (let fd = 1; fd < 256; fd++) {
-      try { const st = fstatSync(fd); if (st.dev === dev && st.ino === ino) closeSync(fd); } catch { /* not open */ }
-    }
+    const id = (fd: number): string | undefined => {
+      try { const st = fstatSync(fd); return st.ino ? `${st.dev}:${st.ino}` : undefined; } catch { return undefined; }
+    };
+    const out = id(1);
+    if (out === undefined || id(2) === out) { process.stdout.end(); return; }
+    closeSync(1);
+    // ponytail: scans fds 3..255; a stand-in has a handful open.
+    for (let fd = 3; fd < 256; fd++) if (id(fd) === out) closeSync(fd);
   };
   /** One unmasked server frame. */
   const frame = (opcode: number, payload: Buffer): Buffer => {
