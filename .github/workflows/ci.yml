@@ -151,6 +151,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # Nomo Desktop and the helper end to end on the fast seams, which a developer's build alone reads (NOM-389).
+      - run: cargo test --locked --test companion
+        env:
+          NOMO_DEV_BUILD: '1'
 
   # The engine on Windows (NOM-320): fmt, clippy (-D warnings) and the unit and integration tests for
   # x86_64-pc-windows-msvc, the runner's own host, on every push (public repository: Windows runners are free).
@@ -182,6 +186,10 @@ jobs:
       - run: cargo test --locked
         env:
           NOMO_SKIP_CROSS_ENGINE: '1'
+      # The helper on Windows end to end, on the fast seams: a developer's build only (NOM-389).
+      - run: cargo test --locked --test helper_windows
+        env:
+          NOMO_DEV_BUILD: '1'
       # A hook's own process lookups (parent, ancestors, their command lines) on this runner's real chain:
       # median under 5 ms, numbers printed in the log (NOM-321).
       - run: cargo test --locked --lib hook_lookups_timing -- --ignored --nocapture

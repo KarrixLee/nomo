@@ -35,6 +35,13 @@ export function rustReadiness(): { entries: Set<string> | null; reason?: string 
   if (readiness) return readiness;
   const bin = rustBinary();
   if (!existsSync(bin)) return (readiness = { entries: null, reason: `${bin} is not built (run tools/dev-bin.sh)` });
+  // NOM-389: the sandbox steers the engine with test seams (the fake relay, no browser, its own install folders),
+  // which a release build ignores: it would pair with api.nomo.gg, open a browser and install outside the
+  // sandbox. A release binary (release/* commits them to plugin/bin) is refused, not run. Probed once, here.
+  const dev = spawnSync(bin, ["--dev-build"], { timeout: 5000 });
+  if (dev.status !== 0) {
+    throw new Error(`${bin} is not a developer's build (\`--dev-build\` exited ${dev.status ?? dev.signal}): run tools/dev-bin.sh first; a release engine ignores the suite's test seams (NOM-389)`);
+  }
   const out = spawnSync(bin, ["--entries"], { encoding: "utf8", timeout: 5000 });
   const names = out.status === 0 ? out.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [];
   return (readiness = names.length ? { entries: new Set(names) } : { entries: null, reason: `${bin} --entries lists no entries` });

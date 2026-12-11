@@ -616,6 +616,7 @@ fn antigravity_status_entry(mut args: impl Iterator<Item = OsString>) {
         &process_env,
         &raw,
         event.as_deref(),
+        // Set by our own plugin/scripts/antigravity-hook.sh for a run that may answer the event.
         process_env("NOMO_AGY_SYNC").as_deref() == Some("1"),
         &mut std::io::stdout().lock(),
     );
