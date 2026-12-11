@@ -327,14 +327,27 @@ jobs:
             plugin/bin/nomo-desktop-windows-x86_64.exe
       # NOM-341: the same attestation for the Mac app's zip and dmg, then the files for the owner to attach to the
       # GitHub release at publish time (RELEASE.md, step 5). Only when the committed leg made the app.
+      # The Mac app is optional (NOM-341): a Sigstore hiccup here never stops the engines' commit. An app that is
+      # not attested is not shipped: its sums are dropped before `commit`, which stages them only if still there.
       - name: build provenance attestation (Mac app)
+        id: app-attest
         if: ${{ steps.sums.outputs.app == 'true' }}
+        continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             artifacts/nomo-desktop-macos/nomo-desktop-macos.zip
             artifacts/nomo-desktop-macos/nomo-desktop-macos.dmg
-      - if: ${{ steps.sums.outputs.app == 'true' }}
+      - name: drop the Mac app if not attested
+        if: ${{ steps.sums.outputs.app == 'true' && steps.app-attest.outcome != 'success' }}
+        run: |
+          msg="Mac app built but not attested; not shipped in this release. See the build provenance attestation (Mac app) step, then run the release workflow again."
+          echo "::warning title=Mac app not attested::$msg"
+          printf '> [!WARNING]\n> %s\n' "$msg" >>"$GITHUB_STEP_SUMMARY"
+          git rm -q --cached --ignore-unmatch plugin/bin/nomo-desktop-macos.sha256
+          rm -f plugin/bin/nomo-desktop-macos.sha256
+      - if: ${{ steps.app-attest.outcome == 'success' }}
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nomo-desktop-macos
