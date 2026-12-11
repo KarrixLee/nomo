@@ -827,7 +827,7 @@ describe("NOM-341: a [spec-gate] run still fails without the Mac app (ci.yml's o
   });
 });
 
-describe("NOM-368: release-build.yml's `update keys` step refuses the placeholder key only when NOMO_UPDATE_KEYS is `required`", () => {
+describe("NOM-368: release-build.yml's `update keys` step passes only the owner's key, with NOMO_UPDATE_KEYS `required`", () => {
   const wf = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as {
     env: Record<string, string>; jobs: Record<string, { steps: { id?: string; run?: string }[] }>;
   };
@@ -835,37 +835,32 @@ describe("NOM-368: release-build.yml's `update keys` step refuses the placeholde
 
   /** The step as the Windows job runs it (Git Bash, `-eo pipefail`), on a stand-in engine that prints `says` with
    *  Windows' CRLF (null: an engine without the flag, which exits 0 in silence). */
-  async function run(says: string | null, mode: string): Promise<{ code: number; out: string; summary: string }> {
+  async function run(says: string | null, mode: string): Promise<{ code: number; out: string }> {
     const d = await mkdtemp(join(tmpdir(), "nomo-update-keys-"));
     dirs.push(d);
     await mkdir(join(d, "out"));
     const exe = join(d, "out", "nomo-windows-x86_64.exe");
     await executable(exe, says === null ? "#!/bin/sh\nexit 0\n" : `#!/bin/sh\n[ "$1" = --update-keys ] && printf '${says}\\r\\n'\n`);
-    const summary = join(d, "summary");
-    await writeFile(summary, "");
-    const r = sh(d, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.run!], { NOMO_UPDATE_KEYS: mode, GITHUB_STEP_SUMMARY: summary });
-    return { ...r, summary: await readFile(summary, "utf8") };
+    return sh(d, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.run!], { NOMO_UPDATE_KEYS: mode });
   }
 
-  test("2.5.8 ships with `warn`: the owner may start self-update in 2.5.9", () => {
+  test("the owner's key landed in 2.5.8: `required`, never `warn` again", () => {
     expect(step.run).toBeDefined();
-    expect(wf.env.NOMO_UPDATE_KEYS).toBe("warn");
+    expect(wf.env.NOMO_UPDATE_KEYS).toBe("required");
+    expect(step.run).not.toContain("warn");
   });
-  test("a build with the owner's key passes either way", async () => {
-    for (const mode of ["warn", "required"]) expect((await run("configured", mode)).code).toBe(0);
+  test("a build with the owner's key passes", async () => {
+    expect((await run("configured", "required")).code).toBe(0);
   });
-  test("the placeholder fails under `required`, and under `warn` passes with a warning on the run's summary page", async () => {
-    const required = await run("placeholder", "required");
-    expect([required.code, required.out.includes("::error title=Placeholder update key::")]).toEqual([1, true]);
-    const warn = await run("placeholder", "warn");
-    expect([warn.code, warn.out.includes("::warning title=Self-update is off::")]).toEqual([0, true]);
-    expect(warn.summary).toContain("> [!WARNING]\n> Self-update is off in this build");
+  test("the placeholder fails", async () => {
+    const r = await run("placeholder", "required");
+    expect([r.code, r.out.includes("::error title=Placeholder update key::")]).toEqual([1, true]);
   });
-  test("an engine without the flag, a mistyped key (`invalid`), or a switch that is neither `warn` nor `required`, fails", async () => {
-    expect((await run(null, "warn")).code).toBe(1);
-    for (const mode of ["warn", "required"]) expect((await run("invalid", mode)).code).toBe(1);
-    expect((await run("configured", "")).code).toBe(1);
-    expect((await run("placeholder", "Required")).code).toBe(1);
+  test("an engine without the flag, a mistyped key (`invalid`), or any switch but `required` (`warn` too), fails", async () => {
+    expect((await run(null, "required")).code).toBe(1);
+    expect((await run("invalid", "required")).code).toBe(1);
+    for (const mode of ["warn", "", "Required"]) expect((await run("configured", mode)).code).toBe(1);
+    expect((await run("placeholder", "warn")).code).toBe(1);
   });
 });
 
