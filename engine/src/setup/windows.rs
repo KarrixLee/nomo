@@ -116,6 +116,14 @@ pub fn elevated_refusal(runner: &str) -> String {
     )
 }
 
+/// The Windows installer's refusal when Setup was started with "Run as administrator" (`--desktop-only`): it has no
+/// terminal to send the user back to, and no override. An account that is always elevated is pointed at the docs'
+/// Windows page, never at a command (no commands in UI).
+pub const INSTALLER_ELEVATED: &str = "the installer was started with \"Run as administrator\", so Nomo Desktop would \
+     run as administrator too. Close it and open the Nomo Desktop installer again the normal way (double-click it, \
+     not \"Run as administrator\"). If this account always runs as administrator (the built-in Administrator \
+     account, some remote sessions), see docs.nomo.gg/setup/windows.";
+
 /// The installed engine, which runs `nomo setup pair|status|reset|unpair` on Windows; `None` before setup.
 pub fn installed_engine() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -127,8 +135,9 @@ pub fn installed_engine() -> Option<PathBuf> {
 /// The variable the npx bootstrap passes the two hashes in: `<engine sha256> <Nomo Desktop sha256>`.
 pub const HASHES_VAR: &str = "NOMO_AI_SHA256";
 
-/// What the npx bootstrap checked its two downloads against: `Ok(None)` when it said nothing (an older bootstrap,
-/// a developer running the engine by hand).
+/// What the npx bootstrap ([`HASHES_VAR`], space between) or the Windows installer (`--sha256`, comma between)
+/// checked its two files against: `Ok(None)` when it said nothing (an older bootstrap, a developer running the
+/// engine by hand).
 ///
 /// # Errors
 ///
@@ -138,12 +147,17 @@ pub fn expected_hashes(value: Option<&str>) -> Result<Option<[String; 2]>, Strin
         return Ok(None);
     };
     let sha256 = |w: &str| w.len() == 64 && w.bytes().all(|b| b.is_ascii_hexdigit());
-    match value.split_whitespace().collect::<Vec<_>>().as_slice() {
+    let words: Vec<&str> = value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .collect();
+    match words.as_slice() {
         [engine, companion] if sha256(engine) && sha256(companion) => {
             Ok(Some([(*engine).to_owned(), (*companion).to_owned()]))
         }
         _ => Err(format!(
-            "{HASHES_VAR} is not two SHA-256s, so the files cannot be checked. Run the bootstrap again."
+            "{HASHES_VAR} (or --sha256) is not two SHA-256s, so the files cannot be checked. Run the bootstrap \
+             or the installer again."
         )),
     }
 }
@@ -151,24 +165,32 @@ pub fn expected_hashes(value: Option<&str>) -> Result<Option<[String; 2]>, Strin
 impl Ctx {
     /// Setup's refusal in an Administrator terminal, when it applies: Nomo Desktop and the helper would run
     /// elevated, where a normal `uninstall` can neither see nor stop them. A choice, not a failure, so it is said
-    /// calmly ([`elevated_refusal`]). A test run starts nothing (`NOMO_SKIP_WATCHDOG=1`), so nothing would run
-    /// elevated.
-    pub fn refuses_elevated_install(&self) -> Option<String> {
+    /// calmly ([`elevated_refusal`], or [`INSTALLER_ELEVATED`] for the Windows installer: `installer`). A test run
+    /// starts nothing (`NOMO_SKIP_WATCHDOG=1`), so nothing would run elevated.
+    pub fn refuses_elevated_install(&self, installer: bool) -> Option<String> {
         let seams = crate::base::seams::Seams::from_env(&crate::base::paths::process_env);
-        (!seams.skip_helper && install::starts_elevated(&crate::base::paths::process_env))
-            .then(|| elevated_refusal(self.runner))
+        if seams.skip_helper || !install::starts_elevated(&crate::base::paths::process_env) {
+            return None;
+        }
+        Some(if installer {
+            INSTALLER_ELEVATED.to_owned()
+        } else {
+            elevated_refusal(self.runner)
+        })
     }
 
     /// This engine and Nomo Desktop beside it into the install folder, each checked there against the hash the
-    /// bootstrap verified, then Nomo Desktop started from there. The caller has asked
-    /// [`refuses_elevated_install`](Self::refuses_elevated_install) first.
+    /// bootstrap verified, then (`start`) Nomo Desktop started from there. The Windows installer passes false and
+    /// starts it with [`start_installed_desktop`](Self::start_installed_desktop) once its own files (the plugin
+    /// copy) are there. The caller has asked [`refuses_elevated_install`](Self::refuses_elevated_install) first.
     ///
     /// # Errors
     ///
     /// What failed, in a line for the user.
-    pub fn install_nomo_windows(&self) -> Result<(), String> {
-        let seams = crate::base::seams::Seams::from_env(&crate::base::paths::process_env);
-        let hashes = expected_hashes(crate::base::paths::process_env(HASHES_VAR).as_deref())?;
+    pub fn install_nomo_windows(&self, start: bool) -> Result<(), String> {
+        // The installer's `--sha256` first: it is the caller's own word, where the variable may be inherited.
+        let from_env = crate::base::paths::process_env(HASHES_VAR);
+        let hashes = expected_hashes(self.hashes.as_deref().or(from_env.as_deref()))?;
         if hashes.is_none() && !crate::hook::shim_upkeep::DEV_BUILD {
             return Err(format!(
                 "Nomo installs only through `{}`, which checks the files it downloads.",
@@ -193,7 +215,9 @@ impl Ctx {
         );
         if self.dry {
             self.say(&format!("  {} copy {shown}", self.dim("would")));
-            self.say(&format!("  {} start Nomo Desktop", self.dim("would")));
+            if start {
+                self.say(&format!("  {} start Nomo Desktop", self.dim("would")));
+            }
             return Ok(());
         }
         // Two `npx nomo-ai` at once would race on the same `nomo.exe.new`: one install folder changer at a time.
@@ -216,16 +240,42 @@ impl Ctx {
             },
         )
         .map_err(|e| format!("could not install Nomo into {}: {e}", dir.display()))?;
+        if start {
+            self.start_nomo_desktop(&installed.companion)?;
+        }
+        Ok(())
+    }
+
+    /// Start the Nomo Desktop beside this engine (`setup --desktop-only --start-only`): the Windows installer's
+    /// last step, once every file is in place. Installs nothing.
+    ///
+    /// # Errors
+    ///
+    /// No Nomo Desktop beside this engine, or it could not be started.
+    pub fn start_installed_desktop(&self) -> Result<(), String> {
+        let engine = std::env::current_exe()
+            .map_err(|e| format!("could not find this program's own file: {e}"))?;
+        let dir = install_dir("there is no install folder to start Nomo Desktop from")?;
+        let companion = installed_companion(&dir, &engine)?;
+        if self.dry {
+            self.say(&format!("  {} start Nomo Desktop", self.dim("would")));
+            return Ok(());
+        }
+        self.start_nomo_desktop(&companion)
+    }
+
+    /// Start `companion` by its absolute path, no shell; a running older one hands over to it (`claim_companion`).
+    fn start_nomo_desktop(&self, companion: &Path) -> Result<(), String> {
+        let seams = crate::base::seams::Seams::from_env(&crate::base::paths::process_env);
         if seams.skip_helper {
             self.say(&self.dim("  not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)"));
             return Ok(());
         }
-        // By its absolute path, no shell; a running older one hands over to it (`claim_companion`).
         let paths = crate::base::paths::StatePaths::from_env(&crate::base::paths::process_env);
         // An item an older `uninstall` took off Startup apps while switched off is listed there again, off.
         crate::desktop::login_item::on_setup(&paths);
-        let up = install::start_companion_checked(&installed.companion, &paths)
-            .map_err(|e| format!("could not start {}: {e}", installed.companion.display()))?;
+        let up = install::start_companion_checked(companion, &paths)
+            .map_err(|e| format!("could not start {}: {e}", companion.display()))?;
         if up {
             self.say(started_message(crate::desktop::login_item::report(&paths)));
         } else {
@@ -455,6 +505,32 @@ fn remove_our_files(dir: &Path) -> std::io::Result<bool> {
 
 /// Is `exe` in `dir` (this engine is the installed copy)? By folder identity, so another spelling of the same
 /// path (case, a short 8.3 name) still counts.
+/// `--start-only`'s Nomo Desktop: only the installed engine, run from the install folder `dir`, starts one, and
+/// only the installed name there (never a download's `nomo-desktop-windows-x86_64.exe` beside some other copy).
+fn installed_companion(dir: &Path, engine: &Path) -> Result<PathBuf, String> {
+    if !runs_from(dir, engine) {
+        return Err(format!(
+            "--start-only starts the installed Nomo Desktop: run {} from {}, not {}.",
+            ids::ENGINE_BINARY,
+            dir.display(),
+            engine.display()
+        ));
+    }
+    let companion = dir.join(format!(
+        "{}{}",
+        ids::BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    ));
+    if companion.is_file() {
+        Ok(companion)
+    } else {
+        Err(format!(
+            "Nomo Desktop is missing: {} is not there. Run the installer again.",
+            companion.display()
+        ))
+    }
+}
+
 fn runs_from(dir: &Path, exe: &Path) -> bool {
     use crate::base::fsx::dir_id;
     exe.parent()
@@ -724,10 +800,17 @@ mod tests {
             expected_hashes(Some(&format!("{e} {c}"))),
             Ok(Some([e.clone(), c.clone()]))
         );
+        // The Windows installer's `--sha256 <engine>,<companion>`.
+        assert_eq!(
+            expected_hashes(Some(&format!("{e},{c}"))),
+            Ok(Some([e.clone(), c.clone()]))
+        );
         for bad in [
             String::new(),
             e.clone(),
             format!("{e} {c} {e}"),
+            format!("{e},{c},{e}"),
+            ",".to_owned(),
             format!("{e} {}", "g".repeat(64)),
             format!("{e} {}", "b".repeat(63)),
         ] {
@@ -993,6 +1076,36 @@ mod tests {
             &cache.join(format!("nomo-windows-x86_64{exe}"))
         ));
         assert!(!runs_from(&tmp.path().join("gone"), &dir.join("nomo")));
+    }
+
+    /// `--start-only` starts only the installed name, and only from the installed engine.
+    #[test]
+    fn start_only_starts_the_installed_desktop_from_the_installed_engine_only() {
+        let tmp = TestDir::new("win-start-only");
+        let dir = install_folder(&tmp);
+        let exe = std::env::consts::EXE_SUFFIX;
+        let elsewhere = tmp.path().join("nomo-ai").join("abc");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        // A download's companion beside a copy elsewhere is never started, nor one in the folder from there.
+        std::fs::write(elsewhere.join(COMPANION_PUBLISHED), "x").unwrap();
+        let from_elsewhere = installed_companion(&dir, &elsewhere.join(format!("nomo{exe}")));
+        assert!(
+            from_elsewhere
+                .unwrap_err()
+                .contains("--start-only starts the installed")
+        );
+        // From the folder: refused while the installed name is missing (the published name does not count).
+        let companion = dir.join(format!("nomo-desktop{exe}"));
+        std::fs::remove_file(&companion).unwrap();
+        std::fs::write(dir.join(COMPANION_PUBLISHED), "x").unwrap();
+        let engine = dir.join(format!("nomo{exe}"));
+        assert!(
+            installed_companion(&dir, &engine)
+                .unwrap_err()
+                .contains("is missing")
+        );
+        std::fs::write(&companion, "x").unwrap();
+        assert_eq!(installed_companion(&dir, &engine).unwrap(), companion);
     }
 
     /// A test run's uninstall leaves Nomo's login-item record alone, as it leaves the sign-in entry.

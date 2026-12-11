@@ -405,6 +405,8 @@ BS-AG-382  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-
 BS-AG-383  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-384  macOS/Linux installer case (POSIX stand-ins); Windows: BS-AG-807, BS-AG-808, BS-AG-812, BS-AG-813
 BS-AG-818  macOS/Linux installer case (POSIX stand-ins); Windows: the install-folder lookup is engine/src/base/program.rs windows_tests::install_folders_are_searched_after_path
+BS-AG-819  macOS/Linux installer case (POSIX stand-ins); Windows: windows_flow writes the same marker before Nomo Desktop starts, BS-AG-821 runs --agents-only
+BS-AG-820  macOS/Linux installer case (POSIX stand-ins: the Cursor leg); Windows: OpenCode's --from is BS-AG-813
 # Agent uninstalls: on Windows a bare `uninstall` removes OpenCode's stub, prints Claude Code's own removal command, then takes Nomo itself out (an OpenCode bridge running the installed engine is ended first; the install folder, the sign-in entry: BS-AG-809, BS-AG-812, BS-AG-813, BS-AG-817); `uninstall --opencode` removes OpenCode's stub (BS-AG-87, BS-AG-813 run there), Claude Code's and Codex's lines print the host's own command (BS-AG-84 runs there), the rest remove nothing.
 BS-AG-42  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there
 BS-AG-83  by design on Windows a bare `uninstall` means "remove Nomo" (BS-AG-809), so naming no agent is not a usage error there

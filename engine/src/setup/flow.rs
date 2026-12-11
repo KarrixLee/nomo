@@ -17,6 +17,15 @@
 //! would-install | would-remove under --dry-run), after the agents' rows: Claude Code's and OpenCode's as
 //! everywhere, `unsupported` for the rest. There, `uninstall --<agent>` answers removed | failed (OpenCode),
 //! manual (Claude Code, Codex) or unsupported (the rest, which removes nothing and fails nothing).
+//!
+//! `--desktop-only` (Windows, the Inno Setup installer, NOM-341): Nomo itself and no agent, so the only row is
+//! Nomo's. `setup --desktop-only --json --sha256 <engine>,<companion>` installs the two files beside the
+//! running engine into the install folder, each checked against its hash there, and starts nothing: the installer
+//! then copies its own files (the plugin copy Nomo Desktop's first launch reads) and runs the installed engine's
+//! `setup --desktop-only --start-only --json`, which starts Nomo Desktop (it owns the Run value and the first
+//! launch) and installs nothing (`{"agent":"nomo","ok":true,"action":"started"}`). `uninstall --desktop-only
+//! --json` stops Nomo Desktop and the helper, removes the Run value and Nomo's files, and leaves the agents and
+//! the pairing alone.
 
 use serde::Serialize;
 
@@ -42,6 +51,13 @@ struct Args {
     yes: bool,
     uninstall: bool,
     no_global: bool,
+    /// `--desktop-only`: Nomo itself, no agent (the Windows installer).
+    desktop_only: bool,
+    /// `--start-only` (with `--desktop-only`): start the Nomo Desktop beside this engine, install nothing.
+    start_only: bool,
+    /// `--agents-only` (Nomo Desktop's own runs, NOM-341): Windows sets up the agents and leaves Nomo itself
+    /// alone, so the tray never reinstalls or restarts itself. Elsewhere setup never installs Nomo itself anyway.
+    agents_only: bool,
 }
 
 #[derive(Debug)]
@@ -193,6 +209,7 @@ impl Ctx {
                 "                          instead of git; replaces a git checkout of Nomo once",
                 "      --json              for the Nomo app and installers: no prompts, never pairs; one",
                 "                          JSON result per agent on stdout (needs agents or --yes)",
+                "      --agents-only       Windows: the agents only, not Nomo itself (Nomo Desktop's own runs)",
                 "  -h, --help              this",
                 "  -v, --version           print the version",
                 "",
@@ -253,6 +270,9 @@ impl Ctx {
                 // accepted. --json: read before parsing (it picks where the output goes).
                 "--global" | "--json" => {}
                 "--no-global" => a.no_global = true,
+                "--desktop-only" => a.desktop_only = true,
+                "--start-only" => a.start_only = true,
+                "--agents-only" => a.agents_only = true,
                 "--all" => {
                     a.all = true;
                     for ag in ALL {
@@ -276,6 +296,19 @@ impl Ctx {
                         match v {
                             Some(v) if !v.is_empty() && !v.starts_with('-') => self.from = Some(v),
                             _ => return Parsed::NeedsValue(flag, "the plugin folder to copy"),
+                        }
+                    } else if let Some((flag, inline)) = value_flag(other, "--sha256") {
+                        let v = inline.or_else(|| it.next().cloned());
+                        match v {
+                            Some(v) if !v.is_empty() && !v.starts_with('-') => {
+                                self.hashes = Some(v);
+                            }
+                            _ => {
+                                return Parsed::NeedsValue(
+                                    flag,
+                                    "<engine sha256>,<Nomo Desktop sha256>",
+                                );
+                            }
                         }
                     } else if let Some((_, inline)) = value_flag(other, "--approvals") {
                         let v = inline.or_else(|| it.next().cloned());
@@ -778,6 +811,15 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
             return 2;
         }
     };
+    if args.agents_only && args.uninstall {
+        ctx.err("nomo-ai: --agents-only is for setting agents up, not for uninstall. To take Nomo out of an agent: uninstall --<agent>");
+        return 2;
+    }
+    // The two halves of a Windows install never meet: the installer's run is Nomo itself, Nomo Desktop's the agents.
+    if args.agents_only && (args.desktop_only || args.start_only || ctx.hashes.is_some()) {
+        ctx.err("nomo-ai: --agents-only cannot be combined with --desktop-only, --start-only or --sha256: one sets up the agents, the others Nomo itself.");
+        return 2;
+    }
     let picked = std::mem::take(&mut args.picked);
 
     // --approvals is the Cursor leg's switch, so only an install of Cursor alone takes it.
@@ -796,7 +838,26 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
         }
     }
     let explicit = !picked.is_empty();
-    if ctx.out.json() && !explicit && !args.yes && !args.uninstall {
+    if (args.desktop_only || ctx.hashes.is_some()) && !cfg!(windows) {
+        ctx.err("nomo-ai: --desktop-only and --sha256 are for the Windows installer.");
+        return 2;
+    }
+    // The installer's own hashes, never a second way past the npx bootstrap's check.
+    if ctx.hashes.is_some() && !args.desktop_only {
+        ctx.err("nomo-ai: --sha256 is for the Windows installer and needs --desktop-only.");
+        return 2;
+    }
+    if args.start_only && (!args.desktop_only || args.uninstall || ctx.hashes.is_some()) {
+        ctx.err("nomo-ai: --start-only is for the Windows installer: --desktop-only --start-only, nothing else.");
+        return 2;
+    }
+    if args.desktop_only && explicit {
+        ctx.err(
+            "nomo-ai: --desktop-only sets up Nomo itself and no agent; leave out the agent flags.",
+        );
+        return 2;
+    }
+    if ctx.out.json() && !explicit && !args.yes && !args.uninstall && !args.desktop_only {
         ctx.err("nomo-ai: --json never asks, so name the agents (--claude, --opencode, … or --all) or pass --yes.");
         return 2;
     }
@@ -825,6 +886,9 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
 /// command for Claude Code and Codex, says "not on Windows yet" for the rest, and never removes Nomo itself.
 /// No picker and no short command (its PATH check is Unix-only; `npx nomo-ai pair` works the same).
 fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
+    if args.desktop_only {
+        return desktop_only(ctx, args);
+    }
     if args.uninstall && !picked.is_empty() {
         if ctx.dry {
             ctx.say(&ctx.dim("dry run — nothing will be removed\n"));
@@ -843,8 +907,12 @@ fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
     }
     if !args.uninstall {
         ctx.runtime_floor();
-        if said_elevated_refusal(ctx) {
+        if said_elevated_refusal(ctx, false) {
             return 1;
+        }
+        // Before Nomo Desktop is started below (nomo_step): see install's.
+        if !ctx.dry {
+            ctx.mark_agents_set_up();
         }
     }
     let agents: Vec<AgentId> = if args.uninstall {
@@ -889,7 +957,18 @@ fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
     if args.uninstall {
         removal_failed = uninstall_agents_windows(ctx);
     }
-    let outcome = nomo_step(ctx, args.uninstall);
+    if args.agents_only {
+        report_failures(ctx, &failures);
+        return i32::from(!failures.is_empty());
+    }
+    let outcome = nomo_step(
+        ctx,
+        if args.uninstall {
+            NomoStep::Remove
+        } else {
+            NomoStep::Install
+        },
+    );
     report_failures(ctx, &failures);
     if let Err(e) = outcome {
         ctx.say(&format!("  {}", ctx.bold("FAILED")));
@@ -911,6 +990,33 @@ fn windows_flow(ctx: &mut Ctx, args: &Args, picked: &[AgentId]) -> i32 {
     i32::from(!failures.is_empty() || removal_failed)
 }
 
+/// `--desktop-only` (the Windows installer and its uninstaller): Nomo itself into the install folder without
+/// starting it, then (`--start-only`) Nomo Desktop started once the installer's files are in place; or Nomo out
+/// of the folder. Nothing else: no agent, no pair question, no runtime check (the installer brings its own engine).
+fn desktop_only(ctx: &Ctx, args: &Args) -> i32 {
+    if !args.uninstall && said_elevated_refusal(ctx, true) {
+        return 1;
+    }
+    let step = if args.uninstall {
+        NomoStep::Remove
+    } else if args.start_only {
+        NomoStep::Start
+    } else {
+        NomoStep::InstallOnly
+    };
+    match nomo_step(ctx, step) {
+        Ok(()) => {
+            ctx.say("  ok");
+            0
+        }
+        Err(e) => {
+            ctx.say(&format!("  {}", ctx.bold("FAILED")));
+            ctx.err(&format!("nomo-ai: Nomo — FAILED\n  {e}"));
+            1
+        }
+    }
+}
+
 /// A bare `uninstall` on Windows, before Nomo itself: what the agents would otherwise keep starting. OpenCode's
 /// stub, only one of Nomo's (the same in-process removal as `uninstall --opencode`), when there is one; and for
 /// Claude Code, when Claude Code lists Nomo's plugin, its own removal command, printed and not run, as
@@ -929,25 +1035,35 @@ fn uninstall_agents_windows(ctx: &Ctx) -> bool {
 }
 
 /// Nomo itself on Windows, under its heading: into the install folder (or out of it), with its `--json` row.
-fn nomo_step(ctx: &Ctx, uninstall: bool) -> Result<(), String> {
+/// What [`nomo_step`] does with Nomo itself on Windows.
+#[derive(Clone, Copy)]
+enum NomoStep {
+    /// Into the install folder, Nomo Desktop started (`npx nomo-ai`).
+    Install,
+    /// Into the install folder, nothing started (the Windows installer, before its own files).
+    InstallOnly,
+    /// Only start the installed Nomo Desktop (the Windows installer's last step).
+    Start,
+    /// Out of the install folder.
+    Remove,
+}
+
+/// Nomo itself, and its row in the report.
+fn nomo_step(ctx: &Ctx, step: NomoStep) -> Result<(), String> {
     ctx.say(&ctx.bold("Nomo"));
-    let outcome = if uninstall {
-        ctx.remove_nomo_windows().map(|r| match r {
+    let done = |dry: &'static str, done: &'static str| (if ctx.dry { dry } else { done }, None);
+    let outcome = match step {
+        NomoStep::Remove => ctx.remove_nomo_windows().map(|r| match r {
             Removal::Removed(reason) if ctx.dry => ("would-remove", reason),
             Removal::Removed(reason) => ("removed", reason),
             Removal::NothingThere => ("skipped", Some("nothing to remove")),
-        })
-    } else {
-        ctx.install_nomo_windows().map(|()| {
-            (
-                if ctx.dry {
-                    "would-install"
-                } else {
-                    "installed"
-                },
-                None,
-            )
-        })
+        }),
+        NomoStep::Start => ctx
+            .start_installed_desktop()
+            .map(|()| done("would-start", "started")),
+        NomoStep::Install | NomoStep::InstallOnly => ctx
+            .install_nomo_windows(matches!(step, NomoStep::Install))
+            .map(|()| done("would-install", "installed")),
     };
     let (action, reason) = outcome.as_ref().map_or(("failed", None), |done| *done);
     ctx.result(&Report {
@@ -964,8 +1080,8 @@ fn nomo_step(ctx: &Ctx, uninstall: bool) -> Result<(), String> {
 
 /// Setup in an Administrator terminal: a deliberate refusal, said calmly (no FAILED), with the exit code still
 /// saying nothing was installed. True when it refused.
-fn said_elevated_refusal(ctx: &Ctx) -> bool {
-    let Some(why) = ctx.refuses_elevated_install() else {
+fn said_elevated_refusal(ctx: &Ctx, installer: bool) -> bool {
+    let Some(why) = ctx.refuses_elevated_install(installer) else {
         return false;
     };
     ctx.result(&Report {
@@ -1000,6 +1116,12 @@ fn unsupported_row(ctx: &Ctx, agent: AgentId, lead: &str) {
 /// Detect, pick, run each agent's leg, then [`finish`].
 fn install(ctx: &mut Ctx, args: &Args, mut picked: Vec<AgentId>, explicit: bool) -> i32 {
     ctx.runtime_floor();
+    // Before any leg: a person (or Nomo Desktop itself) is setting up agents now, so Nomo Desktop's first launch
+    // must not set them up again or open a second pairing page (NOM-341). Even a picker answered with nothing
+    // is that person's answer.
+    if !ctx.dry {
+        ctx.mark_agents_set_up();
+    }
 
     let found: Vec<AgentId> = ALL.into_iter().filter(|a| ctx.detect(*a)).collect();
     // The prompt opens with every DETECTED agent ticked (the set --yes installs). Agent flags replace it.
@@ -1225,11 +1347,128 @@ mod tests {
             "  --devin                 Devin (CLI + Devin Desktop's Devin Local)",
             "      --from <folder>     fill ~/.nomo from this plugin folder (the Nomo app's own copy)",
             "      --json              for the Nomo app and installers: no prompts, never pairs; one",
+            "      --agents-only       Windows: the agents only, not Nomo itself (Nomo Desktop's own runs)",
         ] {
             assert!(help.lines().any(|l| l == line), "missing: {line}\n{help}");
         }
         assert!(help.contains("\n  bunx nomo-ai unpair "));
         assert!(!help.contains("delete ~/.config/opencode"));
+    }
+
+    /// The Windows installer's switches: `--desktop-only` and `--sha256` in both spellings; with an agent, or off
+    /// Windows, refused before anything runs.
+    #[test]
+    fn the_installer_switches_parse_and_refuse_agents() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let mut ctx = Ctx::new(Out::new(true));
+        let Parsed::Run(args) = ctx.parse_args(&words(&["--desktop-only", "--sha256", "a,b"]))
+        else {
+            panic!("not parsed");
+        };
+        assert!(args.desktop_only && args.picked.is_empty());
+        assert_eq!(ctx.hashes.as_deref(), Some("a,b"));
+        let mut ctx = Ctx::new(Out::new(true));
+        assert!(matches!(
+            ctx.parse_args(&words(&["--sha256=c,d"])),
+            Parsed::Run(_)
+        ));
+        assert_eq!(ctx.hashes.as_deref(), Some("c,d"));
+        for bad in [&["--sha256"][..], &["--sha256", "--json"]] {
+            let mut ctx = Ctx::new(Out::new(true));
+            assert!(
+                matches!(
+                    ctx.parse_args(&words(bad)),
+                    Parsed::NeedsValue("--sha256", _)
+                ),
+                "{bad:?}"
+            );
+        }
+        let mut ctx = Ctx::new(Out::new(true));
+        assert_eq!(
+            run(&mut ctx, &words(&["--desktop-only", "--claude", "--json"])),
+            2
+        );
+        // --start-only only as `--desktop-only --start-only`: never alone, with --sha256, or for uninstall.
+        let Parsed::Run(args) =
+            Ctx::new(Out::new(true)).parse_args(&words(&["--desktop-only", "--start-only"]))
+        else {
+            panic!("--desktop-only --start-only did not parse");
+        };
+        assert!(args.desktop_only && args.start_only);
+        for bad in [
+            &["--start-only", "--json"][..],
+            &[
+                "--desktop-only",
+                "--start-only",
+                "--sha256",
+                "a,b",
+                "--json",
+            ],
+            &["uninstall", "--desktop-only", "--start-only", "--json"],
+        ] {
+            let mut ctx = Ctx::new(Out::new(true));
+            assert_eq!(run(&mut ctx, &words(bad)), 2, "{bad:?}");
+        }
+        // --sha256 only beside --desktop-only (refused on every system; off Windows both are).
+        let hashes = format!("{},{}", "a".repeat(64), "b".repeat(64));
+        let mut ctx = Ctx::new(Out::new(true));
+        assert_eq!(
+            run(&mut ctx, &words(&["--sha256", &hashes, "--json", "--yes"])),
+            2
+        );
+        #[cfg(not(windows))]
+        {
+            let mut ctx = Ctx::new(Out::new(true));
+            assert_eq!(run(&mut ctx, &words(&["--desktop-only", "--json"])), 2);
+        }
+    }
+
+    /// `--agents-only` sets agents up; with uninstall it is refused before anything runs or is written.
+    #[test]
+    fn agents_only_is_refused_with_uninstall() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let mut ctx = Ctx::new(Out::new(true));
+        assert_eq!(
+            run(&mut ctx, &words(&["uninstall", "--agents-only", "--json"])),
+            2
+        );
+        let mut ctx = Ctx::new(Out::new(true));
+        assert_eq!(
+            run(
+                &mut ctx,
+                &words(&["--uninstall", "--agents-only", "--claude"])
+            ),
+            2
+        );
+        let mut ctx = Ctx::new(Out::new(true));
+        let Parsed::Run(args) = ctx.parse_args(&words(&["--agents-only", "--yes"])) else {
+            panic!("--agents-only parses");
+        };
+        assert!(args.agents_only && args.yes);
+    }
+
+    /// `--agents-only` (Nomo Desktop's runs) and the installer's switches are opposite halves: any mix is refused
+    /// before anything runs, on every system.
+    #[test]
+    fn agents_only_is_refused_with_the_installer_switches() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let hashes = format!("{},{}", "a".repeat(64), "b".repeat(64));
+        for bad in [
+            &["--agents-only", "--desktop-only", "--json"][..],
+            &["--desktop-only", "--agents-only", "--start-only", "--json"],
+            &["--agents-only", "--start-only", "--json", "--yes"],
+            &["--agents-only", "--sha256", &hashes, "--json", "--yes"],
+            &[
+                "--agents-only",
+                "--desktop-only",
+                "--sha256",
+                &hashes,
+                "--json",
+            ],
+        ] {
+            let mut ctx = Ctx::new(Out::new(true));
+            assert_eq!(run(&mut ctx, &words(bad)), 2, "{bad:?}");
+        }
     }
 
     #[test]

@@ -1,14 +1,18 @@
 //! What the Nomo Desktop menu shows (NOM-337, Windows NOM-339), read from the same state files `nomo status`
 //! reads, and the items it shows for them ([`entries`]). No UI here: the icon (`src/bin/nomo-desktop/tray.rs`,
 //! the same code on macOS and Windows) turns these entries into native menu items, and every action it offers
-//! is a `nomo` command too (`pair`, `unpair`, `reset`, `usage on|off`, `cc-permission on|off`).
+//! is a `nomo` command too (`pair`, `unpair`, `reset`, `usage on|off`, `cc-permission on|off`, `setup --<agent>`).
 
+use std::borrow::Cow;
+
+use super::agents::{Rows, State};
 use super::login_item::{self, LoginItemOs, OsState, Report};
 use crate::base::clock::UnixMillis;
 use crate::base::config;
 use crate::base::paths::StatePaths;
 use crate::base::{fsx, tier};
 use crate::outbox::frame::parse_outbox_name;
+use crate::setup::agents::{ALL, AgentId};
 
 /// A frame older than this in the outbox means the helper is not getting through: "Reconnecting…".
 const STUCK_FRAME_MS: i64 = 30_000;
@@ -135,25 +139,28 @@ pub struct View {
     /// The menu's last reset did not run (NOM-345: `reset.lock` stayed held, by another reset or by this
     /// Nomo Desktop's own stuck keeper), until the next reset from the menu.
     pub reset_failed: bool,
+    /// The "Coding agents" rows (NOM-341, [`super::agents`]): read as the menu opens and after an action.
+    pub agents: Rows,
 }
 
 /// One menu item: its id is what a click hands back to the icon's `act`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub id: &'static str,
-    pub text: &'static str,
+    /// Borrowed for every fixed item; only an agent's row is built ("Cursor: set up").
+    pub text: Cow<'static, str>,
     pub enabled: bool,
     /// A check mark item, and whether it is ticked.
     pub checked: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     Item(Item),
     Separator,
     /// A two-step action: the submenu, then its one item.
     Submenu {
-        text: &'static str,
+        text: Cow<'static, str>,
         enabled: bool,
         item: Item,
     },
@@ -181,13 +188,14 @@ pub fn entries(view: View) -> Vec<Entry> {
         facts,
         busy,
         reset_failed,
+        agents,
     } = view;
     let paired = facts.link != Link::NotPaired;
     let idle = busy.is_none();
-    let item = |id, text, enabled| {
+    let item = |id, text: &'static str, enabled| {
         Entry::Item(Item {
             id,
-            text,
+            text: Cow::Borrowed(text),
             enabled,
             checked: None,
         })
@@ -214,11 +222,11 @@ pub fn entries(view: View) -> Vec<Entry> {
     };
     let link = if paired {
         Entry::Submenu {
-            text: "Unpair",
+            text: Cow::Borrowed("Unpair"),
             enabled: idle,
             item: Item {
                 id: "unpair",
-                text: "Unpair this computer",
+                text: Cow::Borrowed("Unpair this computer"),
                 enabled: idle,
                 checked: None,
             },
@@ -231,30 +239,31 @@ pub fn entries(view: View) -> Vec<Entry> {
     let login = match facts.login {
         Login::TurnedOffInOs => Some(Item {
             id: "login",
-            text: LOGIN_TURNED_OFF_TEXT,
+            text: Cow::Borrowed(LOGIN_TURNED_OFF_TEXT),
             enabled: false,
             checked: Some(false),
         }),
         Login::NeedsApproval => Some(Item {
             id: "login",
-            text: LOGIN_NEEDS_APPROVAL_TEXT,
+            text: Cow::Borrowed(LOGIN_NEEDS_APPROVAL_TEXT),
             enabled: false,
             checked: Some(false),
         }),
         Login::Unavailable => None,
         on_or_off => Some(Item {
             id: "login",
-            text: LOGIN_TEXT,
+            text: Cow::Borrowed(LOGIN_TEXT),
             enabled: true,
             checked: Some(on_or_off == Login::On),
         }),
     };
-    let mut entries = vec![
-        item("status", status, false),
+    let mut entries = vec![item("status", status, false), Entry::Separator];
+    entries.extend(agent_entries(agents));
+    entries.extend([
         Entry::Separator,
         Entry::Item(Item {
             id: "usage",
-            text: "Send usage from this computer",
+            text: Cow::Borrowed("Send usage from this computer"),
             enabled: paired && idle,
             checked: Some(facts.usage_on),
         }),
@@ -262,7 +271,7 @@ pub fn entries(view: View) -> Vec<Entry> {
         Entry::Separator,
         link,
         item("reset", "Reset stuck sessions", idle),
-    ];
+    ]);
     // Held up by another reset, or by this very Nomo Desktop stuck mid-start: a restart lets go of that.
     if reset_failed && idle {
         entries.push(item(
@@ -279,6 +288,84 @@ pub fn entries(view: View) -> Vec<Entry> {
         item("quit", "Quit Nomo Desktop", true),
     ]);
     entries
+}
+
+/// The "Coding agents" section (NOM-341): a heading, then one row per agent on this computer. A set-up row is
+/// ticked and greyed (nothing to do); one that needs the user opens a submenu with its one action, so a click
+/// that writes to an agent's settings is always a deliberate second step. While a run is setting up an agent,
+/// no other run can start (the icon also refuses one), so every action waits.
+fn agent_entries(agents: Rows) -> Vec<Entry> {
+    let mut entries = vec![Entry::Item(Item {
+        id: "agents",
+        text: Cow::Borrowed("Coding agents"),
+        enabled: false,
+        checked: None,
+    })];
+    let running = agents.contains(&Some(State::SettingUp));
+    for (agent, state) in ALL.into_iter().zip(agents) {
+        let Some(state) = state else {
+            continue;
+        };
+        let name = agent.label();
+        let (row, action) = agent_ids(agent);
+        let shown = |text: String, checked| {
+            Entry::Item(Item {
+                id: row,
+                text: Cow::Owned(text),
+                enabled: false,
+                checked,
+            })
+        };
+        let submenu = |text: String, action_text: Cow<'static, str>| Entry::Submenu {
+            text: Cow::Owned(text),
+            enabled: !running,
+            item: Item {
+                id: action,
+                text: action_text,
+                enabled: !running,
+                checked: None,
+            },
+        };
+        entries.push(match state {
+            State::SettingUp => shown(format!("{name}: setting up…"), None),
+            State::SetUp => shown(format!("{name}: set up"), Some(true)),
+            State::NotOnThisOs => shown(format!("{name}: not on Windows yet"), None),
+            State::NotSetUp => submenu(
+                format!("{name}: not set up"),
+                Cow::Owned(format!("Set up {name}")),
+            ),
+            State::Failed => submenu(
+                format!("{name}: couldn't set up"),
+                Cow::Borrowed("Try again"),
+            ),
+        });
+    }
+    if entries.len() == 1 {
+        entries.push(Entry::Item(Item {
+            id: "agents-none",
+            text: Cow::Borrowed("No coding agents found on this computer"),
+            enabled: false,
+            checked: None,
+        }));
+    }
+    entries
+}
+
+/// An agent's row id, and its action's: `setup-<agent>` runs `nomo setup --json --<agent>` ([`agent_to_set_up`]).
+const fn agent_ids(agent: AgentId) -> (&'static str, &'static str) {
+    match agent {
+        AgentId::Claude => ("agent-claude", "setup-claude"),
+        AgentId::Codex => ("agent-codex", "setup-codex"),
+        AgentId::OpenCode => ("agent-opencode", "setup-opencode"),
+        AgentId::Cursor => ("agent-cursor", "setup-cursor"),
+        AgentId::Antigravity => ("agent-antigravity", "setup-antigravity"),
+        AgentId::Devin => ("agent-devin", "setup-devin"),
+    }
+}
+
+/// The agent a clicked item id asks to set up.
+pub fn agent_to_set_up(id: &str) -> Option<AgentId> {
+    id.strip_prefix("setup-").and_then(AgentId::from_id)
 }
 
 /// The menu's "Start at login" click: the user's switch ([`login_item::set_wanted`]), then the rule at once
@@ -438,6 +525,7 @@ mod mapping {
             facts,
             busy: None,
             reset_failed: false,
+            agents: [None; ALL.len()],
         }
     }
 
@@ -522,6 +610,8 @@ mod mapping {
             ids,
             [
                 "status",
+                "agents",
+                "agents-none",
                 "usage",
                 "approvals",
                 "unpair",
@@ -539,7 +629,7 @@ mod mapping {
         // Unpair takes two steps: a submenu, then its item.
         assert!(entries(view(FACTS)).iter().any(|e| matches!(
             e,
-            Entry::Submenu { text: "Unpair", enabled: true, item } if item.id == "unpair"
+            Entry::Submenu { text, enabled: true, item } if text == "Unpair" && item.id == "unpair"
         )));
 
         let unpaired = Facts {
@@ -656,6 +746,112 @@ mod mapping {
             ..view(FACTS)
         };
         let ids: Vec<&str> = items(failed).iter().map(|i| i.id).collect();
-        assert_eq!(ids.get(5), Some(&"reset-failed"), "right below Reset");
+        assert_eq!(ids.get(7), Some(&"reset-failed"), "right below Reset");
+    }
+
+    fn with_agents(rows: &[(AgentId, State)]) -> View {
+        let mut agents = [None; ALL.len()];
+        for &(agent, state) in rows {
+            if let Some(row) = agents.get_mut(agent.index()) {
+                *row = Some(state);
+            }
+        }
+        View {
+            agents,
+            ..view(FACTS)
+        }
+    }
+
+    /// The design (NOM-341 mockups): a heading, a ticked greyed row per set-up agent, a submenu with one action
+    /// for an agent that needs the user, greyed rows while setting up and for an agent not on this OS.
+    #[test]
+    fn the_agents_section_follows_the_rows() {
+        let shown = entries(with_agents(&[
+            (AgentId::Claude, State::SetUp),
+            (AgentId::Codex, State::SettingUp),
+            (AgentId::OpenCode, State::NotSetUp),
+            (AgentId::Cursor, State::Failed),
+            (AgentId::Antigravity, State::NotOnThisOs),
+        ]));
+        let section: Vec<Entry> = shown
+            .iter()
+            .skip_while(|e| !matches!(e, Entry::Item(Item { id: "agents", .. })))
+            .take_while(|e| **e != Entry::Separator)
+            .cloned()
+            .collect();
+        let row = |id, text: &'static str, checked| {
+            Entry::Item(Item {
+                id,
+                text: Cow::Borrowed(text),
+                enabled: false,
+                checked,
+            })
+        };
+        // Codex is setting up: no other run may start, so both actions wait.
+        let submenu = |text: &'static str, id, action: &'static str| Entry::Submenu {
+            text: Cow::Borrowed(text),
+            enabled: false,
+            item: Item {
+                id,
+                text: Cow::Borrowed(action),
+                enabled: false,
+                checked: None,
+            },
+        };
+        assert_eq!(
+            section,
+            [
+                row("agents", "Coding agents", None),
+                row("agent-claude", "Claude Code: set up", Some(true)),
+                row("agent-codex", "OpenAI Codex: setting up…", None),
+                submenu("OpenCode: not set up", "setup-opencode", "Set up OpenCode"),
+                submenu("Cursor: couldn't set up", "setup-cursor", "Try again"),
+                row("agent-antigravity", "Antigravity: not on Windows yet", None),
+            ]
+        );
+        assert!(
+            !shown.iter().any(|e| matches!(
+                e,
+                Entry::Item(Item {
+                    id: "agent-devin",
+                    ..
+                })
+            )),
+            "an agent not on this computer is left out"
+        );
+    }
+
+    #[test]
+    fn an_action_is_offered_only_while_no_run_is_going() {
+        let idle = entries(with_agents(&[
+            (AgentId::Claude, State::Failed),
+            (AgentId::Devin, State::NotSetUp),
+        ]));
+        let actions: Vec<(&str, bool)> = idle
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Submenu { enabled, item, .. } => Some((item.id, *enabled && item.enabled)),
+                _ => None,
+            })
+            .filter(|(id, _)| id.starts_with("setup-"))
+            .collect();
+        assert_eq!(actions, [("setup-claude", true), ("setup-devin", true)]);
+        assert_eq!(agent_to_set_up("setup-devin"), Some(AgentId::Devin));
+        assert_eq!(agent_to_set_up("setup-nomo"), None);
+        assert_eq!(agent_to_set_up("agent-devin"), None);
+    }
+
+    #[test]
+    fn no_agents_on_this_computer_is_one_greyed_line() {
+        let item = find(view(FACTS), "agents-none").unwrap();
+        assert_eq!(item.text, "No coding agents found on this computer");
+        assert!(!item.enabled);
+        assert!(
+            find(
+                with_agents(&[(AgentId::Claude, State::SetUp)]),
+                "agents-none"
+            )
+            .is_none()
+        );
     }
 }

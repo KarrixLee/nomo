@@ -133,6 +133,9 @@ jobs:
           tools/check-release-binary.sh "$d"
           if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$d"; then echo "$d needs the Visual C++ runtime" >&2; exit 1; fi
           tools/check-windows-imports.sh --desktop "$d"
+          # NOM-341: the app icon (engine/build.rs links it in), for Explorer, the Start menu and Task Manager.
+          readobj="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-readobj"
+          "$readobj" --coff-resources "$d" | grep -q GROUP_ICON || { echo "$d has no icon resource (engine/build.rs)" >&2; exit 1; }
           (cd out-desktop && sha256sum nomo-desktop-windows-x86_64.exe >nomo-desktop-windows-x86_64.exe.sha256 && cat nomo-desktop-windows-x86_64.exe.sha256)
       # NOM-371: Nomo Desktop links no AWS-LC. Its update schedule only spawns `nomo update`; when it called the
       # on-curve key check, AWS-LC's whole key parser came along (+662 KB). AWS-LC is linked statically, so the
@@ -199,11 +202,59 @@ jobs:
           name: nomo-desktop-windows-x86_64.exe
           path: out-desktop/
           if-no-files-found: error
+      # NOM-341: Nomo Desktop's per-user installer (Inno Setup, preinstalled on the runner), wrapping the two files
+      # above; the engine inside does the install. Unsigned until NOM-324. OPTIONAL: it runs after the core files are
+      # uploaded and can never fail this job (continue-on-error, 10 minutes each), so an Inno Setup or runner problem
+      # never holds back the engines, the plugin or the Mac files; the release then ships without it, with a warning.
+      # Not committed to plugin/bin (the plugin and the npm package never need it): release.yml checks and attests it
+      # and leaves it in the run's artifacts for the download page (RELEASE.md, "Windows installer").
+      - name: installer
+        id: installer
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          tools/build-windows-installer.sh out/nomo-windows-x86_64.exe out-desktop/nomo-desktop-windows-x86_64.exe out-setup
+          (cd out-setup && sha256sum Nomo-Desktop-Setup-*.exe >nomo-desktop-setup-windows-x86_64.sha256 && cat nomo-desktop-setup-windows-x86_64.sha256)
+      # The installer on this runner, silent: /DIR elsewhere refused, then install over the last release's files
+      # (plugin/bin, an upgrade in place over a running Nomo Desktop), install again, uninstall; files, the running
+      # build, plugin copy, Run value, Start-menu shortcut and Settings > Apps entry checked each time
+      # (tools/test-windows-installer.sh). The runner's account is an administrator with UAC on, which `nomo setup`
+      # refuses without the override; a user's Setup never elevates.
+      - name: installer test
+        id: installer-test
+        if: ${{ steps.installer.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          NOMO_ALLOW_ELEVATED: '1'
+        run: |
+          older=
+          if [ -f plugin/bin/nomo-windows-x86_64.exe ] && [ -f plugin/bin/nomo-desktop-windows-x86_64.exe ]; then older=plugin/bin; fi
+          tools/test-windows-installer.sh out-setup/Nomo-Desktop-Setup-*.exe out/nomo-windows-x86_64.exe $older
+      # Uploaded only when it passed its test: an installer that failed is never offered for the download page.
+      - if: ${{ steps.installer-test.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-desktop-setup-windows-x86_64
+          path: out-setup/
+          if-no-files-found: error
+      - name: no installer
+        if: ${{ steps.installer-test.outcome != 'success' }}
+        env:
+          BUILT: ${{ steps.installer.outcome }}
+          TESTED: ${{ steps.installer-test.outcome }}
+        run: |
+          msg="The Windows installer was not made (build: $BUILT, test: $TESTED): this run's core files are fine and ship without it. See the installer steps above, then run the workflow again for the installer."
+          echo "::warning title=No Windows installer::$msg"
+          printf '> [!WARNING]\n> %s\n' "$msg" >>"$GITHUB_STEP_SUMMARY"
 
   # The Windows size budget (NOM-320): the exe may be at most the Linux x86_64 file plus 1 MB (1048576 bytes).
   # Both sizes go to the log and the run summary either way, and Nomo Desktop's beside them (NOM-339: the tray
   # icon's cost, read against the last release's plugin/bin file). Nomo Desktop's own budget (NOM-371): 1 MiB.
-  # About 0.88 MB with the tray once the update schedule stopped linking AWS-LC and jiff (it had reached 1.70 MB).
+  # About 0.88 MB with the tray once the update schedule stopped linking AWS-LC and jiff (it had reached 1.70 MB), 0.94 MB
+# with the app icon (NOM-341, 48 KB). The Windows installer (NOM-341, optional): 6 MiB, a warning only; 4.9 MiB when
+# first built (both programs LZMA-compressed plus Inno Setup's own code), so a jump means something new went into it.
   size-budget:
     needs: [linux, windows]
     runs-on: ubuntu-24.04
@@ -226,6 +277,20 @@ jobs:
           status=0
           test "$windows" -le "$budget" || { echo "the Windows exe is over its size budget" >&2; status=1; }
           test "$desktop" -le "$desktop_budget" || { echo "Nomo Desktop is over its size budget (NOM-371: what does it link that only nomo.exe needs?)" >&2; status=1; }
+          # The installer (NOM-341) is optional: measured when this run made it, and over its budget only a warning.
+          if [ ! -f artifacts/nomo-desktop-setup-windows-x86_64/nomo-desktop-setup-windows-x86_64.sha256 ]; then
+            echo "no Windows installer in this run (optional, NOM-341)" | tee -a "$GITHUB_STEP_SUMMARY"
+          elif ! (cd artifacts/nomo-desktop-setup-windows-x86_64 && sha256sum -c nomo-desktop-setup-windows-x86_64.sha256); then
+            echo "::warning title=Windows installer::its artifact does not match its .sha256 (release.yml will not attest it)"
+          else
+            setup_file=$(ls artifacts/nomo-desktop-setup-windows-x86_64/Nomo-Desktop-Setup-*.exe)
+            setup=$(stat -c %s "$setup_file")
+            setup_budget=6291456
+            echo "$(basename "$setup_file") $setup bytes; budget $setup_budget bytes (6 MiB)" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$setup" -gt "$setup_budget" ]; then
+              echo "::warning title=Windows installer size::$(basename "$setup_file") is $setup bytes, over its $setup_budget-byte budget (NOM-341: what went into it besides the two programs and the plugin copy?)"
+            fi
+          fi
           exit "$status"
 
   # Both macOS architectures, unsigned, on one runner (tools/sign-macos.sh build). lipo and the signature

@@ -443,12 +443,115 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     const appAt = commit.steps.findIndex((s) => s.name === "build provenance attestation (Mac app)");
     const app = commit.steps[appAt] as { if?: string; uses?: string; with?: Record<string, string> };
     expect(app.uses).toBe(commit.steps[at]!.uses);
-    expect(app.if).toBe("${{ steps.sums.outputs.app == 'true' }}");
+    expect(app.if).toBe("${{ steps.sums.outputs.app == 'true' }}"); // continue-on-error: see NOM-341's commit-job tests
     expect(app.with!["subject-path"]!.trim().split("\n").sort()).toEqual(["artifacts/nomo-desktop-macos/nomo-desktop-macos.dmg", "artifacts/nomo-desktop-macos/nomo-desktop-macos.zip"]);
     expect(appAt).toBeGreaterThan(names.indexOf("SHA256SUMS and BUILD_STAMP"));
     expect(appAt).toBeLessThan(names.indexOf("commit"));
     expect(at).toBeGreaterThan(names.indexOf("SHA256SUMS and BUILD_STAMP"));
     expect(at).toBeLessThan(names.indexOf("commit"));
+  });
+
+  // NOM-341: the Windows installer is optional. Built after the core files, checked and attested in steps of its own.
+  type Step = { name?: string; id?: string; if?: string; uses?: string; run?: string; with?: Record<string, string>; "continue-on-error"?: boolean; "timeout-minutes"?: number };
+  const commitSteps = () => (wf.jobs.commit as unknown as { steps: Step[] }).steps;
+  const SETUP_DIR = "artifacts/nomo-desktop-setup-windows-x86_64";
+  /** release.yml's "Windows installer" step, run for real in a stand-in checkout; its exit code and outputs. */
+  async function installerCheck(artifact: "none" | "good" | "bad"): Promise<{ code: number; outputs: string; summary: string }> {
+    const step = commitSteps().find((s) => s.id === "installer")!;
+    const d = await mkdtemp(join(tmpdir(), "nomo-release-installer-"));
+    dirs.push(d);
+    if (artifact !== "none") {
+      await mkdir(join(d, SETUP_DIR), { recursive: true });
+      const exe = `Nomo-Desktop-Setup-${VERSION}.exe`;
+      await writeFile(join(d, SETUP_DIR, exe), "MZ setup");
+      const sum = sh(join(d, SETUP_DIR), ["sh", "-c", `shasum -a 256 ${exe} 2>/dev/null || sha256sum ${exe}`]).out.trim();
+      await writeFile(join(d, SETUP_DIR, "nomo-desktop-setup-windows-x86_64.sha256"), `${sum}\n`);
+      if (artifact === "bad") await writeFile(join(d, SETUP_DIR, exe), "MZ tampered");
+    }
+    const [outputs, summary] = [join(d, "out"), join(d, "summary")];
+    await writeFile(outputs, "");
+    await writeFile(summary, "");
+    // sha256sum stands in for coreutils' on a Mac (the runner is Linux).
+    await mkdir(join(d, "path"));
+    await writeFile(join(d, "path", "sha256sum"), '#!/bin/sh\nexec shasum -a 256 "$@"\n');
+    await chmod(join(d, "path", "sha256sum"), 0o755);
+    const path = process.platform === "darwin" ? `${join(d, "path")}:${process.env.PATH}` : process.env.PATH!;
+    const { code } = sh(d, ["bash", "-e", "-c", step.run!], { GITHUB_OUTPUT: outputs, GITHUB_STEP_SUMMARY: summary, PATH: path });
+    return { code, outputs: await readFile(outputs, "utf8"), summary: await readFile(summary, "utf8") };
+  }
+
+  test("NOM-341: installer failed → core binaries still committed", async () => {
+    const steps = commitSteps();
+    const names = steps.map((s) => s.name ?? s.uses ?? "");
+    // The core steps never look at the installer and never wait on it.
+    for (const core of ["SHA256SUMS and BUILD_STAMP", "commit"]) {
+      const s = steps[names.indexOf(core)]!;
+      expect(s.if).toBeUndefined();
+      expect(s.run).not.toContain("setup");
+    }
+    const coreAttest = steps.find((s) => s.uses?.startsWith("actions/attest-build-provenance@") && !s.if)!;
+    expect(coreAttest.with!["subject-path"]).not.toContain("setup");
+    // The installer's own steps cannot fail the job, and sit between the core attestation and the commit.
+    const check = steps.findIndex((s) => s.id === "installer");
+    const attest = steps.findIndex((s) => s.name === "build provenance attestation (Windows installer)");
+    for (const i of [check, attest]) {
+      expect(steps[i]!["continue-on-error"]).toBe(true);
+      expect(i).toBeGreaterThan(steps.indexOf(coreAttest));
+      expect(i).toBeLessThan(names.indexOf("commit"));
+    }
+    // No installer artifact (release-build.yml's installer steps failed): exit 0, a warning, nothing to attest.
+    const none = await installerCheck("none");
+    expect(none.code).toBe(0);
+    expect(none.outputs).not.toContain("ok=true");
+    expect(none.summary).toContain("No Windows installer");
+    // A broken one fails only its own (continue-on-error) step, and is not attested.
+    const bad = await installerCheck("bad");
+    expect(bad.code).not.toBe(0);
+    expect(bad.outputs).not.toContain("ok=true");
+    // release-build.yml: the installer is built, tested and uploaded after every core upload, on a 10-minute clock,
+    // never able to fail the job, and uploaded only when its test passed.
+    const rb = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as { jobs: Record<string, { steps: Step[] }> };
+    const win = Object.values(rb.jobs).find((j) => j.steps.some((s) => s.id === "installer"))!.steps;
+    const uploads = win.map((s, i) => [s, i] as const).filter(([s]) => s.uses?.startsWith("actions/upload-artifact@"));
+    const setupUpload = uploads.find(([s]) => s.with!.name === "nomo-desktop-setup-windows-x86_64")!;
+    const lastCore = Math.max(...uploads.filter(([s]) => s !== setupUpload[0]).map(([, i]) => i));
+    for (const id of ["installer", "installer-test"]) {
+      const i = win.findIndex((s) => s.id === id);
+      expect(i).toBeGreaterThan(lastCore);
+      expect(win[i]!["continue-on-error"]).toBe(true);
+      expect(win[i]!["timeout-minutes"]).toBe(10);
+    }
+    expect(setupUpload[0].if).toBe("${{ steps.installer-test.outcome == 'success' }}");
+    expect(setupUpload[0]["continue-on-error"]).toBe(true);
+    expect(win.find((s) => s.name === "no installer")!.run).toContain("::warning");
+  });
+
+  test("NOM-341: a [spec-gate] run still fails without the installer (ci.yml's optional-artifacts)", () => {
+    type Job = { needs?: string; strategy?: { matrix?: { artifact?: string[] } }; steps: Step[] };
+    const ci = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8")) as { jobs: Record<string, Job> };
+    const job = ci.jobs["optional-artifacts"]!;
+    expect(job.needs).toBe("release-build-dry-run");
+    expect(job.strategy!.matrix!.artifact).toContain("nomo-desktop-setup-windows-x86_64");
+    const dl = job.steps.find((s) => s.uses?.startsWith("actions/download-artifact@"))!;
+    expect(dl.uses).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/);
+    expect(dl.with!.name).toBe("${{ matrix.artifact }}");
+    expect(job.steps.some((s) => s["continue-on-error"])).toBe(false);
+  });
+
+  test("NOM-341: installer present → checked + attested", async () => {
+    const good = await installerCheck("good");
+    expect(good.code).toBe(0);
+    expect(good.outputs).toContain("ok=true");
+    expect(good.summary).toContain("Windows installer:");
+    const attest = commitSteps().find((s) => s.name === "build provenance attestation (Windows installer)")!;
+    expect(attest.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
+    expect(attest.with!["subject-path"]).toBe(`${SETUP_DIR}/Nomo-Desktop-Setup-*.exe`);
+    // Its `if:` with the check's output and GitHub's hashFiles stood in: attested only when checked and present.
+    const runIf = (ok: string, present: boolean) =>
+      new Function("steps", "hashFiles", `return (${expr(attest.if)});`)({ installer: { outputs: { ok } } }, () => (present ? "abc" : "")) as boolean;
+    expect(runIf("true", true)).toBe(true);
+    expect(runIf("", true)).toBe(false);
+    expect(runIf("true", false)).toBe(false);
   });
   test("gate needs the marker job, and every later job needs gate", () => {
     expect(wf.jobs.gate!.needs).toBe("marker");
@@ -632,6 +735,63 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
   });
   test("a dmg or zip that does not match the leg's sums fails", async () => {
     expect((await run(["arm64"], ["arm64"], { tamper: true })).code).not.toBe(0);
+  });
+
+  // The Mac app's attestation and upload are optional too: neither can stop the engines' attestation or commit,
+  // and an app that is not attested is not shipped (its sums never reach the binary commit).
+  const commitSteps = wf.jobs.commit!.steps as { name?: string; id?: string; if?: string; uses?: string; run?: string; "continue-on-error"?: boolean }[];
+  const byName = (n: string) => commitSteps.find((s) => s.name === n)!;
+  /** After the sums step (`stale`: an earlier release's sums are tracked), the app attestation ends `outcome`:
+   *  the drop step runs when release.yml's `if` says so, then the real commit step pushes to a stand-in origin. */
+  async function commitAfter(outcome: "success" | "failure", stale = false) {
+    const r = await run(["arm64"], ["arm64"], { stale });
+    expect([r.code, r.app]).toEqual([0, true]);
+    const drop = byName("drop the Mac app if not attested");
+    expect(drop.if).toBe("${{ steps.sums.outputs.app == 'true' && steps.app-attest.outcome != 'success' }}");
+    const summary = join(r.d, "github-summary");
+    let out = "";
+    if (outcome !== "success") {
+      const d = sh(r.d, ["bash", "--noprofile", "--norc", "-e", "-c", drop.run!], { GITHUB_STEP_SUMMARY: summary });
+      expect(d.code).toBe(0);
+      out = d.out;
+    }
+    const origin = join(r.d, "origin.git");
+    git(r.d, "init", "-q", "--bare", origin);
+    git(r.d, "remote", "add", "origin", origin);
+    const c = sh(r.d, ["bash", "--noprofile", "--norc", "-e", "-c", byName("commit").run!], { GITHUB_REF_NAME: "release/2.5.8" });
+    expect(c.code).toBe(0);
+    const shipped = git(origin, "ls-tree", "--name-only", "release/2.5.8", "plugin/bin/").split("\n");
+    return { out, shipped, summary: await readFile(summary, "utf8") };
+  }
+  test("the app attestation fails: the engines are committed, the app's sums are not, with a warning", async () => {
+    const r = await commitAfter("failure");
+    for (const n of [...NAMES, "SHA256SUMS", "BUILD_STAMP"]) expect(r.shipped).toContain(`plugin/bin/${n}`);
+    expect(r.shipped).not.toContain(`plugin/bin/${APP_SUMS}`);
+    expect(r.out).toContain("::warning title=Mac app not attested::Mac app built but not attested; not shipped in this release.");
+    expect(r.summary).toContain("> Mac app built but not attested; not shipped in this release.");
+  });
+  test("the app attestation fails after an earlier release shipped app sums: those are removed too", async () => {
+    expect((await commitAfter("failure", true)).shipped).not.toContain(`plugin/bin/${APP_SUMS}`);
+  });
+  test("the app attested: its sums are committed beside the engines", async () => {
+    expect((await commitAfter("success")).shipped).toContain(`plugin/bin/${APP_SUMS}`);
+  });
+  test("no app step can stop the engines: core attestation first and unconditional, app steps continue-on-error, commit unconditional", () => {
+    const i = (n: string) => commitSteps.findIndex((s) => s.name === n);
+    const core = i("build provenance attestation");
+    const attest = commitSteps[i("build provenance attestation (Mac app)")]!;
+    const upload = commitSteps.find((s) => s.uses?.startsWith("actions/upload-artifact@") && s.if?.includes("app-attest"))!;
+    expect([attest.id, attest["continue-on-error"], upload.if, upload["continue-on-error"]]).toEqual(["app-attest", true, "${{ steps.app-attest.outcome == 'success' }}", true]);
+    expect([commitSteps[core]!.if, byName("commit").if]).toEqual([undefined, undefined]);
+    expect(core).toBeLessThan(i("build provenance attestation (Mac app)"));
+    expect(i("build provenance attestation (Mac app)")).toBeLessThan(i("drop the Mac app if not attested"));
+    expect(i("drop the Mac app if not attested")).toBeLessThan(i("commit"));
+    expect(commitSteps.indexOf(upload)).toBeLessThan(i("commit"));
+    // Only the sums step and the drop step (plain shell, no network) may fail the job after the sums step without
+    // continue-on-error, besides the engines' own attestation and the commit.
+    const after = commitSteps.slice(i("SHA256SUMS and BUILD_STAMP") + 1);
+    const hard = after.filter((s) => !s["continue-on-error"]).map((s) => s.name ?? s.uses);
+    expect(hard).toEqual(["build provenance attestation", "drop the Mac app if not attested", "commit"]);
   });
 });
 describe("NOM-341: a [spec-gate] run still fails without the Mac app (ci.yml's optional-artifacts)", () => {

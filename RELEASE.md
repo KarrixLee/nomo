@@ -454,8 +454,9 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    the signed, notarised `nomo-desktop-macos.dmg` and `nomo-desktop-macos.zip` (kept 90 days). If the run
    warned "No Mac app in this release" (an Apple rejection or an `hdiutil` failure on the leg whose
    `nomo-darwin` was committed), the engines shipped without it: read that leg's Nomo Desktop.app step, fix,
-   and run the release workflow again. Otherwise download it (`gh run download <run-id> -n nomo-desktop-macos`),
-   check it against the committed sums (`shasum -a 256 -c plugin/bin/nomo-desktop-macos.sha256`, run beside
+   and run the release workflow again. The same holds for "Mac app not attested" (the app's attestation or its
+   Sigstore call failed): the engines are committed and attested, the app's sums are not. Otherwise download it
+   (`gh run download <run-id> -n nomo-desktop-macos`), check it against the committed sums (`shasum -a 256 -c plugin/bin/nomo-desktop-macos.sha256`, run beside
    the two files) and against the attestation, with the same strict identity `tools/sign-update.sh` uses
    (`<built>` is the commit the run built, the parent of its binary commit):
 
@@ -697,6 +698,20 @@ the pin catches a swapped binary, not someone who can rewrite the folder.
 
 The file expires after 180 days (clients then show it as stale). Running the script again for the same
 version signs a fresh file with a later `issued`, which clients accept.
+
+### Windows installer
+
+`Nomo-Desktop-Setup-<version>.exe` (NOM-341, Inno Setup) is built and tested in release-build.yml's windows job
+from the same two files the release commits (install over the last release's files, reinstall, uninstall, all
+silent). It is never committed: the release run keeps it in its `nomo-desktop-setup-windows-x86_64` artifact, beside
+its `.sha256`, and the commit job attests it. It is optional: it is built after the core files, and a failure
+(build, test, check or attestation) never stops the release; the run then shows a "No Windows installer" warning,
+and running the release workflow again makes it. At go-live, download that artifact, check it, and verify the
+attestation:
+`gh attestation verify Nomo-Desktop-Setup-<version>.exe --repo KarrixLee/nomo --signer-workflow KarrixLee/nomo/.github/workflows/release.yml`.
+Then put it on the download page and on the GitHub release with its SHA-256. It is unsigned until NOM-324
+(SmartScreen shows "More info > Run anyway"; NOM-329's checks apply). Artifacts expire after 90 days: publish the
+installer from the release run before then.
 
 ### A dry run without the secrets
 

@@ -9,20 +9,33 @@
 //! The menu is rebuilt from [`menu::read`] when it opens (only when the facts changed) and after each action
 //! (always: muda flips a check item's tick on click, and an action that failed changes no fact), and the glyph
 //! whenever the state folder changes (its doorbell). No timer: between those, nothing runs.
+//!
+//! FIRST LAUNCH (NOM-341): no window. A start that finds no `desktop-setup` marker and no agent set up sets up
+//! every detected agent (`nomo setup --json --yes`, opening the app is the consent; it never pairs and never adds
+//! the short command) and, when not paired, opens the pairing page at once, in parallel (they share no lock). The
+//! marker is written before the run, so a start that cannot run setup does not open the pairing page again. The
+//! menu's "Coding agents" rows show how it went. A start with agents already set up (an older marker, or none
+//! from before 2.5.8) sets up again only those, so `~/.nomo` follows the app's plugin copy; a newer marker is
+//! left alone. A run is stopped after [`SETUP_TIMEOUT`].
 
 use std::cell::RefCell;
-use std::path::PathBuf;
-use std::process::Command;
-use std::time::Duration;
+use std::io::{BufRead as _, Read as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use nomo::base::clock::Clock;
 use nomo::base::paths::StatePaths;
 use nomo::base::trace::TraceFile;
+use nomo::base::version::PLUGIN_VERSION;
 use nomo::base::watch::{Files, FolderWatch};
+use nomo::desktop::agents::{self, Outcome, PerAgent, Start, Which};
 use nomo::desktop::login_item::LoginItemOs;
 use nomo::desktop::menu::{self, Approvals, Busy, Entry, Link, Login, View};
 use nomo::helper::ownership::detached_command;
 use nomo::hold::approvals::Switch;
+use nomo::setup::agents::{ALL, AgentId};
 use serde::Serialize;
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
@@ -41,6 +54,16 @@ pub use os::quit_soon;
 
 const HELP_URL: &str = "https://docs.nomo.gg/sessions/troubleshooting";
 
+/// "Pair with iPhone…" and the first launch: open the pairing page, then wait for the scan.
+const PAIR_STEPS: &[&[&str]] = &[&["pair"], &["pair", "wait"]];
+
+/// The most a setup run's output is read (one short JSON line per agent): past it the pipe closes.
+const SETUP_OUTPUT_CAP: u64 = 1 << 20;
+
+/// A setup run still going after this is stopped (traced `setup-timeout`), and each agent it had not answered
+/// for reads "couldn't set up". Generous: Claude Code's marketplace clone on a slow network takes minutes.
+const SETUP_TIMEOUT: Duration = Duration::from_mins(10);
+
 /// How long an icon with a GUID that the shell has not taken waits for the taskbar (at sign-in the Run key can
 /// start Nomo Desktop before it exists) before it goes without its GUID.
 const TASKBAR_GRACE: Duration = Duration::from_secs(45);
@@ -54,6 +77,9 @@ struct Tray {
     login: Box<dyn LoginItemOs>,
     busy: Option<Busy>,
     reset_failed: bool,
+    /// The agents a `nomo setup` run from here is setting up now; `None` while none runs. Only one run at a
+    /// time: a click while one runs does nothing.
+    setting_up: Option<PerAgent<bool>>,
     /// What the menu shows now; its facts are what a click acts on.
     shown: View,
     /// The glyph and tooltip's state now.
@@ -72,6 +98,8 @@ enum Refresh {
     Opening,
     /// An action just ran (the menu is closed).
     Acted,
+    /// A setup run ended: the agent rows too, where it is safe to replace an open menu (as for a ring).
+    SetupEnded,
 }
 
 /// Replace the menu now? `changed`: its facts differ from what it shows.
@@ -81,7 +109,7 @@ fn rebuild_menu(what: Refresh, changed: bool) -> bool {
         // fact, and only a rebuild puts the tick back.
         Refresh::Acted => true,
         Refresh::Opening => changed,
-        Refresh::Ring => changed && os::REBUILD_MENU_ON_RING,
+        Refresh::Ring | Refresh::SetupEnded => changed && os::REBUILD_MENU_ON_RING,
     }
 }
 
@@ -123,10 +151,27 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
         Err(why) => return note(&trace, "no-icon", why),
     };
     let login = os::login_item(&paths);
+    let found = agents::read_found();
+    let start = agents::at_start(
+        agents::read_marker(&paths).as_deref(),
+        PLUGIN_VERSION,
+        &found.map(|f| f.installed),
+    );
+    let which = match start {
+        Start::Nothing => None,
+        Start::FirstLaunch => Some(Which::Detected),
+        Start::Refresh(set_up) => Some(Which::Only(set_up)),
+    };
+    let running = which.map(|which| agents::running(which, &found));
     let view = View {
         facts: menu::read(&paths, Clock::real().now(), login.as_ref()),
         busy: None,
         reset_failed: false,
+        agents: agents::rows(
+            &found,
+            &agents::read_failed(&paths),
+            &running.unwrap_or_default(),
+        ),
     };
     let Some((icon, waiting)) = show_icon(&paths, view, &trace) else {
         return;
@@ -145,6 +190,7 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
         login,
         busy: None,
         reset_failed: false,
+        setting_up: None,
         shown: view,
         shown_link: view.facts.link,
         _doorbell: doorbell,
@@ -157,6 +203,9 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
                 std::thread::sleep(TASKBAR_GRACE);
                 os::on_main(recheck);
             });
+    }
+    if let (Some(which), Some(running)) = (which, running) {
+        start_at_launch(start, which, running);
     }
     // Fresh facts as the menu opens: this runs on the main thread before the menu shows (the press comes
     // before the release that opens it).
@@ -271,16 +320,21 @@ fn refresh(what: Refresh) {
             menu::link(&tray.paths, now)
         } else {
             // A ring keeps the login fact the menu shows (macOS rebuilds on rings: no login items XPC call at
-            // every state-folder change); opening the menu and an action read it again.
-            let login = if what == Refresh::Ring {
-                tray.shown.facts.login
+            // every state-folder change); opening the menu and an action read it again. The agent rows likewise:
+            // never on a ring, which every hook event can cause.
+            let (login, agents) = if what == Refresh::Ring {
+                (tray.shown.facts.login, tray.shown.agents)
             } else {
-                menu::login_now(&tray.paths, tray.login.as_ref())
+                (
+                    menu::login_now(&tray.paths, tray.login.as_ref()),
+                    agents::read_rows(&tray.paths, &tray.setting_up.unwrap_or_default()),
+                )
             };
             let view = View {
                 facts: menu::read_with_login(&tray.paths, now, login),
                 busy: tray.busy,
                 reset_failed: tray.reset_failed,
+                agents,
             };
             if rebuild_menu(what, tray.shown != view) {
                 tray.icon.set_menu(Some(Box::new(build_menu(view))));
@@ -330,6 +384,13 @@ fn act(id: &str) {
     let mut stop = false;
     with_tray(|tray| {
         let facts = tray.shown.facts;
+        if let Some(agent) = menu::agent_to_set_up(id) {
+            let one = only(agent);
+            if let Err(e) = set_up_agents(tray, Which::Only(one), one) {
+                note(&tray.trace, id, &e.kind().to_string());
+            }
+            return;
+        }
         let paths = &tray.paths;
         let done = match id {
             "usage" => {
@@ -356,7 +417,7 @@ fn act(id: &str) {
             "help" => nomo::commands::pair::browser_program().map_or(Ok(()), |browser| {
                 run_in_background(detached_command(&browser, &[HELP_URL]))
             }),
-            "pair" => start(tray, Busy::Pairing, &[&["pair"], &["pair", "wait"]]),
+            "pair" => start(tray, Busy::Pairing, PAIR_STEPS),
             "unpair" => start(tray, Busy::Unpairing, &[&["unpair"]]),
             "reset" => start(tray, Busy::Resetting, &[&["reset"]]),
             _ => Ok(()),
@@ -410,6 +471,188 @@ fn start(tray: &mut Tray, busy: Busy, steps: &[&[&'static str]]) -> std::io::Res
         })?;
     tray.busy = Some(busy);
     Ok(())
+}
+
+/// The run this start begins by itself ([`agents::at_start`]). The marker is written first, so a start that
+/// cannot run setup never opens the pairing page again at the next one; the pairing page opens only when this
+/// start really began a first-launch setup and the computer is not paired. Traced either way.
+fn start_at_launch(launch: Start, which: Which, running: PerAgent<bool>) {
+    with_tray(|tray| {
+        let first = launch == Start::FirstLaunch;
+        if first && plugin_copy_missing(&tray.engine) {
+            // Windows' installer copies `{app}\plugin` before it starts us; until it is whole, wait for the next
+            // start rather than set up from git and mark it done.
+            return note(
+                &tray.trace,
+                "setup-waits",
+                "no plugin copy in the install folder yet",
+            );
+        }
+        if let Err(e) = agents::write_marker(&tray.paths, PLUGIN_VERSION) {
+            return note(&tray.trace, "setup-marker", &e.kind().to_string());
+        }
+        note(
+            &tray.trace,
+            "setup-start",
+            if first {
+                "first launch"
+            } else {
+                "newer version"
+            },
+        );
+        match set_up_agents(tray, which, running) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => return note(&tray.trace, "setup-not-started", &e.kind().to_string()),
+        }
+        if first
+            && tray.shown.facts.link == Link::NotPaired
+            && let Err(e) = start(tray, Busy::Pairing, PAIR_STEPS)
+        {
+            note(&tray.trace, "pair", &e.kind().to_string());
+        }
+    });
+    // The menu is closed this early: it shows "Pairing…" and the rows setting up.
+    refresh(Refresh::Acted);
+}
+
+/// Windows: this is the installed Nomo Desktop, and its `{app}\plugin` is not whole ([`agents::plugin_copy`]).
+#[cfg(windows)]
+fn plugin_copy_missing(engine: &Path) -> bool {
+    let installed = nomo::desktop::install::windows_install_dir(&nomo::base::paths::process_env);
+    installed.is_some_and(|dir| engine.parent() == Some(dir.as_path()))
+        && agents::plugin_copy(engine).is_none()
+}
+
+/// macOS: the app's bundle always carries its copy (a developer build has none, and sets up from git).
+#[cfg(not(windows))]
+fn plugin_copy_missing(_engine: &Path) -> bool {
+    false
+}
+
+/// `agent` alone, as a run's agent list.
+fn only(agent: AgentId) -> PerAgent<bool> {
+    let mut one = PerAgent::<bool>::default();
+    if let Some(flag) = one.get_mut(agent.index()) {
+        *flag = true;
+    }
+    one
+}
+
+/// Run `nomo setup --json` for `which` off the main thread (`running`: the rows it shows as setting up), then
+/// keep its failures for the menu and refresh it. False when a run is already going: only one at a time.
+fn set_up_agents(tray: &mut Tray, which: Which, running: PerAgent<bool>) -> std::io::Result<bool> {
+    if tray.setting_up.is_some() {
+        return Ok(false);
+    }
+    // Owned copies for the thread: it outlives this borrow of the tray.
+    let engine = tray.engine.clone();
+    let paths = tray.paths.clone();
+    std::thread::Builder::new()
+        .name("nomo-agent-setup".to_owned())
+        .spawn(move || {
+            let trace = TraceFile::new(paths.session_trace());
+            let from = agents::plugin_copy(&engine);
+            let args = agents::setup_args(which, from.as_deref().and_then(Path::to_str));
+            let results = run_setup(&engine, &args, running, SETUP_TIMEOUT, &trace);
+            let failed = agents::after_run(agents::read_failed(&paths), &results);
+            if let Err(e) = agents::write_failed(&paths, &failed) {
+                note(&trace, "setup-record", &e.kind().to_string());
+            }
+            os::on_main(|| {
+                with_tray(|tray| tray.setting_up = None);
+                refresh(Refresh::SetupEnded);
+            });
+        })?;
+    tray.setting_up = Some(running);
+    Ok(true)
+}
+
+/// One `nomo setup` run with `args`, its results read line by line on their own thread: each agent's result
+/// traced (`setup-<agent>`, with its error when it failed), then the exit (`setup-done`). Past `timeout`
+/// ([`SETUP_TIMEOUT`]) the run is stopped (`setup-timeout`) and every agent of `running` it had not answered for
+/// counts as failed.
+fn run_setup(
+    engine: &Path,
+    args: &[&str],
+    running: PerAgent<bool>,
+    timeout: Duration,
+    trace: &TraceFile,
+) -> Vec<(AgentId, Outcome)> {
+    let mut command = detached_command(engine, args);
+    command.stdout(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            note(trace, "setup-not-started", &e.kind().to_string());
+            return Vec::new();
+        }
+    };
+    let (send, results_in) = mpsc::channel();
+    let reader = child.stdout.take().map(|out| {
+        std::thread::Builder::new()
+            .name("nomo-agent-setup-output".to_owned())
+            .spawn(move || {
+                let lines = std::io::BufReader::new(out.take(SETUP_OUTPUT_CAP)).lines();
+                for result in lines
+                    .map_while(Result::ok)
+                    .filter_map(|l| agents::parse_result(&l))
+                {
+                    if send.send(result).is_err() {
+                        break;
+                    }
+                }
+            })
+    });
+    let mut results = Vec::new();
+    // No reader (its thread could not start): nothing would ever say the run ended, so it is stopped now.
+    let reading = matches!(reader, Some(Ok(_)));
+    let mut timed_out = !reading;
+    let deadline = Instant::now() + timeout;
+    while !timed_out {
+        match results_in.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((agent, outcome, error)) => {
+                let why = error.as_deref().unwrap_or(match outcome {
+                    Outcome::SetUp => "set up",
+                    Outcome::Failed => "failed",
+                    Outcome::Other => "left as it was",
+                });
+                note(trace, &format!("setup-{}", agent.id()), why);
+                results.push((agent, outcome));
+            }
+            // The output closed: the run is ending.
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => timed_out = true,
+        }
+    }
+    if timed_out {
+        // The reader may stay blocked on a grandchild holding the pipe; it ends with it, and its sends fail.
+        let killed = child
+            .kill()
+            .map_or_else(|e| e.kind().to_string(), |()| "stopped".to_owned());
+        note(
+            trace,
+            if reading {
+                "setup-timeout"
+            } else {
+                "setup-no-output"
+            },
+            &killed,
+        );
+        for (agent, _) in ALL.into_iter().zip(running).filter(|(_, r)| *r) {
+            if !results.iter().any(|(answered, _)| *answered == agent) {
+                results.push((agent, Outcome::Failed));
+            }
+        }
+    }
+    let exit = match child.wait() {
+        Ok(status) => status
+            .code()
+            .map_or_else(|| "killed".to_owned(), |code| format!("exit {code}")),
+        Err(e) => e.kind().to_string(),
+    };
+    note(trace, "setup-done", &exit);
+    results
 }
 
 /// Start `cmd` and reap it from a thread (so it never lingers as a zombie).
@@ -500,10 +743,13 @@ mod tests {
         for changed in [false, true] {
             assert!(rebuild_menu(Refresh::Acted, changed), "{changed}");
             assert_eq!(rebuild_menu(Refresh::Opening, changed), changed);
-            assert_eq!(
-                rebuild_menu(Refresh::Ring, changed),
-                changed && os::REBUILD_MENU_ON_RING
-            );
+            for what in [Refresh::Ring, Refresh::SetupEnded] {
+                assert_eq!(
+                    rebuild_menu(what, changed),
+                    changed && os::REBUILD_MENU_ON_RING,
+                    "{what:?}"
+                );
+            }
         }
     }
 
@@ -517,5 +763,45 @@ mod tests {
         assert_eq!(unshown(0, false), Unshown::TryAgain);
         assert_eq!(unshown(1, false), Unshown::Keep);
         assert_eq!(unshown(2, false), Unshown::Keep);
+    }
+
+    /// A run that hangs is stopped at its timeout: what it answered stays, every other agent it was setting up
+    /// reads "couldn't set up", and the stop is traced.
+    #[cfg(unix)]
+    #[test]
+    fn a_setup_run_that_hangs_is_stopped_and_its_silent_agents_fail() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // The lib's TestDir is test-only inside the lib: a folder of this test's own.
+        let dir =
+            std::env::temp_dir().join(format!("nomo-desktop-setup-timeout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = dir.join("nomo");
+        std::fs::write(
+            &engine,
+            "#!/bin/sh\necho '{\"agent\":\"claude\",\"ok\":true,\"action\":\"installed\"}'\nexec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let trace_path = dir.join("trace.log");
+        let trace = TraceFile::new(trace_path.clone());
+        let running = ALL.map(|a| matches!(a, AgentId::Claude | AgentId::Codex));
+        let started = Instant::now();
+        let results = run_setup(&engine, &["setup"], running, Duration::from_secs(1), &trace);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            results,
+            [
+                (AgentId::Claude, Outcome::SetUp),
+                (AgentId::Codex, Outcome::Failed)
+            ]
+        );
+        let traced = std::fs::read_to_string(trace_path).unwrap();
+        assert!(traced.contains("setup-timeout"), "{traced}");
+        assert!(traced.contains("setup-claude"), "{traced}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -71,6 +71,9 @@ pub struct Ctx {
     pub approvals: Option<OnOff>,
     /// `--from <plugin folder>`: fill `~/.nomo` from the Nomo app's own copy instead of git.
     pub from: Option<String>,
+    /// `--sha256 <engine>,<companion>`: what the Windows installer checks its two bundled files against
+    /// (`windows::expected_hashes`), in place of the npx bootstrap's `NOMO_AI_SHA256`.
+    pub hashes: Option<String>,
     pub home: String,
     /// `~/.nomo`.
     pub checkout: String,
@@ -115,6 +118,7 @@ impl Ctx {
             git_ref: None,
             approvals: None,
             from: None,
+            hashes: None,
             checkout: format!("{home}/.nomo"),
             home,
             runner,
@@ -180,6 +184,19 @@ impl Ctx {
         process_env("NOMO_CC_DIR")
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| format!("{}/.config/cc-status", self.home))
+    }
+
+    /// Record that this version is setting up agents ([`crate::base::paths::StatePaths::desktop_setup`]), so
+    /// Nomo Desktop's first launch leaves them to this run. Not fatal: without it, the first launch sets up the
+    /// detected agents once more (an install that is already there is kept as it is).
+    pub fn mark_agents_set_up(&self) {
+        let paths = crate::base::paths::StatePaths::at(self.cc_dir());
+        if let Err(e) = crate::desktop::agents::write_marker(&paths, self.version) {
+            self.err(&format!(
+                "nomo-ai: could not record {}: {e}",
+                paths.desktop_setup().display()
+            ));
+        }
     }
 
     /// `~/.nomo/plugin`.

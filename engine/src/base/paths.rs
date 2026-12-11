@@ -347,6 +347,16 @@ impl StatePaths {
     pub fn login_item_switch(&self) -> PathBuf {
         self.file("login-item-switch")
     }
+    /// The version whose `nomo setup` last set up agents (NOM-341): written by every agent install (not a dry
+    /// run, not an uninstall), so Nomo Desktop's first launch sets up agents only when nobody has yet.
+    pub fn desktop_setup(&self) -> PathBuf {
+        self.file("desktop-setup")
+    }
+    /// The agents whose last setup from Nomo Desktop failed (one id per line, NOM-341), until a later run sets
+    /// them up: only for the menu's "couldn't set up". The reasons are in the session trace.
+    pub fn agents_failed(&self) -> PathBuf {
+        self.file("agents-failed")
+    }
     /// Windows: Nomo Desktop's tray glyph `tray-<state>.ico` (`connected`, `disconnected`), a copy of the one
     /// built into it, written when missing or different (NOM-339): Windows picks the frame for the screen's
     /// scaling only when it loads an icon from a file.

@@ -104,6 +104,7 @@ fn main() {
             "cargo:rustc-link-arg-bin=nomo-desktop=/MANIFESTINPUT:{}",
             manifest.display()
         );
+        link_app_icon(&target("CARGO_MANIFEST_DIR"), &target("OUT_DIR"));
         // Nomo Desktop's link map (NOM-371), for release-build.yml's `desktop-no-aws-lc` step: every symbol
         // link.exe kept, so any `aws_lc_` in it means AWS-LC got linked in (it once cost 662 KB). Beside the exe
         // (`target/<triple>/release/nomo-desktop.map`, the profile folder above OUT_DIR's `build`), never copied
@@ -176,6 +177,99 @@ pub fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// Nomo Desktop's app icon (NOM-341): Explorer, the Start-menu shortcut and Task Manager show it instead of
+/// the generic program icon. A compiled resource file written here from the `.ico`, which link.exe takes like
+/// any input (it runs cvtres itself): no rc.exe to find in the Windows SDK, no crate. Beside the manifest.
+// Not under test: clippy lets tests panic (tests/supply_chain.rs compiles this file as a module).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::panic,
+        reason = "a build script fails the build on the builder, never on a user's machine"
+    )
+)]
+fn link_app_icon(manifest_dir: &str, out_dir: &str) {
+    let ico_path = Path::new(manifest_dir).join("src/bin/nomo-desktop/glyphs/app-icon.ico");
+    let Some(res) = fs::read(&ico_path).ok().and_then(|ico| icon_res(&ico)) else {
+        panic!(
+            "{} is missing or not an .ico (glyphs/app_icon.py writes it)",
+            ico_path.display()
+        );
+    };
+    let res_path = Path::new(out_dir).join("nomo-desktop-icon.res");
+    if let Err(e) = fs::write(&res_path, res) {
+        panic!("could not write {}: {e}", res_path.display());
+    }
+    println!(
+        "cargo:rustc-link-arg-bin=nomo-desktop={}",
+        res_path.display()
+    );
+}
+
+/// `N` little-endian bytes of `bytes` at `at`, when there are that many.
+fn le<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+    bytes.get(at..at.checked_add(N)?)?.try_into().ok()
+}
+
+/// A `.ico` file as a resource file (`.res`, the layout rc.exe writes): one `RT_ICON` per frame and the
+/// `RT_GROUP_ICON` (id 1, the program's icon) that lists them. `None`: not a well-formed `.ico`.
+fn icon_res(ico: &[u8]) -> Option<Vec<u8>> {
+    const RT_ICON: u16 = 3;
+    const RT_GROUP_ICON: u16 = 14;
+    const EN_US: u16 = 0x0409;
+    // Reserved 0, type 1 (icon), then the frame count.
+    if u16::from_le_bytes(le(ico, 0)?) != 0 || u16::from_le_bytes(le(ico, 2)?) != 1 {
+        return None;
+    }
+    let count = u16::from_le_bytes(le(ico, 4)?);
+    let mut res = Vec::new();
+    // Every .res opens with an empty entry.
+    res_entry(&mut res, [0, 0], 0, 0, &[])?;
+    let mut group = vec![0, 0, 1, 0];
+    group.extend(count.to_le_bytes());
+    for id in 1..=count {
+        // ICONDIRENTRY: width, height, colours, reserved, planes, bit count (the 8 bytes the group entry keeps), then
+        // the frame's size and its offset in the file; the group entry has the size and the frame's id instead.
+        let at = 6 + 16 * usize::from(id - 1);
+        let entry: [u8; 8] = le(ico, at)?;
+        let size = usize::try_from(u32::from_le_bytes(le(ico, at + 8)?)).ok()?;
+        let offset = usize::try_from(u32::from_le_bytes(le(ico, at + 12)?)).ok()?;
+        let frame = ico.get(offset..offset.checked_add(size)?)?;
+        res_entry(&mut res, [RT_ICON, id], 0x1010, EN_US, frame)?;
+        group.extend(entry);
+        group.extend(u32::try_from(size).ok()?.to_le_bytes());
+        group.extend(id.to_le_bytes());
+    }
+    res_entry(&mut res, [RT_GROUP_ICON, 1], 0x1030, EN_US, &group)?;
+    Some(res)
+}
+
+/// One resource: the 32-byte header for an ordinal type and name (`[type, name]`), then `data`, padded to 4 bytes.
+/// `None` for data a resource cannot hold (4 GiB or more): the build fails rather than write a wrong size.
+fn res_entry(
+    res: &mut Vec<u8>,
+    [kind, name]: [u16; 2],
+    flags: u16,
+    lang: u16,
+    data: &[u8],
+) -> Option<()> {
+    let size = u32::try_from(data.len()).ok()?;
+    res.extend(size.to_le_bytes());
+    res.extend(32u32.to_le_bytes());
+    for id in [kind, name] {
+        res.extend(0xFFFFu16.to_le_bytes());
+        res.extend(id.to_le_bytes());
+    }
+    res.extend(0u32.to_le_bytes()); // data version
+    res.extend(flags.to_le_bytes());
+    res.extend(lang.to_le_bytes());
+    res.extend(0u32.to_le_bytes()); // version
+    res.extend(0u32.to_le_bytes()); // characteristics
+    res.extend_from_slice(data);
+    res.resize(res.len().next_multiple_of(4), 0);
+    Some(())
 }
 
 fn base36(mut n: u32) -> String {
