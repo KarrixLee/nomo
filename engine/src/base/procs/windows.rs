@@ -520,13 +520,19 @@ mod tests {
 
         assert!(terminate(pid), "taskkill /F on our own child");
         child.wait().unwrap();
-        // Gone the moment `wait` returns: its exit status is set before it is signalled (0 of 400 read alive on
-        // a runner, NOM-381).
-        drop(child);
+        // Everything below runs while our `Child` still holds its handle, so the pid cannot go to another
+        // process (another test's child, say) before the last check. The direct read says gone the moment
+        // `wait` returns: the exit status is set before the process is signalled (0 of 400 read alive on a
+        // runner, NOM-381).
         assert!(!alive(pid), "a killed child reads as dead");
         assert_eq!(process(pid), None);
         assert_eq!(trimmed_command_line(pid), None);
+        // `terminate` finds its target in the snapshot, which lists an exited process until the kernel has torn
+        // it down (up to 55 ms on a runner): once it has, there is nothing left to kill.
+        eventually(|| sysinfo_facts(pid).is_none().then_some(()))
+            .expect("the snapshot drops an exited process whose handle we hold");
         assert!(!terminate(pid));
+        drop(child);
     }
 
     #[test]
