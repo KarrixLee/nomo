@@ -321,6 +321,46 @@ describe("NOM-266: ci.yml skips plugin-bin-guard only for this repository's own 
   });
 });
 
+describe("ci.yml's plugin-bin-guard blames a pull request only for its own plugin/bin files", () => {
+  const ci = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8")) as {
+    jobs: Record<string, { steps: { run?: string }[] }>;
+  };
+  const run = ci.jobs["plugin-bin-guard"]!.steps.find((s) => s.run)!.run!;
+
+  /** release/x at `stale` (the event's base.sha), the PR branch cut there, then a release run's binaries commit
+   *  on release/x; HEAD is GitHub's refs/pull/N/merge: the PR merged into release/x's new tip. */
+  async function prMerge(prAddsBinary: boolean): Promise<{ d: string; stale: string }> {
+    const d = await repo();
+    git(d, "checkout", "-q", "-b", "release/x");
+    const stale = git(d, "rev-parse", "HEAD");
+    git(d, "checkout", "-q", "-b", "feature");
+    await writeFile(join(d, "README.md"), "nomo feature\n");
+    git(d, "add", "README.md");
+    if (prAddsBinary) {
+      await mkdir(join(d, "plugin", "bin"), { recursive: true });
+      await writeFile(join(d, "plugin", "bin", "nomo-darwin"), engine(VERSION, true, "feature"));
+      await chmod(join(d, "plugin", "bin", "nomo-darwin"), 0o755); // as a developer's build leaves it
+      git(d, "add", "-f", "plugin/bin/nomo-darwin");
+    }
+    git(d, "commit", "-qm", "feature");
+    git(d, "checkout", "-q", "release/x");
+    await releaseCommit(d, { tag: "r1" });
+    git(d, "checkout", "-q", "--detach");
+    git(d, "merge", "-q", "--no-ff", "--no-edit", "-X", "theirs", "feature");
+    return { d, stale };
+  }
+  const guard = (d: string, stale: string) => sh(d, ["/bin/bash", "-ec", run], { EVENT: "pull_request", PR_BASE: stale, BEFORE: "" });
+
+  test("a stale base.sha with the binaries commit only on the base passes (#152)", async () => {
+    const { d, stale } = await prMerge(false);
+    expect(guard(d, stale)).toEqual({ code: 0, out: expect.stringContaining("no plugin/bin files") });
+  });
+  test("a pull request that adds a plugin/bin file still fails", async () => {
+    const { d, stale } = await prMerge(true);
+    expect(guard(d, stale)).toEqual({ code: 1, out: expect.stringContaining("plugin/bin/nomo-darwin") });
+  });
+});
+
 describe("release.yml starts only on purpose: a manual run, or a push whose head commit has a `[release-build]` line", () => {
   const wf = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release.yml"), "utf8")) as {
     jobs: Record<string, { if?: string; needs?: string | string[]; steps?: { id?: string; run?: string; env?: Record<string, string> }[] }>;
