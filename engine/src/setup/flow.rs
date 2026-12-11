@@ -9,7 +9,8 @@
 //! short command. Every human line goes to stderr; stdout carries one JSON object per agent:
 //! `{"agent":"cursor","ok":true,"action":"installed"}`, where action is installed | updated |
 //! already-installed (with `update`, the host command to run, when there is one) | skipped (with `reason`) |
-//! unsupported (with `error`) | failed (with `error` and `hint`). `uninstall --json` answers removed |
+//! unsupported (with `error`) | failed (with `error` and `hint`, and `"needs":"git"` when Git is what is
+//! missing, NOM-400). `uninstall --json` answers removed |
 //! manual (Claude Code, Codex: `update` is the host's own removal command) | failed. The exit status is 1
 //! when any agent failed or none was found, 2 for a refused command line. Windows (NOM-331) adds one row for
 //! Nomo itself: `{"agent":"nomo","ok":true,"action":"installed"}` (or removed, with `reason` when a test run
@@ -90,6 +91,9 @@ struct Report<'a> {
     error: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<&'a str>,
+    /// What a failed leg needs first: only `"git"` (NOM-400), which Nomo Desktop's menu offers to get.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    needs: Option<&'a str>,
 }
 
 impl Ctx {
@@ -473,6 +477,7 @@ impl Ctx {
             reason: None,
             error: None,
             hint: None,
+            needs: None,
         });
         self.say("");
     }
@@ -538,6 +543,7 @@ impl Ctx {
             reason: None,
             error: fail.as_deref(),
             hint: None,
+            needs: None,
         });
         self.say("");
         fail.is_some()
@@ -678,6 +684,7 @@ impl Ctx {
                     reason: None,
                     error: None,
                     hint: None,
+                    needs: None,
                 });
             }
             Err(f) => {
@@ -690,6 +697,7 @@ impl Ctx {
                     reason: None,
                     error: Some(&f.error),
                     hint: Some(&f.hint),
+                    needs: f.needs_git.then_some("git"),
                 });
                 return Err(f);
             }
@@ -927,6 +935,7 @@ fn uninstall_mac_app(ctx: &Ctx) -> Option<i32> {
         reason: matches!(outcome, Ok((_, false))).then_some("no copy of Nomo Desktop to remove"),
         error: outcome.as_ref().err().map(String::as_str),
         hint: None,
+        needs: None,
     });
     ctx.say("");
     ctx.say(&ctx.dim(&format!(
@@ -965,6 +974,7 @@ fn mac_app_step(ctx: &Ctx) -> bool {
         reason,
         error: outcome.as_ref().err().map(String::as_str),
         hint: None,
+        needs: None,
     });
     match &outcome {
         Ok(_) => ctx.say(&format!(
@@ -1183,6 +1193,7 @@ fn nomo_step(ctx: &Ctx, step: NomoStep) -> Result<(), String> {
         reason,
         error: outcome.as_ref().err().map(String::as_str),
         hint: None,
+        needs: None,
     });
     outcome.map(|_| ())
 }
@@ -1201,6 +1212,7 @@ fn said_elevated_refusal(ctx: &Ctx, installer: bool) -> bool {
         reason: None,
         error: Some(&why),
         hint: None,
+        needs: None,
     });
     // Once, on stderr (where every setup refusal goes), not again under the heading.
     ctx.err(&format!("nomo-ai: Nomo — not installed: {why}"));
@@ -1219,6 +1231,7 @@ fn unsupported_row(ctx: &Ctx, agent: AgentId, lead: &str) {
         reason: None,
         error: Some(line),
         hint: None,
+        needs: None,
     });
 }
 
@@ -1247,6 +1260,7 @@ fn install(ctx: &mut Ctx, args: &Args, mut picked: Vec<AgentId>, explicit: bool)
                 reason: Some("not found on this machine"),
                 error: None,
                 hint: None,
+                needs: None,
             });
         }
         ctx.err("\nnomo-ai: found no Claude Code, Codex, OpenCode, Cursor, Antigravity or Devin install on this machine.");
@@ -1304,6 +1318,7 @@ fn install(ctx: &mut Ctx, args: &Args, mut picked: Vec<AgentId>, explicit: bool)
             reason: Some("not found on this machine"),
             error: None,
             hint: None,
+            needs: None,
         });
     }
     if ctx.git_ref.is_some() {

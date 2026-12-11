@@ -58,10 +58,7 @@ impl Ctx {
                 Ok(())
             }
             // Before anything else that is not the app's copy, as the JS installer did: no git, no checkout.
-            _ if !Self::has_program("git") => Err(Failure::new(
-                "`git` is not on PATH",
-                format!("{label} installs from a checkout; install git and re-run."),
-            )),
+            _ if Self::git_folder().is_none() => Err(Failure::needs_git(label)),
             Checkout::Other => Err(Failure::new(
                 format!("{co} exists but is not a git checkout"),
                 format!(
