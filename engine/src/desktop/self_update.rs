@@ -445,7 +445,7 @@ fn run_untraced(
         && job.install
         && let Ok(_lock) = update::install_lock(job.paths)
     {
-        super::mac_app::recover(job.dir);
+        super::mac_bundle::recover(job.dir);
     }
     let installed = match installed_version(source.platform, job.dir) {
         Ok(installed) => installed,

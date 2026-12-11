@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::ids;
-use super::mac_bundle::{self, can_replace, is_ours, owned_dir, temp_base, writable};
+use super::mac_bundle::{self, can_replace, is_ours, temp_base};
 use super::update::{
     ApplyError, DesktopStart, HEALTH_WAIT, InstallLock, VERSION_CHECK_DIR, VERSION_WAIT,
     engine_reports, sha256_of,
@@ -93,7 +93,9 @@ pub fn installed_bundle(env: &impl EnvLookup) -> Option<PathBuf> {
         user.into_iter()
             .chain([mac_bundle::system_apps(env, seams)])
             .map(|apps| apps.join(ids::MACOS_APP_BUNDLE))
-            .find(|p| p.is_dir())
+            // A copy the two-rename swap left parked (no app at the path) is still this install: the run's
+            // `mac_bundle::recover` brings it back.
+            .find(|p| p.is_dir() || mac_bundle::stranded(p))
     })
 }
 
@@ -114,43 +116,6 @@ fn bundle_of(engine: &Path) -> Option<PathBuf> {
 /// plain).
 pub fn bundle_version(bundle: &Path) -> Option<Version> {
     Version::parse(&crate::base::version::bundle_version(bundle)?)
-}
-
-/// Put right what a run killed half way left beside `bundle`, only where this account may change it (never
-/// elevated, never a folder of another account's, never beside a bundle that is not Nomo Desktop). The two-rename
-/// swap's parked old app (`<app>.<pid>.swap`, the only copy when the app is missing) goes back when it is Nomo
-/// Desktop; other leftovers of dead runs, and their work folders, are deleted. Run under `setup.lock`, so no
-/// other update is mid-swap; never by `--check`.
-pub fn recover(bundle: &Path) {
-    let present = std::fs::symlink_metadata(bundle).is_ok();
-    let mayfix = if present {
-        can_replace(bundle) && is_ours(bundle)
-    } else {
-        bundle.parent().is_some_and(writable)
-    };
-    if !mayfix {
-        return;
-    }
-    for (parked, left) in setup::leftovers(&bundle.to_string_lossy()) {
-        let left = PathBuf::from(left);
-        if !parked || !owned_dir(&left) {
-            continue;
-        }
-        if std::fs::symlink_metadata(bundle).is_err() {
-            if !is_ours(&left) {
-                continue;
-            }
-            // Nothing else can be done here if it fails: it stays where the next run finds it.
-            let _ = std::fs::rename(&left, bundle);
-        } else {
-            let _ = std::fs::remove_dir_all(&left);
-        }
-    }
-    for (_, left) in setup::leftovers(&temp_base(bundle).to_string_lossy()) {
-        if owned_dir(Path::new(&left)) {
-            let _ = std::fs::remove_dir_all(&left);
-        }
-    }
 }
 
 /// THE STEP (see the module docs): replace `bundle` with the app in `zip` (already exactly the signed file),
@@ -193,10 +158,11 @@ pub fn apply(
         });
     }
     let desktop_ran = super::companion_alive(paths);
-    // The old app lands where the new one was (inside the work folder), or where the two-rename swap parked it.
-    // Stranded (no app at the path): the next run's `recover` brings the parked one back.
+    // The old app lands where the new one was (inside the work folder), or where the two-rename swap parked it
+    // (`<app>.<pid>.swap`), from where it moves into the work folder too: a swap back then never parks onto it.
+    // Stranded (no app at the path): the next run's `mac_bundle::recover` brings the parked one back.
     let old = exchange(&new, bundle).map_err(ApplyError::Install)?;
-    work.also = (!old.starts_with(&work.dir)).then(|| old.clone());
+    let old = work.take_in(old);
     if skip_start {
         return Ok(DesktopStart::Skipped);
     }
@@ -220,7 +186,14 @@ pub fn apply(
             work.also = (!bad.starts_with(&work.dir)).then_some(bad);
             None
         }
-        Err(e) => Some(format!("putting the old app back failed: {e}")),
+        Err(e) => {
+            // The old app may be the only good copy: kept where it is, never deleted with the work folder.
+            work.keep = true;
+            Some(format!(
+                "putting the old app back failed: {e}; the previous app is at {}",
+                old.display()
+            ))
+        }
     };
     // Never a copy whose signature fails (it passed once; this asks again before starting it).
     if roll_back.is_none()
@@ -246,10 +219,11 @@ fn tries(wait: Duration) -> u32 {
 }
 
 /// A work folder beside the app, deleted whole when dropped (with the old bundle in it, or `also`, where the
-/// two-rename swap parked it).
+/// two-rename swap parked a copy), unless `keep`: a failed swap back left the only good copy in it.
 struct Work {
     dir: PathBuf,
     also: Option<PathBuf>,
+    keep: bool,
 }
 
 impl Work {
@@ -258,12 +232,35 @@ impl Work {
         dir.push(format!(".{}.tmp", std::process::id()));
         let dir = PathBuf::from(dir);
         crate::base::fsx::create_dir_mode(&dir, 0o700)?;
-        Ok(Work { dir, also: None })
+        Ok(Work {
+            dir,
+            also: None,
+            keep: false,
+        })
+    }
+
+    /// Move `old` (where the swap left the old app) into the work folder when it is outside it (the two-rename
+    /// swap's `<app>.<pid>.swap`); where it is now. Left where it is if the move fails (`also`: deleted with
+    /// the folder).
+    fn take_in(&mut self, old: PathBuf) -> PathBuf {
+        if old.starts_with(&self.dir) {
+            return old;
+        }
+        let inside = self.dir.join("old.app");
+        if std::fs::rename(&old, &inside).is_ok() {
+            inside
+        } else {
+            self.also = Some(old.clone());
+            old
+        }
     }
 }
 
 impl Drop for Work {
     fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
         for dir in std::iter::once(&self.dir).chain(&self.also) {
             let _ = std::fs::remove_dir_all(dir);
         }

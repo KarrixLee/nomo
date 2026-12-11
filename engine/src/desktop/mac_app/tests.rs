@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::base::fsx::testdir::TestDir;
+use crate::desktop::mac_bundle::{recover, stranded};
 use crate::desktop::update;
 use crate::desktop::update_manifest::{FileSpec, FilesHost, Platform};
 use std::process::{Command, Stdio};
@@ -277,7 +278,12 @@ fn an_interrupted_swap_recovers() {
     std::fs::rename(&mac.bundle, at(format!(".{me}.swap"))).unwrap();
     std::fs::create_dir_all(parent.join(format!(".{}.{me}.tmp", ids::MACOS_APP_BUNDLE))).unwrap();
     std::fs::create_dir_all(parent.join("nomo-update-notes")).unwrap();
+    assert!(
+        stranded(&mac.bundle),
+        "the parked copy is still this install"
+    );
     recover(&mac.bundle);
+    assert!(!stranded(&mac.bundle));
     assert_eq!(
         mac.installed(),
         (
@@ -586,4 +592,59 @@ fn only_an_installed_bundles_own_engine_names_its_bundle() {
     ] {
         assert_eq!(named(not), None, "{not}");
     }
+}
+
+/// The swap back failing (here: the work folder made unwritable while the new app was being opened) never deletes
+/// the old app, which may be the only good copy: it stays in the kept work folder, and the error says where.
+#[test]
+fn a_failed_swap_back_keeps_the_old_app() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mac = mac("macapp-rollback-fails");
+    let (zip, m) = mac.zip("gg.nomo.desktop", |_| {});
+    let _old = OldCompanion::start(&mac);
+    let (checks, _log) = stand_in_open(
+        &mac,
+        "chmod 555 \"$(dirname \"$app\")\"/'.Nomo Desktop.app.'*'.tmp/new'; exit 1",
+    );
+    let ran = mac.apply_starting(&zip, &m, &checks, false);
+    let parent = mac.bundle.parent().unwrap().to_owned();
+    let work = parent.join(format!(
+        ".{}.{}.tmp",
+        ids::MACOS_APP_BUNDLE,
+        std::process::id()
+    ));
+    let kept = work.join("new").join(ids::MACOS_APP_BUNDLE);
+    let _ = std::fs::set_permissions(work.join("new"), std::fs::Permissions::from_mode(0o755));
+    let Err(ApplyError::DesktopNotUp {
+        roll_back: Some(why),
+        ..
+    }) = ran
+    else {
+        panic!("{ran:?}");
+    };
+    assert!(why.contains("the previous app is at"), "{why}");
+    assert_eq!(
+        bundle_version(&kept),
+        Version::parse("2.5.9"),
+        "kept: {why}"
+    );
+    assert_eq!(bundle_version(&mac.bundle), Version::parse("2.5.10"));
+}
+
+/// After a two-rename swap that left the old app parked as `<app>.<pid>.swap`, it moves into the work folder, so
+/// a swap back (which parks under that very name) cannot collide with it.
+#[test]
+fn a_parked_old_app_moves_into_the_work_folder() {
+    let mac = mac("macapp-take-in");
+    let mut work = Work::new(&mac.bundle).unwrap();
+    let mut parked = mac.bundle.clone().into_os_string();
+    parked.push(format!(".{}.swap", std::process::id()));
+    let parked = PathBuf::from(parked);
+    std::fs::rename(&mac.bundle, &parked).unwrap();
+    let old = work.take_in(parked.clone());
+    assert!(old.starts_with(&work.dir) && !parked.exists());
+    assert_eq!(bundle_version(&old), Version::parse("2.5.9"));
+    assert!(work.also.is_none());
+    // Already inside: left as it is.
+    assert_eq!(work.take_in(old.clone()), old);
 }

@@ -43,7 +43,8 @@ pub const OPEN: &str = "/usr/bin/open";
 /// CA, a Developer ID Application leaf), Nomo's team, the app's identifier. `adhoc` (the seams and tests only:
 /// an ad-hoc-signed stand-in carries no team) asks the identifier alone.
 pub fn requirement(adhoc: bool) -> String {
-    if adhoc {
+    // A release build never weakens it, whoever asks.
+    if adhoc && (crate::hook::shim_upkeep::DEV_BUILD || cfg!(test)) {
         return format!("identifier \"{}\"", ids::BUNDLE_ID);
     }
     format!(
@@ -124,6 +125,53 @@ pub fn temp_base(app: &Path) -> PathBuf {
         .file_name()
         .map_or_else(|| ids::MACOS_APP_BUNDLE.into(), |n| n.to_string_lossy());
     app.with_file_name(format!(".{name}"))
+}
+
+/// Is there no app at `app`, but a copy of ours the two-rename swap parked beside it (`<app>.<pid>.swap` of a
+/// dead run, this account's): a killed swap's only copy, which [`recover`] brings back.
+pub fn stranded(app: &Path) -> bool {
+    std::fs::symlink_metadata(app).is_err()
+        && crate::setup::leftovers(&app.to_string_lossy())
+            .into_iter()
+            .any(|(parked, left)| {
+                parked && owned_dir(Path::new(&left)) && is_ours(Path::new(&left))
+            })
+}
+
+/// Put right what a killed run left beside `app` (both changers call it, under `setup.lock`, before they look at
+/// `app`), only where this account may change things: never elevated, never a folder of another account's, never
+/// beside a bundle that is not Nomo Desktop. With no app at `app`, the two-rename swap's parked copy
+/// (`<app>.<pid>.swap`, then the only copy) goes back when it is ours; with the app there, a parked copy is
+/// deleted. Dead runs' temp folders ([`temp_base`]) are deleted. Never by a dry run or `--check`.
+pub fn recover(app: &Path) {
+    let present = std::fs::symlink_metadata(app).is_ok();
+    let mayfix = if present {
+        can_replace(app) && is_ours(app)
+    } else {
+        app.parent().is_some_and(writable)
+    };
+    if !mayfix {
+        return;
+    }
+    for (parked, left) in crate::setup::leftovers(&app.to_string_lossy()) {
+        let left = PathBuf::from(left);
+        if !parked || !owned_dir(&left) {
+            continue;
+        }
+        if std::fs::symlink_metadata(app).is_err() {
+            if is_ours(&left) {
+                // Nothing else can be done here if it fails: it stays where the next run finds it.
+                let _ = std::fs::rename(&left, app);
+            }
+        } else {
+            let _ = std::fs::remove_dir_all(&left);
+        }
+    }
+    for (_, left) in crate::setup::leftovers(&temp_base(app).to_string_lossy()) {
+        if owned_dir(Path::new(&left)) {
+            let _ = std::fs::remove_dir_all(&left);
+        }
+    }
 }
 
 /// Run a fixed system program (an absolute path: RUST-STYLE 6) and wait; its error output on failure.

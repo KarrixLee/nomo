@@ -133,6 +133,15 @@ impl Source {
         }
     }
 
+    /// Under `setup.lock`, before anything looks at the locations: a swap a killed run left half done is put
+    /// right at both (`mac_bundle::recover`: the parked only copy goes back before anything decides), and dead
+    /// runs' temp folders go.
+    fn recover(&self) {
+        for app in [&self.system_app, &self.user_app] {
+            mac_bundle::recover(app);
+        }
+    }
+
     /// The zip of `version`.
     pub fn zip_url(&self, version: &str) -> String {
         asset_url(&self.releases, version, ZIP)
@@ -331,16 +340,6 @@ fn same_engine(app: &Path) -> bool {
     true
 }
 
-/// Delete what killed runs left beside `app`: their temp folders, and a `.swap` the two-rename swap parked.
-fn clear_leftovers(app: &Path) {
-    for base in [temp_base(app), app.to_owned()] {
-        for (_, left) in super::leftovers(&base.to_string_lossy()) {
-            // A folder that cannot go now goes at the next run.
-            let _ = super::remove_tree(&left);
-        }
-    }
-}
-
 /// This run's temp folder: removed however the install ends.
 struct Temp(PathBuf);
 
@@ -410,7 +409,6 @@ fn fetch(src: &Source, version: &str, app: &Path, want: &str) -> Result<(Temp, P
         .parent()
         .ok_or_else(|| format!("{} has no folder", app.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    clear_leftovers(app);
     let mut tmp = temp_base(app).into_os_string();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = Temp(PathBuf::from(tmp));
@@ -501,6 +499,9 @@ impl Ctx {
         let lock = self
             .setup_lock(super::checkout::LOCK_WAIT)
             .map_err(|f| format!("{} {}", f.error, f.hint))?;
+        if !self.dry {
+            src.recover();
+        }
         let found = look(&location(&src), Some(&src));
         let done = match decide(&found, self.version) {
             Plan::Keep { app, why } => {
@@ -615,6 +616,9 @@ impl Ctx {
             Ok(lock) => lock,
             Err(f) => return Some(Err(format!("{} {}", f.error, f.hint))),
         };
+        if !self.dry {
+            src.recover();
+        }
         let apps: Vec<Found> = [&src.system_app, &src.user_app]
             .into_iter()
             .map(|a| look(a, None))
