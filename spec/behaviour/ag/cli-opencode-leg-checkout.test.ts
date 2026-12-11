@@ -156,7 +156,7 @@ spec("BS-AG-376", "installer: --from fills ~/.nomo from the app's plugin folder 
   expect(gitArgs(sb)).toEqual([]);
 });
 
-spec("BS-AG-820", "installer: --from a plugin copy without bin/ (how the Mac app and the Windows installer ship it) puts the engine running setup into ~/.nomo/plugin/bin, and the leg runs from it; a dangling link at that name is replaced, never written through", INSTALLER, async (sb) => {
+spec("BS-AG-820", "installer: --from a plugin copy without bin/ (how the Mac app ships it) puts the engine running setup into ~/.nomo/plugin/bin, and the leg runs from it; a dangling link at that name is replaced, never written through", INSTALLER, async (sb) => {
   const cli = installer(sb);
   const app = pluginCopy(sb.path("~/App/plugin"));
   rmSync(join(app, "bin"), { recursive: true });
@@ -182,6 +182,19 @@ spec("BS-AG-820", "installer: --from a plugin copy without bin/ (how the Mac app
   const bad = await cli.run(["--cursor", "-y", "--no-global", "--from", sb.path("~/App")]);
   expect(bad.exitCode).toBe(1);
   expect(bad.stderr).toContain("does not look like a Nomo plugin folder (no scripts/run.sh)");
+});
+
+spec("BS-AG-829", "installer: --from-engine on an engine that carries no plugin copy (every engine but Windows', NOM-378) fails with what to use instead, and ~/.nomo stays as it was", INSTALLER, async (sb) => {
+  const cli = installer(sb);
+  sb.write("~/.cursor/.keep", "");
+  sb.write("~/.nomo/.nomo-app", "old");
+  const r = await cli.run(["--cursor", "-y", "--no-global", "--from-engine"]);
+  expect(r.exitCode).toBe(1);
+  expect(r.stderr).toContain("this engine carries no plugin copy (only the Windows engine does)");
+  expect(r.stderr).toContain("Use --from <plugin folder> instead.");
+  expect(readdirSync(sb.path("~/.nomo"))).toEqual([".nomo-app"]);
+  expect(sb.file("~/.nomo/.nomo-app").text).toBe("old");
+  expect(gitArgs(sb)).toEqual([]);
 });
 
 spec("BS-AG-377", "installer: --ref is refused on an app-held ~/.nomo; --from replaces a git checkout of ours once, and refuses someone else's checkout or a foreign folder", INSTALLER, async (sb) => {

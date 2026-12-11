@@ -4,17 +4,17 @@
 //!
 //! Two ways to hold it:
 //! - a git checkout of KarrixLee/nomo (`npx nomo-ai`, developers, `--ref`): cloned, pulled, pinned;
-//! - the Nomo app's own copy (`--from <the app's plugin folder>`, NOM-340): download users may have no git, and
-//!   a git command on a fresh Mac opens the Xcode tools prompt. The app runs `nomo setup --from …` on first
-//!   launch and after each update; an existing git checkout of ours is moved to `~/.nomo.git-backup-<time>`
-//!   ONCE (one-way, not kept as a second path). An app-held `~/.nomo` is left alone by a plain run and refused
-//!   to `--ref`.
+//! - the Nomo app's own copy (`--from <the app's plugin folder>`, NOM-340; on Windows `--from-engine`, the copy
+//!   built into the engine, NOM-378): download users may have no git, and a git command on a fresh Mac opens the
+//!   Xcode tools prompt. The app runs `nomo setup --from …` on first launch and after each update; an existing
+//!   git checkout of ours is moved to `~/.nomo.git-backup-<time>` ONCE (one-way, not kept as a second path). An
+//!   app-held `~/.nomo` is left alone by a plain run and refused to `--ref`.
 
 use std::fs;
 use std::path::Path;
 
 use super::agents::Failure;
-use super::ctx::{APP_MARK, CLONE_URL, Checkout, Ctx, REPO, RunOpts, engine_name};
+use super::ctx::{APP_MARK, AppCopy, CLONE_URL, Checkout, Ctx, REPO, RunOpts, engine_name};
 use crate::base::paths::remote_is_ours;
 
 impl Ctx {
@@ -220,11 +220,12 @@ impl Ctx {
         }
     }
 
-    /// Fill `~/.nomo` from the app's plugin folder `from`: built beside it, then EXCHANGED with the old one in
-    /// one atomic rename, so `~/.nomo/plugin/…` (every hook line) exists at every instant, even if this run is
-    /// killed. A git checkout it replaces is never deleted: it is moved to `~/.nomo.git-backup-<time>` (a
-    /// checkout can hold local work, and the owner's own is one). No git is run.
-    fn copy_from_app(&self, from: &str) -> Result<(), Failure> {
+    /// Fill `~/.nomo` from the app's plugin copy `from` (a folder, or the one built into this engine): built
+    /// beside it, then EXCHANGED with the old one in one atomic rename, so `~/.nomo/plugin/…` (every hook line)
+    /// exists at every instant, even if this run is killed. A git checkout it replaces is never deleted: it is
+    /// moved to `~/.nomo.git-backup-<time>` (a checkout can hold local work, and the owner's own is one). No git
+    /// is run.
+    fn copy_from_app(&self, from: &AppCopy) -> Result<(), Failure> {
         let co = &self.checkout;
         // First: a swap killed between its renames left no `~/.nomo`, and what it was must be back before
         // fillable reads what `~/.nomo` is.
@@ -250,9 +251,13 @@ impl Ctx {
         let tmp = format!("{co}.{}.tmp", std::process::id());
         // `create_dir`, never `create_dir_all`: a leftover under this name (one finish_interrupted could not
         // clear) is refused, never merged into.
+        let plugin = format!("{tmp}/plugin");
         let built = fs::create_dir(&tmp)
-            .and_then(|()| super::copy_tree(Path::new(from), Path::new(&format!("{tmp}/plugin"))))
-            .and_then(|()| add_running_engine(from, &format!("{tmp}/plugin")))
+            .and_then(|()| match from {
+                AppCopy::Dir(dir) => super::copy_tree(Path::new(dir), Path::new(&plugin)),
+                AppCopy::Engine => super::engine_copy::write(Path::new(&plugin)),
+            })
+            .and_then(|()| add_running_engine(from, &plugin))
             .and_then(|()| fs::write(format!("{tmp}/{APP_MARK}"), app_mark_text(from)));
         if let Err(e) = built {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -362,14 +367,26 @@ impl Ctx {
     }
 
     /// What `~/.nomo` is, if the app's copy at `from` may replace it.
-    fn fillable(&self, from: &str) -> Result<Checkout, Failure> {
+    fn fillable(&self, from: &AppCopy) -> Result<Checkout, Failure> {
         let co = &self.checkout;
         // No bin/ is fine: the apps ship their plugin copy without it (add_running_engine).
-        if !Path::new(&format!("{from}/scripts/run.sh")).is_file() {
-            return Err(Failure::new(
-                format!("{from} does not look like a Nomo plugin folder (no scripts/run.sh)"),
-                "Reinstall the Nomo app, then open it again.",
-            ));
+        let whole = match from {
+            AppCopy::Dir(dir) => {
+                Path::new(&format!("{dir}/{}", super::engine_copy::MARK_FILE)).is_file()
+            }
+            AppCopy::Engine => super::engine_copy::carried(),
+        };
+        if !whole {
+            return Err(match from {
+                AppCopy::Dir(_) => Failure::new(
+                    format!("{from} does not look like a Nomo plugin folder (no scripts/run.sh)"),
+                    "Reinstall the Nomo app, then open it again.",
+                ),
+                AppCopy::Engine => Failure::new(
+                    "this engine carries no plugin copy (only the Windows engine does)",
+                    "Use --from <plugin folder> instead.",
+                ),
+            });
         }
         // A link would be swapped away as a link (its target left alone), and the folder it named would stop
         // being the one the hooks use: someone set that up on purpose, so it is theirs to move.
@@ -526,15 +543,17 @@ fn lock_failed(path: &str, e: &std::io::Error) -> Failure {
 }
 
 /// `~/.nomo.git-backup-<UTC yyyymmdd-hhmmss>`, with `-<n>` when that exists already.
-/// The apps ship their plugin copy without bin/ (NOM-341: the Mac app's `Contents/Resources/plugin`, the
-/// Windows installer's `{app}\plugin`), so as not to carry every platform's engine twice: the engine for this
-/// computer is the one running this setup, which the app keeps beside Nomo Desktop. It goes into the copy's
-/// `bin/` under the name the hooks run. A copy that has its own engine keeps it.
-fn add_running_engine(from: &str, plugin: &str) -> std::io::Result<()> {
+/// The apps' plugin copies have no bin/ (NOM-341: the Mac app's `Contents/Resources/plugin`; the copy built into
+/// the Windows engine, NOM-378), so as not to carry every platform's engine twice: the engine for this computer is
+/// the one running this setup, which the app keeps beside Nomo Desktop. It goes into the copy's `bin/` under the
+/// name the hooks run. A folder that has its own engine keeps it.
+fn add_running_engine(from: &AppCopy, plugin: &str) -> std::io::Result<()> {
     let Some(name) = engine_name() else {
         return Ok(());
     };
-    if Path::new(&format!("{from}/bin/{name}")).is_file() {
+    if let AppCopy::Dir(dir) = from
+        && Path::new(&format!("{dir}/bin/{name}")).is_file()
+    {
         return Ok(());
     }
     let bin = Path::new(plugin).join("bin");
@@ -587,8 +606,11 @@ fn utc_stamp(secs: u64) -> String {
 }
 
 /// The marker's text: where the copy came from and its version (for a person reading the folder).
-fn app_mark_text(from: &str) -> String {
-    let version = super::commands::plugin_version(from);
+fn app_mark_text(from: &AppCopy) -> String {
+    let version = match from {
+        AppCopy::Dir(dir) => super::commands::plugin_version(dir),
+        AppCopy::Engine => crate::base::version::PLUGIN_VERSION.to_owned(),
+    };
     format!("Kept by the Nomo app (nomo setup --from). Copied from {from}, version {version}.\n")
 }
 
@@ -726,7 +748,7 @@ mod tests {
             assert!(fs::write(&file, text).is_ok());
         }
         let ctx = ctx_at(&home);
-        let done = ctx.copy_from_app(&app);
+        let done = ctx.copy_from_app(&AppCopy::Dir(app));
         assert!(done.is_ok(), "{:?}", done.err().map(|f| f.error));
         assert!(Path::new(&format!("{home}/.nomo/{APP_MARK}")).exists());
         let all = names(&home);
@@ -738,6 +760,89 @@ mod tests {
             Some("mine"),
             "{all:?}"
         );
+    }
+
+    /// An app-held `~/.nomo` of an older version, as a Windows refresh after a self-update finds it (NOM-378).
+    fn old_app_copy(home: &str) -> String {
+        let engine = engine_name().unwrap_or("nomo");
+        for (file, text) in [
+            (format!("{home}/.nomo/{APP_MARK}"), "old"),
+            (format!("{home}/.nomo/plugin/bin/{engine}"), "old engine"),
+            (format!("{home}/.nomo/plugin/dist/gone-in-new.mjs"), "old"),
+            (
+                format!("{home}/.nomo/plugin/.claude-plugin/plugin.json"),
+                "{\"version\":\"0.0.1\"}",
+            ),
+        ] {
+            if let Some(parent) = Path::new(&file).parent() {
+                assert!(fs::create_dir_all(parent).is_ok());
+            }
+            assert!(fs::write(&file, text).is_ok());
+        }
+        format!("{home}/.nomo/plugin/bin/{engine}")
+    }
+
+    /// `~/.nomo` holds exactly the engine's own copy and the engine running setup: never the old plugin beside the
+    /// new engine (the mixed-version case of NOM-378), never a file of the old copy merged in.
+    fn assert_engine_copy(home: &str, engine: &str) {
+        let plugin = format!("{home}/.nomo/plugin");
+        for (rel, bytes) in super::super::engine_copy::FILES {
+            assert_eq!(
+                fs::read(format!("{plugin}/{rel}")).ok().as_deref(),
+                Some(*bytes),
+                "{rel}"
+            );
+        }
+        assert!(!Path::new(&format!("{plugin}/dist/gone-in-new.mjs")).exists());
+        let running = std::env::current_exe()
+            .ok()
+            .and_then(|p| fs::metadata(p).ok());
+        assert_eq!(
+            fs::metadata(engine).ok().map(|m| m.len()),
+            running.map(|m| m.len()),
+            "the engine running setup, not the old one"
+        );
+        let mark = fs::read_to_string(format!("{home}/.nomo/{APP_MARK}")).unwrap_or_default();
+        assert!(
+            mark.contains("the plugin built into this engine")
+                && mark.contains(crate::base::version::PLUGIN_VERSION),
+            "{mark}"
+        );
+        assert_eq!(names(home), vec![".nomo".to_owned()]);
+    }
+
+    /// `--from-engine` over an older app copy: built beside it and exchanged whole.
+    #[test]
+    fn a_from_engine_run_swaps_the_engines_own_copy_in_whole() {
+        let dir = TestDir::new("from-engine");
+        let home = dir.path().to_string_lossy().into_owned();
+        let engine = old_app_copy(&home);
+        let done = ctx_at(&home).copy_from_app(&AppCopy::Engine);
+        assert!(done.is_ok(), "{:?}", done.err().map(|f| f.error));
+        assert_engine_copy(&home, &engine);
+    }
+
+    /// A `--from-engine` run killed half way: between the two renames of the swap (`~/.nomo` missing, the old copy
+    /// parked at `.swap`) and while building (a half-written `.tmp`). The next run puts the old copy back, clears
+    /// the half-built one, and swaps the whole new copy in: `~/.nomo` is never left half one version.
+    #[test]
+    fn a_from_engine_run_recovers_from_one_killed_half_way() {
+        let dir = TestDir::new("from-engine-recovers");
+        let home = dir.path().to_string_lossy().into_owned();
+        let engine = old_app_copy(&home);
+        // pid 999999 is past every kernel's default pid range: no such process.
+        assert!(fs::rename(format!("{home}/.nomo"), format!("{home}/.nomo.999999.swap")).is_ok());
+        assert!(fs::create_dir_all(format!("{home}/.nomo.999998.tmp/plugin/dist")).is_ok());
+        assert!(
+            fs::write(
+                format!("{home}/.nomo.999998.tmp/plugin/dist/half.mjs"),
+                "half"
+            )
+            .is_ok()
+        );
+        let done = ctx_at(&home).copy_from_app(&AppCopy::Engine);
+        assert!(done.is_ok(), "{:?}", done.err().map(|f| f.error));
+        assert_engine_copy(&home, &engine);
     }
 
     /// Two setup runs take turns: the second blocks on the lock (no timer) until the first lets go.

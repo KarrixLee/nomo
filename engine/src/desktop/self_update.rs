@@ -6,6 +6,10 @@
 //! engine hash, `--version`, the same health check and roll-back). The installed Nomo Desktop runs it about
 //! daily as `nomo update --background` (`update_schedule`, PR 3); the signing script is PR 4.
 //!
+//! THE PLUGIN COPY RIDES IN THE ENGINE (NOM-378): Nomo Desktop fills `~/.nomo` from the plugin copy the Windows
+//! engine carries (`setup::engine_copy`, `nomo setup --from-engine`), so the signed engine hash covers it and the
+//! engine's rename installs it. No third file, no folder beside the exes to go stale or be half replaced.
+//!
 //! ONE TRUST CHAIN FOR BOTH: the Mac file is the same signed envelope, verified with the same keys and the same
 //! rules, with its own product and path (`update_manifest::Platform`). While the owner's key is a placeholder
 //! both refuse the same way, before any network call ([`Outcome::NotConfigured`]). The app zip's SHA-256 and

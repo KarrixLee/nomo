@@ -487,15 +487,6 @@ fn start(tray: &mut Tray, busy: Busy, steps: &[&[&'static str]]) -> std::io::Res
 fn start_at_launch(launch: Start, which: Which, running: PerAgent<bool>) {
     with_tray(|tray| {
         let first = launch == Start::FirstLaunch;
-        if first && plugin_copy_missing(&tray.engine) {
-            // Windows' installer copies `{app}\plugin` before it starts us; until it is whole, wait for the next
-            // start rather than set up from git and mark it done.
-            return note(
-                &tray.trace,
-                "setup-waits",
-                "no plugin copy in the install folder yet",
-            );
-        }
         if let Err(e) = agents::write_marker(&tray.paths, PLUGIN_VERSION) {
             return note(&tray.trace, "setup-marker", &e.kind().to_string());
         }
@@ -522,20 +513,6 @@ fn start_at_launch(launch: Start, which: Which, running: PerAgent<bool>) {
     });
     // The menu is closed this early: it shows "Pairing…" and the rows setting up.
     refresh(Refresh::Acted);
-}
-
-/// Windows: this is the installed Nomo Desktop, and its `{app}\plugin` is not whole ([`agents::plugin_copy`]).
-#[cfg(windows)]
-fn plugin_copy_missing(engine: &Path) -> bool {
-    let installed = nomo::desktop::install::windows_install_dir(&nomo::base::paths::process_env);
-    installed.is_some_and(|dir| engine.parent() == Some(dir.as_path()))
-        && agents::plugin_copy(engine).is_none()
-}
-
-/// macOS: the app's bundle always carries its copy (a developer build has none, and sets up from git).
-#[cfg(not(windows))]
-fn plugin_copy_missing(_engine: &Path) -> bool {
-    false
 }
 
 /// `agent` alone, as a run's agent list.

@@ -1243,10 +1243,12 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   into `~/.claude` or `~/.codex` itself — a second writer racing `claude plugin update` is how two
   versions end up fighting over one watchdog.
 - **`~/.nomo` has one owner.** With Nomo Desktop installed, it fills `~/.nomo` from its own copy of
-  `plugin/` (`nomo setup --from <its plugin folder>`, no git: `Contents/Resources/plugin` in the Mac app,
-  `{app}\plugin` on Windows) and refreshes it at the first start of each newer version, for the agents set up
-  then (on Windows the installer refreshes `{app}\plugin` at every install; a self-update leaves it as it was
-  until NOM-378). The apps ship that copy without `bin/`: the engine put into `~/.nomo/plugin/bin` is a copy
+  `plugin/` (no git: `nomo setup --from Contents/Resources/plugin` in the Mac app; on Windows
+  `nomo setup --from-engine`, the copy built into `nomo.exe` itself) and refreshes it at the first start of
+  each newer version, for the agents set up then. On Windows the copy is part of the engine's bytes (NOM-378),
+  so every update of the engine (the installer, the signed self-update, a newer plugin's `desktop-update`)
+  updates it in the same file, under the same SHA-256: `~/.nomo` never pairs an old plugin with a new engine.
+  The copies have no `bin/`: the engine put into `~/.nomo/plugin/bin` is a copy
   of the one running setup (the app's own signed `nomo`, beside Nomo Desktop), written after removing
   whatever the copied folder had at that name, so a link there is never written through. The copy
   is built beside `~/.nomo` and swapped in, so hook paths never change. On macOS and Linux the swap is one

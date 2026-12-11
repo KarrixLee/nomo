@@ -169,9 +169,8 @@ pub enum Start {
     /// First launch: every detected agent (`--yes`), and the pairing page when not paired.
     FirstLaunch,
     /// The first start of a newer version for someone who already set Nomo up: only the agents set up now, so
-    /// `~/.nomo` follows the app's plugin copy (Windows: the installer refreshes `{app}\plugin` at every install;
-    /// a self-update leaves it as it was until NOM-378). An agent the user removed Nomo from is not set up, so it
-    /// is never put back.
+    /// `~/.nomo` follows the app's plugin copy (Windows: the one built into the engine, which every update path
+    /// swaps with the engine, NOM-378). An agent the user removed Nomo from is not set up, so it is never put back.
     Refresh(PerAgent<bool>),
 }
 
@@ -238,7 +237,8 @@ pub fn running(which: Which, found: &PerAgent<Found>) -> PerAgent<bool> {
 }
 
 /// `nomo setup`'s command line for `which`: machine-readable, never asks or pairs, never Nomo itself on
-/// Windows (`--agents-only`), filled from the app's own plugin copy when it has one (`from`).
+/// Windows (`--agents-only`), filled from the app's own plugin copy: on Windows the one built into the engine
+/// (`--from-engine`, NOM-378), on macOS the bundle's when it has one (`from`, [`plugin_copy`]).
 pub fn setup_args(which: Which, from: Option<&str>) -> Vec<&str> {
     let mut args = vec!["setup", "--json", "--agents-only"];
     match which {
@@ -250,7 +250,9 @@ pub fn setup_args(which: Which, from: Option<&str>) -> Vec<&str> {
                 .map(|(agent, _)| flag(agent)),
         ),
     }
-    if let Some(from) = from {
+    if cfg!(windows) {
+        args.push("--from-engine");
+    } else if let Some(from) = from {
         args.extend(["--from", from]);
     }
     args
@@ -267,17 +269,15 @@ const fn flag(agent: AgentId) -> &'static str {
     }
 }
 
-/// The app's own plugin copy, beside the engine it runs (`engine`): `Nomo Desktop.app/Contents/Resources/plugin`
-/// on macOS (engine in `Contents/MacOS`), `<install folder>\plugin` on Windows; only a whole one (its
-/// `.claude-plugin/plugin.json` there). `None` outside an app (a developer build, an `npx`-installed
-/// companion): setup then fetches the plugin as `npx nomo-ai` does.
+/// macOS: the app's own plugin copy, beside the engine it runs (`engine`): `Nomo Desktop.app/Contents/Resources/plugin`
+/// (engine in `Contents/MacOS`); only a whole one (its `.claude-plugin/plugin.json` there). `None` outside an app
+/// (a developer build): setup then fetches the plugin as `npx nomo-ai` does. Windows has no folder: the engine
+/// carries the copy ([`setup_args`]).
 pub fn plugin_copy(engine: &Path) -> Option<PathBuf> {
-    let dir = engine.parent()?;
-    let copy = if cfg!(target_os = "macos") {
-        dir.parent()?.join("Resources").join("plugin")
-    } else {
-        dir.join("plugin")
-    };
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let copy = engine.parent()?.parent()?.join("Resources").join("plugin");
     copy.join(".claude-plugin")
         .join("plugin.json")
         .is_file()
@@ -375,7 +375,7 @@ mod tests {
         };
         assert_eq!(
             setup_args(Which::Only(agents), None),
-            ["setup", "--json", "--agents-only", "--claude"]
+            filled(vec!["setup", "--json", "--agents-only", "--claude"], None)
         );
     }
 
@@ -388,27 +388,45 @@ mod tests {
         };
         assert_eq!(
             setup_args(Which::Only(agents), Some("/App/plugin")),
-            [
-                "setup",
-                "--json",
-                "--agents-only",
-                "--claude",
-                "--opencode",
-                "--from",
-                "/App/plugin"
-            ]
+            filled(
+                vec!["setup", "--json", "--agents-only", "--claude", "--opencode"],
+                Some("/App/plugin")
+            )
         );
+    }
+
+    /// What every run's line ends with (`filled`): on Windows the copy built into the engine, whatever folder
+    /// there is (NOM-378: a folder beside the exes would go stale at the next self-update); on macOS the app
+    /// bundle's copy when there is one.
+    fn filled<'a>(mut args: Vec<&'a str>, from: Option<&'a str>) -> Vec<&'a str> {
+        if cfg!(windows) {
+            args.push("--from-engine");
+        } else if let Some(from) = from {
+            args.extend(["--from", from]);
+        }
+        args
+    }
+
+    #[test]
+    fn windows_fills_from_the_engine_and_macos_from_the_bundle() {
+        let line = setup_args(Which::Detected, Some("/App/plugin"));
+        let tail = line.get(4..).unwrap_or_default();
+        if cfg!(windows) {
+            assert_eq!(tail, ["--from-engine"]);
+        } else {
+            assert_eq!(tail, ["--from", "/App/plugin"]);
+        }
     }
 
     #[test]
     fn every_run_is_machine_readable_and_leaves_nomo_itself_alone() {
         assert_eq!(
             setup_args(Which::Detected, None),
-            ["setup", "--json", "--agents-only", "--yes"]
+            filled(vec!["setup", "--json", "--agents-only", "--yes"], None)
         );
         assert_eq!(
             setup_args(Which::Only(only(&[AgentId::Devin])), None),
-            ["setup", "--json", "--agents-only", "--devin"]
+            filled(vec!["setup", "--json", "--agents-only", "--devin"], None)
         );
     }
 
@@ -484,10 +502,13 @@ mod tests {
         assert_eq!(read_marker(&paths).as_deref(), Some("2.5.8"));
     }
 
+    /// macOS: the bundle's copy, once whole. Elsewhere none, even with a `plugin` folder beside the engine (an
+    /// installer before NOM-378 left `{app}\plugin`): Windows fills from the engine's own copy.
     #[test]
     fn the_plugin_copy_is_the_apps_own_or_none() {
         let dir = TestDir::new("desktop-plugin-copy");
-        let (exe_dir, copy) = if cfg!(target_os = "macos") {
+        let mac = cfg!(target_os = "macos");
+        let (exe_dir, copy) = if mac {
             (
                 dir.path().join("Nomo Desktop.app/Contents/MacOS"),
                 dir.path()
@@ -504,6 +525,6 @@ mod tests {
         std::fs::create_dir_all(copy.join(".claude-plugin")).unwrap();
         assert_eq!(plugin_copy(&engine), None, "not whole yet: no plugin.json");
         std::fs::write(copy.join(".claude-plugin/plugin.json"), "{}").unwrap();
-        assert_eq!(plugin_copy(&engine), Some(copy));
+        assert_eq!(plugin_copy(&engine), mac.then_some(copy));
     }
 }
