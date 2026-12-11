@@ -458,7 +458,7 @@ pub fn reply_route(record: &Record, resume_alive: bool, alive: &dyn Fn(Pid) -> b
 /// which every behaviour-suite run builds) and unit tests. The helper runs agy on a timer, so in a release
 /// build an inherited `NOMO_AGY_BIN` must never pick the program it runs (NOM-359).
 pub fn agy_seam(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    agy_seam_in(env, crate::hook::shim_upkeep::DEV_BUILD || cfg!(test))
+    agy_seam_in(env, crate::base::paths::SEAMS_HONOURED)
 }
 
 fn agy_seam_in(env: &dyn Fn(&str) -> Option<String>, honoured: bool) -> Option<String> {

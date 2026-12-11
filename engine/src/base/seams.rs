@@ -3,7 +3,8 @@
 //! Each one does nothing when its variable is unset or empty; no real install sets any of them. They
 //! replace TypeScript's argv sniffing for test mode (deliberate difference D3): a switch is named,
 //! documented and cannot fire by accident. Scaling seams only ever SHORTEN waits; request timeouts and
-//! age gates are never scaled.
+//! age gates are never scaled. The `NOMO_TEST_*` ones work in a developer's build only: production reads
+//! them through `paths::process_env`, which hides them from a release (NOM-388).
 
 use std::collections::HashSet;
 

@@ -35,7 +35,7 @@ impl Platform {
     pub fn run(self) {
         // NOMO_TEST_SHOW_MENU (screenshots, NOM-337): open the menu once at start and print where the icon is.
         // Half a second in, once AppKit has placed the status item (before that its frame is empty).
-        if std::env::var_os("NOMO_TEST_SHOW_MENU").is_some() {
+        if nomo::base::paths::process_env("NOMO_TEST_SHOW_MENU").is_some() {
             let _ =
                 DispatchQueue::main().after(dispatch2::DispatchTime::NOW.time(500_000_000), || {
                     super::with_tray(|tray| {

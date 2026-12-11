@@ -1201,8 +1201,8 @@ pub(crate) mod testdir {
     /// has no call for one). Through `cmd.exe` by its full path (`ComSpec`).
     #[cfg(windows)]
     pub fn junction(link: &Path, target: &Path) {
-        let cmd =
-            std::env::var_os("ComSpec").unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into());
+        let cmd = crate::base::paths::process_env("ComSpec")
+            .unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".to_owned());
         let out = std::process::Command::new(cmd)
             .args(["/C", "mklink", "/J"])
             .arg(link)
@@ -1800,7 +1800,7 @@ mod windows_tests {
     /// moment: the replace waits it out and the write lands.
     #[test]
     fn a_replace_waits_out_another_process_holding_the_file() -> io::Result<()> {
-        if let Some(target) = std::env::var_os(HOLD) {
+        if let Some(target) = crate::base::paths::process_env(HOLD) {
             let file = OpenOptions::new()
                 .read(true)
                 .share_mode(FILE_SHARE_READ)
@@ -1837,7 +1837,7 @@ mod windows_tests {
     /// other process here, so its state folder (`NOMO_CC_DIR`, where the trace goes) can be set.
     #[test]
     fn a_replace_that_stays_busy_gives_up_traced_and_keeps_the_temp() -> io::Result<()> {
-        if let Some(target) = std::env::var_os(WRITE) {
+        if let Some(target) = crate::base::paths::process_env(WRITE) {
             let started = std::time::Instant::now();
             let result = atomic_write(Path::new(&target), b"new", Some(MODE_OWNER_ONLY));
             let took = started.elapsed();

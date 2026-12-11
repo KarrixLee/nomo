@@ -24,24 +24,27 @@ printf '{"id":1,"proto":1,"paired":false,"version":"0"}\\n'
 `, { mode: 0o755 });
 }
 
-const run = (sb: Sandbox, root: string) => sb.opencode({ mode: "v1", dist: join(root, "dist", "opencode.js"), steps: [{ sleep: 200 }] },
-  { env: { NOMO_TEST_OPENCODE_BRIDGE: undefined } });
+const run = (sb: Sandbox, root: string, seam?: string) => sb.opencode({ mode: "v1", dist: join(root, "dist", "opencode.js"), steps: [{ sleep: 200 }] },
+  { env: { NOMO_TEST_OPENCODE_BRIDGE: seam } });
 
-spec("BS-AG-710", "the plugin starts its root's engine binary directly — `bin/nomo-<platform> opencode-bridge`, its parent the OpenCode process, no run.sh", { entries: ["opencode-bridge"] }, async (sb) => {
+spec("BS-AG-710", "the plugin starts its root's engine binary directly — `bin/nomo-<platform> opencode-bridge`, its parent the OpenCode process, no run.sh; a test-seam value that is not an absolute path is ignored", { entries: ["opencode-bridge"] }, async (sb) => {
   const root = realpathSync(sb.pluginCopy()); // the bundle sees its real path (/tmp is /private/tmp on macOS)
-  const log = join(sb.root, "tmp", "launch.log");
-  recorder(sb, join(root, "bin", engineName()), log);
-  recorder(sb, join(root, "scripts", "run.sh"), `${log}.runsh`);
-  const { r, calls } = await run(sb, root);
+  // NOM-388: `NOMO_TEST_OPENCODE_BRIDGE` takes an absolute path only; a bare name or a relative one changes nothing.
+  for (const seam of [undefined, "standin", "tmp/standin"]) {
+    const log = join(sb.root, "tmp", `launch-${seam?.replace("/", "-") ?? "unset"}.log`);
+    recorder(sb, join(root, "bin", engineName()), log);
+    recorder(sb, join(root, "scripts", "run.sh"), `${log}.runsh`);
+    const { r, calls } = await run(sb, root, seam);
 
-  expect(r.exitCode).toBe(0);
-  expect(calls.find((c) => c.call === "init")).toEqual({ call: "init", hookKeys: [] }); // unpaired: inert
-  const [launched, ...more] = sb.file(log).text.trim().split("\n");
-  expect(more).toEqual([]);
-  const [argv0, args, parent] = launched!.split("|");
-  expect([argv0, args]).toEqual([join(root, "bin", engineName()), "opencode-bridge"]);
-  expect(parent).toContain("opencode-driver.mjs"); // the OpenCode process itself, not a shell
-  expect(sb.file(`${log}.runsh`).exists).toBe(false);
+    expect([seam, r.exitCode]).toEqual([seam, 0]);
+    expect(calls.find((c) => c.call === "init")).toEqual({ call: "init", hookKeys: [] }); // unpaired: inert
+    const [launched, ...more] = sb.file(log).text.trim().split("\n");
+    expect([seam, more]).toEqual([seam, []]);
+    const [argv0, args, parent] = launched!.split("|");
+    expect([seam, argv0, args]).toEqual([seam, join(root, "bin", engineName()), "opencode-bridge"]);
+    expect(parent).toContain("opencode-driver.mjs"); // the OpenCode process itself, not a shell
+    expect([seam, sb.file(`${log}.runsh`).exists]).toEqual([seam, false]);
+  }
 });
 
 spec("BS-AG-711", "with no runnable binary in its root (missing, or not executable) the plugin falls back to `scripts/run.sh <root>/dist/opencode-bridge.mjs`", { entries: ["opencode-bridge"] }, async (sb) => {

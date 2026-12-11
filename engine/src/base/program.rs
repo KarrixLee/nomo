@@ -59,7 +59,7 @@ const INSTALL_DIRS_SEAM: &str = "NOMO_TEST_INSTALL_DIRS";
 /// against the current folder. `PATH` is split as the platform does (`;` on Windows, where a quoted entry may
 /// hold one).
 pub fn search_dirs(env: &impl EnvLookup) -> Vec<PathBuf> {
-    search_dirs_in(env, crate::hook::shim_upkeep::DEV_BUILD || cfg!(test))
+    search_dirs_in(env, crate::base::paths::SEAMS_HONOURED)
 }
 
 fn search_dirs_in(env: &impl EnvLookup, seam_honoured: bool) -> Vec<PathBuf> {
@@ -453,7 +453,8 @@ mod windows_tests {
         let claude = plant(&profile.join(r".local\bin"), "claude.exe");
         let agy = plant(&local.join(r"agy\bin"), "agy.exe");
         plant(&roaming.join("npm"), "codex.cmd");
-        let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let sys = crate::base::paths::process_env("SystemRoot")
+            .unwrap_or_else(|| r"C:\Windows".to_owned());
         let env_of = |path: String, profile: String| {
             let local = local.display().to_string();
             let roaming = roaming.display().to_string();

@@ -1154,7 +1154,7 @@ mod tests {
     #[test]
     fn loopback_requests_never_go_through_a_proxy() {
         const CHILD: &str = "NOMO_TEST_PROXIED_CHILD";
-        if std::env::var_os(CHILD).is_some() {
+        if crate::base::paths::process_env(CHILD).is_some() {
             return proxied_child();
         }
         let proxy = TcpListener::bind("127.0.0.1:0").unwrap();

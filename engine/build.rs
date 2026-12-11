@@ -12,6 +12,11 @@
 //!   `linux-x86_64`, `windows-x86_64`, ...), the plaintext `x-cc-os` header (NOM-318). Read here so the
 //!   header is one compile-time constant: `std::env::consts` values can't be joined in a `const`.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the build script reads cargo's and the builder's environment at build time, never a user's"
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
