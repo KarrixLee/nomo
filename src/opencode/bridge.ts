@@ -113,7 +113,8 @@ function engineName(): string | undefined {
 
 /** The child's command line.
  *  - `NOMO_TEST_OPENCODE_BRIDGE=<binary>` (test seam: a unit test's fake bridge, or a case pointing at
- *    nothing) runs `<binary> opencode-bridge`.
+ *    nothing) runs `<binary> opencode-bridge`. An absolute path only (NOM-388): a bare name would be looked up
+ *    on OpenCode's PATH, a relative one against whatever folder OpenCode runs in. Anything else is ignored.
  *  - Otherwise this plugin root's engine, started DIRECTLY — this is in-process JavaScript, so no shell
  *    sits in between (NOM-245): `<root>/bin/nomo-<platform> opencode-bridge`.
  *  - When that binary is missing or not executable, the launcher every hook used:
@@ -123,7 +124,7 @@ function engineName(): string | undefined {
  *    like any other (fail-open). */
 function bridgeArgv(): string[] {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
-  if (forced) return [forced, "opencode-bridge"];
+  if (forced && isAbsolute(forced)) return [forced, "opencode-bridge"];
   const dist = dirname(fileURLToPath(import.meta.url));
   const root = join(dist, "..");
   const name = engineName();

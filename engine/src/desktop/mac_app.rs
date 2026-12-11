@@ -97,7 +97,7 @@ pub fn installed_bundle(env: &impl EnvLookup) -> Option<PathBuf> {
     own.or_else(|| {
         let home = env("HOME").filter(|h| h.starts_with('/'));
         let user = home.map(|h| Path::new(&h).join("Applications"));
-        let seams = crate::hook::shim_upkeep::DEV_BUILD || cfg!(test);
+        let seams = crate::base::paths::SEAMS_HONOURED;
         user.into_iter()
             .chain([mac_bundle::system_apps(env, seams)])
             .map(|apps| apps.join(ids::MACOS_APP_BUNDLE))

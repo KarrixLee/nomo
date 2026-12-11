@@ -30,7 +30,7 @@ pub fn process_env(name: &str) -> Option<String> {
 /// Whether this build honours the test seams: a developer's build (`DEV_BUILD`, from `NOMO_DEV_BUILD`; the
 /// spec suite's engines) and the unit tests. A release build reads every seam as unset, so a stray variable
 /// (a developer's shell profile) cannot move a user's clock, platform, uid or process view, or stall a gate.
-pub const SEAMS_HONOURED: bool = crate::hook::shim_upkeep::DEV_BUILD || cfg!(test);
+pub(crate) const SEAMS_HONOURED: bool = crate::hook::shim_upkeep::DEV_BUILD || cfg!(test);
 
 /// A test seam's name: `NOMO_TEST_*` or `NOMO_*_TEST_*` (`NOMO_CURSOR_INSTALL_TEST_GATE`), in any case, as
 /// Windows matches names.

@@ -212,6 +212,9 @@ jobs:
           a="$RUNNER_TEMP/app/Nomo Desktop.app"
           codesign --verify --deep --strict --verbose=2 "$a"
           cmp "$a/Contents/MacOS/nomo" out/nomo-darwin
+          # Nomo Desktop is a release build (NOM-388): exactly 1, as `nomo --dev-build` is checked below.
+          rc=0; "$a/Contents/MacOS/nomo-desktop" --dev-build || rc=$?
+          test "$rc" = 1 || { echo "nomo-desktop --dev-build exited $rc, not 1 (a release)" >&2; exit 1; }
           xcrun stapler validate "$a"
           codesign --verify --strict --verbose=2 out-app/nomo-desktop-macos.dmg
           xcrun stapler validate out-app/nomo-desktop-macos.dmg

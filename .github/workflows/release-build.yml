@@ -121,6 +121,9 @@ jobs:
           test "$("$f" --version)" = "$want"
           if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
           "$f" --entries | tr -d '\r' | grep -qx setup || { echo "$f --entries does not list setup (NOM-340)" >&2; exit 1; }
+          # Nomo Desktop too (NOM-388): exactly 1, so a file that cannot run, or a desktop without the flag, fails.
+          d=out-desktop/nomo-desktop-windows-x86_64.exe; rc=0; "$d" --dev-build || rc=$?
+          test "$rc" = 1 || { echo "$d --dev-build exited $rc, not 1 (a release)" >&2; exit 1; }
           # NOM-369: built from the LF source tree CI tests (tools/check-shipped-binaries.sh checks it again on main).
           stamp=$("$f" --build-stamp | tr -d '\r'); source=$(perl tools/source-stamp.pl engine)
           test "$stamp" = "$source" || { echo "$f was built from source stamped '$stamp', the checked-out engine/ stamps '$source'" >&2; exit 1; }
@@ -326,6 +329,11 @@ jobs:
             test "$("$f" --version)" = "$want"
             if "$f" --dev-build; then echo "$f: a developer's build" >&2; exit 1; fi
             "$f" --entries | grep -qx setup || { echo "$f --entries does not list setup (NOM-340)" >&2; exit 1; }
+          done
+          # Nomo Desktop too (NOM-388): exactly 1, so a file that cannot run, or a desktop without the flag, fails.
+          for f in $(printf '%s\n' $runnable | sed 's/nomo-darwin/nomo-desktop/'); do
+            rc=0; "$f" --dev-build || rc=$?
+            test "$rc" = 1 || { echo "$f --dev-build exited $rc, not 1 (a release)" >&2; exit 1; }
           done
           # Every hook starts this file: it links no framework at all (AppKit cost 2.2 -> 3.45 ms a start,
           # CoreFoundation 1.25 ms; NOM-244, NOM-338). The menu bar icon lives in nomo-desktop, never here.

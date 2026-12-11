@@ -44,7 +44,7 @@ pub const OPEN: &str = "/usr/bin/open";
 /// an ad-hoc-signed stand-in carries no team) asks the identifier alone.
 pub fn requirement(adhoc: bool) -> String {
     // A release build never weakens it, whoever asks.
-    if adhoc && (crate::hook::shim_upkeep::DEV_BUILD || cfg!(test)) {
+    if adhoc && crate::base::paths::SEAMS_HONOURED {
         return format!("identifier \"{}\"", ids::BUNDLE_ID);
     }
     format!(

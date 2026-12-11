@@ -271,7 +271,7 @@ function engineName() {
 }
 function bridgeArgv() {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
-  if (forced)
+  if (forced && isAbsolute(forced))
     return [forced, "opencode-bridge"];
   const dist = dirname(fileURLToPath(import.meta.url));
   const root = join(dist, "..");

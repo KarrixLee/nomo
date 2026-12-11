@@ -59,7 +59,7 @@ const INSTALL_DIRS_SEAM: &str = "NOMO_TEST_INSTALL_DIRS";
 /// against the current folder. `PATH` is split as the platform does (`;` on Windows, where a quoted entry may
 /// hold one).
 pub fn search_dirs(env: &impl EnvLookup) -> Vec<PathBuf> {
-    search_dirs_in(env, crate::hook::shim_upkeep::DEV_BUILD || cfg!(test))
+    search_dirs_in(env, crate::base::paths::SEAMS_HONOURED)
 }
 
 fn search_dirs_in(env: &impl EnvLookup, seam_honoured: bool) -> Vec<PathBuf> {
