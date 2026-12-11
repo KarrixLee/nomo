@@ -725,17 +725,84 @@ mod tests {
             assert_eq!(process(odd), None);
             assert_eq!(command_line(odd), None);
         }
-        // Exited while our `Child` still holds its handle: gone, to the snapshot and to the direct read alike.
+        // Exited while our `Child` still holds its handle (so its pid cannot be reused): the direct read says
+        // gone the moment `wait` returns, as every exit check needs.
         let started = process(pid).unwrap().started_at.unwrap();
         assert!(still_running(pid, started));
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(sysinfo_facts(pid), None, "the snapshot's answer");
         assert!(!alive(pid));
         assert_eq!(process(pid), None);
         assert_eq!(command_line(pid), None);
         assert!(!still_running(pid, started));
+        // The snapshot drops it too, handle or not, but only once the kernel has finished tearing it down: it
+        // can still list it for a moment after `wait` (CI run 48725169384), which is why no exit check reads it.
+        eventually(|| sysinfo_facts(pid).is_none().then_some(()))
+            .expect("the snapshot drops an exited process whose handle we hold");
         drop(child);
+    }
+
+    // THROWAWAY PROBE (removed before review): how long the snapshot keeps listing an exited child.
+    #[test]
+    fn probe_exit_visibility() {
+        use std::time::Instant;
+        fn one(hold: bool) -> (bool, bool, u128, bool) {
+            let mut child = Command::new("ping")
+                .args(["-n", "41", "127.0.0.1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = Pid(child.id());
+            let started = eventually(|| process(pid).and_then(|p| p.started_at)).unwrap();
+            let _ = eventually(|| command_line(pid));
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let kept = if hold {
+                Some(child)
+            } else {
+                drop(child);
+                None
+            };
+            let direct_alive = alive(pid);
+            let t = Instant::now();
+            let ours = |p: &Proc| p.started_at == Some(started) && p.ppid == Pid::current();
+            let listed_at_once = sysinfo_facts(pid).is_some_and(|p| ours(&p));
+            let mut never_gone = false;
+            while sysinfo_facts(pid).is_some_and(|p| ours(&p)) {
+                if t.elapsed() > Duration::from_secs(5) {
+                    never_gone = true;
+                    break;
+                }
+            }
+            let us = t.elapsed().as_micros();
+            drop(kept);
+            (
+                direct_alive,
+                listed_at_once,
+                if listed_at_once { us } else { 0 },
+                never_gone,
+            )
+        }
+        let mut report = Vec::new();
+        for hold in [true, false] {
+            let results: Vec<_> = (0..4)
+                .map(|_| std::thread::spawn(move || (0..50).map(|_| one(hold)).collect::<Vec<_>>()))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect();
+            let direct = results.iter().filter(|r| r.0).count();
+            let listed: Vec<u128> = results.iter().filter(|r| r.1).map(|r| r.2).collect();
+            let never = results.iter().filter(|r| r.3).count();
+            report.push(format!(
+                "\nhold={hold}: n={} direct_alive_after_wait={direct} snapshot_listed_after_wait={} gone_after_us={listed:?} never_gone_5s={never}",
+                results.len(),
+                listed.len()
+            ));
+        }
+        panic!("PROBE{}", report.concat());
     }
 
     /// Our split against shell32's own `CommandLineToArgvW` (through sysinfo) on real command lines: `cmd /c`
