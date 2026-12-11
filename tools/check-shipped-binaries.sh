@@ -19,7 +19,7 @@
 #     bin/nomo-hook, which Windows completes with .exe), so neither is listed in SHA256SUMS;
 #   - plugin/bin/SHA256SUMS is committed, lists exactly those five, and every sum matches, and nothing under
 #     plugin/bin changed after the commit that last touched SHA256SUMS (NOM-341);
-#   - engine/, rust-toolchain.toml and plugin/.claude-plugin/plugin.json are unchanged since the commit that
+#   - engine/, rust-toolchain.toml and plugin/ (bin/ aside) are unchanged since the commit that
 #     last touched SHA256SUMS (NOM-266): this catches a stale build (binaries made from a source that changed
 #     after them). It does not prove who built a binary: the binary prints its own stamp, so a hand-made one
 #     could lie. The macOS file's signature (team check below) proves its origin; for the unsigned Linux files
@@ -80,12 +80,14 @@ printf '%s\n' "$touched" | grep -Eqx 'plugin/bin/nomo-(darwin|linux-aarch64|linu
 [ "$status" = 0 ] || exit 1
 # engine/tests is left out: integration tests are never compiled into the binary (tools/source-stamp.pl, which
 # build.rs bakes into it, skips them too), so a test-only fix after a release build needs no new signed build.
-changed=$(git diff --name-only "$built" HEAD -- engine ':(exclude)engine/tests' rust-toolchain.toml plugin/.claude-plugin/plugin.json)
+# plugin/ (bin/ aside, which the binary commit writes) is compiled in: the Windows engine carries the whole plugin
+# copy (NOM-378, build.rs plugin_table), so the plugin a release ships is the one its engine carries.
+changed=$(git diff --name-only "$built" HEAD -- engine ':(exclude)engine/tests' rust-toolchain.toml plugin ':(exclude)plugin/bin')
 if [ -n "$changed" ]; then
   fail "the source changed since the binary commit $short: $(echo $changed). Run the release workflow on this commit again"
   exit 1
 fi
-echo "check-shipped-binaries: engine/ (tests aside), rust-toolchain.toml and plugin.json are as the binary commit $short built them"
+echo "check-shipped-binaries: engine/ (tests aside), rust-toolchain.toml and plugin/ (bin/ aside) are as the binary commit $short built them"
 
 listed=$(awk '{ sub(/^\*/, "", $2); print $2 }' plugin/bin/SHA256SUMS | sort | tr '\n' ' ')
 [ "$listed" = "$names " ] || fail "plugin/bin/SHA256SUMS lists '$listed', not exactly '$names'"

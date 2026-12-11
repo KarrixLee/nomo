@@ -6,6 +6,10 @@
 //! engine hash, `--version`, the same health check and roll-back). The installed Nomo Desktop runs it about
 //! daily as `nomo update --background` (`update_schedule`, PR 3); the signing script is PR 4.
 //!
+//! THE PLUGIN COPY RIDES IN THE ENGINE (NOM-378): Nomo Desktop fills `~/.nomo` from the plugin copy the Windows
+//! engine carries (`setup::engine_copy`, `nomo setup --from-engine`), so the signed engine hash covers it and the
+//! engine's rename installs it. No third file, no folder beside the exes to go stale or be half replaced.
+//!
 //! ONE TRUST CHAIN FOR BOTH: the Mac file is the same signed envelope, verified with the same keys and the same
 //! rules, with its own product and path (`update_manifest::Platform`). While the owner's key is a placeholder
 //! both refuse the same way, before any network call ([`Outcome::NotConfigured`]). The app zip's SHA-256 and
@@ -439,7 +443,9 @@ fn run_untraced(
         return (Outcome::DevBuild, None);
     };
     // The Mac: a swap a killed run left half done is put right first, under the lock (no other run is
-    // mid-swap then). Busy: the run holding it puts it right itself. `--check` changes nothing.
+    // mid-swap then), so the unlocked look below finds a stranded app (no app at the path reads as not
+    // installed). Busy: skipped; the recover under the install lock below is the one the swap relies on.
+    // `--check` changes nothing.
     #[cfg(target_os = "macos")]
     if source.platform == Platform::Macos
         && job.install
@@ -486,6 +492,13 @@ fn run_untraced(
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return (Outcome::Busy, None),
         Err(e) => return (Outcome::Failed(format!("lock: {e}")), None),
     };
+    // The Mac: put right what a dead run left, under the lock held through the swap and before anything locked
+    // looks, whether or not the early recover ran: `mac_app::apply` never swaps beside a dead run's leftovers, so
+    // at most one dead run's swap is ever left (`mac_bundle::recover`).
+    #[cfg(target_os = "macos")]
+    if source.platform == Platform::Macos && job.install {
+        super::mac_bundle::recover(job.dir);
+    }
     let (mut state, seen) = match State::read(job.paths) {
         Ok(read) => read,
         Err(why) => return (Outcome::Failed(why), None),

@@ -66,6 +66,8 @@ async function repo(): Promise<string> {
   await writeFile(join(d, ".gitignore"), "plugin/bin/\n");
   await writeFile(join(d, "plugin", ".claude-plugin", "plugin.json"), `{\n  "name": "nomo-cc",\n  "version": "${VERSION}"\n}\n`);
   await writeFile(join(d, "README.md"), "nomo\n");
+  await mkdir(join(d, "plugin", "scripts"));
+  await writeFile(join(d, "plugin", "scripts", "run.sh"), "#!/bin/sh\n");
   // The source the binaries are built from (NOM-266 ties them together).
   await mkdir(join(d, "engine", "src"), { recursive: true });
   await writeFile(join(d, "engine", "src", "main.rs"), "fn main() {}\n");
@@ -164,11 +166,12 @@ describe("NOM-249: main never ships without the engine binaries (tools/check-shi
 });
 
 describe("NOM-266: the binaries belong to the source beside them, and nothing else ships in plugin/bin", () => {
-  test("engine/, the toolchain or plugin.json changed after the binary commit fails, naming the binary commit", async () => {
+  test("engine/, the toolchain or plugin/ (plugin.json, or any file the Windows engine carries: NOM-378) changed after the binary commit fails, naming the binary commit", async () => {
     const changes: [string, string, string][] = [
       ["engine/", join("engine", "src", "main.rs"), "fn main() { evil() }\n"],
       ["rust-toolchain.toml", "rust-toolchain.toml", "[toolchain]\nchannel = \"1.93.0\"\n"],
       ["plugin.json", join("plugin", ".claude-plugin", "plugin.json"), `{\n  "name": "nomo-cc",\n  "version": "${VERSION}",\n  "description": "x"\n}\n`],
+      ["plugin/", join("plugin", "scripts", "run.sh"), "#!/bin/sh\nexit 1\n"],
     ];
     for (const [what, file, text] of changes) {
       const d = await repo();

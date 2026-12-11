@@ -293,7 +293,7 @@ spec("BS-AG-826", "installer on macOS: what is already at the location is truste
   }
 });
 
-spec("BS-AG-827", "installer on macOS: a swap a killed run left half done (no app, its only copy parked as `Nomo Desktop.app.<pid>.swap`) is put back before anything else looks or downloads; a download that then fails (another SHA-256, the host gone) leaves the restored app as it was; a dry run changes nothing", MAC, async (sb) => {
+spec("BS-AG-827", "installer on macOS: a swap a killed run left half done (no app, its only copy parked as `Nomo Desktop.app.<pid>.swap`) is put back before anything else looks or downloads; a download that then fails (another SHA-256, the host gone) leaves the restored app as it was; a dry run changes nothing. In /Applications, a swap BACK cut off half way (the failed new app parked, the old one in the dead work folder as `old.app`) brings back the old app, not the parked one; `uninstall` puts a parked copy back first, then removes every copy", MAC, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   const apps = join(sb.home, "Applications");
@@ -320,6 +320,23 @@ spec("BS-AG-827", "installer on macOS: a swap a killed run left half done (no ap
     expect(readdirSync(apps)).toEqual([APP]);
     expect(version(join(apps, APP))).toBe("0.0.1");
     must("codesign", ["--verify", "--deep", "--strict", join(apps, APP)]);
+
+    // The stand-in /Applications: `nomo update`'s swap back (two renames: a volume that cannot exchange) killed
+    // after its first rename. The failed 0.0.3 is parked; the working 0.0.2 is in the dead run's work folder.
+    const system = join(sb.root, "Applications");
+    const work = join(system, `.${APP}.99998.tmp`);
+    renameSync(standInApp(work, { version: "0.0.2" }), join(work, "old.app"));
+    renameSync(standInApp(join(sb.root, "failed"), { version: "0.0.3" }), join(system, `${APP}.99998.swap`));
+    const back = await cli.run(["--json", "--claude"], { env: through(gh.base, sha(zip)) }); // the host is gone
+    expect(rows(back.stdout).at(-1)).toEqual({ agent: "nomo", ok: false, action: "failed", error: expect.stringContaining("could not download") });
+    expect([readdirSync(system), version(join(system, APP))]).toEqual([[APP], "0.0.2"]);
+
+    // `uninstall` recovers first: the parked ~/Applications copy goes back, then both copies are removed.
+    renameSync(join(apps, APP), join(apps, parked));
+    const removed = await cli.run(["uninstall", "--json"]);
+    expect([removed.exitCode, rows(removed.stdout)]).toEqual([0, [{ agent: "nomo", ok: true, action: "removed" }]]);
+    expect(removed.stderr).toContain(`  $ removed ${join(apps, APP)}\n`);
+    expect([readdirSync(apps), readdirSync(system)]).toEqual([[], []]);
   } finally {
     if (up) gh.stop();
   }

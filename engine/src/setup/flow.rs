@@ -36,7 +36,7 @@ use serde::Serialize;
 
 use super::agents::{ALL, AgentId, Done, Failure, claude_plugin_command};
 use super::commands::short_command_state;
-use super::ctx::{Ctx, OnOff, REPO, Sigint};
+use super::ctx::{AppCopy, Ctx, OnOff, REPO, Sigint};
 use super::out::Out;
 use super::picker::{Choice, ask, interactive};
 use super::windows::Removal;
@@ -213,6 +213,7 @@ impl Ctx {
             [
                 "      --from <folder>     fill ~/.nomo from this plugin folder (the Nomo app's own copy)",
                 "                          instead of git; replaces a git checkout of Nomo once",
+                "      --from-engine       the same from the plugin built into this engine (Windows)",
                 "      --json              for the Nomo app and installers: no prompts, never pairs; one",
                 "                          JSON result per agent on stdout (needs agents or --yes)",
                 "      --agents-only       the agents only, not Nomo Desktop itself (Nomo Desktop's own runs)",
@@ -279,6 +280,7 @@ impl Ctx {
                 "--desktop-only" => a.desktop_only = true,
                 "--start-only" => a.start_only = true,
                 "--agents-only" => a.agents_only = true,
+                "--from-engine" => self.from = Some(AppCopy::Engine),
                 "--all" => {
                     a.all = true;
                     for ag in ALL {
@@ -300,7 +302,9 @@ impl Ctx {
                     } else if let Some((flag, inline)) = value_flag(other, "--from") {
                         let v = inline.or_else(|| it.next().cloned());
                         match v {
-                            Some(v) if !v.is_empty() && !v.starts_with('-') => self.from = Some(v),
+                            Some(v) if !v.is_empty() && !v.starts_with('-') => {
+                                self.from = Some(AppCopy::Dir(v));
+                            }
                             _ => return Parsed::NeedsValue(flag, "the plugin folder to copy"),
                         }
                     } else if let Some((flag, inline)) = value_flag(other, "--sha256") {

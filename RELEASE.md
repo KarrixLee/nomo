@@ -340,9 +340,10 @@ aarch64 and macOS. It fails unless:
   `nomo-desktop-macos.zip`, which are not in git (Each release, step 5). Without it the check passes with a
   notice: the Mac app never holds back the engines;
 - `SHA256SUMS` lists exactly them and matches;
-- `engine/`, `rust-toolchain.toml` and `plugin.json` are unchanged since the commit that last touched
-  `SHA256SUMS`, so the binaries are the build of the source beside them (any change there needs the release
-  workflow again);
+- `engine/` (tests aside), `rust-toolchain.toml` and `plugin/` (`bin/` aside) are unchanged since the
+  commit that last touched `SHA256SUMS`, so the binaries are the build of the source beside them (any change
+  there needs the release workflow again). `plugin/` counts because the Windows engine carries the whole
+  plugin copy (NOM-378);
 - each runner's own binary prints `plugin.json`'s version and is not a developer's build;
 - on macOS, `nomo-darwin` passes `codesign --verify --strict`, is signed by the release team, and has the
   hardened runtime (both read from `codesign -dv --verbose=4`). The team is **H79Y35YW74**, from the
@@ -391,7 +392,7 @@ account. Until they are done, the safeguards this file describes are requirement
        needs a ruleset change.
    - Leave these rules off:
      - **Require linear history**: release merges use merge commits.
-     - **Require signed commits**: the release workflow's binary commit is not signed.
+     - **Require signed commits**: the release workflow's binaries commit is not signed.
    - Click **Create**.
 4. **Add the secrets to the environment.** Settings → Environments → `release` → **Environment
    secrets** → **Add environment secret**, once for each row below. Never add them as repository secrets.
@@ -448,11 +449,11 @@ Settings → Actions → General should show the PR box unticked; Settings → R
 4. Pull the branch. Check the files: `cd plugin/bin && shasum -a 256 -c SHA256SUMS`, and
    `codesign --verify --strict --verbose=2 nomo-darwin`. `tools/check-shipped-binaries.sh` runs the same
    check as CI.
-   The binary commit is pushed with the workflow's own token, and GitHub starts no workflow for such a
+   The binaries commit is pushed with the workflow's own token, and GitHub starts no workflow for such a
    push, so the pull request shows no checks on it yet. Push one commit of your own on top (any change
-   outside `engine/`, `rust-toolchain.toml` and `plugin.json`, or an empty commit) and the pull request's
-   checks, `shipped-binaries` included, run on the signed files.
-5. Then tag. **Tag after the binary commit**, so the tag holds the files.
+   outside `engine/` (tests aside), `rust-toolchain.toml` and `plugin/` (`bin/` aside), or an empty commit)
+   and the pull request's checks, `shipped-binaries` included, run on the signed files.
+5. Then tag. **Tag after the binaries commit**, so the tag holds the files.
    Nomo Desktop for macOS (NOM-341, from 2.5.8) is not in git: the run's `nomo-desktop-macos` artifact holds
    the signed, notarised `nomo-desktop-macos.dmg` and `nomo-desktop-macos.zip` (kept 90 days). If the run
    warned "No Mac app in this release" (an Apple rejection or an `hdiutil` failure on the leg whose
@@ -461,7 +462,7 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    Sigstore call failed): the engines are committed and attested, the app's sums are not. Otherwise download it
    (`gh run download <run-id> -n nomo-desktop-macos`), check it against the committed sums (`shasum -a 256 -c plugin/bin/nomo-desktop-macos.sha256`, run beside
    the two files) and against the attestation, with the same strict identity `tools/sign-update.sh` uses
-   (`<built>` is the commit the run built, the parent of its binary commit):
+   (`<built>` is the commit the run built, the parent of its binaries commit):
 
    ```
    for f in nomo-desktop-macos.dmg nomo-desktop-macos.zip; do
@@ -605,7 +606,7 @@ The artifacts expire after 90 days, so publish within that time of the release r
 workflow again before you publish Nomo Desktop, or ship the release as plugin-only and leave the redirects alone.
 
 What the block checks:
-- the Mac files against `plugin/bin/nomo-desktop-macos.sha256`, the sums the binary commit holds;
+- the Mac files against `plugin/bin/nomo-desktop-macos.sha256`, the sums the binaries commit holds;
 - the installer against its own `.sha256` from the same artifact, which only proves the download wasn't damaged
   (both came from the same place);
 - every file's attestation, with the strict identity step 5 uses. This is the real check: it ties each file to
@@ -685,7 +686,7 @@ real P-256 point), or `invalid` (anything else: a mistyped paste), and the `upda
   key is optional, and an all-zero backup key verifies nothing.
 - **Before the keys exist:** check one real attestation. The first `release/2.5.8` run after #137 attests its
   binaries; on a clean checkout of that branch, run
-  `gh attestation verify plugin/bin/nomo-windows-x86_64.exe --repo KarrixLee/nomo --cert-identity https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/2.5.8 --source-ref refs/heads/release/2.5.8 --source-digest "$(git rev-parse <binary commit>^)" --deny-self-hosted-runners`.
+  `gh attestation verify plugin/bin/nomo-windows-x86_64.exe --repo KarrixLee/nomo --cert-identity https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/2.5.8 --source-ref refs/heads/release/2.5.8 --source-digest "$(git rev-parse <binaries commit>^)" --deny-self-hosted-runners`.
   It must pass, so the first real signing does not find a broken attestation step.
 - The test-key check (`tools/check-release-binary.sh`, NOM-368 L8) runs whatever the switch says.
 - When self-update goes live, the privacy page gets its line (nomo-site `website/privacy/index.html`,
@@ -723,7 +724,7 @@ the pin catches a swapped binary, not someone who can rewrite the folder.
    - that both Windows files carry the build provenance attestation the release workflow's commit job makes,
      with the exact certificate identity
      `https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/<version>`, built
-     from the binary commit's parent on a GitHub-hosted runner (`gh attestation verify --cert-identity`;
+     from the binaries commit's parent on a GitHub-hosted runner (`gh attestation verify --cert-identity`;
      `--signer-workflow` would match a prefix only). This is the tie to the workflow. Also, `release.yml`,
      `release-build.yml`, `tools/check-release-binary.sh`, `tools/source-stamp.pl` and
      `tools/check-windows-imports.sh` at the tag must be the ones that built the files. `gh` must be signed
