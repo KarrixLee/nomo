@@ -69,8 +69,8 @@ mod tests {
     }
 
     /// The table is exactly what git tracks in plugin/ but bin/, dotfiles included: the Mac app's copy is
-    /// `git archive`'s, so the two apps never carry different plugins, and nothing untracked rides along. Skipped
-    /// where git cannot list the tree (no git, an exported source).
+    /// `git archive`'s, so the two apps never carry different plugins, and nothing untracked rides along. Outside
+    /// CI it is skipped where git cannot list the tree (no git, an exported source); in CI that fails it.
     #[test]
     fn the_table_is_what_git_tracks() {
         let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin");
@@ -79,8 +79,19 @@ mod tests {
             .arg(&plugin)
             .args(["ls-files", "-z", "."])
             .output();
-        let Some(out) = listed.ok().filter(|o| o.status.success()) else {
-            return;
+        let out = match listed {
+            Ok(out) if out.status.success() => out,
+            failed => {
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "git ls-files plugin failed in CI: {}",
+                    failed.map_or_else(
+                        |e| e.to_string(),
+                        |o| String::from_utf8_lossy(&o.stderr).into_owned()
+                    )
+                );
+                return;
+            }
         };
         let mut tracked: Vec<String> = String::from_utf8_lossy(&out.stdout)
             .split('\0')
@@ -89,7 +100,18 @@ mod tests {
             .collect();
         tracked.sort();
         let table: Vec<&str> = FILES.iter().map(|(rel, _)| *rel).collect();
-        assert_eq!(table, tracked);
+        let missing: Vec<&String> = tracked
+            .iter()
+            .filter(|t| !table.contains(&t.as_str()))
+            .collect();
+        let extra: Vec<&&str> = table
+            .iter()
+            .filter(|rel| !tracked.iter().any(|t| t == **rel))
+            .collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "tracked but not in the table: {missing:?}; in the table but not tracked: {extra:?}"
+        );
     }
 
     #[test]

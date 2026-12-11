@@ -160,8 +160,8 @@ fn main() {
 /// `include_bytes!` the Windows engine carries (`setup::engine_copy`, `nomo setup --from-engine`). Every tracked
 /// file belongs in it, dotfiles included (the Mac app's copy is `git archive`'s, and `engine_copy`'s test holds the
 /// table to `git ls-files plugin`). rustc tracks each file's bytes; cargo reruns this when a file is added or
-/// removed ([`walk_plugin`]). Not in the build stamp, like every file outside engine/: tools/check-shipped-binaries.sh holds a
-/// release's plugin/ to the binary commit's instead.
+/// removed below the top level ([`walk_plugin`]). Not in the build stamp, like every file outside engine/:
+/// tools/check-shipped-binaries.sh holds a release's plugin/ to the binaries commit's instead.
 #[cfg_attr(
     not(test),
     expect(
@@ -217,13 +217,13 @@ fn plugin_table(manifest_dir: &str, out_dir: &str) {
 }
 
 /// Finder's and Explorer's droppings: never part of the plugin.
-const OS_DROPPINGS: [&str; 2] = [".DS_Store", "Thumbs.db"];
+const OS_DROPPINGS: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// Every file under `dir` but `bin` (what builds write into) and [`OS_DROPPINGS`], into `files`. A link is never
 /// followed, and it and any read error go into `problems`, never silently left out.
 ///
 /// Every folder and file found is a `rerun-if-changed`: cargo scans a folder whole, so a file added or removed
-/// at any depth reruns this. Not `plugin/` itself, whose scan takes in `bin/`, which `tools/dev-bin.sh` and the
+/// below the top level reruns this. Not `plugin/` itself, whose scan takes in `bin/`, which `tools/dev-bin.sh` and the
 /// release workflow write after each build (measured: a rebuild every time).
 // ponytail: a new top-level entry of plugin/ is not noticed until something else reruns this (a clean CI build
 // always does); watching plugin/ itself costs a rebuild per binary copy.
@@ -241,19 +241,17 @@ fn walk_plugin(dir: &Path, bin: &Path, files: &mut Vec<PathBuf>, problems: &mut 
             }
         };
         let path = entry.path();
-        if path != bin {
-            println!("cargo:rerun-if-changed={}", path.display());
+        // Before the type: `bin/` is never read, whatever it is (a link to a build folder included).
+        if path == bin {
+            continue;
         }
+        println!("cargo:rerun-if-changed={}", path.display());
         match entry.file_type() {
             Err(e) => problems.push(format!("{}: {e}", path.display())),
             Ok(kind) if kind.is_symlink() => {
                 problems.push(format!("{}: a symbolic link", path.display()));
             }
-            Ok(kind) if kind.is_dir() => {
-                if path != bin {
-                    walk_plugin(&path, bin, files, problems);
-                }
-            }
+            Ok(kind) if kind.is_dir() => walk_plugin(&path, bin, files, problems),
             Ok(_) => {
                 if !OS_DROPPINGS.iter().any(|d| entry.file_name() == *d) {
                     files.push(path);
