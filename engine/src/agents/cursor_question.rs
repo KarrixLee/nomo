@@ -221,27 +221,7 @@ pub fn cursor_version(env: &impl crate::base::paths::EnvLookup) -> Option<String
         format!("{home}/Applications/Cursor.app"),
     ]
     .iter()
-    .find_map(|app| {
-        let plist = crate::base::fsx::read_limited(
-            Path::new(&format!("{app}/Contents/Info.plist")),
-            256 * 1024,
-        )
-        .ok()?;
-        let after = plist
-            .split("<key>CFBundleShortVersionString</key>")
-            .nth(1)?;
-        let value = after
-            .trim_start()
-            .strip_prefix("<string>")?
-            .split("</string>")
-            .next()?;
-        let ok = !value.is_empty()
-            && value.len() <= 32
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
-        ok.then(|| value.to_owned())
-    })
+    .find_map(|app| crate::base::version::bundle_version(Path::new(app)))
 }
 
 /// A file's size and modification time: the poll's change gate.

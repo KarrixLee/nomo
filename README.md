@@ -1248,7 +1248,22 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   `~/.config/cc-status/desktop-setup`, so a computer set up from a terminal (or before 2.5.8) is not set up
   again: only its set-up agents are refreshed, and an agent you removed Nomo from is never put back. The
   menu's "Coding agents" list shows each agent and offers "Set up" or "Try again" (one run at a time,
-  stopped after 10 minutes). `--agents-only` keeps a Windows run from touching Nomo itself.
+  stopped after 10 minutes). `--agents-only` keeps a run from touching Nomo itself (the Windows install folder,
+  the Mac app).
+- **`npx nomo-ai` on a Mac installs Nomo Desktop.app** (NOM-341), after the agents, so npx users get the same
+  app and the same start at login as the .dmg. The bootstrap passes the zip's SHA-256 from
+  `plugin/bin/nomo-desktop-macos.sha256` in its npm package (`NOMO_AI_APP_SHA256`); setup downloads
+  `nomo-desktop-macos.zip` from the GitHub release of its own version (`v<version>`, never "latest"; only
+  github.com and its `*.githubusercontent.com` storage, over HTTPS), into a temp folder beside the install
+  location, and deletes it unopened when the hash differs. Then `ditto -x -k` unpacks it, and `codesign --verify
+  --deep --strict` must accept it against Apple's Developer ID chain, team `H79Y35YW74` and identifier
+  `gg.nomo.desktop`, and `spctl --assess` (Gatekeeper) too; only then is it renamed into
+  `~/Applications/Nomo Desktop.app`, or swapped over the copy already in `/Applications` when you may write
+  there (one you may not, or a newer version, is left as it is; never sudo, never a second copy). It is started
+  through Launch Services (`open -n -g`, not as a child of the terminal); the app adds its own login item once
+  paired. A package without the sums file installs no app and says so; the agents are set up either way. An
+  engine run by hand (no bootstrap) never downloads it. A bare `nomo-ai uninstall` quits Nomo Desktop and
+  removes the app (agents still need their flags); the pairing and `~/.config/cc-status` stay.
 - **`--json`** (the app, the Windows installer): never asks, never pairs, installs no short command; one
   JSON result per agent on stdout (`installed`, `updated`, `already-installed`, `skipped`, `unsupported`,
   `failed` with the error and the hand-run hint), every human line on stderr.

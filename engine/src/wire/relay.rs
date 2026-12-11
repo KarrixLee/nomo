@@ -563,17 +563,56 @@ impl RelayClient {
         total: Duration,
         stall: Duration,
     ) -> Result<u64, DownloadError> {
-        let client = self.client_for(url).map_err(|_| DownloadError::Setup)?;
+        self.download_following(url, |_| false, out, max, total, stall)
+            .await
+    }
+
+    /// [`download_to`](Self::download_to), following a redirect (301, 302, 303, 307, 308) only to a URL
+    /// `follow` accepts, at most [`MAX_REDIRECTS`] times, all within `total`. For a GitHub release asset
+    /// (NOM-341): `github.com/…/releases/download/…` always answers with a redirect to its storage host. Still
+    /// no header of ours on any hop, so a redirect carries nothing anywhere; what is downloaded is the caller's
+    /// to check (a SHA-256 it already knows).
+    ///
+    /// # Errors
+    ///
+    /// As [`download_to`](Self::download_to); a redirect `follow` refuses (or one past the cap) is its status.
+    pub async fn download_following(
+        &self,
+        url: &str,
+        follow: impl Fn(&reqwest::Url) -> bool,
+        out: &mut impl std::io::Write,
+        max: u64,
+        total: Duration,
+        stall: Duration,
+    ) -> Result<u64, DownloadError> {
         let stalled = |_| DownloadError::Stalled(stall);
         let exchange = async {
-            let mut response = tokio::time::timeout(stall, client.get(url).send())
-                .await
-                .map_err(stalled)?
-                .map_err(|_| DownloadError::Transport)?;
-            let status = response.status().as_u16();
-            if status != 200 {
-                return Err(DownloadError::Status(status));
-            }
+            let mut url = reqwest::Url::parse(url).map_err(|_| DownloadError::Setup)?;
+            let mut hops = 0;
+            let mut response = loop {
+                let client = self
+                    .client_for(url.as_str())
+                    .map_err(|_| DownloadError::Setup)?;
+                let response = tokio::time::timeout(stall, client.get(url.as_str()).send())
+                    .await
+                    .map_err(stalled)?
+                    .map_err(|_| DownloadError::Transport)?;
+                let status = response.status().as_u16();
+                let next = matches!(status, 301 | 302 | 303 | 307 | 308)
+                    .then(|| response.headers().get(reqwest::header::LOCATION))
+                    .flatten()
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| url.join(v).ok())
+                    .filter(|next| hops < MAX_REDIRECTS && follow(next));
+                match next {
+                    Some(next) => {
+                        hops += 1;
+                        url = next;
+                    }
+                    None if status == 200 => break response,
+                    None => return Err(DownloadError::Status(status)),
+                }
+            };
             if response.content_length().is_some_and(|n| n > max) {
                 return Err(DownloadError::TooLarge(max));
             }
@@ -597,6 +636,9 @@ impl RelayClient {
             .map_err(|_| DownloadError::Timeout)?
     }
 }
+
+/// How many redirects [`RelayClient::download_following`] follows: GitHub's release download needs one.
+const MAX_REDIRECTS: u32 = 3;
 
 /// Why [`RelayClient::download_to`] produced no file.
 #[derive(Debug, thiserror::Error)]
