@@ -6,8 +6,8 @@
 harness:isolation  isolation.test.ts drives the POSIX sandbox (script(1) pty, perl spawner); not on Windows
 harness:stdin-fifo  stdin-fifo.test.ts tests the POSIX spawner's stdin kept open on a fifo; the Windows spawner has none
 
-# ── macOS only (16)
-# Focus / Open on Mac (AppleScript, app bundles, terminal ttys). Skipped on Linux too.
+# ── macOS only (19)
+# Focus / Open on Mac (AppleScript, app bundles, terminal ttys); the Mac app's self-update. Skipped on Linux too.
 BS-AD-23  macOS-only (focus / Open on Mac)
 BS-AD-25  macOS-only (focus / Open on Mac)
 BS-AD-26  macOS-only (focus / Open on Mac)
@@ -24,6 +24,9 @@ BS-WDA-44  macOS-only (focus / Open on Mac)
 BS-WDA-54  macOS-only (focus / Open on Mac)
 BS-WDA-65  macOS-only (focus / Open on Mac)
 BS-WDA-66  macOS-only (focus / Open on Mac)
+BS-NEW-3811  macOS-only (the Mac app's self-update)
+BS-NEW-3812  macOS-only (the Mac app's self-update)
+BS-NEW-3813  macOS-only (the Mac app's self-update)
 
 # ── Needs the POSIX spawner (60)
 # A fake parent chain (fork + $0 rewrite), a stdin kept open on a fifo, or a closed stdout. The Windows spawner (spec/harness/spawner.ts) starts processes directly and has none of these.

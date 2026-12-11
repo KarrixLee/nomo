@@ -659,10 +659,14 @@ the pin catches a swapped binary, not someone who can rewrite the folder.
    - that the tag's `SHA256SUMS` is the one inside `nomo-ai@<version>` on npm, and both files match it;
    - that `BUILD_STAMP` is the stamp of the tag's `engine/` (the tag's `tools/source-stamp.pl` on a `git archive` of the
      tag: Rust sources, `Cargo.toml`, `Cargo.lock`, `build.rs`, the toolchain file). Files the engine compiles in from `plugin/` or the repo root are not in
-     the stamp; the attestation (it names the commit built) and `shipped-binaries` cover those.
+     the stamp; the attestation (it names the commit built) and `shipped-binaries` cover those;
+   - only when the release shipped the Mac app (the tag's `plugin/bin/nomo-desktop-macos.sha256`, NOM-341):
+     that `nomo-desktop-macos.zip`, downloaded from the tag's GitHub release (so attach it first: "Publish the
+     downloads"), has that SHA-256 and the same attestation, and that its `Contents/MacOS/nomo` is byte for
+     byte the tag's `nomo-darwin`, which matches `SHA256SUMS` and carries the stamp.
 
-   It prints both Windows files' hashes, sizes and the build stamp: read them. Then it asks for **Touch ID
-   once: touch the sensor only then.** It signs from the checked values alone, before any code from the
+   It prints the hashes, sizes and the build stamp: read them. Then it asks for **Touch ID once (twice when it
+   signs the Mac file too): touch the sensor only then.** It signs from the checked values alone, before any code from the
    tag's `engine/` has run. Only after that does it build a developer's engine from the tag, in a fresh
    build folder each time (a minute or so), inside `sandbox-exec`:
    - `cargo fetch` of the locked crates runs from outside the tag's tree, so the tag's cargo config and
@@ -684,8 +688,9 @@ the pin catches a swapped binary, not someone who can rewrite the folder.
    the script: cancel it.** The engine's own parser
    (`nomo update --verify-file`, developer builds only) reads the signed file back, field by field, and the
    file's SHA-256 must still be the one signed. Last, it writes
-   `~/nomo-site/website/update/v1/windows-x86_64.signed` (`NOMO_SITE_DIR` for another checkout). It deploys
-   nothing.
+   `~/nomo-site/website/update/v1/windows-x86_64.signed`, and `macos-universal.signed` beside it when it signed
+   the Mac file (`NOMO_SITE_DIR` for another checkout). It deploys nothing. In steps 2 to 4, do for
+   `macos-universal.signed` what they say for the Windows file.
 2. **nomo.gg.** Commit that file in nomo-site and get it into nomo-site `main` (that repo's PR rule). Then,
    from its clean `main`: `git pull && bun run build && bun run check && bun run deploy`.
 3. **GitHub, the fallback URL.** Open a PR into this repo's `main` that adds `update/v1/windows-x86_64.signed`,
@@ -694,7 +699,8 @@ the pin catches a swapped binary, not someone who can rewrite the folder.
    usual.
 4. **Verify.** Fetch the file from both URLs and compare each with the signed file; the script prints the
    loop. Both must be the same bytes. Then, on a Windows PC with an older Nomo Desktop, `nomo update --check`
-   offers the new version.
+   offers the new version; on a Mac with an older Nomo Desktop.app, `"/Applications/Nomo Desktop.app/Contents/MacOS/nomo"
+   update --check` does (or the app's path in `~/Applications`).
 
 The file expires after 180 days (clients then show it as stale). Running the script again for the same
 version signs a fresh file with a later `issued`, which clients accept.

@@ -1,8 +1,15 @@
-//! `nomo update` (NOM-368, PR 2): Nomo Desktop updates itself on Windows.
-//! Fetch the owner's signed update file, decide, download both programs, install them with the same step a
-//! plugin update uses (`update::apply`: under `setup.lock`, each copy hash-checked inside the install folder,
-//! the new engine's `--version`, the health check, the roll-back). The installed Nomo Desktop runs it about
+//! `nomo update` (NOM-368, PR 2): Nomo Desktop updates itself, on Windows and (NOM-341, slice 8) on the Mac.
+//! Fetch the owner's signed update file, decide, download what it names, install it. Windows: both programs,
+//! with the same step a plugin update uses (`update::apply`: under `setup.lock`, each copy hash-checked inside
+//! the install folder, the new engine's `--version`, the health check, the roll-back). macOS: the signed app's
+//! zip, swapped in whole beside the old bundle (`mac_app::apply`: codesign against Nomo's team, the signed
+//! engine hash, `--version`, the same health check and roll-back). The installed Nomo Desktop runs it about
 //! daily as `nomo update --background` (`update_schedule`, PR 3); the signing script is PR 4.
+//!
+//! ONE TRUST CHAIN FOR BOTH: the Mac file is the same signed envelope, verified with the same keys and the same
+//! rules, with its own product and path (`update_manifest::Platform`). While the owner's key is a placeholder
+//! both refuse the same way, before any network call ([`Outcome::NotConfigured`]). The app zip's SHA-256 and
+//! size come from that signed file only; GitHub serves the bytes.
 //!
 //! THE ORDER IS THE SECURITY:
 //! 1. No source: a release build whose owner key is still a placeholder, or a developer's build without
@@ -11,7 +18,7 @@
 //!    host), and a release build never trusts the test key (its private half is in this repo).
 //! 2. No install stamp: nothing installed, or a folder an install or roll-back left without one ("repair").
 //!    An elevated process is refused here too, before any download (as `update::run`).
-//! 3. UNLOCKED: the update file from nomo.gg, then raw GitHub (`MANIFEST_URLS`), at most `MAX_ENVELOPE` bytes,
+//! 3. UNLOCKED: the update file from nomo.gg, then raw GitHub (`Platform::manifest_urls`), at most `MAX_ENVELOPE` bytes,
 //!    no redirect followed (the engine client has redirects off). Its signature is checked before its JSON is
 //!    read (`update_manifest::open`), then `decide` against the floor (the running build, the installed one,
 //!    the highest ever installed, a version that failed) and the newest `issued` verified. Every refusal tries
@@ -19,7 +26,12 @@
 //!    `<state>/update/<pid>-<nanos>/<published name>.download` (a name Windows will not run), from a URL built
 //!    only from the signed version's integers, the signed host enum and a fixed name (`Manifest::file_url`),
 //!    capped at its signed size, hashed while it streams; a size or SHA-256 that is not the signed one deletes
-//!    it. `setup.lock` is not held for any of this: a slow download never blocks `nomo setup`.
+//!    it. `setup.lock` is not held for any of this: a slow download never blocks `nomo setup`. The Mac app is
+//!    a GitHub release asset, which GitHub serves by a redirect: that download alone follows one
+//!    (`RelayClient::download_following`, at most 3), only over HTTPS to GitHub's own hosts
+//!    (`mac_bundle::may_follow`, the list `nomo setup`'s install uses too); every other download and the update
+//!    file never follow any. A Mac app this account cannot replace is not downloaded at all
+//!    ([`Outcome::ByHand`]).
 //! 4. LOCKED: `setup.lock`, then the state and the install stamp read AGAIN and the decision made again (another
 //!    install may have finished meanwhile). The try is recorded BEFORE the install folder changes, so a run
 //!    killed half way counts; a version gets [`update::MAX_ATTEMPTS`] tries, then waits for a newer one. Then
@@ -56,7 +68,7 @@ use sha2::{Digest as _, Sha256};
 use super::install;
 use super::update::{self, ApplyError, Checked, DesktopStart, MAX_ATTEMPTS};
 use super::update_manifest::{
-    self as manifest, FileKind, Manifest, Offer, Seen, TrustedKey, Version,
+    self as manifest, FileKind, Manifest, Offer, Platform, Seen, TrustedKey, Version,
 };
 use crate::base::clock::Clock;
 use crate::base::fsx;
@@ -132,12 +144,18 @@ pub fn auto_update_off(paths: &StatePaths, env: &impl EnvLookup) -> Option<Off> 
 /// tests.
 #[derive(Debug)]
 pub struct Source {
+    /// Whose file: this build's own ([`Platform::THIS`]) outside the tests.
+    platform: Platform,
     urls: Vec<String>,
     keys: &'static [TrustedKey],
     /// Plain `http://` allowed: a developer's staging seam (a local server) and the tests. Never a release.
     allow_http: bool,
     envelope_stall: Duration,
     file_stall: Duration,
+    /// How the Mac app is checked and opened: always `mac_app::Checks::production()` (Nomo's Developer ID team,
+    /// Gatekeeper) outside the tests, which put an ad-hoc-signed stand-in app through the same steps.
+    #[cfg(target_os = "macos")]
+    app: super::mac_app::Checks,
     /// Tests: the local server that stands in for both file hosts (the path stays the one built from the
     /// signed fields).
     #[cfg(test)]
@@ -160,7 +178,8 @@ impl Source {
     /// (`keys_configured`). [`MANIFEST_URL_VAR`] is never read.
     fn release(keys_configured: bool) -> Option<Self> {
         keys_configured.then(|| {
-            let urls = manifest::MANIFEST_URLS
+            let urls = Platform::THIS
+                .manifest_urls()
                 .iter()
                 .map(|u| (*u).to_owned())
                 .collect();
@@ -177,11 +196,14 @@ impl Source {
 
     fn new(urls: Vec<String>, keys: &'static [TrustedKey], allow_http: bool) -> Self {
         Source {
+            platform: Platform::THIS,
             urls,
             keys,
             allow_http,
             envelope_stall: ENVELOPE_STALL,
             file_stall: FILE_STALL,
+            #[cfg(target_os = "macos")]
+            app: super::mac_app::Checks::production(),
             #[cfg(test)]
             files_origin: None,
         }
@@ -195,13 +217,36 @@ impl Source {
         let url = m.file_url(kind);
         #[cfg(test)]
         if let Some(origin) = &self.files_origin {
-            for host in ["https://raw.githubusercontent.com", "https://nomo.gg"] {
+            for host in [
+                "https://raw.githubusercontent.com",
+                "https://nomo.gg",
+                "https://github.com",
+            ] {
                 if let Some(path) = url.strip_prefix(host) {
                     return format!("{origin}{path}");
                 }
             }
         }
         url
+    }
+
+    /// May the Mac app's download go on to `url` (a redirect's target)? GitHub's own hosts over HTTPS
+    /// (`mac_bundle::may_follow`); the tests' stand-in host too.
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "only the tests' stand-in host reads it")
+    )]
+    fn may_follow(&self, url: &reqwest::Url) -> bool {
+        #[cfg(test)]
+        if self
+            .files_origin
+            .as_deref()
+            .and_then(|origin| reqwest::Url::parse(origin).ok())
+            .is_some_and(|origin| origin.origin() == url.origin())
+        {
+            return true;
+        }
+        super::mac_bundle::may_follow(url)
     }
 }
 
@@ -212,7 +257,8 @@ impl Source {
     reason = "four independent facts of one run, each read in one place; no two make a state machine"
 )]
 pub struct Job<'a> {
-    /// The install folder (`%LOCALAPPDATA%\Programs\Nomo Desktop`).
+    /// The install folder (`%LOCALAPPDATA%\Programs\Nomo Desktop`), or on the Mac the app bundle
+    /// (`mac_app::installed_bundle`).
     pub dir: &'a Path,
     pub paths: &'a StatePaths,
     /// The running build's version (`None`: not plain, a developer's `0.0.0-dev`).
@@ -259,6 +305,10 @@ pub enum Outcome {
     /// `--background` while the automatic checks are off (turned off after the scheduler looked): nothing
     /// checked.
     Off,
+    /// macOS: a newer version is signed and offered, but this account cannot replace the app (a root-owned
+    /// bundle, a folder it cannot write): nothing downloaded, never elevated. The menu shows "Update available"
+    /// ([`update_by_hand`]).
+    ByHand { version: Version },
 }
 
 impl Outcome {
@@ -276,6 +326,7 @@ impl Outcome {
             Outcome::Updated { .. } => "updated",
             Outcome::Failed(_) => "failed",
             Outcome::Off => "off",
+            Outcome::ByHand { .. } => "by-hand",
         }
     }
 
@@ -304,7 +355,7 @@ impl Outcome {
             }
             Outcome::NotInstalled => {
                 "Nomo Desktop is not installed on this computer, so there is nothing to \
-                 update (`nomo update` is for Nomo Desktop on Windows)."
+                 update (`nomo update` updates the Nomo Desktop app)."
                     .to_owned()
             }
             Outcome::NeedsRepair => {
@@ -344,6 +395,7 @@ impl Outcome {
             }
             Outcome::Failed(why) => format!("Update failed: {why}"),
             Outcome::Off => "Automatic updates are off; nothing was checked.".to_owned(),
+            Outcome::ByHand { version } => by_hand_line(*version, &have),
         }
     }
 
@@ -386,7 +438,16 @@ fn run_untraced(
     let Some(running) = job.running else {
         return (Outcome::DevBuild, None);
     };
-    let installed = match installed_version(job.dir) {
+    // The Mac: a swap a killed run left half done is put right first, under the lock (no other run is
+    // mid-swap then). Busy: the run holding it puts it right itself. `--check` changes nothing.
+    #[cfg(target_os = "macos")]
+    if source.platform == Platform::Macos
+        && job.install
+        && let Ok(_lock) = update::install_lock(job.paths)
+    {
+        super::mac_app::recover(job.dir);
+    }
+    let installed = match installed_version(source.platform, job.dir) {
         Ok(installed) => installed,
         Err(early) => return (early, None),
     };
@@ -403,8 +464,13 @@ fn run_untraced(
         Ok(net) => {
             let fetched = fetch(&net, source, floor(running, installed), &seen, job.now);
             let downloads = match &fetched {
-                // Not worth 20 MB when this version is already given up on; re-checked under the lock.
-                Ok((m, Offer::Update { .. })) if job.install && !before.gave_up(m.version) => {
+                // Not worth 20 MB when this version is already given up on, or when the app cannot be replaced
+                // here; both re-checked under the lock.
+                Ok((m, Offer::Update { .. }))
+                    if job.install
+                        && !before.gave_up(m.version)
+                        && replaceable(source.platform, job.dir) =>
+                {
                     Some(Downloads::fetch(&net, source, job.paths, m))
                 }
                 _ => None,
@@ -424,7 +490,7 @@ fn run_untraced(
         Ok(read) => read,
         Err(why) => return (Outcome::Failed(why), None),
     };
-    let installed = match installed_version(job.dir) {
+    let installed = match installed_version(source.platform, job.dir) {
         Ok(installed) => installed,
         Err(early) => return (early, None),
     };
@@ -442,7 +508,15 @@ fn run_untraced(
                     // Verified and current: the replay floor moves up (`decide` refused an older `issued`).
                     let issued = seen.highest_issued.map_or(m.issued, |h| h.max(m.issued));
                     state.highest_issued = Some(issued.to_string());
-                    settle(offer, &m, downloads.as_ref(), job, &lock, &mut state)
+                    settle(
+                        offer,
+                        &m,
+                        downloads.as_ref(),
+                        source,
+                        job,
+                        &lock,
+                        &mut state,
+                    )
                 }
             }
         }
@@ -461,6 +535,7 @@ fn settle(
     offer: Offer,
     m: &Manifest,
     downloads: Option<&Downloads>,
+    source: &Source,
     job: &Job<'_>,
     lock: &update::InstallLock,
     state: &mut State,
@@ -475,11 +550,14 @@ fn settle(
             stale: past_expiry,
         };
     }
+    if !replaceable(source.platform, job.dir) {
+        return Outcome::ByHand { version: m.version };
+    }
     if state.gave_up(m.version) {
         return Outcome::GaveUp { version: m.version };
     }
-    let (engine, desktop) = match downloads.map(|d| &d.files) {
-        Some(Ok((engine, desktop))) => (engine, desktop),
+    let files = match downloads.map(|d| &d.files) {
+        Some(Ok(files)) => files,
         Some(Err(why)) => return Outcome::Failed(why.clone()),
         None => return Outcome::Failed("nothing was downloaded".to_owned()),
     };
@@ -491,22 +569,7 @@ fn settle(
             "{STATE_FILE} could not be written, so nothing was installed: {e}"
         ));
     }
-    let applied = update::apply(
-        lock,
-        job.dir,
-        Checked {
-            path: engine,
-            sha256: &m.engine.sha256,
-        },
-        Checked {
-            path: desktop,
-            sha256: &m.desktop.sha256,
-        },
-        &format!("{} {}", m.version, m.build),
-        job.paths,
-        job.skip_start,
-    )
-    .map(|(_, started)| started);
+    let applied = install(source, m, files, job, lock);
     state.after_apply(m.version, &applied);
     match applied {
         Ok(desktop) => Outcome::Updated {
@@ -517,14 +580,84 @@ fn settle(
     }
 }
 
-/// The install folder's version, from its stamp (`None`: a stamp whose version is not plain). No stamp: not
-/// installed, or a folder that needs repair (an install or roll-back that did not finish), which is never
-/// installed over (as `update::decide`: an uninstall that stopped half way is not undone either).
+/// Install what was downloaded: Windows' two programs into the install folder (`update::apply`, the stamp the
+/// signed `<version> <build>`), or the Mac app swapped in whole (`mac_app::apply`).
+fn install(
+    source: &Source,
+    m: &Manifest,
+    files: &Files,
+    job: &Job<'_>,
+    lock: &update::InstallLock,
+) -> Result<DesktopStart, ApplyError> {
+    match (source.platform, &files.engine) {
+        (Platform::Windows, Some(engine)) => update::apply(
+            lock,
+            job.dir,
+            Checked {
+                path: engine,
+                sha256: &m.engine.sha256,
+            },
+            Checked {
+                path: &files.desktop,
+                sha256: &m.desktop.sha256,
+            },
+            &format!("{} {}", m.version, m.build),
+            job.paths,
+            job.skip_start,
+        )
+        .map(|(_, started)| started),
+        #[cfg(target_os = "macos")]
+        (Platform::Macos, _) => super::mac_app::apply(
+            lock,
+            job.dir,
+            &files.desktop,
+            m,
+            &source.app,
+            job.paths,
+            job.skip_start,
+        ),
+        _ => Err(ApplyError::Install(io::Error::other(
+            "this computer has no install step for that update",
+        ))),
+    }
+}
+
+/// Can this run replace what is installed without more rights? Always on Windows (a per-user folder); on the
+/// Mac only a Nomo Desktop (`mac_bundle::is_ours`) this account owns and may move (`mac_bundle::can_replace`).
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        unused_variables,
+        reason = "only the Mac app can sit where it cannot be replaced"
+    )
+)]
+fn replaceable(platform: Platform, dir: &Path) -> bool {
+    match platform {
+        Platform::Windows => true,
+        #[cfg(target_os = "macos")]
+        Platform::Macos => super::mac_bundle::can_replace(dir) && super::mac_bundle::is_ours(dir),
+        #[cfg(not(target_os = "macos"))]
+        Platform::Macos => false,
+    }
+}
+
+/// What is installed, by its version (`None`: not plain, or unreadable).
+///
+/// Windows: the install folder's stamp. No stamp: not installed, or a folder that needs repair (an install or
+/// roll-back that did not finish), which is never installed over (as `update::decide`: an uninstall that
+/// stopped half way is not undone either). macOS: the app bundle's `Info.plist`; no bundle, not installed.
 ///
 /// # Errors
 ///
 /// [`Outcome::NotInstalled`] or [`Outcome::NeedsRepair`].
-fn installed_version(dir: &Path) -> Result<Option<Version>, Outcome> {
+fn installed_version(platform: Platform, dir: &Path) -> Result<Option<Version>, Outcome> {
+    if platform == Platform::Macos {
+        #[cfg(target_os = "macos")]
+        if dir.is_dir() {
+            return Ok(super::mac_app::bundle_version(dir));
+        }
+        return Err(Outcome::NotInstalled);
+    }
     match install::installed_build(dir) {
         Some(stamp) => Ok(Version::parse(
             stamp.split_once(' ').map_or(stamp.as_str(), |(v, _)| v),
@@ -532,6 +665,16 @@ fn installed_version(dir: &Path) -> Result<Option<Version>, Outcome> {
         None if dir.is_dir() => Err(Outcome::NeedsRepair),
         None => Err(Outcome::NotInstalled),
     }
+}
+
+/// [`Outcome::ByHand`]'s line.
+fn by_hand_line(version: Version, have: &str) -> String {
+    format!(
+        "Nomo {version} is available (you have {have}), but Nomo Desktop is in a folder this account can't \
+         change, so it was not updated (Nomo never asks for an administrator password). Download it from \
+         {}.",
+        super::mac_bundle::DOWNLOAD_PAGE
+    )
 }
 
 /// The running build's version, raised to the installed one's when that is newer.
@@ -573,6 +716,30 @@ impl Net {
         self.runtime
             .block_on(self.client.download_to(url, out, max, total, stall))
     }
+
+    /// [`Net::get`], following a redirect only to a URL `follow` accepts (the Mac app's zip).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Net::get's six plus the redirect rule; a struct for one call site would only rename them"
+    )]
+    fn get_following(
+        &self,
+        source: &Source,
+        url: &str,
+        follow: impl Fn(&reqwest::Url) -> bool + Sync,
+        out: &mut impl io::Write,
+        max: u64,
+        total: Duration,
+        stall: Duration,
+    ) -> Result<u64, DownloadError> {
+        if !source.allow_http && !url.starts_with("https://") {
+            return Err(DownloadError::Setup);
+        }
+        self.runtime.block_on(
+            self.client
+                .download_following(url, follow, out, max, total, stall),
+        )
+    }
 }
 
 enum Fetched {
@@ -606,7 +773,7 @@ fn fetch(
             continue;
         }
         all_missing = false;
-        let decided = manifest::open(&body, source.keys)
+        let decided = manifest::open(&body, source.keys, source.platform)
             .and_then(|m| manifest::decide(&m, floor, seen, now).map(|offer| (m, offer)));
         match decided {
             Ok(found) => return Ok(found),
@@ -623,12 +790,20 @@ fn fetch(
 /// One run's downloads, in its own folder (two runs at once never share a file).
 struct Downloads {
     dir: Option<PathBuf>,
-    /// The engine and Nomo Desktop, each exactly the signed file; or why not.
-    files: Result<(PathBuf, PathBuf), String>,
+    /// The files, each exactly the signed one; or why not.
+    files: Result<Files, String>,
+}
+
+/// What one run downloaded.
+struct Files {
+    /// Windows' engine; `None` on the Mac, whose engine is inside the app (its hash is checked there).
+    engine: Option<PathBuf>,
+    /// Windows' Nomo Desktop, or the Mac app's zip.
+    desktop: PathBuf,
 }
 
 impl Downloads {
-    /// Make this run's folder (and delete what killed runs left), then download and check both programs.
+    /// Make this run's folder (and delete what killed runs left), then download and check what `m` names.
     fn fetch(net: &Net, source: &Source, paths: &StatePaths, m: &Manifest) -> Self {
         let dir = match run_dir(paths) {
             Ok(dir) => dir,
@@ -639,11 +814,16 @@ impl Downloads {
                 };
             }
         };
-        let engine = download_path(&dir, FileKind::Engine);
-        let desktop = download_path(&dir, FileKind::Desktop);
-        let files = download_checked(net, source, m, FileKind::Engine, &engine)
+        let engine = (m.platform == Platform::Windows)
+            .then(|| download_path(&dir, m.platform, FileKind::Engine));
+        let desktop = download_path(&dir, m.platform, FileKind::Desktop);
+        let files = engine
+            .as_deref()
+            .map_or(Ok(()), |path| {
+                download_checked(net, source, m, FileKind::Engine, path)
+            })
             .and_then(|()| download_checked(net, source, m, FileKind::Desktop, &desktop))
-            .map(|()| (engine, desktop));
+            .map(|()| Files { engine, desktop });
         Downloads {
             dir: Some(dir),
             files,
@@ -660,15 +840,17 @@ impl Drop for Downloads {
     }
 }
 
-fn download_path(dir: &Path, kind: FileKind) -> PathBuf {
-    dir.join(format!("{}{DOWNLOAD_MARK}", kind.published_name()))
+fn download_path(dir: &Path, platform: Platform, kind: FileKind) -> PathBuf {
+    dir.join(format!("{}{DOWNLOAD_MARK}", platform.published_name(kind)))
 }
 
-/// Delete a run folder's two downloads, then the folder (left when anything else is in it: nothing is
-/// deleted that this module did not name).
+/// Delete a run folder's downloads, then the folder (left when anything else is in it: nothing is deleted that
+/// this module did not name).
 fn remove_run_dir(dir: &Path) {
-    for kind in [FileKind::Engine, FileKind::Desktop] {
-        fsx::remove_if_present(&download_path(dir, kind));
+    for platform in [Platform::Windows, Platform::Macos] {
+        for kind in [FileKind::Engine, FileKind::Desktop] {
+            fsx::remove_if_present(&download_path(dir, platform, kind));
+        }
     }
     let _ = std::fs::remove_dir(dir);
 }
@@ -707,8 +889,10 @@ fn run_dir(paths: &StatePaths) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Download one program to `path` (a new file, never through a link), at most its signed size, hashed while
-/// it streams; anything but exactly the signed size and SHA-256 deletes it.
+/// Download one file to `path` (a new file, never through a link), at most its signed size, hashed while it
+/// streams; anything but exactly the signed size and SHA-256 deletes it. The Mac app's zip alone follows a
+/// redirect ([`Source::may_follow`], `RelayClient::download_following`): a redirect answers before any body
+/// byte, so nothing is written for one.
 ///
 /// # Errors
 ///
@@ -720,8 +904,9 @@ fn download_checked(
     kind: FileKind,
     path: &Path,
 ) -> Result<(), String> {
-    let name = kind.published_name();
+    let name = m.platform.published_name(kind);
     let spec = m.file(kind);
+    let follows = m.platform == Platform::Macos && kind == FileKind::Desktop;
     let checked = (|| {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -733,16 +918,29 @@ fn download_checked(
             file,
             hash: Sha256::new(),
         };
-        let got = net
-            .get(
+        let url = source.file_url(m, kind);
+        let got = if follows {
+            let follow = |next: &reqwest::Url| source.may_follow(next);
+            net.get_following(
                 source,
-                &source.file_url(m, kind),
+                &url,
+                follow,
                 &mut sink,
                 spec.size,
                 FILE_WAIT,
                 source.file_stall,
             )
-            .map_err(|e| e.to_string())?;
+        } else {
+            net.get(
+                source,
+                &url,
+                &mut sink,
+                spec.size,
+                FILE_WAIT,
+                source.file_stall,
+            )
+        }
+        .map_err(|e| e.to_string())?;
         sink.file.sync_all().map_err(|e| e.to_string())?;
         if got != spec.size {
             return Err(format!("{got} bytes, signed {}", spec.size));
@@ -797,6 +995,9 @@ struct State {
     last_ok_ms: Option<i64>,
     /// When the last install succeeded (the version is `highest_version`), for `nomo status`.
     last_update: Option<String>,
+    /// macOS: the newest version offered that this account cannot install ([`Outcome::ByHand`]); gone once a
+    /// run finds the app up to date or updates it. Nomo Desktop's menu reads it ([`update_by_hand`]).
+    by_hand: Option<String>,
     fails: u32,
     last_result: Option<String>,
     /// A newer engine's fields, written back as they were (dropped only if keeping them would push the file
@@ -897,8 +1098,14 @@ impl State {
             self.last_ok = Some(now.clone());
             self.last_ok_ms = Some(at.as_millisecond());
         }
-        if matches!(outcome, Outcome::Updated { .. }) {
-            self.last_update = Some(now.clone());
+        match outcome {
+            Outcome::Updated { .. } => {
+                self.last_update = Some(now.clone());
+                self.by_hand = None;
+            }
+            Outcome::UpToDate { .. } => self.by_hand = None,
+            Outcome::ByHand { version } => self.by_hand = Some(version.to_string()),
+            _ => {}
         }
         self.last_check = Some(now);
         self.last_result = Some(result_text(outcome));
@@ -973,17 +1180,21 @@ fn trace(job: &Job<'_>, to: Option<Version>, outcome: &Outcome, state_error: Opt
     );
 }
 
-/// `%LOCALAPPDATA%\Programs\Nomo Desktop`; none off Windows.
+/// `%LOCALAPPDATA%\Programs\Nomo Desktop`, the Mac's app bundle (`mac_app::installed_bundle`); none on Linux.
 #[cfg_attr(
-    not(windows),
-    expect(unused_variables, reason = "only Windows has the install folder")
+    not(any(windows, target_os = "macos")),
+    expect(unused_variables, reason = "Linux has no Nomo Desktop install")
 )]
 fn install_dir(env: &impl EnvLookup) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         install::windows_install_dir(env)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        super::mac_app::installed_bundle(env)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
@@ -1004,6 +1215,21 @@ pub fn last_ok_at(paths: &StatePaths) -> Option<SystemTime> {
     let text = fsx::read_limited(&paths.root().join(STATE_FILE), STATE_LIMIT).ok()?;
     let ms = serde_json::from_str::<Anchor>(&text).ok()?.last_ok_ms?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(u64::try_from(ms).ok()?))
+}
+
+/// macOS, Nomo Desktop's menu: a newer version this account cannot install ([`Outcome::ByHand`]), when it is
+/// still newer than the running build (a person who downloaded it by hand runs it now). One field, as
+/// [`last_ok_at`].
+pub fn update_by_hand(paths: &StatePaths) -> Option<Version> {
+    #[derive(Deserialize)]
+    struct ByHand<'a> {
+        by_hand: Option<&'a str>,
+    }
+    let text = fsx::read_limited(&paths.root().join(STATE_FILE), STATE_LIMIT).ok()?;
+    let offered = Version::parse(serde_json::from_str::<ByHand<'_>>(&text).ok()?.by_hand?)?;
+    Version::running()
+        .is_none_or(|running| offered > running)
+        .then_some(offered)
 }
 
 /// `nomo update --off` / `--on`: the `no-auto-update` flag. The line to print.
@@ -1034,7 +1260,7 @@ fn switch(paths: &StatePaths, on: bool, env: &impl EnvLookup) -> io::Result<Stri
 /// `nomo status`'s Updates row where Nomo Desktop is installed (Windows): what was last verified and
 /// installed, then the problem, if any. `None` elsewhere.
 pub fn status(paths: &StatePaths, env: &impl EnvLookup) -> Option<(String, Option<String>)> {
-    let installed = installed_version(&install_dir(env)?);
+    let installed = installed_version(Platform::THIS, &install_dir(env)?);
     if installed == Err(Outcome::NotInstalled) {
         return None;
     }
@@ -1085,6 +1311,18 @@ fn describe(
     }
     if let Err(why) = state {
         problems.push(why.to_owned());
+    }
+    let by_hand = s
+        .by_hand
+        .as_deref()
+        .and_then(Version::parse)
+        .filter(|v| Version::running().is_none_or(|running| *v > running));
+    if let Some(version) = by_hand {
+        problems.push(format!(
+            "Nomo {version} is out, but this account can't replace Nomo Desktop where it is: download it from \
+             {}",
+            super::mac_bundle::DOWNLOAD_PAGE
+        ));
     }
     if let Some(bad) = &s.bad_version {
         problems.push(format!(
@@ -1225,7 +1463,14 @@ fn verify_file(path: &Path) -> Result<String, String> {
         .and_then(|f| f.take(MAX_ENVELOPE + 1).read_to_end(&mut bytes))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let keys = [manifest::release_keys(), &[manifest::DEV_TEST_KEY]].concat();
-    let m = manifest::open(&bytes, &keys).map_err(|r| r.to_string())?;
+    // Either platform's file (the product decides which): the script signs both.
+    let m = match manifest::open(&bytes, &keys, Platform::Windows) {
+        Err(manifest::Refusal::BadField("product")) => {
+            manifest::open(&bytes, &keys, Platform::Macos)
+        }
+        opened => opened,
+    }
+    .map_err(|r| r.to_string())?;
     let host = match m.files_host {
         manifest::FilesHost::GitHub => "github",
         manifest::FilesHost::NomoGg => "nomo.gg",

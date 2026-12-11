@@ -4,10 +4,11 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use nomo::desktop::update_manifest::{DEV_TEST_KEY, open};
+use nomo::desktop::update_manifest::{DEV_TEST_KEY, Platform, open};
 
 fuzz_target!(|data: &[u8]| {
-    let _ = open(data, &[DEV_TEST_KEY]);
+    let _ = open(data, &[DEV_TEST_KEY], Platform::Windows);
+    let _ = open(data, &[DEV_TEST_KEY], Platform::Macos);
     #[cfg(fuzzing)]
     let _ = nomo::desktop::update_manifest::parse_verified_json(data);
 });
