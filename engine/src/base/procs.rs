@@ -245,6 +245,13 @@ pub fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, Option<UnixSeconds>,
     platform::exe_paths(named)
 }
 
+/// The program file of one of this user's processes, read from that process alone. Windows only: Nomo Desktop
+/// asks it of the helper (`desktop::keeper`).
+#[cfg(windows)]
+pub fn exe_path(pid: Pid) -> Option<PathBuf> {
+    platform::exe_path(pid)
+}
+
 /// [`all_command_lines`] restricted to the processes with a controlling terminal ([`Proc::tty`] set), for
 /// matchers that require one (Codex TUI discovery). The terminal is checked first with a cheap kernel
 /// call, so the many terminal-less processes (daemons, apps, their helpers) never pay for an argv read:

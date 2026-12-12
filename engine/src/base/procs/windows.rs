@@ -309,6 +309,23 @@ pub(super) fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, Option<UnixSe
         .collect()
 }
 
+/// The program file of one of our own processes (`QueryFullProcessImageNameW`, the least access right), or `None`
+/// when it is gone, refused or another user's. Nomo Desktop asks it of the helper alone (`desktop::keeper`).
+pub(super) fn exe_path(pid: Pid) -> Option<PathBuf> {
+    if pid.0 == 0 {
+        return None;
+    }
+    let texts = Texts {
+        owner: my_owner()?,
+        command: false,
+        image: true,
+    };
+    match windows_direct::read(pid.0, Some(texts)) {
+        Opened::Read(facts) => facts.image,
+        Opened::Gone | Opened::Refused => None,
+    }
+}
+
 /// Empty: no Windows process has a controlling terminal ([`Proc::tty`] is always `None`).
 pub(super) fn terminal_command_lines() -> Vec<(Pid, String)> {
     Vec::new()
@@ -618,6 +635,13 @@ mod tests {
         assert!(listed(Pid(4)).is_some_and(|p| p.exe == "System"));
         assert_eq!(exe_paths(|n| n == "System"), []);
         assert!(never_opened("LSASS.EXE") && !never_opened("nomo.exe"));
+        // One pid's program file (Nomo Desktop's look at the helper): this binary's; none for System or pid 0.
+        assert_eq!(
+            exe_path(Pid::current()).unwrap().canonicalize().unwrap(),
+            exe.canonicalize().unwrap()
+        );
+        assert_eq!(exe_path(Pid(4)), None);
+        assert_eq!(exe_path(Pid(0)), None);
     }
 
     /// A child, then a grandchild: the chain, the parent's identity and the working folder; then the parent

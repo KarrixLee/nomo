@@ -482,7 +482,25 @@ impl StopRequest {
     /// Ask `pid` to stop by writing `file`. A failed write is not an error here: the caller stops it hard
     /// after the grace anyway.
     pub fn send(file: std::path::PathBuf, pid: Pid) -> Self {
-        let started = started_at(pid);
+        Self::send_as(file, pid, started_at(pid))
+    }
+
+    /// [`StopRequest::send`], only while `pid` still runs the process that started at `started` (a caller that
+    /// read the start before it looked at the process, so a pid reused meanwhile is never asked, nor stopped hard
+    /// after the grace). `None`, with nothing written, when it does not.
+    pub fn send_if_started(
+        file: std::path::PathBuf,
+        pid: Pid,
+        started: crate::base::clock::UnixSeconds,
+    ) -> Option<Self> {
+        (started_at(pid) == Some(started)).then(|| Self::send_as(file, pid, Some(started)))
+    }
+
+    fn send_as(
+        file: std::path::PathBuf,
+        pid: Pid,
+        started: Option<crate::base::clock::UnixSeconds>,
+    ) -> Self {
         let text = request_text(pid, started);
         let _ = fsx::atomic_write(&file, text.as_bytes(), Some(fsx::MODE_OWNER_ONLY));
         StopRequest {
@@ -531,13 +549,35 @@ pub enum HelperStop {
 
 /// Ask the helper `pid` to stop, wait up to [`STOP_GRACE`] for it to let go of `watchdog.lock` (held for its
 /// whole life; the OS lets go however it ends), then stop it hard if it is still the process asked, and wait
-/// up to 2 s more for it to be gone. For a caller that may wait (`reset`); never a hook.
+/// up to 2 s more for it to be gone. For a caller that may wait (`reset`, Nomo Desktop); never a hook.
 #[cfg(windows)]
 pub fn stop_helper_and_wait(pidfile_path: &Path, pid: Pid) -> HelperStop {
-    let request = StopRequest::send(stop_request_path(pidfile_path), pid);
+    wait_for_stop(
+        pidfile_path,
+        &StopRequest::send(stop_request_path(pidfile_path), pid),
+    )
+}
+
+/// [`stop_helper_and_wait`] pinned to the process that started at `started` ([`StopRequest::send_if_started`]):
+/// `None`, with nothing sent, when `pid` no longer runs it.
+#[cfg(windows)]
+pub fn stop_helper_started_and_wait(
+    pidfile_path: &Path,
+    pid: Pid,
+    started: crate::base::clock::UnixSeconds,
+) -> Option<HelperStop> {
+    let request = StopRequest::send_if_started(stop_request_path(pidfile_path), pid, started)?;
+    Some(wait_for_stop(pidfile_path, &request))
+}
+
+/// The wait and the hard stop of [`stop_helper_and_wait`], for a request already sent.
+#[cfg(windows)]
+fn wait_for_stop(pidfile_path: &Path, request: &StopRequest) -> HelperStop {
     // One thread blocked in the OS on the helper's lock. Created if missing, as the helper does; a helper
     // without the lock (the wait ends at once) is caught by the check that it is really gone. After a failed
-    // wait the thread lives on only until the hard stop ends the helper, or this short-lived command exits.
+    // wait the thread stays blocked until the helper ends, however it ends: in a short-lived command (`reset`)
+    // until it exits, in Nomo Desktop (one per hand-off that ended `NotStopped`) until the helper is gone. It
+    // never wakes before that, so it costs a parked thread, never CPU.
     let (tell, lock_free) = std::sync::mpsc::channel();
     let waiting = open_lock_file(&instance_lock_path(pidfile_path), true).and_then(|lock| {
         std::thread::Builder::new()
@@ -647,15 +687,19 @@ fn gives_way(holder_from_desktop: bool, me_desktop: bool) -> bool {
     holder_from_desktop && !me_desktop
 }
 
+/// Does the pidfile name a helper of this very build (same version, builds not both known and different)?
+pub(crate) fn is_this_build(holder: &Pidfile) -> bool {
+    holder.version.as_deref() == Some(PLUGIN_VERSION)
+        && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
+}
+
 /// Does the live helper this pidfile names keep the slot from this build? Same version and build, or a NEWER
 /// version: a live newer helper is never overthrown (2.5.3), highest version wins, as in [`ensure_helper`].
 /// But a same-build helper Nomo Desktop started gives way to one that Desktop did not (`me_desktop` false), as
 /// [`ensure_decision`] says. Nomo Desktop's own takeover follows the same rule
 /// ([`crate::desktop::claim_companion`]; its pidfile never carries the Desktop word).
 pub(crate) fn keeps_slot(holder: &Pidfile, me_desktop: bool) -> bool {
-    holder.version.as_deref() == Some(PLUGIN_VERSION)
-        && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
-        && !gives_way(holder.from_desktop, me_desktop)
+    is_this_build(holder) && !gives_way(holder.from_desktop, me_desktop)
         || holder
             .version
             .as_deref()
@@ -1293,6 +1337,25 @@ mod across_processes {
         asked.clear();
         assert!(file.exists(), "removed another process's request");
         std::fs::write(&file, &asked.text).unwrap();
+        asked.clear();
+        assert!(!file.exists());
+    }
+
+    /// A request pinned to a start time goes out only while the pid still runs the process that started then:
+    /// with another start time (a recycled pid) nothing is written.
+    #[cfg(windows)]
+    #[test]
+    fn a_pinned_request_goes_only_to_the_process_that_started_then() {
+        let dir = TestDir::new("stop-pinned");
+        let file = dir.path().join("watchdog.stop");
+        let me = Pid::current();
+        let started = started_at(me).unwrap();
+        let recycled = crate::base::clock::UnixSeconds(started.0 - 100);
+        assert!(StopRequest::send_if_started(file.clone(), me, recycled).is_none());
+        assert!(!file.exists(), "a request went to another process");
+
+        let asked = StopRequest::send_if_started(file.clone(), me, started).unwrap();
+        assert!(stop_requested(&file, &stop_request_text(me)));
         asked.clear();
         assert!(!file.exists());
     }
