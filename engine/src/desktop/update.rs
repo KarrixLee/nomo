@@ -503,7 +503,7 @@ pub(super) fn sha256_of(file: &Path) -> io::Result<String> {
 }
 
 /// The hash `sums` (a `SHA256SUMS` text: `<hex>  <name>` per line) lists for `name`.
-fn listed<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn listed<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
     sums.lines().find_map(|line| {
         let (hash, file) = line.split_once(char::is_whitespace)?;
         // `sha256sum`'s binary-mode marker.

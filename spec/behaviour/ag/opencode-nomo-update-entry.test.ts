@@ -34,6 +34,8 @@ function fakeGit(sb: Sandbox, answers: Record<string, Answer>): void {
   });
   sb.fakeBin("git", `shift 2\ncase "$*" in\n${arms.join("\n")}\n  *) exit 1;;\nesac`);
 }
+/** The commit the checkout is on before an update (what a refused engine puts it back to). */
+const HEAD = "0123456789abcdef0123456789abcdef01234567";
 /** A healthy checkout one commit behind origin/main, which carries 2.1.23. */
 const healthy = (root: string): Record<string, Answer> => ({
   "rev-parse --show-toplevel": root,
@@ -45,6 +47,7 @@ const healthy = (root: string): Record<string, Answer> => ({
   "merge-base --is-ancestor origin/main HEAD": { code: 1 },
   "merge-base --is-ancestor HEAD origin/main": "",
   "show origin/main:plugin/.claude-plugin/plugin.json": '{"name":"nomo","version":"2.1.23"}',
+  "rev-parse HEAD": HEAD,
   "merge --ff-only origin/main": "",
 });
 
@@ -155,7 +158,7 @@ spec("BS-AG-327", "a behind checkout is fast-forwarded and its installer re-run 
   const goodSums = readFileSync(sums, "utf8");
   sb.write(sums, `${"0".repeat(64)}  ${ENGINE}\n`);
   rmSync(join(sb.root, "fake-calls.log"), { force: true });
-  fakeGit(sb, { ...healthy(root), "reset --keep ORIG_HEAD": "" });
+  fakeGit(sb, { ...healthy(root), [`reset --keep ${HEAD}`]: "" });
   r = await sb.run("opencode-update");
   expect(r.exitCode).toBe(1);
   expect(r.stdout.trim().split("\n").slice(-3)).toEqual([
@@ -164,7 +167,7 @@ spec("BS-AG-327", "a behind checkout is fast-forwarded and its installer re-run 
     "→ try /nomo-update again later; if this repeats, re-install: bunx nomo-ai --opencode",
   ]);
   expect(() => readFileSync(installs)).toThrow();
-  expect(sb.fakeCalls("git").slice(-2)).toEqual([["-C", root, "merge", "--ff-only", "origin/main"], ["-C", root, "reset", "--keep", "ORIG_HEAD"]]);
+  expect(sb.fakeCalls("git").slice(-2)).toEqual([["-C", root, "merge", "--ff-only", "origin/main"], ["-C", root, "reset", "--keep", HEAD]]);
   sb.write(sums, goodSums);
 
   // A project-scope stub re-installs with --project, from the project folder.
