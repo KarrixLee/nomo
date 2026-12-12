@@ -114,7 +114,8 @@ fn no_http2_in_the_dependency_tree() {
 /// `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101), one `unsafe {` block each; and
 /// the one-pid process read in `base/procs/windows_direct.rs` (owner decision 2026-12-11, NOM-374), one block per
 /// FFI call: `OpenProcess`, two `OwnedHandle::from_raw_handle`, two `NtQueryInformationProcess`,
-/// `GetProcessTimes`, `OpenProcessToken`, `GetTokenInformation`. A new block anywhere fails here.
+/// `GetProcessTimes`, `OpenProcessToken`, `GetTokenInformation`; with its second opt-in, `own_token_elevated`
+/// (the AV audit of 2026-12-12), one `GetTokenInformation` on our own token. A new block anywhere fails here.
 #[test]
 fn unsafe_lives_only_in_the_audited_places() {
     fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
@@ -151,11 +152,11 @@ fn unsafe_lives_only_in_the_audited_places() {
             ));
         }
     }
-    // Each place: its one opt-in line plus its blocks.
+    // Each place: its opt-in lines plus its blocks.
     let audited = [
         ("src/base/procs/macos_argv.rs:", 1 + 1),
         ("src/base/no_inherit.rs:", 1 + 1),
-        ("src/base/procs/windows_direct.rs:", 1 + 8),
+        ("src/base/procs/windows_direct.rs:", 2 + 9),
     ];
     for (place, lines) in audited {
         assert_eq!(
@@ -379,4 +380,234 @@ fn build_stamp_ignores_finder_and_editor_files() {
     found.sort();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(found, ["a.rs", "sub/asset.txt", "sub/b.rs"]);
+}
+
+/// One node of a version resource read back (`VS_VERSIONINFO` and every block in it): its key, its value and its
+/// children, each checked against the length it says, as `VerQueryValue` walks them.
+fn version_node(bytes: &[u8]) -> (String, &[u8], Vec<&[u8]>) {
+    let word = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+    let len = word(0);
+    let (value_len, text) = (word(2), word(4) == 1);
+    let key: Vec<u16> = bytes[6..len]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .take_while(|&u| u != 0)
+        .collect();
+    let mut at = (6 + 2 * (key.len() + 1)).next_multiple_of(4);
+    let value_end = at + if text { 2 * value_len } else { value_len };
+    let value = &bytes[at..value_end];
+    at = value_end;
+    let mut children = Vec::new();
+    while at.next_multiple_of(4) < len {
+        at = at.next_multiple_of(4);
+        let end = at + word(at);
+        children.push(&bytes[at..end]);
+        at = end;
+    }
+    assert_eq!(at, len, "a node's children end where it does");
+    (String::from_utf16(&key).unwrap(), value, children)
+}
+
+/// The AV audit of 2026-12-12: build.rs's version resource reads back as rc.exe's would, with the crate version
+/// in both the fixed part and the strings; a version that is not three numbers fails the build.
+#[test]
+fn the_version_resource_reads_back() {
+    let info = build_script::version_info("nomo", "Nomo engine", "2.5.8").unwrap();
+    let (key, fixed, children) = version_node(&info);
+    assert_eq!(key, "VS_VERSION_INFO");
+    let dword = |i: usize| u32::from_le_bytes(fixed[4 * i..4 * i + 4].try_into().unwrap());
+    assert_eq!(fixed.len(), 52);
+    assert_eq!(dword(0), 0xFEEF_04BD);
+    assert_eq!(
+        [dword(2), dword(3)],
+        [0x0002_0005, 0x0008_0000],
+        "file version"
+    );
+    assert_eq!(
+        [dword(4), dword(5)],
+        [0x0002_0005, 0x0008_0000],
+        "product version"
+    );
+    assert_eq!([dword(11), dword(12)], [0, 0], "no file date");
+    let [string_info, var_info] = children[..] else {
+        panic!("{} children", children.len())
+    };
+    let (key, _, tables) = version_node(string_info);
+    assert_eq!((key.as_str(), tables.len()), ("StringFileInfo", 1));
+    let (key, _, strings) = version_node(tables[0]);
+    assert_eq!(key, "040904B0");
+    let strings: Vec<(String, String)> = strings
+        .iter()
+        .map(|s| {
+            let (key, value, _) = version_node(s);
+            let units: Vec<u16> = value
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .collect();
+            let (text, nul) = units.split_at(units.len() - 1);
+            assert_eq!(nul, [0], "{key}'s value ends in its NUL");
+            (key, String::from_utf16(text).unwrap())
+        })
+        .collect();
+    let want = [
+        ("CompanyName", "Nomo"),
+        ("FileDescription", "Nomo engine"),
+        ("FileVersion", "2.5.8"),
+        ("InternalName", "nomo"),
+        ("LegalCopyright", "Copyright (c) 2026 KarrixLee"),
+        ("OriginalFilename", "nomo.exe"),
+        ("ProductName", "Nomo"),
+        ("ProductVersion", "2.5.8"),
+    ];
+    assert_eq!(
+        strings,
+        want.map(|(k, v)| (k.to_owned(), v.to_owned())),
+        "the string table"
+    );
+    let licence = engine_file("../LICENSE");
+    assert!(
+        licence.contains("Copyright (c) 2026 KarrixLee"),
+        "LegalCopyright no longer matches LICENSE's holder"
+    );
+    let (key, _, vars) = version_node(var_info);
+    assert_eq!(key, "VarFileInfo");
+    let (key, translation, _) = version_node(vars[0]);
+    assert_eq!(
+        (key.as_str(), translation),
+        ("Translation", &[0x09, 0x04, 0xB0, 0x04][..])
+    );
+    for bad in ["2.5", "2.5.8.1", "2.5.8-dev", "70000.0.0", ""] {
+        assert_eq!(
+            build_script::version_info("nomo", "Nomo engine", bad),
+            None,
+            "{bad:?}"
+        );
+    }
+}
+
+/// The resource files build.rs hands link.exe: each opens with the empty entry, then `nomo` has its manifest and
+/// version, Nomo Desktop its icon frames, the icon group and its version. Each entry's header and data read back
+/// at the sizes it states, 4-byte aligned, to the file's last byte.
+#[test]
+fn the_resource_files_list_what_each_binary_carries() {
+    let ico = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/bin/nomo-desktop/glyphs/app-icon.ico"),
+    )
+    .unwrap();
+    let entries = |res: &[u8]| {
+        let mut at = 0;
+        let mut found = Vec::new();
+        while at < res.len() {
+            let dword = |i: usize| {
+                usize::try_from(u32::from_le_bytes(
+                    res[at + 4 * i..at + 4 * i + 4].try_into().unwrap(),
+                ))
+                .unwrap()
+            };
+            let (size, header) = (dword(0), dword(1));
+            assert_eq!(header, 32);
+            let word = |i: usize| u16::from_le_bytes([res[at + i], res[at + i + 1]]);
+            found.push((word(10), word(14)));
+            at = (at + header + size).next_multiple_of(4);
+        }
+        assert_eq!(at, res.len());
+        found
+    };
+    let nomo = build_script::windows_res("nomo", "2.5.8", &ico).unwrap();
+    assert_eq!(entries(&nomo), [(0, 0), (24, 1), (16, 1)]);
+    assert!(
+        build_script::ENGINE_MANIFEST.contains(r#"level="asInvoker""#),
+        "nomo.exe runs as its caller"
+    );
+    let desktop = build_script::windows_res("nomo-desktop", "2.5.8", &ico).unwrap();
+    let kinds: Vec<u16> = entries(&desktop).iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(kinds.first(), Some(&0));
+    assert!(kinds.contains(&3), "icon frames");
+    assert_eq!(
+        kinds[kinds.len() - 2..],
+        [14, 16],
+        "the icon group, then the version"
+    );
+    assert!(
+        !kinds.contains(&24),
+        "Nomo Desktop's manifest is link.exe's"
+    );
+    assert_eq!(
+        build_script::windows_res("nomo-desktop", "2.5.8", b"not an icon"),
+        None
+    );
+}
+
+/// The data of the first resource of type `kind` in the PE file `exe`, found through its resource directory
+/// (type, then name, then language), as the loader and Explorer find it.
+#[cfg(windows)]
+fn pe_resource(exe: &[u8], kind: u32) -> Option<&[u8]> {
+    let word = |at: usize| usize::from(u16::from_le_bytes([exe[at], exe[at + 1]]));
+    let dword = |at: usize| u32::from_le_bytes(exe[at..at + 4].try_into().unwrap());
+    let at = |at: usize| usize::try_from(dword(at)).unwrap();
+    let pe = at(0x3C);
+    assert_eq!(&exe[pe..pe + 4], b"PE\0\0");
+    let (sections, optional) = (word(pe + 6), pe + 24);
+    assert_eq!(word(optional), 0x20B, "PE32+");
+    // Data directory 2, the resource table, of a PE32+ optional header.
+    let rva = at(optional + 112 + 2 * 8);
+    let table = optional + word(pe + 20);
+    let (va, raw) = (0..sections)
+        .map(|i| table + 40 * i)
+        .map(|s| (at(s + 12), at(s + 20), at(s + 8)))
+        .find(|&(va, _, size)| (va..va + size).contains(&rva))
+        .map(|(va, raw, _)| (va, raw))?;
+    let file = |rva: usize| rva - va + raw;
+    let root = file(rva);
+    // A directory's entries (8 bytes: id, then the offset from the root; high bit: another directory) follow
+    // its 16-byte header, named ones first.
+    let entry = |dir: usize, id: Option<u32>| {
+        let count = word(dir + 12) + word(dir + 14);
+        (0..count)
+            .map(|i| dir + 16 + 8 * i)
+            .find(|&e| id.is_none_or(|id| dword(e) == id))
+            .map(|e| dword(e + 4))
+    };
+    let mut dir = root;
+    for id in [Some(kind), None] {
+        let next = entry(dir, id)?;
+        assert!(next & 0x8000_0000 != 0, "a directory");
+        dir = root + usize::try_from(next & 0x7FFF_FFFF).unwrap();
+    }
+    let leaf = root + usize::try_from(entry(dir, None)?).unwrap();
+    let (data, size) = (file(at(leaf)), at(leaf + 4));
+    Some(&exe[data..data + size])
+}
+
+/// The AV audit of 2026-12-12, on the files cargo linked: `nomo.exe` carries its version resource and its
+/// `asInvoker` manifest, Nomo Desktop its version resource beside its icon and link.exe's manifest, byte for byte
+/// what build.rs wrote.
+#[cfg(windows)]
+#[test]
+fn the_windows_exes_carry_their_version_and_manifest() {
+    let version = env!("CARGO_PKG_VERSION");
+    let nomo = std::fs::read(env!("CARGO_BIN_EXE_nomo")).unwrap();
+    assert_eq!(
+        pe_resource(&nomo, 16),
+        build_script::version_info("nomo", "Nomo engine", version).as_deref()
+    );
+    assert_eq!(
+        pe_resource(&nomo, 24),
+        Some(build_script::ENGINE_MANIFEST.as_bytes())
+    );
+    let desktop = std::fs::read(env!("CARGO_BIN_EXE_nomo-desktop")).unwrap();
+    assert_eq!(
+        pe_resource(&desktop, 16),
+        build_script::version_info("nomo-desktop", "Nomo Desktop", version).as_deref()
+    );
+    assert!(pe_resource(&desktop, 14).is_some(), "the icon");
+    let manifest = String::from_utf8_lossy(pe_resource(&desktop, 24).unwrap()).into_owned();
+    assert!(
+        manifest.contains("asInvoker") && manifest.contains("PerMonitorV2"),
+        "{manifest}"
+    );
 }

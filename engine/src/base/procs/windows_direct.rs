@@ -9,8 +9,8 @@
 //! whole-table reads (the parent chain, the process list) stay on sysinfo, which needs the table anyway.
 //!
 //! The THIRD audited `unsafe` in the engine (owner decision 2026-12-11; RUST-STYLE section 4;
-//! `tests/supply_chain.rs` counts it): [`read`] is the one function that opts in, and each of its blocks holds
-//! one FFI call with its `SAFETY` argument. Every call writes only into locals of [`read`] whose exact sizes it
+//! `tests/supply_chain.rs` counts it): [`read`] and [`own_token_elevated`] are the two functions that opt in, and
+//! each of their blocks holds one FFI call with its `SAFETY` argument. Every call writes only into locals of [`read`] whose exact sizes it
 //! passes, both handles are `OwnedHandle`s from the moment they exist (closed on every path, panics included),
 //! and every answer is decoded by safe code that checks each offset and length against the bytes the kernel
 //! said it wrote.
@@ -32,8 +32,8 @@ use windows_sys::Win32::Foundation::{
     STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH, STATUS_PENDING, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    GetTokenInformation, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
+    TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION,
@@ -211,6 +211,34 @@ pub(super) fn read(pid: u32, command_if_owner: Option<&[u8]>) -> Opened {
     })
 }
 
+/// `GetCurrentProcessToken()`: this process's own token as a pseudo-handle (-4), with `TOKEN_QUERY` access, valid
+/// for the whole life of the process and never closed (Windows 8+). The SDK defines it as an inline function, so
+/// windows-sys has no symbol for it; the value is the one `processthreadsapi.h` returns.
+const CURRENT_PROCESS_TOKEN: HANDLE = std::ptr::without_provenance_mut(usize::MAX - 3);
+
+/// Is this process's own token elevated (`TokenElevation`: an administrator's full token, or SYSTEM's)? `None`
+/// when the kernel did not answer. It opens nothing: no other process, no registry key (the AV audit of
+/// 2026-12-12: a write-access open of `HKLM\SOFTWARE`, the probe this replaces, is what behaviour engines score).
+#[expect(unsafe_code, reason = "the audited own-token elevation read")]
+pub(crate) fn own_token_elevated() -> Option<bool> {
+    let mut elevation = TOKEN_ELEVATION::default();
+    let len = u32::try_from(size_of::<TOKEN_ELEVATION>()).ok()?;
+    let mut written = 0u32;
+    // SAFETY: `CURRENT_PROCESS_TOKEN` is the pseudo-handle of our own token, valid for the life of the process
+    // and never closed. The kernel writes at most `len` bytes, the exact size of `elevation`, a local of the type
+    // this class answers with, and the answer's length into `written`; both live until the call returns.
+    let ok = unsafe {
+        GetTokenInformation(
+            CURRENT_PROCESS_TOKEN,
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            len,
+            &raw mut written,
+        )
+    } != 0;
+    (ok && written == len).then_some(elevation.TokenIsElevated != 0)
+}
+
 /// The buffer to ask [`ProcessCommandLineInformation`] again with, when `status` says `words` were too few and
 /// `needed` bytes (never past [`COMMAND_MAX_BYTES`]) are more; `None` for any other answer.
 fn larger_buffer(status: NTSTATUS, needed: u32, words: usize) -> Option<Vec<u64>> {
@@ -368,6 +396,19 @@ mod tests {
             larger_buffer(STATUS_ACCESS_DENIED, 10_000, COMMAND_FIRST_WORDS),
             None
         );
+    }
+
+    /// The token read says what the registry probe it replaced said on this machine (an elevated administrator
+    /// may open `HKLM\SOFTWARE` for writing, nobody else may): the same answer for every caller of
+    /// `install::starts_elevated`.
+    #[test]
+    fn our_token_elevation_agrees_with_the_old_registry_probe() {
+        use winreg::RegKey;
+        use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_SET_VALUE};
+        let writable = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags("SOFTWARE", KEY_SET_VALUE)
+            .is_ok();
+        assert_eq!(own_token_elevated(), Some(writable));
     }
 
     #[test]
