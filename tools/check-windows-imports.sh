@@ -18,14 +18,13 @@ f=$1
 readobj=${LLVM_READOBJ:-$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-readobj}
 
 # The tray icon's user32/gdi32/comctl32/uxtheme/dwmapi belong to nomo-desktop.exe, never here (NOM-338/339).
-# oleaut32 is windows-result's: nomo delay-loads it (engine/build.rs, NOM-349), so a start never maps it, nor the
-# combase it brings. (shell32 was sysinfo's, delay-loaded too, until sysinfo left the shipped build: AV audit
-# item 1.)
-# Only KnownDLLs may be delay-loaded: the delay-load helper searches beside the exe, which the dependent-load
-# flag is not documented to stop, and a KnownDLL always comes from System32. So pdh and powrprof (sysinfo's
-# too) stay static. dbghelp.dll is no import (std loads it with LoadLibrary only to print a backtrace).
+# nomo delay-loads nothing (engine/build.rs): shell32 and oleaut32, which it delay-loaded for sysinfo and
+# windows-result (NOM-349), left with sysinfo and process-wrap (AV audit items 1 and 4), so a delay-load showing up
+# again fails here. Only KnownDLLs may ever be delay-loaded: the delay-load helper searches beside the exe, which
+# the dependent-load flag is not documented to stop, and a KnownDLL always comes from System32. dbghelp.dll is no
+# import (std loads it with LoadLibrary only to print a backtrace).
 allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll kernel32.dll ntdll.dll pdh.dll powrprof.dll psapi.dll userenv.dll ws2_32.dll"
-delay_expected="oleaut32.dll"
+delay_expected=
 # Nomo Desktop starts once per sign-in, not per hook: the tray icon's windowing DLLs are fine there, and it
 # links shell32 and oleaut32 statically (no delay-load). msimg32 is muda's: its dark menu-bar painter
 # (platform_impl/windows/dark_menu_bar.rs) calls AlphaBlend, which windows-sys links from msimg32.dll. A tray
