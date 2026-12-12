@@ -14,8 +14,8 @@
 //! reference.
 //!
 //! The THIRD audited `unsafe` in the engine (owner decision 2026-12-11; RUST-STYLE section 4;
-//! `tests/supply_chain.rs` counts it): [`read`], [`list`] and [`terminate`] are the functions that opt in, and each
-//! of their blocks holds one FFI call with its `SAFETY` argument. Every call writes only into locals whose exact
+//! `tests/supply_chain.rs` counts it): [`read`], [`created_of`], [`image_of`], [`list`] and [`terminate`] are the
+//! functions that opt in, and each of their blocks holds one FFI call with its `SAFETY` argument. Every call writes only into locals whose exact
 //! sizes it passes, every handle is an `OwnedHandle` from the moment it exists (closed on every path, panics
 //! included), and every answer is decoded by safe code that checks each offset and length against the bytes the
 //! kernel said it wrote.
@@ -167,23 +167,7 @@ pub(super) fn read(pid: u32, texts: Option<Texts<'_>>) -> Opened {
         return Opened::Gone;
     }
 
-    let (mut created, mut exit, mut kernel, mut user) = (
-        FILETIME::default(),
-        FILETIME::default(),
-        FILETIME::default(),
-        FILETIME::default(),
-    );
-    // SAFETY: `handle` is open; the four pointers are distinct `FILETIME` locals, each written once by the
-    // kernel and alive until the call returns.
-    let timed = unsafe {
-        GetProcessTimes(
-            handle,
-            &raw mut created,
-            &raw mut exit,
-            &raw mut kernel,
-            &raw mut user,
-        )
-    } != 0;
+    let created = created_of(&process);
 
     let mut raw_token: HANDLE = std::ptr::null_mut();
     // SAFETY: `handle` is open; the kernel writes one handle value into `raw_token`, a local that outlives the
@@ -242,12 +226,34 @@ pub(super) fn read(pid: u32, texts: Option<Texts<'_>>) -> Opened {
 
     Opened::Read(Facts {
         parent: u32::try_from(basic.InheritedFromUniqueProcessId).unwrap_or(0),
-        created: timed
-            .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)),
+        created,
         owner,
         command,
         image,
     })
+}
+
+/// When an open process started, in 100 ns ticks since 1601 (a `FILETIME`); `None` when the kernel did not say.
+#[expect(unsafe_code, reason = "the audited start-time read, NOM-374")]
+fn created_of(process: &OwnedHandle) -> Option<u64> {
+    let (mut created, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: `process` is open (borrowed for the whole call); the four pointers are distinct `FILETIME`
+    // locals, each written once by the kernel and alive until the call returns.
+    let timed = unsafe {
+        GetProcessTimes(
+            process.as_raw_handle(),
+            &raw mut created,
+            &raw mut exit,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    } != 0;
+    timed.then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
 /// The program file of an open process (`QueryFullProcessImageNameW`, the limited access right is enough).
@@ -309,24 +315,35 @@ fn listed(entry: &PROCESSENTRY32W) -> Listed {
     }
 }
 
-/// The hard stop of `pid`: `TerminateProcess` with exit code 1, as `taskkill /F` gave, on a handle opened with
-/// `PROCESS_TERMINATE` alone. True when it was carried out; an exited process (one a handle still keeps) fails
-/// it with "access denied", so false.
+/// The hard stop of `pid`, only when `is_it` accepts its start ([`Facts::created`]) read on the SAME handle the
+/// stop goes through, so a pid reused between the check and the stop is never hit: `TerminateProcess` with exit
+/// code 1 (what `taskkill /F` gave) on a handle opened with `PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION`
+/// and nothing more. True when it was carried out; an exited process (one a handle still keeps) fails it with
+/// "access denied", so false.
 #[expect(unsafe_code, reason = "the audited hard stop, AV audit item 1")]
-pub(super) fn terminate(pid: u32) -> bool {
+pub(super) fn terminate(pid: u32, is_it: impl FnOnce(Option<u64>) -> bool) -> bool {
     // As in `read`: the kernel ignores a pid's two low bits, so 4n + 1 would stop process 4n.
     if !pid.is_multiple_of(4) {
         return false;
     }
     // SAFETY: `OpenProcess` takes three plain values and reads or writes no memory of ours. The handle it
     // returns, when not null, is owned by the `OwnedHandle` built from it next.
-    let raw = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        )
+    };
     if raw.is_null() {
         return false;
     }
     // SAFETY: `raw` is a non-null process handle `OpenProcess` just opened for us and nothing else holds; the
     // `OwnedHandle` becomes its only owner and closes it exactly once when it drops.
     let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if !is_it(created_of(&process)) {
+        return false;
+    }
     // SAFETY: `process` is open with `PROCESS_TERMINATE`; the call takes it and a plain exit code and touches
     // no memory of ours.
     unsafe { TerminateProcess(process.as_raw_handle(), 1) != 0 }

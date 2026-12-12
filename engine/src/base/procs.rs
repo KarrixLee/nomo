@@ -234,11 +234,12 @@ pub fn all_command_lines() -> Vec<(Pid, String)> {
     platform::all_command_lines()
 }
 
-/// The program file of each of this user's processes whose program's file name `named` accepts, from one pass
+/// The start time and program file of each of this user's processes whose program's file name `named` accepts
+/// (the start for [`terminate_started`]), from one pass
 /// over the process list that opens only the processes so named. Windows only: setup's uninstall stops what runs
 /// from the install folder before it deletes the files.
 #[cfg(windows)]
-pub fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, PathBuf)> {
+pub fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, Option<UnixSeconds>, PathBuf)> {
     platform::exe_paths(named)
 }
 
@@ -281,13 +282,28 @@ pub fn terminate(pid: Pid) -> bool {
     rustix::process::kill_process(target, rustix::process::Signal::TERM).is_ok()
 }
 
-/// [`terminate`] on Windows: a HARD stop (`taskkill /F`), true when it was carried out. Windows has no
+/// [`terminate`] on Windows: a HARD stop (`TerminateProcess`, in-process), true when it was carried out. Windows has no
 /// SIGTERM, so the process gets no shutdown of its own: a caller that can ask it to stop first does, and
 /// calls this only as the fallback after a grace period (NOM-328 builds the asking for the helper). Never
 /// the idle or System process.
 #[cfg(windows)]
 pub fn terminate(pid: Pid) -> bool {
     platform::terminate(pid)
+}
+
+/// [`terminate`], only while `pid` still runs the process that started at `started` (never one that got the
+/// pid since). Windows checks the start on the very handle the stop goes through, so nothing can take the pid
+/// in between; Unix checks it right before `kill(2)`.
+// ponytail: Unix keeps a check-then-signal gap of microseconds; a pidfd (Linux only) would close it.
+pub fn terminate_started(pid: Pid, started: UnixSeconds) -> bool {
+    #[cfg(windows)]
+    {
+        platform::terminate_started(pid, started)
+    }
+    #[cfg(unix)]
+    {
+        process(pid).and_then(|p| p.started_at) == Some(started) && terminate(pid)
+    }
 }
 
 /// The redaction mark a redacted command-line token becomes (`REDACTED`).

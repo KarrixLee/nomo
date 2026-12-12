@@ -154,7 +154,27 @@ pub(super) fn process_and_command_line(pid: Pid) -> Option<(Proc, Option<String>
 /// reaches only a console sharer). In-process, never a `taskkill.exe` child: a console program that ends
 /// processes is one more thing a behaviour engine scores. Never the idle (0) or System (4) process.
 pub(super) fn terminate(pid: Pid) -> bool {
-    pid.0 > 4 && windows_direct::terminate(pid.0)
+    pid.0 > 4 && windows_direct::terminate(pid.0, |_| true)
+}
+
+/// [`terminate`], only while `pid` runs the process that started at `started`, checked on the handle the stop
+/// goes through ([`windows_direct::terminate`]): no gap between the check and the stop for the pid to be reused.
+pub(super) fn terminate_started(pid: Pid, started: UnixSeconds) -> bool {
+    pid.0 > 4 && windows_direct::terminate(pid.0, |created| started_at_is(created, started))
+}
+
+/// A process's `FILETIME` start ([`windows_direct::Facts::created`]) is `started`: the same whole second. An
+/// unknown start never is.
+fn started_at_is(created: Option<u64>, started: UnixSeconds) -> bool {
+    created.and_then(started_at_ticks) == Some(started)
+}
+
+/// A chain hop counts only when the parent started no later than its child ([`walk`]): a later one got a dead
+/// parent's pid. Either start unknown proves nothing, so the hop does not count.
+fn started_first(parent: &Facts, child: &Facts) -> bool {
+    started(parent)
+        .zip(started(child))
+        .is_some_and(|(parent, child)| parent.0 <= child.0)
 }
 
 /// `pid`'s ancestors ([`super::ancestors`]' walk: at most `max_depth` hops, stopping at pid ≤ 1, a cycle or a
@@ -179,10 +199,7 @@ fn walk(pid: Pid, max_depth: usize, with_commands: bool) -> Vec<(Pid, Option<Str
         let Opened::Read(parent) = read(cur, with_commands) else {
             break;
         };
-        let started_first = started(&parent)
-            .zip(started(&child))
-            .is_some_and(|(parent, child)| parent.0 <= child.0);
-        if !started_first {
+        if !started_first(&parent, &child) {
             break;
         }
         chain.push((cur, joined(&parent)));
@@ -242,7 +259,7 @@ pub(super) fn still_running(pid: Pid, started: UnixSeconds) -> bool {
 /// to its deadline.
 fn runs_since(opened: &Opened, started_at: UnixSeconds) -> bool {
     match opened {
-        Opened::Read(facts) => started(facts) == Some(started_at),
+        Opened::Read(facts) => started_at_is(facts.created, started_at),
         Opened::Refused | Opened::Gone => false,
     }
 }
@@ -268,11 +285,12 @@ pub(super) fn all_command_lines() -> Vec<(Pid, String)> {
         .collect()
 }
 
-/// The program file of each of our own processes whose program's file name `named` accepts: the names from one
+/// The start time and program file of each of our own processes whose program's file name `named` accepts (the
+/// start, read with the path, is what a stop of it checks: [`terminate_started`]): the names from one
 /// [`windows_direct::list`], which opens nothing, then ONLY the processes named so read directly, the path by
 /// `QueryFullProcessImageNameW`. Never a hook's (setup's uninstall finds what runs from the install folder with
 /// it). Another user's process is not listed, as sysinfo's `GetModuleFileNameEx` could not read it.
-pub(super) fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, PathBuf)> {
+pub(super) fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, Option<UnixSeconds>, PathBuf)> {
     let Some(owner) = my_owner() else {
         return Vec::new();
     };
@@ -285,7 +303,7 @@ pub(super) fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, PathBuf)> {
         .into_iter()
         .filter(|p| p.pid != 0 && named(&p.exe))
         .filter_map(|p| match windows_direct::read(p.pid, Some(texts)) {
-            Opened::Read(facts) => Some((Pid(p.pid), facts.image?)),
+            Opened::Read(facts) => Some((Pid(p.pid), started(&facts), facts.image?)),
             Opened::Gone | Opened::Refused => None,
         })
         .collect()
@@ -454,7 +472,7 @@ mod tests {
         let line = line.expect("our child's command line");
         assert!(line.ends_with("-n 37 127.0.0.1"), "{line}");
 
-        assert!(terminate(pid), "taskkill /F on our own child");
+        assert!(terminate(pid), "a hard stop of our own child");
         child.wait().unwrap();
         // Everything below runs while our `Child` still holds its handle, so the pid cannot go to another
         // process (another test's child, say) before the last check. The direct read says gone the moment
@@ -592,14 +610,9 @@ mod tests {
         );
         // Only the processes named like this one are read, and the path is this binary's.
         let paths = exe_paths(|n| n.eq_ignore_ascii_case(name));
-        let path = paths
-            .iter()
-            .find(|(p, _)| *p == Pid::current())
-            .map(|(_, p)| p);
-        assert_eq!(
-            path.map(|p| p.canonicalize().unwrap()),
-            Some(exe.canonicalize().unwrap())
-        );
+        let (_, started, path) = paths.iter().find(|(p, _, _)| *p == Pid::current()).unwrap();
+        assert_eq!(path.canonicalize().unwrap(), exe.canonicalize().unwrap());
+        assert_eq!(*started, me.started_at, "the start a stop of it checks");
         assert_eq!(exe_paths(|_| false), []);
         // The System process (pid 4) is listed and is never ours: no program file for it.
         assert!(listed(Pid(4)).is_some_and(|p| p.exe == "System"));
@@ -754,6 +767,62 @@ mod tests {
             child.kill().unwrap();
             child.wait().unwrap();
         }
+    }
+
+    /// A hard stop that names the start time stops only the process that started then: a pid whose start differs
+    /// (a reused pid) is refused and left running.
+    #[test]
+    fn a_stop_with_another_start_time_is_refused() {
+        let mut child = Command::new("ping")
+            .args(["-n", "43", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = Pid(child.id());
+        let started = process(pid).unwrap().started_at.unwrap();
+        for other in [UnixSeconds(started.0 - 1), UnixSeconds(started.0 + 1)] {
+            assert!(!terminate_started(pid, other), "{other:?}");
+            assert!(still_running(pid, started), "left running");
+        }
+        assert!(
+            !terminate_started(Pid(4), started),
+            "never the System process"
+        );
+        assert!(terminate_started(pid, started));
+        child.wait().unwrap();
+        assert!(!alive(pid));
+        assert!(!terminate_started(pid, started), "an exited process");
+    }
+
+    /// The hop decision: a parent counts only when it started no later than its child, and an unknown start
+    /// never counts.
+    #[test]
+    fn a_hop_counts_only_for_a_parent_that_started_first() {
+        let at = |secs: Option<u64>| windows_direct::Facts {
+            parent: 8,
+            created: secs.map(|s| (s + 11_644_473_600) * 10_000_000),
+            owner: None,
+            command: None,
+            image: None,
+        };
+        let child = at(Some(1_800_000_000));
+        assert!(started_first(&at(Some(1_799_999_999)), &child));
+        assert!(
+            started_first(&at(Some(1_800_000_000)), &child),
+            "the same second"
+        );
+        assert!(
+            !started_first(&at(Some(1_800_000_001)), &child),
+            "a reused pid"
+        );
+        assert!(!started_first(&at(None), &child));
+        assert!(!started_first(&at(Some(1_799_999_999)), &at(None)));
+        let started = UnixSeconds(1_800_000_000);
+        assert!(started_at_is(child.created, started));
+        assert!(!started_at_is(at(Some(1_800_000_001)).created, started));
+        assert!(!started_at_is(None, started));
     }
 
     /// The lookups a hook makes, timed on this test's real chain (cargo, the CI shell, the runner): every

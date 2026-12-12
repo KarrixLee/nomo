@@ -114,8 +114,8 @@ fn no_http2_in_the_dependency_tree() {
 /// `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101), one `unsafe {` block each; and
 /// the Windows process FFI in `base/procs/windows_direct.rs` (owner decision 2026-12-11, NOM-374; AV audit item 1),
 /// one block per FFI call. `read`: `OpenProcess`, two `OwnedHandle::from_raw_handle`, two
-/// `NtQueryInformationProcess`, `GetProcessTimes`, `OpenProcessToken`, `GetTokenInformation`. `image_of`:
-/// `QueryFullProcessImageNameW`. `list`: `CreateToolhelp32Snapshot`, `OwnedHandle::from_raw_handle`,
+/// `NtQueryInformationProcess`, `OpenProcessToken`, `GetTokenInformation`. `created_of`: `GetProcessTimes`.
+/// `image_of`: `QueryFullProcessImageNameW`. `list`: `CreateToolhelp32Snapshot`, `OwnedHandle::from_raw_handle`,
 /// `Process32FirstW`, `Process32NextW`. `terminate`: `OpenProcess`, `OwnedHandle::from_raw_handle`,
 /// `TerminateProcess`. A new block anywhere fails here.
 #[test]
@@ -160,7 +160,7 @@ fn unsafe_lives_only_in_the_audited_places() {
         ("src/base/no_inherit.rs:", 1 + 1),
         (
             "src/base/procs/windows_direct.rs:",
-            (1 + 8) + (1 + 1) + (1 + 4) + (1 + 3),
+            (1 + 7) + (1 + 1) + (1 + 1) + (1 + 4) + (1 + 3),
         ),
     ];
     for (place, lines) in audited {
@@ -249,6 +249,46 @@ fn crypto_crates_are_pinned_exactly() {
             "{krate} is not pinned with '=': {line}"
         );
     }
+}
+
+/// No engine code reads another process's memory (AV audit item 1: an LSASS open with `PROCESS_VM_READ` is the
+/// classic credential-theft signal to a behaviour engine, even when it fails): none of these names appears
+/// outside a comment in `src`. tools/check-windows-imports.sh checks the built exes' import tables too.
+#[test]
+fn no_code_reads_another_process_memory() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut hits = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            for name in [
+                "PROCESS_VM_READ",
+                "ReadProcessMemory",
+                "NtReadVirtualMemory",
+                "GetModuleFileNameEx",
+            ] {
+                if code.contains(name) {
+                    hits.push(format!("{}:{}: {}", file.display(), n + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{}", hits.join("\n"));
 }
 
 /// The supply-chain policy exists and keeps its teeth: advisories and yanked crates fail, duplicate

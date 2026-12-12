@@ -80,8 +80,10 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   question with a snapshot of every process and split command lines with shell32, about 12 ms of a 20 ms hook
   on a runner. The same module (AV audit item 1, 2026-12-12) holds the process list, `fn list` (one Toolhelp
   snapshot: `CreateToolhelp32Snapshot`, `Process32FirstW`/`NextW`, opening no process), the program file,
-  `fn image_of` (`QueryFullProcessImageNameW` on `read`'s handle, same limited right) and the hard stop, `fn terminate` (`OpenProcess` with
-  `PROCESS_TERMINATE` alone, `TerminateProcess`), each opting in the same way, so sysinfo left the shipped build:
+  `fn image_of` (`QueryFullProcessImageNameW` on `read`'s handle, same limited right), the start time,
+  `fn created_of` (`GetProcessTimes`, shared by `read` and the stop), and the hard stop, `fn terminate`
+  (`OpenProcess` with `PROCESS_TERMINATE` and the limited right only, the start checked on that same handle, then
+  `TerminateProcess`), each opting in the same way, so sysinfo left the shipped build:
   its whole-table reads opened every process, `lsass.exe` included, with `PROCESS_VM_READ`, and its working-folder
   read used `ReadProcessMemory`, which a behaviour engine scores as credential theft (Bitdefender deleted Nomo
   Desktop on the owner's test PC). No `PROCESS_VM_READ` and no `ReadProcessMemory`, ever. `supply_chain.rs` pins

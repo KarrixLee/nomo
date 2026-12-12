@@ -564,7 +564,12 @@ fn stop_running(dir: &Path) -> Result<usize, String> {
 /// then fails with "access denied" (5), and the error names what to quit. One of ours started as administrator
 /// is found but refuses the stop, so it costs the settle wait before that same error.
 #[cfg(windows)]
-fn programs_in(dir: &Path) -> Vec<crate::base::procs::Pid> {
+fn programs_in(
+    dir: &Path,
+) -> Vec<(
+    crate::base::procs::Pid,
+    Option<crate::base::clock::UnixSeconds>,
+)> {
     use crate::base::fsx::dir_id;
     let Some(id) = dir_id(dir) else {
         return Vec::new();
@@ -572,8 +577,8 @@ fn programs_in(dir: &Path) -> Vec<crate::base::procs::Pid> {
     let me = crate::base::procs::Pid::current();
     crate::base::procs::exe_paths(install::is_ours)
         .into_iter()
-        .filter(|(pid, exe)| *pid != me && exe.parent().and_then(dir_id) == Some(id))
-        .map(|(pid, _)| pid)
+        .filter(|(pid, _, exe)| *pid != me && exe.parent().and_then(dir_id) == Some(id))
+        .map(|(pid, started, _)| (pid, started))
         .collect()
 }
 
@@ -584,9 +589,13 @@ fn programs_in(dir: &Path) -> Vec<crate::base::procs::Pid> {
 #[cfg(windows)]
 fn end_programs_in(dir: &Path) -> usize {
     let found = programs_in(dir);
-    for pid in &found {
-        // `false` is a process that exited meanwhile, or another user's: the wait below and the delete decide.
-        let _ = crate::base::procs::terminate(*pid);
+    for (pid, started) in &found {
+        // Only the process listed (its start, read with its path): never one that got its pid since. `false` is
+        // one that exited meanwhile or refused the stop, and one whose start could not be read is left: the wait
+        // below and the delete decide.
+        if let Some(started) = started {
+            let _ = crate::base::procs::terminate_started(*pid, *started);
+        }
     }
     // Still running after the wait: the delete that follows fails on it and says what to quit.
     let _ = crate::desktop::within(SETTLE_TRIES, || programs_in(dir).is_empty());

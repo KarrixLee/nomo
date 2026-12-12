@@ -3,12 +3,12 @@
 # allowlist: every hook starts nomo.exe and the loader maps each one at start, so a new one fails the build. The
 # names come from the PE import table (`llvm-readobj --coff-imports`, from rustup's `llvm-tools`), never from
 # strings in the file: packed data can run into a name (webpki's "...issuingdistributionpointntdll.dll" read as
-# a DLL in #93's run). Delay-loaded imports cost nothing at start, but they have an allowlist too, so a new one
-# shows up here rather than slipping by; one on the list may be absent (sysinfo, which brought shell32, left the
-# shipped build in AV audit item 1). Set LLVM_READOBJ to use another llvm-readobj. An empty import list
+# a DLL in #93's run). Delay-loaded imports cost nothing at start, but their list is exact too, so a new one
+# shows up here rather than slipping by. Set LLVM_READOBJ to use another llvm-readobj. An empty import list
 # fails too, so a broken parse can never pass. The load config's DependentLoadFlags must be 0x800
 # (LOAD_LIBRARY_SEARCH_SYSTEM32, engine/build.rs): static imports come from System32 only, never from beside
 # the exe.
+# Neither exe may import a function that reads another process's memory (ReadProcessMemory and its kin).
 # --desktop: nomo-desktop.exe (NOM-331 ships it), the engine's list plus the tray icon's own DLLs.
 set -eu
 desktop=
@@ -18,14 +18,14 @@ f=$1
 readobj=${LLVM_READOBJ:-$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-readobj}
 
 # The tray icon's user32/gdi32/comctl32/uxtheme/dwmapi belong to nomo-desktop.exe, never here (NOM-338/339).
-# shell32 and oleaut32 came with sysinfo (NOM-321): nomo delay-loads them (engine/build.rs, NOM-349), so a start
-# never maps them, nor the user32, gdi32 and combase they bring. pdh, powrprof and psapi were sysinfo's too, and
-# may now be absent: absence always passes.
+# oleaut32 is windows-result's: nomo delay-loads it (engine/build.rs, NOM-349), so a start never maps it, nor the
+# combase it brings. (shell32 was sysinfo's, delay-loaded too, until sysinfo left the shipped build: AV audit
+# item 1.)
 # Only KnownDLLs may be delay-loaded: the delay-load helper searches beside the exe, which the dependent-load
 # flag is not documented to stop, and a KnownDLL always comes from System32. So pdh and powrprof (sysinfo's
 # too) stay static. dbghelp.dll is no import (std loads it with LoadLibrary only to print a backtrace).
 allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll kernel32.dll ntdll.dll pdh.dll powrprof.dll psapi.dll userenv.dll ws2_32.dll"
-delay_expected="oleaut32.dll shell32.dll"
+delay_expected="oleaut32.dll"
 # Nomo Desktop starts once per sign-in, not per hook: the tray icon's windowing DLLs are fine there, and it
 # links shell32 and oleaut32 statically (no delay-load). msimg32 is muda's: its dark menu-bar painter
 # (platform_impl/windows/dark_menu_bar.rs) calls AlphaBlend, which windows-sys links from msimg32.dll. A tray
@@ -59,10 +59,19 @@ for dll in $got; do
     *) echo "check-windows-imports: $f imports $dll, which is not on the allowlist" >&2; status=1 ;;
   esac
 done
-for dll in $delayed; do
-  case " $delay_expected " in
-    *" $dll "*) ;;
-    *) echo "check-windows-imports: $f delay-loads $dll, which is not on the delay-load list [ $delay_expected ]" >&2; status=1 ;;
+# Sorted the same way as `names`, so one string comparison checks the delay-load list both ways.
+want=$(printf '%s\n' $delay_expected | sed '/^$/d' | sort -u)
+if [ "$delayed" != "$want" ]; then
+  echo "check-windows-imports: $f delay-loads [" $delayed "], expected [" $want "]" >&2
+  status=1
+fi
+# No function that reads another process's memory, or names another process's modules by reading it, is
+# imported, statically or delay-loaded (AV audit item 1: a behaviour engine reads them, on LSASS above all, as
+# credential theft). Symbol names from the same import table.
+for sym in $(printf '%s\n' "$dump" | awk '{ sub(/\r$/, "") } $1 == "Symbol:" { print $2 }' | sort -u); do
+  case "$sym" in
+    ReadProcessMemory|NtReadVirtualMemory|ZwReadVirtualMemory|NtWow64ReadVirtualMemory64|K32GetModuleFileNameExW|GetModuleFileNameExW)
+      echo "check-windows-imports: $f imports $sym, which reads another process's memory" >&2; status=1 ;;
   esac
 done
 flags=$("$readobj" --coff-load-config "$f" | awk '{ sub(/\r$/, "") } $1 == "DependentLoadFlags:" { print $2 }')
