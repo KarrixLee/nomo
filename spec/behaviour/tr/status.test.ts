@@ -8,9 +8,15 @@ const at = (T: number) => ({ NOMO_TEST_NOW_MS: String(T) });
 const PENDING = { url: "http://127.0.0.1:9", pairingId: TEST_PAIRING.pairingId, pcSecret: TEST_PAIRING.pcSecret, qrSecretB64: "AQEBAQEBAQEBAQEBAQEBAQ", createdAt: 1 };
 const pad = (label: string, value: string) => `${label.padEnd(14)}${value}`;
 const cont = (text: string) => `${" ".repeat(14)}${text}`;
-// Windows: the LAN listener binds loopback only and advertises no address (NOM-347), so one calm LAN line.
+// Windows has its own wording for some rows.
 const WINDOWS = process.platform === "win32";
-const LAN_WINDOWS = "not on Windows yet — your phone reaches this computer through the cloud";
+// The LAN rows call a Windows PC "this computer", and there a phone that never arrived most likely met the
+// firewall (NOM-347), which the computer cannot read: it says so as a likelihood.
+const MACHINE = WINDOWS ? "this computer" : "this Mac";
+const NEVER_REACHED = WINDOWS
+  ? ["phone has not reached this computer directly yet — it uses the cloud",
+     "if Local network is on in the app and both are on the same Wi-Fi, Windows Firewall is probably blocking Nomo engine (nomo.exe): allow it on Private networks"]
+  : ["phone has NEVER reached this Mac — LAN has not worked yet on this machine"];
 // Windows: Nomo Desktop starts the helper at sign-in and keeps it running.
 const HELPER_IDLE_WINDOWS = "helper not running — Nomo Desktop starts it at sign-in";
 
@@ -102,7 +108,6 @@ spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history 
     const end = out.findIndex((l, j) => j > i && !l.startsWith(" ".repeat(14)));
     return out.slice(i, end);
   };
-  const lan = (rows: string[]) => (WINDOWS ? [pad("LAN", LAN_WINDOWS)] : rows);
 
   expect(lanRows(await status(sb, [], at(T)))).toEqual([]);
 
@@ -113,12 +118,12 @@ spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history 
     line(10_000, { result: "reject", why: "decrypt" }),
     JSON.stringify({ ts: T, pid: 1, event: "post-failed" }),
   ].join("\n") + "\n");
-  expect(lanRows(await status(sb, [], at(T)))).toEqual(lan([
+  expect(lanRows(await status(sb, [], at(T)))).toEqual([
     pad("LAN", "listening on port 51234 (id abcdef12) since 5m ago"),
-    cont("phone last reached this Mac 30s ago (ping)"),
+    cont(`phone last reached ${MACHINE} 30s ago (ping)`),
     cont("address last advertised 2m ago (2 interfaces)"),
     cont("last request REFUSED 10s ago: decrypt"),
-  ]));
+  ]);
 
   // A refusal older than the last served request is not shown; a bind failure with no bind and no hint.
   sb.write("session-trace.log", [
@@ -126,19 +131,19 @@ spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history 
     line(60_000, { result: "reject", why: "stale" }),
     line(5_000, { result: "ok", op: "frames" }),
   ].join("\n") + "\n");
-  expect(lanRows(await status(sb, [], at(T)))).toEqual(lan([
+  expect(lanRows(await status(sb, [], at(T)))).toEqual([
     pad("LAN", "NOT listening — bind failed 2h ago (EADDRINUSE)"),
-    cont("phone last reached this Mac 5s ago (frames)"),
+    cont(`phone last reached ${MACHINE} 5s ago (frames)`),
     cont("address NEVER advertised — it rides on watchdog POSTs, so this needs an active session"),
-  ]));
+  ]);
 
-  // Advertised but never reached.
-  sb.write("session-trace.log", line(60_000, { result: "hint", hosts: 1 }) + "\n");
-  expect(lanRows(await status(sb, [], at(T)))).toEqual(lan([
+  // Advertised but never reached: a hold's loopback answer-poll is this computer, not the phone.
+  sb.write("session-trace.log", [line(60_000, { result: "hint", hosts: 1 }), line(1_000, { result: "ok", op: "answer-poll" })].join("\n") + "\n");
+  expect(lanRows(await status(sb, [], at(T)))).toEqual([
     pad("LAN", "not listening"),
-    cont("phone has NEVER reached this Mac — LAN has not worked yet on this machine"),
+    ...NEVER_REACHED.map(cont),
     cont("address last advertised 1m ago (1 interface)"),
-  ]));
+  ]);
 });
 
 spec("BS-TR-62", "Claude hooks NOT FIRING after recent transcript activity, and Codex plugin trust read from config.toml", { entries: ["status-cmd"] }, async (sb) => {

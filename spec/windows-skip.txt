@@ -305,18 +305,6 @@ BS-TR-25  two helpers at once (Windows forbids it by design)
 BS-TR-28  two helpers at once (Windows forbids it by design)
 BS-TR-402  two helpers at once (Windows forbids it by design)
 
-# ── LAN (deferred in P-NOM-10: firewall prompt) (9)
-# The LAN listener, frames feed and host hint. LAN on Windows is deferred.
-BS-TR-38  LAN is deferred on Windows
-BS-TR-44  LAN is deferred on Windows
-BS-TR-45  LAN is deferred on Windows
-BS-TR-104  LAN is deferred on Windows
-BS-TR-105  LAN is deferred on Windows
-BS-TR-137  LAN is deferred on Windows
-BS-TR-142  LAN is deferred on Windows
-BS-WDA-42  LAN is deferred on Windows
-BS-WDA-69  LAN is deferred on Windows
-
 # ── Activity folders unverified on Windows (6)
 # On Windows the activity scan reads only the agents whose Windows folders are known (Claude Code, Codex, Antigravity). OpenCode's and Devin's databases and Claude Desktop's agent-mode transcripts are not read there until their Windows folders are verified on a real PC: skipped, never guessed from the Unix layout (NOM-330).
 BS-AD-42  OpenCode activity folder unverified on Windows (NOM-330)

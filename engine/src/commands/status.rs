@@ -499,7 +499,8 @@ struct LanTrace {
     bound: Option<(f64, String, String)>,
     /// Last time this Mac attached its address to a POST: how many interfaces.
     hint: Option<(f64, f64)>,
-    /// Last request the phone actually made to us (THE detection signal), and its op.
+    /// Last request the phone actually made to us (THE detection signal), and its op. A hold's loopback
+    /// `answer-poll` is this computer asking itself, never the phone, so it does not count.
     served: Option<(f64, Option<String>)>,
     /// Last refusal, so a wrong key does not look like silence.
     reject: Option<(f64, Option<String>)>,
@@ -562,9 +563,18 @@ fn parse_lan_trace(raw: &str) -> LanTrace {
             Some("hint") => {
                 out.hint = Some((ts, e.get("hosts").and_then(Value::as_f64).unwrap_or(0.0)));
             }
-            Some("ok") => out.served = Some((ts, text("op"))),
+            Some("ok") if text("op").as_deref() != Some("answer-poll") => {
+                out.served = Some((ts, text("op")));
+            }
             Some("reject") => out.reject = Some((ts, text("why"))),
-            Some("bind-failed") => out.bind_failed = Some((ts, text("why"))),
+            Some("bind-failed") => {
+                let why = text("why");
+                // Windows, not the installed engine: no socket this start, whatever an earlier one bound.
+                if why.as_deref() == Some(crate::lan::listener::LAN_NOT_INSTALLED) {
+                    out.bound = None;
+                }
+                out.bind_failed = Some((ts, why));
+            }
             _ => {}
         }
     }
@@ -576,11 +586,42 @@ fn truthy(s: Option<&String>) -> Option<&str> {
     s.map(String::as_str).filter(|t| !t.is_empty())
 }
 
+/// What the LAN rows call this machine: TypeScript's "this Mac" (Linux included, as 2.5.3 printed it), "this
+/// computer" on Windows.
+const THIS_MACHINE: &str = if cfg!(windows) {
+    "this computer"
+} else {
+    "this Mac"
+};
+
+/// Advertised, never reached. On Windows the likely cause is the firewall: Nomo's socket is allowed only if the
+/// user chose Allow access for private networks, and this computer cannot read its own firewall rules without
+/// admin rights, so it says what it knows (the phone uses the cloud) and what to check, never "blocked" as a
+/// fact (the phone's Local network switch, off by default, looks the same from here).
+const NEVER_REACHED: &[&str] = if cfg!(windows) {
+    &[
+        "phone has not reached this computer directly yet — it uses the cloud",
+        "if Local network is on in the app and both are on the same Wi-Fi, Windows Firewall is probably blocking Nomo engine (nomo.exe): allow it on Private networks",
+    ]
+} else {
+    &["phone has NEVER reached this Mac — LAN has not worked yet on this machine"]
+};
+
+/// A Windows helper that is not the installed engine never opens the LAN socket (`lan::listener::refuse_bind`).
+const NOT_INSTALLED: &str = "not listening — a direct connection needs Nomo Desktop installed and up to date; your phone uses the cloud";
+
 /// `renderLanTrace`: the LAN rows; empty when this machine has no LAN history at all (LAN is opt-in on
 /// the phone). `served` is the number this exists for: the phone's own arrival, stamped by us.
 fn render_lan_trace(s: &LanTrace, now: f64) -> Vec<String> {
     if s.bound.is_none() && s.hint.is_none() && s.served.is_none() && s.bind_failed.is_none() {
         return Vec::new();
+    }
+    if s.bound.is_none()
+        && let Some((_, Some(why))) = &s.bind_failed
+        && why == crate::lan::listener::LAN_NOT_INSTALLED
+    {
+        // Nothing listens, so nothing was advertised or reached: one line that says why.
+        return vec![NOT_INSTALLED.to_owned()];
     }
     let mut lines = Vec::new();
     if let Some((ts, port, lid)) = &s.bound {
@@ -601,13 +642,11 @@ fn render_lan_trace(s: &LanTrace, now: f64) -> Vec<String> {
     if let Some((ts, op)) = &s.served {
         let op = truthy(op.as_ref()).map_or(String::new(), |o| format!(" ({o})"));
         lines.push(format!(
-            "phone last reached this Mac {}{op}",
+            "phone last reached {THIS_MACHINE} {}{op}",
             human_age(now - ts)
         ));
     } else if s.hint.is_some() {
-        lines.push(
-            "phone has NEVER reached this Mac — LAN has not worked yet on this machine".to_owned(),
-        );
+        lines.extend(NEVER_REACHED.iter().map(|l| (*l).to_owned()));
     }
     if let Some((ts, hosts)) = s.hint {
         let plural = if hosts.total_cmp(&1.0).is_eq() {
@@ -1500,11 +1539,6 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
     Some(parts.join(" · "))
 }
 
-/// The LAN row on Windows, whatever the trace holds: the listener binds loopback only there until the LAN
-/// slice (NOM-347, `lan/listener.rs`).
-const LAN_NOT_ON_WINDOWS: &str =
-    "not on Windows yet — your phone reaches this computer through the cloud";
-
 /// The Delivery row's helper half on Windows when it is not running: Nomo Desktop keeps it running there.
 const HELPER_IDLE_ON_WINDOWS: &str = "helper not running — Nomo Desktop starts it at sign-in";
 
@@ -1574,14 +1608,10 @@ fn push_paired_rows<E: EnvLookup>(
         out.push(row("Outbox", &format!("on, {waiting} waiting{oldest}")));
     }
 
-    // LAN, from the trace the listener already writes; silent with no LAN history. Windows: the listener
-    // binds loopback only (no firewall prompt) and advertises no address (NOM-347), so its rows would only
-    // read as alarms: one calm line instead.
+    // LAN, from the trace the listener already writes; silent with no LAN history (on Windows the listener
+    // binds only once the pairing is keyed, NOM-347).
     let trace = fsx::read_limited(&paths.session_trace(), TRACE_READ_LIMIT).unwrap_or_default();
-    let mut lan = render_lan_trace(&parse_lan_trace(&trace), now);
-    if cfg!(windows) && !lan.is_empty() {
-        lan = vec![LAN_NOT_ON_WINDOWS.to_owned()];
-    }
+    let lan = render_lan_trace(&parse_lan_trace(&trace), now);
     if let Some((first, rest)) = lan.split_first() {
         out.push(row("LAN", first));
         out.extend(rest.iter().map(|l| cont(l)));

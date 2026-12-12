@@ -563,10 +563,14 @@ async function oldFilesAreRead(m: Machine, copy: string) {
   const gone = new Set([
     // NOM-289: Cursor phone approvals, so the "Cursor sessions are read-only" hint is gone.
     "              → run /nomo-cc:approvals on (in Claude Code — Cursor sessions are read-only)",
+    // NOM-347 (2.5.8): a hold's loopback answer-poll is this computer asking itself, never the phone.
+    "              phone last reached this Mac N ago (answer-poll)",
   ]);
   const added = new Set([
     // NOM-292: the Cursor Questions row (the sandbox has no Cursor app data).
     "  Questions   unavailable (Cursor's app data not found)",
+    // NOM-347 (2.5.8): with the answer-polls no longer counted, this sandbox's phone never came over LAN.
+    "              phone has NEVER reached this Mac — LAN has not worked yet on this machine",
   ]);
   // NOM-307 (2.5.8): the Usage row (the sandbox has no agy, so it says "not read yet").
   const newRow = /^(Engine|Usage)\s/;

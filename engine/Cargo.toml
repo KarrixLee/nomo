@@ -292,7 +292,12 @@ winreg = { version = "=0.56.0", default-features = false }
 # `Win32_System_JobObjects`; kernel32 again). It replaces process-wrap, which started the child suspended and
 # resumed it after a snapshot of every thread on the computer (the start of process hollowing, to a behaviour
 # engine); process-wrap and the futures crates it named leave the Windows build.
-windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_Threading", "Wdk_System_Threading"] }
+# NOM-347 (LAN on Windows): the adapters' IPv4 addresses and prefixes for the LAN host hint and the listener's
+# attached-subnet check, from `GetAdaptersAddresses` in the same audited module. Type declarations only
+# (`Win32_NetworkManagement_IpHelper`, `_Ndis`, `Win32_Networking_WinSock`) plus `LoadLibraryExW`/`GetProcAddress`
+# (`Win32_System_LibraryLoader`, kernel32): iphlpapi.dll is loaded in the helper only, from System32, so it is
+# no static import and no hook start maps it.
+windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Wdk_System_Threading"] }
 # The usage collector reads its child's output pipes as tokio reads a child's pipes on Windows (a blocking-pool
 # read): `tokio::fs::File` over the pipe handle. A feature of the tokio already in the tree, Windows only.
 tokio = { version = "1", default-features = false, features = ["fs"] }

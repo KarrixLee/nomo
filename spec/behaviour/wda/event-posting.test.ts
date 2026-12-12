@@ -100,7 +100,8 @@ spec("BS-WDA-42", "the sealed LAN host hint rides the first delivered POST only,
     return { status: 500, json: { error: "boom" } };
   });
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "bridge,activity,presence", NOMO_POLL_MS: "100" } });
-  await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json (listener bound)" });
+  // Windows opens the LAN socket only once the mark is gone (NOM-347): the sweep after s0's 2xx, before s1's.
+  if (process.platform !== "win32") await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json (listener bound)" });
   const reap = async (id: string) => {
     sb.record(id, { pid: await sb.deadPid() });
     await sb.waitFor(() => !sb.file(`sessions/${id}.json`).exists, { what: `${id} reaped` });

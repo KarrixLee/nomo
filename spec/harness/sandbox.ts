@@ -857,6 +857,8 @@ function windowsEnv(root: string, home: string): Env {
     LOCALAPPDATA: join(home, "AppData", "Local"),
     TEMP: join(root, "tmp"),
     TMP: join(root, "tmp"),
+    // The helper here runs from the checkout, not as the installed engine, which alone opens the LAN socket.
+    NOMO_TEST_LAN_ANY_EXE: "1",
   };
 }
 
