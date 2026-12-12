@@ -98,7 +98,9 @@ pub fn process(pid: Pid) -> Option<Proc> {
     platform::process(pid)
 }
 
-/// Every process the kernel lists, read one by one; a process that exits mid-scan is simply absent.
+/// Every process the kernel lists, read one by one; a process that exits mid-scan is simply absent. Unix only:
+/// nothing in the engine asks it, and on Windows it would open every process (AV audit item 1).
+#[cfg(unix)]
 pub fn all_processes() -> Vec<Proc> {
     platform::all_processes()
 }
@@ -234,11 +236,13 @@ pub fn all_command_lines() -> Vec<(Pid, String)> {
     platform::all_command_lines()
 }
 
-/// The program file of every process whose image can be read, from one pass over the table. Windows only:
-/// setup's uninstall stops what runs from the install folder before it deletes the files.
+/// The start time and program file of each of this user's processes whose program's file name `named` accepts
+/// (the start for [`terminate_started`]), from one pass
+/// over the process list that opens only the processes so named. Windows only: setup's uninstall stops what runs
+/// from the install folder before it deletes the files.
 #[cfg(windows)]
-pub fn all_exe_paths() -> Vec<(Pid, PathBuf)> {
-    platform::all_exe_paths()
+pub fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, Option<UnixSeconds>, PathBuf)> {
+    platform::exe_paths(named)
 }
 
 /// [`all_command_lines`] restricted to the processes with a controlling terminal ([`Proc::tty`] set), for
@@ -249,7 +253,8 @@ pub fn terminal_command_lines() -> Vec<(Pid, String)> {
     platform::terminal_command_lines()
 }
 
-/// The working directory, `None` when unreadable (another user's process, or gone).
+/// The working directory, `None` when unreadable (another user's process, or gone). Always `None` on Windows,
+/// where it lives only in the other process's memory, which Nomo never reads.
 pub fn cwd(pid: Pid) -> Option<PathBuf> {
     platform::cwd(pid)
 }
@@ -279,13 +284,28 @@ pub fn terminate(pid: Pid) -> bool {
     rustix::process::kill_process(target, rustix::process::Signal::TERM).is_ok()
 }
 
-/// [`terminate`] on Windows: a HARD stop (`taskkill /F`), true when it was carried out. Windows has no
+/// [`terminate`] on Windows: a HARD stop (`TerminateProcess`, in-process), true when it was carried out. Windows has no
 /// SIGTERM, so the process gets no shutdown of its own: a caller that can ask it to stop first does, and
 /// calls this only as the fallback after a grace period (NOM-328 builds the asking for the helper). Never
 /// the idle or System process.
 #[cfg(windows)]
 pub fn terminate(pid: Pid) -> bool {
     platform::terminate(pid)
+}
+
+/// [`terminate`], only while `pid` still runs the process that started at `started` (never one that got the
+/// pid since). Windows checks the start on the very handle the stop goes through, so nothing can take the pid
+/// in between; Unix checks it right before `kill(2)`.
+// ponytail: Unix keeps a check-then-signal gap of microseconds; a pidfd (Linux only) would close it.
+pub fn terminate_started(pid: Pid, started: UnixSeconds) -> bool {
+    #[cfg(windows)]
+    {
+        platform::terminate_started(pid, started)
+    }
+    #[cfg(unix)]
+    {
+        process(pid).and_then(|p| p.started_at) == Some(started) && terminate(pid)
+    }
 }
 
 /// The redaction mark a redacted command-line token becomes (`REDACTED`).
@@ -422,7 +442,7 @@ pub fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
 }
 
 /// [`ancestors`] of `pid`, each with its [`command_line`] (`pidAncestors` + `pidCommand`): who invoked a
-/// hook. One call so Windows can read it in two snapshots in all instead of two per hop.
+/// hook. One call so Windows reads each hop once, its command line with its facts.
 #[cfg(windows)]
 pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
     platform::ancestor_commands(pid, max_depth)
@@ -437,7 +457,7 @@ pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>
 }
 
 /// [`ancestors`] of `pid`, each with its [`command_line`] (`pidAncestors` + `pidCommand`): who invoked a
-/// hook. One call so Windows can read it in two snapshots in all instead of two per hop.
+/// hook. One call so Windows reads each hop once, its command line with its facts.
 #[cfg(unix)]
 pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
     ancestors(pid, max_depth)

@@ -83,21 +83,17 @@ fn main() {
     // only. tools/check-windows-imports.sh reads it back from the load config.
     //
     // `nomo` only: every hook starts it, and the loader maps each static import at every start, with what that
-    // DLL imports in turn (shell32 brings user32, gdi32 and imm32; oleaut32 brings combase). Both are there for
-    // sysinfo: shell32 for the `CommandLineToArgvW` its command-line refresh calls (which the engine never asks
-    // for since NOM-374: base/procs/windows_direct.rs reads command lines itself), oleaut32 for windows-result's
-    // rich error text (`GetErrorInfo`, which an HRESULT error path can still call).
-    // Delay-loaded, each maps on its first call instead (NOM-343's runner measurement: 13.1 -> 8.3 ms per
-    // start). Only these two, because both are KnownDLLs: Windows maps them from System32 whatever the
-    // search path. The delay-load helper loads with `LoadLibraryExA(name, NULL, 0)`, and the dependent-load
+    // DLL imports in turn (oleaut32 brings combase). oleaut32 is there for windows-result's rich error text
+    // (`GetErrorInfo`, which an HRESULT error path can still call). Delay-loaded, it maps on its first call
+    // instead (NOM-343's runner measurement: 13.1 -> 8.3 ms per start, with shell32, which sysinfo's
+    // `CommandLineToArgvW` brought until sysinfo left the shipped build in AV audit item 1: the linker reported
+    // it unused, LNK4199). Only a KnownDLL, which Windows maps from System32 whatever the search path. The delay-load helper loads with `LoadLibraryExA(name, NULL, 0)`, and the dependent-load
     // flag is not documented to cover it, so a delay-loaded pdh or powrprof could be picked up beside the
     // exe: those two stay static. `delayimp.lib` is MSVC's delay-load helper. Nomo Desktop starts once per
     // sign-in and delay-loads nothing. tools/check-windows-imports.sh expects exactly this list.
     if target("CARGO_CFG_TARGET_OS") == "windows" && target("CARGO_CFG_TARGET_ENV") == "msvc" {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
-        for dll in ["shell32.dll", "oleaut32.dll"] {
-            println!("cargo:rustc-link-arg-bin=nomo=/DELAYLOAD:{dll}");
-        }
+        println!("cargo:rustc-link-arg-bin=nomo=/DELAYLOAD:oleaut32.dll");
         println!("cargo:rustc-link-arg-bin=nomo=delayimp.lib");
         // Nomo Desktop only (NOM-339): its manifest makes it per-monitor DPI aware, so Windows hands its tray
         // icon the glyph frame for the screen's scaling (24 px at 150%, 32 px at 200%) instead of stretching the

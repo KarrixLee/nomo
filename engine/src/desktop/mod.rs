@@ -213,7 +213,7 @@ fn take_over(_paths: &StatePaths, lock: File, older: Option<Pid>) -> Result<File
 }
 
 /// Windows (NOM-328): ask with `companion.stop` (the companion quits when it sees it,
-/// [`exit_when_asked_to_stop`]); stop hard (`taskkill /F`) only a companion still running after
+/// [`exit_when_asked_to_stop`]); stop hard (`TerminateProcess`) only a companion still running after
 /// [`ownership::STOP_GRACE`]. Safe even then: a companion holds a lock and nothing else.
 #[cfg(windows)]
 fn take_over(paths: &StatePaths, lock: File, older: Option<Pid>) -> Result<File, NoClaim> {

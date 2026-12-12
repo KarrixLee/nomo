@@ -78,10 +78,18 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   on every path), each with its `SAFETY` argument, every write into a local whose exact size is passed, every
   answer decoded by safe code that checks each offset against the bytes written. sysinfo answered a one-pid
   question with a snapshot of every process and split command lines with shell32, about 12 ms of a 20 ms hook
-  on a runner; the whole table still comes from sysinfo. The same module holds one more opt-in (the AV audit of
-  2026-12-12): `fn own_token_elevated`, one block, `GetTokenInformation(TokenElevation)` on our own token's
-  pseudo-handle, which replaced a write-access open of `HKLM\SOFTWARE` as the elevation probe (behaviour engines
-  score that open). `supply_chain.rs` pins each place's block count.
+  on a runner. The same module (AV audit item 1, 2026-12-12) holds the process list, `fn list` (one Toolhelp
+  snapshot: `CreateToolhelp32Snapshot`, `Process32FirstW`/`NextW`, opening no process), the program file,
+  `fn image_of` (`QueryFullProcessImageNameW` on `read`'s handle, same limited right), the start time,
+  `fn created_of` (`GetProcessTimes`, shared by `read` and the stop), and the hard stop, `fn terminate`
+  (`OpenProcess` with `PROCESS_TERMINATE` and the limited right only, the start checked on that same handle, then
+  `TerminateProcess`), each opting in the same way, so sysinfo left the shipped build:
+  its whole-table reads opened every process, `lsass.exe` included, with `PROCESS_VM_READ`, and its working-folder
+  read used `ReadProcessMemory`, which a behaviour engine scores as credential theft (Bitdefender deleted Nomo
+  Desktop on the owner's test PC). No `PROCESS_VM_READ` and no `ReadProcessMemory`, ever. It also holds
+  `fn own_token_elevated`, one block, `GetTokenInformation(TokenElevation)` on our own token's pseudo-handle, which
+  replaced a write-access open of `HKLM\SOFTWARE` as the elevation probe (behaviour engines score that open).
+  `supply_chain.rs` pins each place's block count.
   Nowhere else, ever.
 - **No clever macros, trait gymnastics or generic layers with one user.** Boring and obvious wins.
 
