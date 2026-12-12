@@ -671,6 +671,27 @@ pub fn read_suffix(path: &Path, max_bytes: usize) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Everything from byte `start` to the end of a file (from 0 when the file is now shorter), UTF-8 decoded
+/// with replacement characters; `None`, unread, when more than `max_bytes` follow `start`. For "what was
+/// appended since": a row that began after `start` is read whole, however long, within the cap.
+///
+/// # Errors
+///
+/// The I/O error when the file cannot be opened, measured or read.
+pub fn read_from(path: &Path, start: u64, max_bytes: usize) -> io::Result<Option<String>> {
+    let mut file = open_regular(path, Links::Follow)?;
+    let size = file.metadata()?.len();
+    let start = if start > size { 0 } else { start };
+    let want = size - start;
+    if want > u64::try_from(max_bytes).unwrap_or(u64::MAX) {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::with_capacity(usize::try_from(want).unwrap_or(0));
+    file.take(want).read_to_end(&mut buf)?;
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
 /// Up to `max_bytes` from the start of a STATE file (under `CC_DIR`): never through a link, never a
 /// FIFO or device (`readFileNoFollow`), UTF-8 decoded with replacement characters. A larger file is not an
 /// error: its first `max_bytes` come back, so a caller can tell "oversized" from "unreadable".

@@ -13,6 +13,8 @@ use serde_json::Value;
 use crate::base::json::{JsonObject, set_key};
 use crate::base::jsstr::{utf16_len, utf16_prefix};
 
+use super::card::is_shell_tool;
+
 /// A grant literal's cap (UTF-16 units, ellipsis included).
 const GRANT_LITERAL_MAX: usize = 80;
 /// The whole grant's cap; past it the grant collapses to `similar` rather than understate itself.
@@ -84,10 +86,6 @@ pub fn folders_grant(dirs: &[&str], home: &str) -> String {
         [one] => grant_entry("dir", Some(&tilde_path(one, home))),
         many => grant_entry("dirs", Some(&many.len().to_string())),
     }
-}
-
-fn is_shell_tool(tool: &str) -> bool {
-    matches!(tool, "Bash" | "shell" | "local_shell")
 }
 
 fn is_edit_tool(tool: &str) -> bool {
@@ -281,6 +279,7 @@ mod tests {
         };
         assert_eq!(r("Bash", "git status"), "exact");
         assert_eq!(r("Bash", "npm run *"), "cmd:npm run *");
+        assert_eq!(r("PowerShell", "Get-ChildItem:*"), "cmd:Get-ChildItem");
         assert_eq!(r("WebFetch", "domain:x.dev"), "domain:x.dev");
         assert_eq!(r("Edit", "src/**"), "edit:src/**");
         assert_eq!(r("Read", "x"), "similar");
