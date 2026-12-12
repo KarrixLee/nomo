@@ -120,6 +120,13 @@ pub enum Trace<'a> {
     },
     LocalAnswer {
         seq: u32,
+        /// `tool-result`: the call's own result in the transcript ([`local_answer::ToolResultProbe`]).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        via: Option<&'a str>,
+    },
+    /// The terminal-answer watch found this prompt's call waiting (`seq` 0: before the card went up).
+    LocalAnswerWatch {
+        seq: u32,
     },
     Giveup {
         #[serde(skip_serializing_if = "Option::is_none")]

@@ -99,6 +99,58 @@ spec("BS-HD-86", "a local answer exits local-answer, then writes its withdraw li
   }
 });
 
+spec("BS-HD-430", "any Claude tool answered in the terminal: once ITS call's result is in the transcript the hold exits local-answer via tool-result and withdraws the card (Windows never ends the hook, device pass 2026-12-12)", { timeoutMs: 30_000 }, async (sb) => {
+  sb.relay.on("POST /v1/cc/decision/resolve", { json: { ok: true } });
+  attentionRecord(sb);
+  const input = { command: "Set-Content test.txt hello", description: "Create test.txt" };
+  // The transcript's key order is not the hook's: the call is matched by name and input, not by bytes.
+  const toolUse = { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_ps", name: "PowerShell", input: { description: input.description, command: input.command } }] } };
+  const result = (id: string) => ({ type: "user", message: { role: "user", content: [{ tool_use_id: id, type: "tool_result", content: "" }] } });
+  const transcript = sb.claudeTranscript([{ type: "user", message: { role: "user", content: "create test.txt" } }, toolUse], "ps");
+  const stdin = { session_id: "s1", hook_event_name: "PermissionRequest", tool_name: "PowerShell", tool_input: input, permission_mode: "default", transcript_path: transcript };
+  const hold = sb.start("cc-permission", { stdin, env: FAST, timeoutMs: 20_000 });
+  await sb.relay.waitFor("GET /v1/cc/decision/:id", { count: 2 });
+  // Another call's result is not this prompt's answer.
+  appendFileSync(transcript, `${JSON.stringify(result("toolu_other"))}\n`);
+  await sb.relay.waitFor("GET /v1/cc/decision/:id", { count: 5 });
+  expect(linesOf(sb, hold.pid).some((t) => t.event === "exit")).toBe(false);
+  const answeredAt = Date.now();
+  appendFileSync(transcript, `${JSON.stringify(result("toolu_ps"))}\n`);
+  const r = await hold.done;
+
+  expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+  expect(Date.now() - answeredAt).toBeLessThan(4_500);
+  const mine = linesOf(sb, hold.pid);
+  expect(mine.find((t) => t.event === "local-answer-watch")).toEqual({ ts: expect.any(Number), pid: hold.pid, event: "local-answer-watch", seq: 0 });
+  expect(mine.find((t) => t.event === "local-answer")).toMatchObject({ via: "tool-result" });
+  const exit = mine.findIndex((t) => t.event === "exit");
+  expect(mine[exit]).toEqual({ ts: expect.any(Number), pid: hold.pid, event: "exit", reason: "local-answer" });
+  expect(mine.find((t) => t.event === "withdraw")).toEqual({ ts: expect.any(Number), pid: hold.pid, event: "withdraw", reason: "local-answer", resolveSent: true, status: 200 });
+  const posted = sb.relay.find("POST /v1/cc/decision")[0]!.json;
+  expect(sb.relay.find("POST /v1/cc/decision/resolve").map((q) => q.json)).toEqual([{ requestId: posted.requestId }]);
+  expect(sb.file("sessions/s1.json").json()).toMatchObject({ op: "update", prio: 0, lastEvent: "working" });
+});
+
+spec("BS-HD-431", "at production cadence a terminal answer's tool result ends the hold between poll rounds: within ~1 s, not the next ~3.4 s round", { timeoutMs: 30_000 }, async (sb) => {
+  sb.relay.on("POST /v1/cc/decision/resolve", { json: { ok: true } });
+  attentionRecord(sb);
+  const input = { command: "Set-Content test.txt hello" };
+  const toolUse = { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_ps", name: "PowerShell", input }] } };
+  const result = { type: "user", message: { role: "user", content: [{ tool_use_id: "toolu_ps", type: "tool_result", content: "" }] } };
+  const transcript = sb.claudeTranscript([toolUse], "ps-fast");
+  const stdin = { session_id: "s1", hook_event_name: "PermissionRequest", tool_name: "PowerShell", tool_input: input, permission_mode: "default", transcript_path: transcript };
+  const hold = sb.start("cc-permission", { stdin, timeoutMs: 25_000 });
+  await sb.relay.waitFor("GET /v1/cc/decision/:id", { timeoutMs: 15_000 });
+  const answeredAt = Date.now();
+  appendFileSync(transcript, `${JSON.stringify(result)}\n`);
+  const r = await hold.done;
+
+  expect([r.exitCode, r.stdout]).toEqual([0, ""]);
+  expect(Date.now() - answeredAt).toBeLessThan(1_800);
+  expect(sb.relay.find("GET /v1/cc/decision/:id")).toHaveLength(1);
+  expect(linesOf(sb, hold.pid).find((t) => t.event === "withdraw")).toMatchObject({ reason: "local-answer", resolveSent: true, status: 200 });
+});
+
 spec("BS-HD-87", "a signal between the two POST attempts sends no retry and withdraws the card the first attempt may have put up", async (sb) => {
   let hold: Proc | undefined;
   // Production cadence: the retry is due 1 s after a fast failure; the signal lands inside that pause.
