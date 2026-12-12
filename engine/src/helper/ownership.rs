@@ -371,11 +371,13 @@ pub async fn claim_single_instance(
 ) -> Option<InstanceClaim> {
     let me = Pid::current();
     let deadline = tokio::time::Instant::now() + TAKEOVER_WAIT;
+    let mut replaced = None;
     while let Some(holder) = read_pidfile(pidfile_path).filter(|h| h.pid != me && holder_is_live(h))
     {
         if keeps_slot(&holder, from_desktop) {
             return None;
         }
+        replaced = Some(holder.pid);
         if tokio::time::Instant::now() >= deadline {
             break;
         }
@@ -398,6 +400,7 @@ pub async fn claim_single_instance(
     Some(InstanceClaim {
         _lock: lock,
         lock_problem,
+        replaced,
     })
 }
 
@@ -414,6 +417,9 @@ pub struct InstanceClaim {
     /// keeps one helper; only Nomo Desktop's wait loses its signal, and it then wakes on the state folder's
     /// doorbell instead of the lock.
     pub lock_problem: Option<String>,
+    /// The live helper this claim waited out (asked to stop, or found still releasing), for the start-up
+    /// trace; `None` when the slot was free.
+    pub replaced: Option<Pid>,
 }
 
 /// `watchdog.lock`, beside the pidfile.
@@ -753,6 +759,7 @@ pub async fn claim_single_instance(
             return Some(InstanceClaim {
                 _lock: Some(lock),
                 lock_problem: None,
+                replaced: None,
             });
         }
         Err(std::fs::TryLockError::WouldBlock) => {}
@@ -771,6 +778,7 @@ pub async fn claim_single_instance(
         FolderWatch::new(root, Files::FolderOnly, move || bell.notify_one())
     });
     write_own_pidfile(pidfile_path, from_desktop).ok()?;
+    let replaced = holder.as_ref().map(|h| h.pid);
     let request = holder.map(|h| StopRequest::send(stop_request_path(pidfile_path), h.pid));
     let (tell, held) = tokio::sync::oneshot::channel();
     let ours = lock_in_thread(lock, move || {
@@ -813,6 +821,7 @@ pub async fn claim_single_instance(
     Some(InstanceClaim {
         _lock: None,
         lock_problem: None,
+        replaced,
     })
 }
 
