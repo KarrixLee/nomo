@@ -88,7 +88,6 @@ fn a_claude_hold_whose_parent_dies_withdraws_its_card() {
     .unwrap();
     let mut parent = sandbox
         .nomo_under_cmd("cc-permission")
-        .env("NOMO_HOLD_POLL_MS", "300")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -101,10 +100,11 @@ fn a_claude_hold_whose_parent_dies_withdraws_its_card() {
         .write_all(br#"{"session_id":"s1","hook_event_name":"PermissionRequest","tool_name":"PowerShell","tool_input":{"command":"Set-Content test.txt hello"},"permission_mode":"default"}"#)
         .unwrap(); // dropped here: the hold reads its stdin to the end
 
-    // The hold is polling: its parent is still there, so it keeps the card.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut polls = 0;
-    while polls < 3 {
+    // The hold is polling: its parent is still there, so it keeps the card. Production cadence (~3.4 s a round):
+    // `cargo test` builds a release-kind engine, which ignores the `NOMO_HOLD_POLL_MS` seam (NOM-389).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut polls = 0_usize;
+    while polls < 2 {
         let seen = rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("the hold never polled");
@@ -126,11 +126,6 @@ fn a_claude_hold_whose_parent_dies_withdraws_its_card() {
             break killed.elapsed();
         }
     };
-    assert!(
-        resolved < Duration::from_secs(3),
-        "withdrawn {resolved:?} after the parent died"
-    );
-
     let trace_path = cc.join("permission-trace.log");
     let ended = Instant::now() + Duration::from_secs(10);
     let trace = loop {
@@ -140,6 +135,11 @@ fn a_claude_hold_whose_parent_dies_withdraws_its_card() {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    // Checked once per poll round: within one round (3 s + up to 350 ms jitter) plus the resolve POST.
+    assert!(
+        resolved < Duration::from_secs(5),
+        "withdrawn {resolved:?} after the parent died:\n{trace}"
+    );
     for event in [
         r#""event":"exit","reason":"abandoned""#,
         r#""event":"withdraw","reason":"abandoned""#,
