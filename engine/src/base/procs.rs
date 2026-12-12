@@ -34,7 +34,7 @@ use windows as platform;
 
 use std::path::PathBuf;
 
-use super::clock::UnixSeconds;
+use super::clock::{Clock, UnixMillis, UnixSeconds};
 use super::jsstr::js_trim;
 
 /// A process id. Distinct from every other integer in the engine.
@@ -96,6 +96,19 @@ pub const THIS_USER: u32 = 0;
 /// The facts for `pid`, or `None` when no such process exists (or it vanished while being read).
 pub fn process(pid: Pid) -> Option<Proc> {
     platform::process(pid)
+}
+
+/// How long ago this process started, in ms: the kernel's start time against the real clock (never the
+/// `NOMO_TEST_NOW_MS` seam, the kernel's clock is real). For start-up traces only (one read per call). The
+/// start time is whole seconds, so this reads up to 1 s high. `None` when the start time cannot be read.
+pub fn this_process_age_ms() -> Option<u64> {
+    let started = process(Pid::current())?.started_at?;
+    Some(age_ms(started, Clock::real().now()))
+}
+
+/// `now - started` in ms, 0 when the clock reads before the start (a clock step back).
+fn age_ms(started: UnixSeconds, now: UnixMillis) -> u64 {
+    u64::try_from(now.0.saturating_sub(started.0.saturating_mul(1000))).unwrap_or(0)
 }
 
 /// Every process the kernel lists, read one by one; a process that exits mid-scan is simply absent. Unix only:
@@ -573,6 +586,16 @@ fn cmdline_text(raw: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_age_is_now_minus_the_start_never_negative() {
+        let started = UnixSeconds(1_800_000_000);
+        assert_eq!(age_ms(started, UnixMillis(1_800_000_028_250)), 28_250);
+        assert_eq!(age_ms(started, UnixMillis(1_800_000_000_000)), 0);
+        assert_eq!(age_ms(started, UnixMillis(1_799_999_999_000)), 0);
+        // This test process started moments ago (well under an hour, whatever the runner).
+        assert!(this_process_age_ms().is_some_and(|ms| ms < 3_600_000));
+    }
 
     #[cfg(unix)] // Windows: procs/windows.rs `this_process_and_its_parent`
     #[test]

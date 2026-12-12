@@ -15,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::ids;
-use crate::base::fsx::retry_while_in_use;
+use crate::base::fsx::{retry_while_in_use, retry_while_shared};
 
 /// What is installed, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,11 +126,13 @@ pub fn install_staged(
     companion: Source<'_>,
     stamp: &str,
 ) -> io::Result<Staged> {
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).map_err(|e| failed("making the install folder", &e, false))?;
     let old_stamp = installed_build(dir);
     if old_stamp.as_deref() == Some(stamp) {
         match std::fs::remove_file(dir.join(STAMP_FILE)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(failed(&format!("removing the old {STAMP_FILE}"), &e, false));
+            }
             _ => {}
         }
     }
@@ -150,7 +152,7 @@ pub fn install_staged(
             Err(e) => {
                 return Err(match staged.roll_back() {
                     Ok(()) => e,
-                    Err(back) => io::Error::new(e.kind(), format!("{e}; {back}")),
+                    Err(back) => with_roll_back(&e, &back),
                 });
             }
         }
@@ -196,9 +198,10 @@ impl Staged {
             stamp.as_bytes(),
             None,
         ) {
+            let e = failed(&format!("writing {STAMP_FILE}"), &e, false);
             return Err(match self.roll_back() {
                 Ok(()) => e,
-                Err(back) => io::Error::new(e.kind(), format!("{e}; {back}")),
+                Err(back) => with_roll_back(&e, &back),
             });
         }
         prune_old_copies(&self.installed.dir);
@@ -415,13 +418,53 @@ fn aside_name(dest: &Path) -> PathBuf {
     PathBuf::from(old)
 }
 
+/// What an install that failed with `ACCESS_DENIED` writing one of the programs adds on Windows: on the owner's PC
+/// (2026-12-13) it was the antivirus refusing the copy, which took an hour to find from the bare error.
+const ACCESS_DENIED_HINT: &str =
+    ". An antivirus may be blocking Nomo's files. Check its notifications.";
+
+/// `e` with the install `step` that failed in front (`copying nomo.exe into place as nomo.exe.new: Access is
+/// denied. (os error 5)`), its kind kept and its OS code in the text. `exe`: the step writes one of the programs,
+/// where `ACCESS_DENIED` on Windows gets [`ACCESS_DENIED_HINT`].
+fn failed(step: &str, e: &io::Error, exe: bool) -> io::Error {
+    io::Error::new(e.kind(), format!("{step}: {e}{}", hint(e, exe)))
+}
+
+/// `e`, then the roll-back that failed after it, with `e`'s [`ACCESS_DENIED_HINT`] (if any) moved to the very end.
+fn with_roll_back(e: &io::Error, back: &io::Error) -> io::Error {
+    let e_text = e.to_string();
+    let (text, hint) = e_text
+        .strip_suffix(ACCESS_DENIED_HINT)
+        .map_or((e_text.as_str(), ""), |text| (text, ACCESS_DENIED_HINT));
+    io::Error::new(e.kind(), format!("{text}; {back}{hint}"))
+}
+
+/// [`ACCESS_DENIED_HINT`] for `e` when it applies (see [`failed`]), else nothing.
+fn hint(e: &io::Error, exe: bool) -> &'static str {
+    if exe && cfg!(windows) && e.raw_os_error() == Some(5) {
+        ACCESS_DENIED_HINT
+    } else {
+        ""
+    }
+}
+
 /// Put `src` at `dest`: copy to `<dest>.new`, check it ([`Source::sha256`]), rename the current `dest` aside,
-/// rename the copy in.
+/// rename the copy in. Each error names its step and file ([`failed`]).
 fn place(src: Source<'_>, dest: &Path) -> io::Result<Placed> {
+    let name = dest
+        .file_name()
+        .unwrap_or(dest.as_os_str())
+        .to_string_lossy();
     let in_place = match src.sha256 {
         // Checked: only the copy in the folder counts, never the source being "the same" as it.
         Some(want) => has_sha256(dest, want),
-        None => same_bytes(src.path, dest)?,
+        None => same_bytes(src.path, dest).map_err(|e| {
+            failed(
+                &format!("comparing {name} with the copy already installed"),
+                &e,
+                false,
+            )
+        })?,
     };
     if in_place {
         return Ok(Placed::Unchanged);
@@ -429,10 +472,16 @@ fn place(src: Source<'_>, dest: &Path) -> io::Result<Placed> {
     let mut new = dest.as_os_str().to_owned();
     new.push(NEW_MARK);
     let new = PathBuf::from(new);
-    if let Err(e) = std::fs::copy(src.path, &new) {
+    // Tried again while a scanner holds the fresh `.new`, but never after an `ACCESS_DENIED`: on a copy that is
+    // the antivirus refusing it, and each try is another notification.
+    if let Err(e) = retry_while_shared(|| std::fs::copy(src.path, &new)) {
         // A copy that failed part way (a full disk) leaves no half file behind.
         let _ = std::fs::remove_file(&new);
-        return Err(e);
+        return Err(failed(
+            &format!("copying {name} into place as {name}{NEW_MARK}"),
+            &e,
+            true,
+        ));
     }
     if let Some(want) = src.sha256
         && !has_sha256(&new, want)
@@ -453,10 +502,11 @@ fn place(src: Source<'_>, dest: &Path) -> io::Result<Placed> {
         && let Err(e) = rename(dest, aside)
     {
         let _ = std::fs::remove_file(&new);
-        return Err(e);
+        return Err(failed(&format!("moving the old {name} aside"), &e, true));
     }
     if let Err(e) = rename(&new, dest) {
         let _ = std::fs::remove_file(&new);
+        let step = format!("putting the new {name} in place");
         // Never leave the folder without this file: the old one goes back. When even that fails the error
         // says so, for the caller's trace: the folder then lacks `dest` until the next install.
         if let Some(aside) = &aside
@@ -464,10 +514,13 @@ fn place(src: Source<'_>, dest: &Path) -> io::Result<Placed> {
         {
             return Err(io::Error::new(
                 e.kind(),
-                format!("{e}; the old copy could not be put back either: {restore}"),
+                format!(
+                    "{step}: {e}; the old copy could not be put back either: {restore}{}",
+                    hint(&e, true)
+                ),
             ));
         }
-        return Err(e);
+        return Err(failed(&step, &e, true));
     }
     Ok(Placed::Replaced(aside))
 }
@@ -841,5 +894,59 @@ mod tests {
         assert!(!same_bytes(&a, &b).unwrap(), "same length, other bytes");
         write(&b, "abc");
         assert!(same_bytes(&a, &b).unwrap());
+    }
+
+    /// The owner's PC, 2026-12-13: a bare "Access is denied. (os error 5)" took an hour to place. Each error names
+    /// its step and file and keeps its kind; on Windows, `ACCESS_DENIED` writing a program adds the antivirus hint.
+    #[test]
+    fn an_install_error_names_its_step_and_file() {
+        let tmp = TestDir::new("install-step");
+        let dir = tmp.path().join("Nomo Desktop");
+        let missing = tmp.path().join("gone");
+        let err = install(&dir, &missing, &missing).unwrap_err();
+        let exe = format!("nomo{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
+        assert!(
+            err.to_string()
+                .starts_with(&format!("copying {exe} into place as {exe}.new: ")),
+            "{err}"
+        );
+
+        let denied = io::Error::from_raw_os_error(5);
+        let step = "copying nomo.exe into place as nomo.exe.new";
+        assert_eq!(failed(step, &denied, true).kind(), denied.kind());
+        assert_eq!(
+            failed("writing build-stamp", &denied, false).to_string(),
+            format!("writing build-stamp: {denied}"),
+            "no hint for a file that is not a program"
+        );
+        let busy = io::Error::from_raw_os_error(32);
+        assert_eq!(
+            failed(step, &busy, true).to_string(),
+            format!("{step}: {busy}")
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            failed(step, &denied, true).to_string(),
+            "copying nomo.exe into place as nomo.exe.new: Access is denied. (os error 5). An antivirus may be \
+             blocking Nomo's files. Check its notifications."
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            failed(step, &denied, true).to_string(),
+            format!("{step}: {denied}")
+        );
+
+        // A failed roll-back is named after the step, and the hint (on Windows) stays last.
+        let back =
+            io::Error::other("putting the old pair back failed: nomo.exe: the new copy stays");
+        let both = with_roll_back(&failed(step, &denied, true), &back);
+        assert_eq!(both.kind(), denied.kind());
+        assert_eq!(
+            both.to_string(),
+            format!("{step}: {denied}; {back}{}", hint(&denied, true))
+        );
+        #[cfg(windows)]
+        assert!(both.to_string().ends_with(ACCESS_DENIED_HINT), "{both}");
     }
 }

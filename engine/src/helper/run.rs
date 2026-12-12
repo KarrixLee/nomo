@@ -359,6 +359,23 @@ struct InstanceLockTrace<'a> {
     why: &'a str,
 }
 
+/// `{event:"helper-start",age_ms?,claim_ms,took_over,replaced?,from}`, once the claim is won: where a slow start
+/// went. `age_ms` (process age by the kernel's start time, up to 1 s high) minus `claim_ms` is the time before
+/// `run` (process creation, an antivirus scan of the exe, runtime set-up); `claim_ms` is the wait for an older
+/// helper (`replaced`, its pid) to let go. `from`: `desktop` (`--from-desktop`) or `other` (a hook, a plugin
+/// command, an update).
+#[derive(serde::Serialize)]
+struct StartTrace {
+    event: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    age_ms: Option<u64>,
+    claim_ms: u64,
+    took_over: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replaced: Option<u32>,
+    from: &'static str,
+}
+
 /// `{event:"command-nonces",result:"empty",why}`: the replay set started empty (D85).
 #[derive(serde::Serialize)]
 struct NonceLoadTrace {
@@ -382,11 +399,20 @@ async fn run(env: &HelperEnv) {
     // Installed before anything else, like the entry's `process.on("SIGTERM")`.
     let mut signals = Signals::install(&env.paths);
     // Held to the end of `run`: on Windows the claim IS the single-instance lock.
+    let claim_began = std::time::Instant::now();
     let Some(claim) =
         ownership::claim_single_instance(&env.paths.watchdog_pid(), env.from_desktop).await
     else {
         return; // another live helper owns the beat
     };
+    env.trace(&StartTrace {
+        event: "helper-start",
+        age_ms: crate::base::procs::this_process_age_ms(),
+        claim_ms: u64::try_from(claim_began.elapsed().as_millis()).unwrap_or(u64::MAX),
+        took_over: claim.replaced.is_some(),
+        replaced: claim.replaced.map(|pid| pid.0),
+        from: if env.from_desktop { "desktop" } else { "other" },
+    });
     if let Some(why) = &claim.lock_problem {
         env.trace.write(
             env.now(),

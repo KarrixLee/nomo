@@ -333,6 +333,22 @@ pub fn retry_while_in_use<T>(op: impl FnMut() -> io::Result<T>) -> io::Result<T>
     retried(IN_USE_FIRST_PAUSE, |e| cfg!(windows) && is_in_use(e), op)
 }
 
+/// `SHARING_VIOLATION` or `LOCK_VIOLATION` only: another program holds the file. Unlike [`is_in_use`], never
+/// `ACCESS_DENIED`, which on a write (a copy) is usually an antivirus refusing it, not a hold.
+pub(crate) fn is_shared(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(32 | 33))
+}
+
+/// [`retry_while_in_use`] for a write: tried again only while the file is held ([`is_shared`]). A write the
+/// antivirus refused is not repeated, as each try is another notification and adds to its behaviour score.
+///
+/// # Errors
+///
+/// `op`'s last error.
+pub fn retry_while_shared<T>(op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retried(IN_USE_FIRST_PAUSE, |e| cfg!(windows) && is_shared(e), op)
+}
+
 /// [`retry_while_in_use`]'s loop: `op`, then up to [`IN_USE_PAUSES`] more tries while `again` says so, the pause
 /// doubling from `first`.
 fn retried<T>(
@@ -1279,6 +1295,24 @@ mod text_tests {
         assert_eq!(tries, 1, "another error is never retried");
         assert!(is_in_use(&io::Error::from_raw_os_error(5)));
         assert!(!is_in_use(&io::Error::from_raw_os_error(2)));
+        assert!(is_shared(&io::Error::from_raw_os_error(32)));
+        assert!(is_shared(&io::Error::from_raw_os_error(33)));
+        assert!(
+            !is_shared(&io::Error::from_raw_os_error(5)),
+            "a refused write is not a hold"
+        );
+    }
+
+    /// A copy the antivirus refused (`ACCESS_DENIED`) is tried once, on every platform.
+    #[test]
+    fn a_refused_write_is_not_tried_again() {
+        let mut tries = 0;
+        let got: io::Result<()> = retry_while_shared(|| {
+            tries += 1;
+            Err(io::Error::from_raw_os_error(5))
+        });
+        assert!(got.is_err());
+        assert_eq!(tries, 1);
     }
 
     /// Off Windows nothing is in use in the Win32 sense: one try, whatever the code. On Windows the same code

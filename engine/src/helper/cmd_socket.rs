@@ -225,8 +225,9 @@ impl SocketTrace {
     }
 }
 
-/// `{event:"cmd-socket", result, status?, code?, why?, ms?}`: status/code/why/delay only, never a header,
-/// a frame or a blob.
+/// `{event:"cmd-socket", result, status?, code?, why?, ms?, since_start_ms?}`: status/code/why/delay only,
+/// never a header, a frame or a blob. `since_start_ms` (the helper process's age, as in `helper-start`) only on
+/// a task's first `open`: how long after the process started the phone could reach it.
 #[derive(Debug, Serialize)]
 struct SocketLine {
     event: &'static str,
@@ -239,6 +240,8 @@ struct SocketLine {
     why: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since_start_ms: Option<u64>,
 }
 
 impl SocketLine {
@@ -250,6 +253,7 @@ impl SocketLine {
             code: None,
             why: None,
             ms: None,
+            since_start_ms: None,
         }
     }
     fn why(mut self, why: &'static str) -> Self {
@@ -294,11 +298,16 @@ async fn connect_loop(
     decided: mpsc::Sender<Wake>,
 ) {
     let mut failures: u32 = 0;
+    let mut first_open = true;
     loop {
         let mut line = SocketLine::of("backoff");
         match relay.open_websocket(&request).await {
             Ok(Upgrade::Open(stream)) => {
-                trace.write(&SocketLine::of("open"));
+                let mut open = SocketLine::of("open");
+                if std::mem::take(&mut first_open) {
+                    open.since_start_ms = crate::base::procs::this_process_age_ms();
+                }
+                trace.write(&open);
                 let opened = Instant::now();
                 let end = serve(stream, &sink, &ready, &decided).await;
                 ready.send_replace(None);
