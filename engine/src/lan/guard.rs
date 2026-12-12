@@ -630,7 +630,7 @@ mod tests {
         }
     }
 
-    /// Windows: the adapters sysinfo lists (no loopback pseudo-interface there), each with a real netmask; a CI
+    /// Windows: the adapters the audited list gives (no loopback pseudo-interface there), each with a real netmask; a CI
     /// runner and a PC both have at least one connected adapter.
     #[cfg(windows)]
     #[test]

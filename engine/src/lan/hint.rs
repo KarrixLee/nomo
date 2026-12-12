@@ -137,22 +137,18 @@ pub fn system_host_addresses() -> Vec<String> {
     }))
 }
 
-/// Windows: every address of every adapter that is Up, as `(address, prefix length)`, sorted (sysinfo lists
-/// adapters in a `HashMap`, so an unsorted list would read as a changed hint on every enumeration). sysinfo
-/// (`GetIfTable2` + `GetAdaptersAddresses`) already leaves out what the Mac's `IFF_RUNNING` test would: adapters
-/// whose media is disconnected or that have no link speed, plus every adapter without a MAC address, which is
-/// the loopback pseudo-interface and layer-3 tunnels (wintun: a fake-IP proxy's 198.18.x, most VPNs).
-/// Hyper-V and WSL `vEthernet` adapters stay, as the Mac keeps `bridge100`: an External switch carries the real
-/// LAN address, and the phone probes the hint's hosts in parallel. A failed enumeration lists nothing.
+/// Windows: the IPv4 address of every adapter that is up, as `(address, prefix length)`, sorted so an unchanged
+/// set is an unchanged hint. The audited adapter list (`base::procs::windows_direct::adapter_networks`,
+/// `GetAdaptersAddresses`) leaves out what the Mac's `IFF_RUNNING` and loopback tests would: adapters that are
+/// not up, the loopback pseudo-interface, tunnels, and every adapter without a MAC address, which is what
+/// layer-3 tunnels are (wintun: a fake-IP proxy's 198.18.x, most VPNs). Hyper-V and WSL `vEthernet` adapters
+/// stay, as the Mac keeps `bridge100`: an External switch carries the real LAN address, and the phone probes
+/// the hint's hosts in parallel. A failed enumeration lists nothing.
 #[cfg(windows)]
 fn list_interface_networks() -> Vec<(IpAddr, u8)> {
-    let Ok(networks) = sysinfo::Networks::new_with_refreshed_list() else {
-        return Vec::new();
-    };
-    let mut listed: Vec<(IpAddr, u8)> = networks
-        .values()
-        .filter(|n| n.operational_state() == sysinfo::InterfaceOperationalState::Up)
-        .flat_map(|n| n.ip_networks().iter().map(|net| (net.addr, net.prefix)))
+    let mut listed: Vec<(IpAddr, u8)> = crate::base::procs::windows_direct::adapter_networks()
+        .into_iter()
+        .map(|(ip, prefix)| (IpAddr::V4(ip), prefix))
         .collect();
     listed.sort_unstable();
     listed.dedup();

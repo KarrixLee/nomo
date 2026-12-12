@@ -608,7 +608,7 @@ const NEVER_REACHED: &[&str] = if cfg!(windows) {
 };
 
 /// A Windows helper that is not the installed engine never opens the LAN socket (`lan::listener::refuse_bind`).
-const NOT_INSTALLED: &str = "not listening — a direct connection needs Nomo Desktop installed; your phone uses the cloud";
+const NOT_INSTALLED: &str = "not listening — a direct connection needs Nomo Desktop installed and up to date; your phone uses the cloud";
 
 /// `renderLanTrace`: the LAN rows; empty when this machine has no LAN history at all (LAN is opt-in on
 /// the phone). `served` is the number this exists for: the phone's own arrival, stamped by us.

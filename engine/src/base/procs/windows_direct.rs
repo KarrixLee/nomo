@@ -1,6 +1,7 @@
 //! The audited Windows process FFI (NOM-374, AV audit items 1 and 4): the kernel's process list from one Toolhelp
 //! snapshot ([`list`]), one process read by its pid ([`read`]), one hard stop ([`terminate`]), our own token's
-//! elevation ([`own_token_elevated`]) and one child started inside its own job ([`spawn_in_job`]). Every process
+//! elevation ([`own_token_elevated`]), one child started inside its own job ([`spawn_in_job`]) and the network
+//! adapters' IPv4 addresses for LAN ([`adapter_networks`], NOM-347). Every process
 //! is opened with ONE access right, the least each question needs, and never with `PROCESS_VM_READ`: no read of
 //! another process's memory anywhere.
 //!
@@ -20,8 +21,8 @@
 //! (`raw_attribute` is unstable at 1.100).
 //!
 //! The THIRD audited `unsafe` in the engine (owner decision 2026-12-11; RUST-STYLE section 4;
-//! `tests/supply_chain.rs` counts it). Ten functions opt in, each with its own `#[expect(unsafe_code, ..)]`, and
-//! each of their blocks holds one FFI call with its `SAFETY` argument:
+//! `tests/supply_chain.rs` counts it). Twelve functions opt in, each with its own `#[expect(unsafe_code, ..)]`,
+//! and each of their blocks holds one FFI call with its `SAFETY` argument (one test opts in too, to measure):
 //! - [`read`]: `OpenProcess` (`PROCESS_QUERY_LIMITED_INFORMATION`), two `NtQueryInformationProcess`,
 //!   `OpenProcessToken`, `GetTokenInformation(TokenUser)`, and the two `OwnedHandle::from_raw_handle`.
 //! - [`created_of`]: `GetProcessTimes` on a handle [`read`] or [`terminate`] opened.
@@ -38,6 +39,15 @@
 //!   (kill-on-close).
 //! - [`make_inheritable`]: `SetHandleInformation(HANDLE_FLAG_INHERIT)` on one of the child's three ends.
 //! - [`wait_for_exit`]: `WaitForSingleObject`, `GetExitCodeProcess` on the child's handle.
+//! - [`get_adapters_addresses`]: `LoadLibraryExW(iphlpapi.dll, LOAD_LIBRARY_SEARCH_SYSTEM32)`, `GetProcAddress`,
+//!   and the `transmute` of that address to `GetAdaptersAddresses`' documented signature (the one type line,
+//!   `GetAdaptersAddressesFn`, is counted too). Loaded in the helper
+//!   only, never freed: a static import would be mapped at every hook start, and iphlpapi is no `KnownDLL`.
+//! - [`adapter_networks`]: `GetAdaptersAddresses(AF_INET)` into an 8-byte-aligned word buffer, asked again with
+//!   the size it names on `ERROR_BUFFER_OVERFLOW` (three tries, at most 1 MiB); [`walk_adapters`] decodes the
+//!   linked list in safe code, following a pointer only when it lands inside that buffer.
+//! - The test `hook_lookups_timing_iphlpapi_load`: `GetModuleHandleW`, `LoadLibraryExW`, `FreeLibrary`, to
+//!   measure what a static import would cost.
 //!
 //! Every call writes only into locals whose exact sizes it passes, and every answer is decoded by safe code that
 //! checks each offset and length against the bytes the kernel said it wrote. Every handle we open is an
@@ -55,20 +65,30 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::mem::{offset_of, size_of};
+use std::net::Ipv4Addr;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::windows::io::{
     AsHandle as _, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle,
 };
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, NTSTATUS,
-    STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH, STATUS_PENDING,
-    SetHandleInformation, UNICODE_STRING, WAIT_OBJECT_0,
+    ERROR_BUFFER_OVERFLOW, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, FARPROC, FILETIME, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, NTSTATUS, STATUS_BUFFER_OVERFLOW,
+    STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH, STATUS_PENDING, SetHandleInformation,
+    UNICODE_STRING, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_INFO, GAA_FLAG_SKIP_DNS_SERVER,
+    GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK,
+    IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_UNICAST_ADDRESS_LH,
+};
+use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN, SOCKET_ADDRESS};
 use windows_sys::Win32::Security::{
     GetTokenInformation, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
     TOKEN_USER, TokenElevation, TokenUser,
@@ -79,6 +99,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -797,6 +820,196 @@ fn environment_block(vars: &[(String, OsString)]) -> io::Result<Vec<u16>> {
     Ok(block)
 }
 
+/// `GetAdaptersAddresses`, as iphlpapi.dll exports it.
+type GetAdaptersAddressesFn = unsafe extern "system" fn(
+    u32,
+    u32,
+    *const core::ffi::c_void,
+    *mut IP_ADAPTER_ADDRESSES_LH,
+    *mut u32,
+) -> u32;
+
+/// The first buffer for [`adapter_networks`]: the 15 KB Microsoft suggests, which fits a typical PC's adapters.
+const ADAPTERS_FIRST_WORDS: usize = 15 * 1024 / size_of::<u64>();
+/// No adapter list is larger than this; a larger ask reads as no adapters.
+const ADAPTERS_MAX_BYTES: usize = 1 << 20;
+/// Asks before giving up: an adapter appearing between the size answer and the next ask asks for more again.
+const ADAPTERS_TRIES: usize = 3;
+/// Walk limits, so a list that loops (never seen) still ends.
+const MAX_ADAPTERS: usize = 256;
+const MAX_ADDRESSES: usize = 64;
+
+/// iphlpapi.dll's `GetAdaptersAddresses`, loaded once, in the helper only, the first time the LAN asks. Not a
+/// static import: every hook starts nomo.exe and the loader maps each statically imported DLL at start, and
+/// iphlpapi is no `KnownDLL` (NOM-347). From System32 only (`LOAD_LIBRARY_SEARCH_SYSTEM32`), never beside the exe.
+/// Never unloaded: the helper asks again every 5 s while paired. `None` when it cannot be loaded.
+#[expect(unsafe_code, reason = "the audited adapter list's loader, NOM-347")]
+fn get_adapters_addresses() -> Option<GetAdaptersAddressesFn> {
+    static LOADED: OnceLock<Option<GetAdaptersAddressesFn>> = OnceLock::new();
+    *LOADED.get_or_init(|| {
+        let name: Vec<u16> = "iphlpapi.dll\0".encode_utf16().collect();
+        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; the file handle argument is
+        // null as the call requires; the flag only restricts where the DLL is looked for. The module it returns,
+        // when not null, stays loaded for the life of the process (never freed, so the function pointer taken
+        // from it below stays valid).
+        let module = unsafe {
+            LoadLibraryExW(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: `module` is the loaded module just returned (never freed); the name is a NUL-terminated ASCII
+        // C string literal.
+        let found: FARPROC =
+            unsafe { GetProcAddress(module, c"GetAdaptersAddresses".as_ptr().cast()) };
+        // SAFETY: `GetAdaptersAddresses` is documented (iphlpapi.h) with exactly this signature and the
+        // `system` (stdcall/win64) convention; windows-sys declares it the same way. An optional function
+        // pointer to another optional function pointer of the same size, `None` staying `None`.
+        unsafe { std::mem::transmute::<FARPROC, Option<GetAdaptersAddressesFn>>(found) }
+    })
+}
+
+/// This computer's IPv4 addresses with their prefix lengths, from the adapters that are up and have a hardware
+/// address, skipping the loopback pseudo-interface and tunnels (`IfType`): layer-3 tunnels (wintun: fake-IP
+/// proxies, most VPNs) have no MAC. Not sorted. Nothing on any failure. Called at most once per 5 s
+/// (`lan::hint::with_interface_networks`).
+#[expect(unsafe_code, reason = "the audited adapter list, NOM-347")]
+pub(crate) fn adapter_networks() -> Vec<(Ipv4Addr, u8)> {
+    let Some(get) = get_adapters_addresses() else {
+        return Vec::new();
+    };
+    let flags = GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER
+        | GAA_FLAG_SKIP_DNS_INFO
+        | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    let mut words = ADAPTERS_FIRST_WORDS;
+    for _ in 0..ADAPTERS_TRIES {
+        // Words, so the buffer is aligned for the structures the call lays out in it.
+        let mut buf = vec![0u64; words];
+        let Ok(mut len) = u32::try_from(words * size_of::<u64>()) else {
+            return Vec::new();
+        };
+        // SAFETY: `get` is `GetAdaptersAddresses` (see the loader). The call writes at most `len` bytes into
+        // `buf`, which holds exactly that many, 8-byte aligned, and writes the size it needs into `len` (a local)
+        // when they are too few; the reserved argument is null as documented. Everything it writes is decoded by
+        // [`walk_adapters`], which reads only bytes inside `buf`.
+        let status = unsafe {
+            get(
+                u32::from(AF_INET),
+                flags,
+                std::ptr::null(),
+                buf.as_mut_ptr().cast(),
+                &raw mut len,
+            )
+        };
+        match status {
+            ERROR_SUCCESS => return walk_adapters(&buf),
+            ERROR_BUFFER_OVERFLOW => {
+                let needed = usize::try_from(len).unwrap_or(usize::MAX);
+                if needed > ADAPTERS_MAX_BYTES {
+                    return Vec::new();
+                }
+                words = needed.div_ceil(size_of::<u64>()).max(words + 1);
+            }
+            _ => return Vec::new(),
+        }
+    }
+    Vec::new()
+}
+
+/// Decode a `GetAdaptersAddresses` answer laid out in `buf`: the adapter list starts at `buf`'s first byte, and
+/// every pointer in it points into `buf`. Safe code only: a pointer anywhere else, or a structure that would
+/// run past the end, ends that chain.
+fn walk_adapters(buf: &[u64]) -> Vec<(Ipv4Addr, u8)> {
+    let bytes = written_bytes(buf, u32::MAX);
+    let base = buf.as_ptr() as usize;
+    let u32_at = |b: &[u8], offset: usize| -> Option<u32> {
+        Some(u32::from_ne_bytes(
+            b.get(offset..offset + 4)?.try_into().ok()?,
+        ))
+    };
+    let mut out = Vec::new();
+    let mut next = base;
+    for _ in 0..MAX_ADAPTERS {
+        let Some(adapter) = inside(&bytes, base, next, size_of::<IP_ADAPTER_ADDRESSES_LH>()) else {
+            break;
+        };
+        let if_type = u32_at(adapter, offset_of!(IP_ADAPTER_ADDRESSES_LH, IfType));
+        let up = u32_at(adapter, offset_of!(IP_ADAPTER_ADDRESSES_LH, OperStatus))
+            .and_then(|s| i32::try_from(s).ok())
+            == Some(IfOperStatusUp);
+        let has_mac = u32_at(
+            adapter,
+            offset_of!(IP_ADAPTER_ADDRESSES_LH, PhysicalAddressLength),
+        )
+        .is_some_and(|n| n > 0);
+        if up && has_mac && !matches!(if_type, Some(IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_TUNNEL)) {
+            let first = pointer_at(
+                adapter,
+                offset_of!(IP_ADAPTER_ADDRESSES_LH, FirstUnicastAddress),
+            );
+            out.extend(unicast_ipv4(&bytes, base, first.unwrap_or(0)));
+        }
+        match pointer_at(adapter, offset_of!(IP_ADAPTER_ADDRESSES_LH, Next)) {
+            Some(n) if n != 0 => next = n,
+            _ => break,
+        }
+    }
+    out
+}
+
+/// The IPv4 addresses of one adapter's unicast chain, starting at `first`, with their on-link prefix lengths.
+fn unicast_ipv4(bytes: &[u8], base: usize, first: usize) -> Vec<(Ipv4Addr, u8)> {
+    let mut out = Vec::new();
+    let mut next = first;
+    for _ in 0..MAX_ADDRESSES {
+        if next == 0 {
+            break;
+        }
+        let Some(entry) = inside(
+            bytes,
+            base,
+            next,
+            size_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>(),
+        ) else {
+            break;
+        };
+        let prefix = entry
+            .get(offset_of!(
+                IP_ADAPTER_UNICAST_ADDRESS_LH,
+                OnLinkPrefixLength
+            ))
+            .copied();
+        let sockaddr = pointer_at(
+            entry,
+            offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, Address)
+                + offset_of!(SOCKET_ADDRESS, lpSockaddr),
+        );
+        let address = sockaddr
+            .and_then(|at| inside(bytes, base, at, size_of::<SOCKADDR_IN>()))
+            .and_then(|sa| {
+                let family = sa.get(offset_of!(SOCKADDR_IN, sin_family)..)?.get(..2)?;
+                let ip: [u8; 4] = sa
+                    .get(offset_of!(SOCKADDR_IN, sin_addr)..)?
+                    .get(..4)?
+                    .try_into()
+                    .ok()?;
+                (u16::from_ne_bytes(family.try_into().ok()?) == AF_INET)
+                    .then_some(Ipv4Addr::from(ip))
+            });
+        if let (Some(ip), Some(prefix)) = (address, prefix) {
+            out.push((ip, prefix));
+        }
+        next = pointer_at(entry, offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, Next)).unwrap_or(0);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,5 +1305,200 @@ mod tests {
         let dir = crate::base::fsx::testdir::TestDir::new("job-spawn-missing");
         let err = spawn_in_job(&dir.path().join("nope.exe"), &[], &[], dir.path(), 0).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// An adapter answer laid out in a word buffer as `GetAdaptersAddresses` lays it out: each adapter, then its
+    /// unicast entries, then their socket addresses, every pointer into the same buffer.
+    struct Layout {
+        bytes: Vec<u8>,
+    }
+
+    impl Layout {
+        fn put(&mut self, at: usize, value: &[u8]) {
+            self.bytes[at..at + value.len()].copy_from_slice(value);
+        }
+        fn words(&self) -> Vec<u64> {
+            self.bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| u64::from_ne_bytes(*c))
+                .collect()
+        }
+    }
+
+    type Adapter<'a> = (u32, bool, bool, &'a [([u8; 4], u8)]);
+
+    /// `(if_type, up, mac, [(ip, prefix)])` per adapter, chained in order; `stray` points the last adapter's
+    /// `Next` outside the buffer.
+    fn adapters(list: &[Adapter<'_>], stray: bool) -> Vec<u64> {
+        let a = size_of::<IP_ADAPTER_ADDRESSES_LH>().next_multiple_of(8);
+        let u = size_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>().next_multiple_of(8);
+        let sa = size_of::<SOCKADDR_IN>().next_multiple_of(8);
+        let per = |n: usize| a + n * (u + sa);
+        let total: usize = list.iter().map(|(_, _, _, ips)| per(ips.len())).sum();
+        let mut buf = vec![0u64; total / 8];
+        let base = buf.as_ptr() as usize;
+        let mut layout = Layout {
+            bytes: written_bytes(&buf, u32::MAX),
+        };
+        let mut at = 0;
+        for (i, (if_type, up, mac, ips)) in list.iter().enumerate() {
+            let start = at;
+            layout.put(
+                start + offset_of!(IP_ADAPTER_ADDRESSES_LH, IfType),
+                &if_type.to_ne_bytes(),
+            );
+            let status: i32 = if *up { IfOperStatusUp } else { 2 };
+            layout.put(
+                start + offset_of!(IP_ADAPTER_ADDRESSES_LH, OperStatus),
+                &status.to_ne_bytes(),
+            );
+            let mac_len: u32 = if *mac { 6 } else { 0 };
+            layout.put(
+                start + offset_of!(IP_ADAPTER_ADDRESSES_LH, PhysicalAddressLength),
+                &mac_len.to_ne_bytes(),
+            );
+            let mut entry = start + a;
+            if !ips.is_empty() {
+                layout.put(
+                    start + offset_of!(IP_ADAPTER_ADDRESSES_LH, FirstUnicastAddress),
+                    &(base + entry).to_ne_bytes(),
+                );
+            }
+            for (j, (ip, prefix)) in ips.iter().enumerate() {
+                let sockaddr = entry + u;
+                let field = offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, Address)
+                    + offset_of!(SOCKET_ADDRESS, lpSockaddr);
+                layout.put(entry + field, &(base + sockaddr).to_ne_bytes());
+                layout.put(
+                    entry + offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, OnLinkPrefixLength),
+                    &[*prefix],
+                );
+                layout.put(
+                    sockaddr + offset_of!(SOCKADDR_IN, sin_family),
+                    &AF_INET.to_ne_bytes(),
+                );
+                layout.put(sockaddr + offset_of!(SOCKADDR_IN, sin_addr), ip);
+                let following = sockaddr + sa;
+                if j + 1 < ips.len() {
+                    layout.put(
+                        entry + offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, Next),
+                        &(base + following).to_ne_bytes(),
+                    );
+                }
+                entry = following;
+            }
+            at = start + per(ips.len());
+            let end = i + 1 == list.len();
+            let next = match (end, stray) {
+                (false, _) => base + at,
+                (true, true) => base + total + 4096,
+                (true, false) => 0,
+            };
+            layout.put(
+                start + offset_of!(IP_ADAPTER_ADDRESSES_LH, Next),
+                &next.to_ne_bytes(),
+            );
+        }
+        for (word, value) in buf.iter_mut().zip(layout.words()) {
+            *word = value;
+        }
+        buf
+    }
+
+    /// Up adapters with a MAC give their IPv4 addresses and prefixes; loopback, tunnels, down adapters and
+    /// MAC-less ones (wintun) give none; a pointer out of the buffer ends the walk.
+    #[test]
+    fn an_adapter_answer_decodes_only_up_hardware_adapters_inside_its_bytes() {
+        let wifi: &[([u8; 4], u8)] = &[([192, 168, 1, 42], 24), ([10, 0, 0, 5], 8)];
+        let buf = adapters(
+            &[
+                (
+                    IF_TYPE_SOFTWARE_LOOPBACK,
+                    true,
+                    true,
+                    &[([127, 0, 0, 1], 8)],
+                ),
+                (71, true, true, wifi),
+                (IF_TYPE_TUNNEL, true, true, &[([10, 9, 9, 9], 32)]),
+                (53, true, false, &[([198, 18, 0, 1], 15)]),
+                (6, false, true, &[([172, 16, 0, 2], 16)]),
+                (6, true, true, &[([172, 20, 10, 2], 28)]),
+            ],
+            true,
+        );
+        assert_eq!(
+            walk_adapters(&buf),
+            [
+                (Ipv4Addr::new(192, 168, 1, 42), 24),
+                (Ipv4Addr::new(10, 0, 0, 5), 8),
+                (Ipv4Addr::new(172, 20, 10, 2), 28),
+            ]
+        );
+        assert_eq!(
+            walk_adapters(&[0u64; 4]),
+            [],
+            "a buffer too small for one adapter"
+        );
+    }
+
+    /// The real list: a runner has at least one connected adapter, never the loopback address.
+    #[test]
+    fn this_computer_lists_its_adapter_addresses() {
+        let listed = adapter_networks();
+        assert!(!listed.is_empty(), "no adapter listed");
+        for (ip, prefix) in listed {
+            assert!(
+                !ip.is_loopback() && !ip.is_unspecified() && prefix <= 32,
+                "{ip}/{prefix}"
+            );
+        }
+    }
+
+    /// What a static import of iphlpapi.dll would add to every hook start: one load of it (and what it loads)
+    /// into a process that has none of it, median of 21. Measured by loading and freeing it, never through the
+    /// adapter list's own loader (which never frees). The CI log carries the numbers (NOM-347).
+    #[test]
+    #[ignore = "a measurement: engine-windows CI runs it with the hook_lookups_timing filter"]
+    #[expect(unsafe_code, reason = "the audited load-cost measurement, NOM-347")]
+    #[expect(
+        clippy::print_stderr,
+        reason = "the measurement is the point: the CI log carries it"
+    )]
+    fn hook_lookups_timing_iphlpapi_load() {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::Foundation::FreeLibrary;
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        let name: Vec<u16> = "iphlpapi.dll\0".encode_utf16().collect();
+        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; it only looks the module up.
+        let already = !unsafe { GetModuleHandleW(name.as_ptr()) }.is_null();
+        let mut runs: Vec<Duration> = (0..21)
+            .map(|_| {
+                let start = Instant::now();
+                // SAFETY: as in `get_adapters_addresses`: a NUL-terminated name, a null file handle, System32 only.
+                let module = unsafe {
+                    LoadLibraryExW(
+                        name.as_ptr(),
+                        std::ptr::null_mut(),
+                        LOAD_LIBRARY_SEARCH_SYSTEM32,
+                    )
+                };
+                let took = start.elapsed();
+                assert!(!module.is_null(), "iphlpapi.dll did not load");
+                // SAFETY: `module` was loaded just above and is freed once; nothing took anything from it.
+                assert_ne!(unsafe { FreeLibrary(module) }, 0);
+                took
+            })
+            .collect();
+        let first = runs[0];
+        runs.sort();
+        eprintln!(
+            "iphlpapi.dll load (NOM-347): first {first:?}, min {:?}, median {:?}, max {:?} over {} loads; already loaded before: {already}",
+            runs[0],
+            runs[runs.len() / 2],
+            runs[runs.len() - 1],
+            runs.len()
+        );
     }
 }
