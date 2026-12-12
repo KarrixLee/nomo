@@ -279,7 +279,7 @@ fn no_code_reads_another_process_memory() {
             for name in [
                 "PROCESS_VM_READ",
                 "ReadProcessMemory",
-                "NtReadVirtualMemory",
+                "ReadVirtualMemory",
                 "GetModuleFileNameEx",
             ] {
                 if code.contains(name) {

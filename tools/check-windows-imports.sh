@@ -67,10 +67,16 @@ if [ "$delayed" != "$want" ]; then
 fi
 # No function that reads another process's memory, or names another process's modules by reading it, is
 # imported, statically or delay-loaded (AV audit item 1: a behaviour engine reads them, on LSASS above all, as
-# credential theft). Symbol names from the same import table.
-for sym in $(printf '%s\n' "$dump" | awk '{ sub(/\r$/, "") } $1 == "Symbol:" { print $2 }' | sort -u); do
+# credential theft). Symbol names from the same import table; matched by pattern, so every A/W, K32, Nt/Zw,
+# Wow64 and Toolhelp32 form is caught. No names read means a broken parse, which never passes.
+syms=$(printf '%s\n' "$dump" | awk '{ sub(/\r$/, "") } $1 == "Symbol:" { print $2 }' | sort -u)
+if [ -z "$syms" ]; then
+  echo "check-windows-imports: no imported symbols read from $f" >&2
+  exit 1
+fi
+for sym in $syms; do
   case "$sym" in
-    ReadProcessMemory|NtReadVirtualMemory|ZwReadVirtualMemory|NtWow64ReadVirtualMemory64|K32GetModuleFileNameExW|GetModuleFileNameExW)
+    *ReadProcessMemory*|*ReadVirtualMemory*|*GetModuleFileNameEx*)
       echo "check-windows-imports: $f imports $sym, which reads another process's memory" >&2; status=1 ;;
   esac
 done
