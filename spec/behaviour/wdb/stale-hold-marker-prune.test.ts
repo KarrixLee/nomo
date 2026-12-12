@@ -53,3 +53,20 @@ spec("BS-WDB-425", "a hold killed mid-withdraw right after a terminal answer (Cl
   expect(sb.trace("hold-resolve").map((t) => [t.requestId, t.status ?? t.error])).toEqual([[requestId, "network"], [requestId, 200]]);
   expect(sb.trace("hold-prune")).toEqual([expect.objectContaining({ removed: 1 })]);
 });
+
+spec("BS-WDB-426", "a newer hold stamped while the dead holder's resolve is in flight survives the prune (compare-and-clear, NOM-265)", async (sb) => {
+  sb.write("sessions/s1.hold", { blob: "x", at: Date.now(), pid: await sb.deadPid(), requestId: "OLD" });
+  const live = sb.livePid();
+  // While the worker takes its time over the old card, a new prompt's hook stamps its own hold.
+  sb.relay.on("POST /v1/cc/decision/resolve", () => {
+    sb.write("sessions/s1.hold", { blob: "x", at: Date.now(), pid: live, requestId: "NEW" });
+    return { delayMs: 300, json: { ok: true, status: "superseded" } };
+  });
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100" } });
+  await sb.waitFor(() => sb.trace("hold-resolve").length > 0, { what: "the old card's resolve" });
+  await Bun.sleep(500); // more sweeps: the live hold is never resolved nor removed
+
+  expect(sb.relay.find("POST /v1/cc/decision/resolve").map((r) => r.json)).toEqual([{ requestId: "OLD" }]);
+  expect(sb.file("sessions/s1.hold").json()).toMatchObject({ pid: live, requestId: "NEW" });
+  expect(sb.trace("hold-prune")).toEqual([]);
+});

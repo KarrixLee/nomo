@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::pin::Pin;
+use std::task::Poll;
 
 use serde::Serialize;
 
@@ -15,7 +17,7 @@ use crate::hold::poll::RESOLVE_TIMEOUT;
 use crate::hook::guards::HOLD_MAX_AGE_MS;
 use crate::session::SessionId;
 use crate::session::marker::{
-    DECISION_HOLD_SUFFIX, clear_decision_hold, parse_hold, read_decision_hold_text,
+    DECISION_HOLD_SUFFIX, HoldMarker, clear_decision_hold, parse_hold, read_decision_hold_text,
 };
 use crate::wire::relay::{Auth, RelayError, decision_resolve_request};
 
@@ -103,6 +105,37 @@ impl ResolveRetries {
     }
 }
 
+/// A marker whose holder is gone (or never named), as this sweep read it.
+struct Dead<'a> {
+    id: &'a SessionId,
+    name: &'a str,
+    hold: Option<HoldMarker<'a>>,
+    holder: Option<Pid>,
+}
+
+/// Every future run to its end at once, the outputs in order (`futures::join_all`; that crate is not a
+/// dependency, and these few futures borrow the sweep's markers, so they cannot be spawned).
+async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut pending: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
+    let mut done: Vec<Option<F::Output>> = std::iter::repeat_with(|| None)
+        .take(pending.len())
+        .collect();
+    std::future::poll_fn(|cx| {
+        let mut all = true;
+        for (future, out) in pending.iter_mut().zip(done.iter_mut()) {
+            if out.is_none() {
+                match future.as_mut().poll(cx) {
+                    Poll::Ready(value) => *out = Some(value),
+                    Poll::Pending => all = false,
+                }
+            }
+        }
+        if all { Poll::Ready(()) } else { Poll::Pending }
+    })
+    .await;
+    done.into_iter().flatten().collect()
+}
+
 /// `pruneStaleDecisionHolds(files, {resolveCard})`: remove every `.hold` marker among `names` (the sweep's
 /// one listing) whose holding process is gone. A hook killed before its `finally` could compare-and-clear
 /// leaves its marker behind, one file per killed hook, indefinitely. Returns how many were removed.
@@ -118,7 +151,7 @@ impl ResolveRetries {
 /// flight) nobody will ever read an answer, so a paired sweep retires the phone's card now instead of
 /// leaving live Allow/Deny up until the worker's 30 s poll-liveness sweep. THE MARKER IS THE HAND-OFF: a
 /// hold keeps it until its own withdraw is done, so a hook killed at any point before that leaves this
-/// sweep its requestId. The resolve is AWAITED and traced, and the marker goes only once the worker has
+/// sweep its requestId. The resolves are AWAITED (all at once) and traced, and the marker goes only once the worker has
 /// answered it: a resolve that fails (the old fire-and-forget lost one on the Windows PC, 2.5.8 test, Dec
 /// 2026, and the phone kept a live card the user then tapped) keeps the marker for the next sweeps ([`RESOLVE_TRIES`]).
 /// A resolve on an already-answered or unknown record is a worker no-op.
@@ -129,31 +162,50 @@ pub async fn prune_stale_holds(
     dir: &Path,
     names: &[String],
 ) -> usize {
+    // Every marker read first, so the dead holders' resolves can run at once: a worker that never answers
+    // costs the sweep one resolve cap (3 s), not one per killed hook.
+    let texts: Vec<_> = names
+        .iter()
+        .filter_map(|name| {
+            let id = name
+                .strip_suffix(DECISION_HOLD_SUFFIX)
+                .and_then(SessionId::parse)?;
+            let text = read_decision_hold_text(dir, &id);
+            Some((id, name, text))
+        })
+        .collect();
+    let mut scratches: Vec<Option<String>> =
+        std::iter::repeat_with(|| None).take(texts.len()).collect();
+    let dead: Vec<Dead<'_>> = texts
+        .iter()
+        .zip(scratches.iter_mut())
+        .filter_map(|((id, name, text), scratch)| {
+            let hold = text.as_deref().and_then(|t| parse_hold(t, scratch));
+            let holder = hold
+                .as_ref()
+                .and_then(|h| h.pid.0)
+                .filter(|p| p.is_finite())
+                .and_then(Pid::from_f64);
+            // Only a marker this sweep has POSITIVELY established nobody owns may go: guessing the other
+            // way would delete a card the user is looking at.
+            (!holder.is_some_and(procs::alive)).then_some(Dead {
+                id,
+                name,
+                hold,
+                holder,
+            })
+        })
+        .collect();
+    let resolved = join_all(dead.iter().map(|d| async move {
+        let request_id = d.hold.as_ref().and_then(|h| h.request_id.get())?;
+        let config = config?;
+        Some((request_id, resolve_card(env, config, request_id).await))
+    }))
+    .await;
     let mut removed = 0;
     let mut owed = HashMap::new();
-    for name in names {
-        let Some(id) = name
-            .strip_suffix(DECISION_HOLD_SUFFIX)
-            .and_then(SessionId::parse)
-        else {
-            continue;
-        };
-        let text = read_decision_hold_text(dir, &id);
-        let mut scratch = None;
-        let hold = text.as_deref().and_then(|t| parse_hold(t, &mut scratch));
-        let holder = hold
-            .as_ref()
-            .and_then(|h| h.pid.0)
-            .filter(|p| p.is_finite())
-            .and_then(Pid::from_f64);
-        // Only a marker this sweep has POSITIVELY established nobody owns may go: guessing the other way
-        // would delete a card the user is looking at.
-        if holder.is_some_and(procs::alive) {
-            continue;
-        }
-        if let (Some(config), Some(request_id)) =
-            (config, hold.as_ref().and_then(|h| h.request_id.get()))
-            && !resolve_card(env, config, request_id).await
+    for (d, resolved) in dead.iter().zip(resolved) {
+        if let Some((request_id, false)) = resolved
             && retries.retry(request_id, &mut owed)
         {
             continue;
@@ -161,16 +213,16 @@ pub async fn prune_stale_holds(
         // The resolve was awaited: a hook of this session may have stamped a NEWER hold meanwhile, so a
         // marker with a holder is compare-and-cleared against that dead holder (NOM-265), never unlinked
         // blind. Best-effort, like every write here: a marker already gone still counts.
-        let cleared = if let Some(pid) = holder {
+        let cleared = if let Some(pid) = d.holder {
             clear_decision_hold(
                 dir,
-                &id,
+                d.id,
                 pid,
-                hold.as_ref().and_then(|h| h.hold_id.get()),
+                d.hold.as_ref().and_then(|h| h.hold_id.get()),
                 || {},
             )
         } else {
-            let _ = std::fs::remove_file(dir.join(name));
+            let _ = std::fs::remove_file(dir.join(d.name));
             true
         };
         removed += usize::from(cleared);
@@ -238,5 +290,25 @@ mod tests {
         }
         assert_eq!(sweeps, usize::from(RESOLVE_TRIES));
         assert!(retries.0.is_empty(), "the given-up marker leaves no entry");
+    }
+
+    /// The dead holders' resolves run at once: N slow ones cost one wait, and the outputs keep their order.
+    #[test]
+    fn join_all_runs_the_resolves_at_once_in_order() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let started = tokio::time::Instant::now();
+            let out = join_all((1..=4_u64).map(|n| async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1000 - n * 100)).await;
+                n
+            }))
+            .await;
+            assert_eq!(out, [1, 2, 3, 4]);
+            assert_eq!(started.elapsed(), std::time::Duration::from_millis(900));
+        });
     }
 }
