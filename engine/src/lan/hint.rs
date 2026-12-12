@@ -145,7 +145,7 @@ pub fn system_host_addresses() -> Vec<String> {
 /// Hyper-V and WSL `vEthernet` adapters stay, as the Mac keeps `bridge100`: an External switch carries the real
 /// LAN address, and the phone probes the hint's hosts in parallel. A failed enumeration lists nothing.
 #[cfg(windows)]
-pub(crate) fn interface_networks() -> Vec<(IpAddr, u8)> {
+fn list_interface_networks() -> Vec<(IpAddr, u8)> {
     let Ok(networks) = sysinfo::Networks::new_with_refreshed_list() else {
         return Vec::new();
     };
@@ -159,13 +159,68 @@ pub(crate) fn interface_networks() -> Vec<(IpAddr, u8)> {
     listed
 }
 
-/// This machine's advertisable addresses on Windows ([`interface_networks`], then [`host_addresses`]).
+/// A value taken again at most once per `ttl`, reused in between.
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+pub(crate) struct Snapshot<T> {
+    taken: Option<(std::time::Instant, T)>,
+}
+
+#[cfg(any(windows, test))]
+impl<T> Snapshot<T> {
+    pub(crate) const fn new() -> Self {
+        Snapshot { taken: None }
+    }
+
+    /// The value taken less than `ttl` before `now`, or a fresh one from `take`.
+    pub(crate) fn get(
+        &mut self,
+        now: std::time::Instant,
+        ttl: std::time::Duration,
+        take: impl FnOnce() -> T,
+    ) -> &T {
+        if self
+            .taken
+            .as_ref()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= ttl)
+        {
+            self.taken = None;
+        }
+        &self.taken.get_or_insert_with(|| (now, take())).1
+    }
+}
+
+/// The adapters' addresses ([`list_interface_networks`]), listed at most once per 5 s for the whole helper
+/// (`LAN_HOSTS_CACHE_MS`): the host hint and the LAN guard's attached subnets share it, so a flood of
+/// connections from non-private peers costs no more enumerations than one sweep does.
+#[cfg(windows)]
+static INTERFACE_NETWORKS: std::sync::Mutex<Snapshot<Vec<(IpAddr, u8)>>> =
+    std::sync::Mutex::new(Snapshot::new());
+
+/// `f` over this computer's adapter addresses ([`INTERFACE_NETWORKS`]).
+#[cfg(windows)]
+pub(crate) fn with_interface_networks<R>(f: impl FnOnce(&[(IpAddr, u8)]) -> R) -> R {
+    // Uncontended: the hint (the sweep) and the guard (the accept loop) both run on the helper's one runtime
+    // thread; a static needs the lock all the same. Poisoning cannot leave a half-written snapshot.
+    let mut snapshot = INTERFACE_NETWORKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(snapshot.get(
+        std::time::Instant::now(),
+        std::time::Duration::from_millis(LAN_HOSTS_CACHE_MS.unsigned_abs()),
+        list_interface_networks,
+    ))
+}
+
+/// This machine's advertisable addresses on Windows ([`with_interface_networks`], then [`host_addresses`]).
 #[cfg(windows)]
 pub fn system_host_addresses() -> Vec<String> {
-    let listed: Vec<(String, bool, bool)> = interface_networks()
-        .into_iter()
-        .map(|(ip, _)| (ip.to_string(), ip.is_ipv6(), ip.is_loopback()))
-        .collect();
+    let listed: Vec<(String, bool, bool)> = with_interface_networks(|networks| {
+        networks
+            .iter()
+            .map(|(ip, _)| (ip.to_string(), ip.is_ipv6(), ip.is_loopback()))
+            .collect()
+    });
     host_addresses(listed.iter().map(|(a, v6, internal)| HostEntry {
         address: Some(a),
         v6: *v6,
@@ -542,13 +597,36 @@ mod tests {
                 .is_some_and(|h| h.parse::<std::net::Ipv4Addr>().is_ok()),
             "{hosts:?}"
         );
-        let mut sorted = interface_networks();
+        let listed = list_interface_networks();
+        let mut sorted = listed.clone();
         sorted.sort_unstable();
         assert_eq!(
-            interface_networks(),
-            sorted,
+            listed, sorted,
             "a stable order, or every hint reads as changed"
         );
+    }
+
+    /// One enumeration per 5 s for the whole helper, however many callers ask (a connection flood included).
+    #[test]
+    fn a_snapshot_is_reused_until_it_is_ttl_old() {
+        use std::time::{Duration, Instant};
+        let ttl = Duration::from_millis(5_000);
+        let t0 = Instant::now();
+        let mut taken = 0;
+        let mut snapshot = Snapshot::new();
+        for ms in [0, 1, 4_999] {
+            let value = *snapshot.get(t0 + Duration::from_millis(ms), ttl, || {
+                taken += 1;
+                taken
+            });
+            assert_eq!(value, 1, "at {ms} ms");
+        }
+        assert_eq!(
+            *snapshot.get(t0 + ttl, ttl, || 2),
+            2,
+            "taken again at the ttl"
+        );
+        assert_eq!(taken, 1);
     }
 
     #[test]

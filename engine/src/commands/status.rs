@@ -567,7 +567,14 @@ fn parse_lan_trace(raw: &str) -> LanTrace {
                 out.served = Some((ts, text("op")));
             }
             Some("reject") => out.reject = Some((ts, text("why"))),
-            Some("bind-failed") => out.bind_failed = Some((ts, text("why"))),
+            Some("bind-failed") => {
+                let why = text("why");
+                // Windows, not the installed engine: no socket this start, whatever an earlier one bound.
+                if why.as_deref() == Some(crate::lan::listener::LAN_NOT_INSTALLED) {
+                    out.bound = None;
+                }
+                out.bind_failed = Some((ts, why));
+            }
             _ => {}
         }
     }
@@ -600,11 +607,22 @@ const NEVER_REACHED: &[&str] = if cfg!(windows) {
     &["phone has NEVER reached this Mac — LAN has not worked yet on this machine"]
 };
 
+/// A Windows helper that is not the installed engine never opens the LAN socket (`lan::listener::refuse_bind`).
+const NOT_INSTALLED: &str =
+    "not listening — a direct connection needs Nomo Desktop installed; your phone uses the cloud";
+
 /// `renderLanTrace`: the LAN rows; empty when this machine has no LAN history at all (LAN is opt-in on
 /// the phone). `served` is the number this exists for: the phone's own arrival, stamped by us.
 fn render_lan_trace(s: &LanTrace, now: f64) -> Vec<String> {
     if s.bound.is_none() && s.hint.is_none() && s.served.is_none() && s.bind_failed.is_none() {
         return Vec::new();
+    }
+    if s.bound.is_none()
+        && let Some((_, Some(why))) = &s.bind_failed
+        && why == crate::lan::listener::LAN_NOT_INSTALLED
+    {
+        // Nothing listens, so nothing was advertised or reached: one line that says why.
+        return vec![NOT_INSTALLED.to_owned()];
     }
     let mut lines = Vec::new();
     if let Some((ts, port, lid)) = &s.bound {

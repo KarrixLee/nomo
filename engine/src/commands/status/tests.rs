@@ -154,6 +154,20 @@ fn lan_trace_round_trip() {
     if cfg!(windows) {
         assert!(NEVER_REACHED.concat().contains("Windows Firewall"));
     }
+    // Windows, not the installed engine: no socket this start, whatever an earlier start bound.
+    let not_installed = [
+        line(
+            600_000.0,
+            r#""result":"bound","port":51234,"lid":"abcdef12""#,
+        ),
+        line(500_000.0, r#""result":"hint","hosts":1"#),
+        line(2_000.0, r#""result":"bind-failed","why":"not-installed""#),
+    ]
+    .join("\n");
+    assert_eq!(
+        render_lan_trace(&parse_lan_trace(&not_installed), t),
+        [NOT_INSTALLED]
+    );
     // `String(lid)` for a non-string lid.
     let numeric = line(0.0, r#""result":"bound","port":1,"lid":123456789012"#);
     assert_eq!(

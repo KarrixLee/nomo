@@ -883,7 +883,9 @@ section is what runs and how it is kept safe.
   `cmd.exe` or PowerShell.
 - **The LAN listener and Windows Firewall.** The helper opens its LAN socket (`0.0.0.0`, the same sealed
   `POST /v1/lan` as on the Mac, with the same guards) only on the first sweep with a completed Nomo
-  Pro pairing, never while unpaired, mid-pairing or free, and at most once per start. That bind is when Windows
+  Pro pairing, never while unpaired, mid-pairing or free, at most once per start, and only as the installed
+  engine (`%LOCALAPPDATA%\Programs\Nomo Desktop\nomo.exe`): a helper started from the plugin's own versioned
+  file stays off the network (`nomo status` says so) and the phone uses the relay. That bind is when Windows
   Defender Firewall asks whether to allow **Nomo engine** (`nomo.exe`), so it comes a few seconds after the QR is scanned, and
   the pairing page says to tick Private networks only. Nomo adds no firewall rule itself (no `netsh`, no
   administrator), reads none, and never asks again: whatever the answer, Windows keeps a rule for the program's

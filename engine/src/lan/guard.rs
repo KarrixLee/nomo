@@ -80,13 +80,17 @@ fn on_attached_subnet(ip: Ipv4Addr, attached: &[(Ipv4Addr, Ipv4Addr)]) -> bool {
 #[cfg(windows)]
 pub fn attached_subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
     // The adapters the host hint lists (lan/hint.rs), each IPv4 address with its prefix as a netmask.
-    crate::lan::hint::interface_networks()
-        .into_iter()
-        .filter_map(|(ip, prefix)| match ip {
-            IpAddr::V4(v4) => Some((v4, netmask(prefix))),
-            IpAddr::V6(_) => None,
-        })
-        .collect()
+    // Shared with the hint and listed at most once per 5 s, since this runs for every connection from a
+    // non-private peer, on the helper's one runtime thread.
+    crate::lan::hint::with_interface_networks(|networks| {
+        networks
+            .iter()
+            .filter_map(|&(ip, prefix)| match ip {
+                IpAddr::V4(v4) => Some((v4, netmask(prefix))),
+                IpAddr::V6(_) => None,
+            })
+            .collect()
+    })
 }
 
 /// An IPv4 prefix length as a netmask (`24` → 255.255.255.0); past 32 reads as 32.

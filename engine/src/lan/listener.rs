@@ -169,6 +169,45 @@ const PRODUCTION_HOST: Ipv4Addr = Ipv4Addr::UNSPECIFIED;
 /// hold's `answer-poll` reads only from a keyed listener. macOS and Linux bind at start, as they always have.
 const PRODUCTION_BIND_WHEN_KEYED: bool = cfg!(windows);
 
+/// The `bind-failed` reason when a Windows helper is not the installed engine ([`refuse_bind`]); `nomo status`
+/// says what it means.
+pub const LAN_NOT_INSTALLED: &str = "not-installed";
+
+/// Windows: why this helper must never open the LAN socket, or `None`. Only the installed engine
+/// (`%LOCALAPPDATA%\Programs\Nomo Desktop\nomo.exe`) binds: its path never changes, so Windows asks about one
+/// program once. A helper started from the plugin's own versioned file (no Nomo Desktop, an older installed
+/// copy, an update marked bad: `helper::ownership::helper_program`) would make Windows ask again in the middle of
+/// a session, after every plugin update; it stays unbound and the phone uses the cloud.
+/// `NOMO_TEST_LAN_ANY_EXE=1` (test seam): the spec suite's helpers run from the checkout.
+#[cfg(windows)]
+fn refuse_bind(seams: &Seams) -> Option<&'static str> {
+    if seams.lan_any_exe {
+        return None;
+    }
+    let me = std::env::current_exe().ok();
+    let installed = crate::desktop::install::installed(&crate::base::paths::process_env)
+        .map(|installed| installed.engine);
+    (!runs_installed(me.as_deref(), installed.as_deref())).then_some(LAN_NOT_INSTALLED)
+}
+
+/// macOS and Linux bind wherever the helper runs.
+#[cfg(not(windows))]
+fn refuse_bind(_seams: &Seams) -> Option<&'static str> {
+    None
+}
+
+/// Is `me` the installed engine? Also compared as canonical paths, so a short `KARRIX~1` folder name or a case
+/// difference reads as the same file.
+#[cfg(any(windows, test))]
+fn runs_installed(me: Option<&std::path::Path>, installed: Option<&std::path::Path>) -> bool {
+    let (Some(me), Some(installed)) = (me, installed) else {
+        return false;
+    };
+    me == installed
+        || std::fs::canonicalize(me)
+            .is_ok_and(|me| std::fs::canonicalize(installed).is_ok_and(|installed| me == installed))
+}
+
 /// How the listener is set up. [`ListenerOptions::production`] is what the helper uses.
 #[derive(Debug, Clone)]
 pub struct ListenerOptions {
@@ -177,6 +216,9 @@ pub struct ListenerOptions {
     /// Bind in the first [`LanListener::sync`] that gets a config, not in [`LanListener::start`]
     /// ([`PRODUCTION_BIND_WHEN_KEYED`]: Windows only).
     pub bind_when_keyed: bool,
+    /// Why that deferred bind must not happen at all ([`refuse_bind`]): the first keyed `sync` traces it as
+    /// `bind-failed` instead of binding.
+    pub refuse_bind: Option<&'static str>,
     /// `<CC_DIR>/lan.json`.
     pub state_path: PathBuf,
     pub trace: LanTrace,
@@ -199,6 +241,7 @@ impl ListenerOptions {
         ListenerOptions {
             host: PRODUCTION_HOST,
             bind_when_keyed: PRODUCTION_BIND_WHEN_KEYED,
+            refuse_bind: refuse_bind(seams),
             state_path: paths.lan_json(),
             trace: LanTrace::new(paths.session_trace(), seams.clock),
             clock: seams.clock,
@@ -468,7 +511,17 @@ impl LanListener {
         if config.is_some()
             && let Some(unbound) = self.unbound.take()
         {
-            self.open(unbound);
+            match unbound.options.refuse_bind {
+                Some(why) => {
+                    unbound.options.trace.write(&TraceResult {
+                        event: "lan",
+                        result: "bind-failed",
+                        why: Some(why),
+                    });
+                    self.settled.send_replace(true);
+                }
+                None => self.open(unbound),
+            }
         }
     }
 
@@ -952,6 +1005,43 @@ mod production_tests {
         let options = ListenerOptions::production(&paths, &seams, None);
         assert_eq!(options.host, Ipv4Addr::UNSPECIFIED);
         assert_eq!(options.bind_when_keyed, cfg!(windows));
+        // A test binary is never the installed engine.
+        let refused = if cfg!(windows) {
+            Some(LAN_NOT_INSTALLED)
+        } else {
+            None
+        };
+        assert_eq!(options.refuse_bind, refused);
+    }
+
+    /// Only the installed engine's own path binds on Windows; anything else (the plugin's versioned file, an
+    /// unknown path, no install) stays unbound.
+    #[test]
+    fn only_the_installed_engine_opens_the_socket() {
+        let dir = TestDir::new("lan-installed-engine");
+        let installed = dir.path().join("Nomo Desktop").join("nomo.exe");
+        let plugin = dir.path().join("plugin").join("bin").join("nomo-hook.exe");
+        for file in [&installed, &plugin] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"engine").unwrap();
+        }
+        let roundabout = dir
+            .path()
+            .join("plugin")
+            .join("..")
+            .join("Nomo Desktop")
+            .join("nomo.exe");
+        assert!(runs_installed(Some(&installed), Some(&installed)));
+        assert!(
+            runs_installed(Some(&roundabout), Some(&installed)),
+            "the same file by another spelling"
+        );
+        assert!(!runs_installed(Some(&plugin), Some(&installed)));
+        assert!(
+            !runs_installed(Some(&plugin), None),
+            "no Nomo Desktop installed"
+        );
+        assert!(!runs_installed(None, Some(&installed)));
     }
 
     fn deferred(dir: &TestDir) -> ListenerOptions {
@@ -963,6 +1053,7 @@ mod production_tests {
             // Loopback in a test: the deferral is what is under test, not the address.
             host: Ipv4Addr::LOCALHOST,
             bind_when_keyed: true,
+            refuse_bind: None,
             state_path: paths.lan_json(),
             trace: LanTrace::new(paths.session_trace(), clock),
             clock,
@@ -1023,6 +1114,30 @@ mod production_tests {
         assert_eq!(trace.matches(r#""result":"bound""#).count(), 1, "{trace}");
         listener.stop();
         assert_eq!(listener.address(), None);
+    }
+
+    /// Not the installed engine: the first keyed sync traces why, once, and never binds.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_deferred_listener_never_binds_and_says_why_once() {
+        let dir = TestDir::new("lan-deferred-refused");
+        let mut listener = start(ListenerOptions {
+            refuse_bind: Some(LAN_NOT_INSTALLED),
+            ..deferred(&dir)
+        });
+        let cfg = config();
+        listener.sync(Some(&cfg));
+        listener.sync(None);
+        listener.sync(Some(&cfg));
+        assert_eq!(listener.ready().await, None);
+        assert!(!StatePaths::at(dir.path()).lan_json().exists());
+        let trace = std::fs::read_to_string(StatePaths::at(dir.path()).session_trace()).unwrap();
+        assert_eq!(
+            trace.matches(r#""why":"not-installed""#).count(),
+            1,
+            "{trace}"
+        );
+        assert!(!trace.contains(r#""result":"bound""#), "{trace}");
+        listener.stop();
     }
 
     /// Stopped before any key arrived (a teardown while free or unpaired): it never binds afterwards.
