@@ -17,7 +17,7 @@ const APPROVALS_WINDOWS = "not on Windows yet — agent sessions and their promp
 const MACHINE = WINDOWS ? "this computer" : "this Mac";
 const NEVER_REACHED = WINDOWS
   ? ["phone has not reached this computer directly yet — it uses the cloud",
-     "if Local network is on in the app and both are on the same Wi-Fi, Windows Firewall is probably blocking nomo.exe: allow it on Private networks"]
+     "if Local network is on in the app and both are on the same Wi-Fi, Windows Firewall is probably blocking Nomo engine (nomo.exe): allow it on Private networks"]
   : ["phone has NEVER reached this Mac — LAN has not worked yet on this machine"];
 // No hooks or turns on Windows: Nomo Desktop starts the helper at sign-in.
 const HELPER_IDLE_WINDOWS = "helper not running — Nomo Desktop starts it at sign-in";

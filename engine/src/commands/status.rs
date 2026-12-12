@@ -594,7 +594,7 @@ const THIS_MACHINE: &str = if cfg!(windows) {
 const NEVER_REACHED: &[&str] = if cfg!(windows) {
     &[
         "phone has not reached this computer directly yet — it uses the cloud",
-        "if Local network is on in the app and both are on the same Wi-Fi, Windows Firewall is probably blocking nomo.exe: allow it on Private networks",
+        "if Local network is on in the app and both are on the same Wi-Fi, Windows Firewall is probably blocking Nomo engine (nomo.exe): allow it on Private networks",
     ]
 } else {
     &["phone has NEVER reached this Mac — LAN has not worked yet on this machine"]
