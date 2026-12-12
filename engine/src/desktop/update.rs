@@ -332,6 +332,8 @@ pub fn apply(
     if desktop_ran {
         return Ok((installed, DesktopStart::Restarted));
     }
+    // `me_desktop` false: no Nomo Desktop runs here (a hook's `desktop-update`, or `nomo update` with Desktop quit),
+    // and the helper started is not `--from-desktop`, so its own claim takes the plugin side's rule too.
     ownership::ensure_helper_with(&paths.watchdog_pid(), false, false, &mut || {
         // Raced or refused: the next hook starts one.
         let _ = ownership::spawn_detached(&installed.engine, &["cc-watchdog"]);
