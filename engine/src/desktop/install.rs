@@ -15,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::ids;
-use crate::base::fsx::retry_while_in_use;
+use crate::base::fsx::{retry_while_in_use, retry_while_shared};
 
 /// What is installed, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,7 +152,7 @@ pub fn install_staged(
             Err(e) => {
                 return Err(match staged.roll_back() {
                     Ok(()) => e,
-                    Err(back) => io::Error::new(e.kind(), format!("{e}; {back}")),
+                    Err(back) => with_roll_back(&e, &back),
                 });
             }
         }
@@ -201,7 +201,7 @@ impl Staged {
             let e = failed(&format!("writing {STAMP_FILE}"), &e, false);
             return Err(match self.roll_back() {
                 Ok(()) => e,
-                Err(back) => io::Error::new(e.kind(), format!("{e}; {back}")),
+                Err(back) => with_roll_back(&e, &back),
             });
         }
         prune_old_copies(&self.installed.dir);
@@ -430,6 +430,15 @@ fn failed(step: &str, e: &io::Error, exe: bool) -> io::Error {
     io::Error::new(e.kind(), format!("{step}: {e}{}", hint(e, exe)))
 }
 
+/// `e`, then the roll-back that failed after it, with `e`'s [`ACCESS_DENIED_HINT`] (if any) moved to the very end.
+fn with_roll_back(e: &io::Error, back: &io::Error) -> io::Error {
+    let e_text = e.to_string();
+    let (text, hint) = e_text
+        .strip_suffix(ACCESS_DENIED_HINT)
+        .map_or((e_text.as_str(), ""), |text| (text, ACCESS_DENIED_HINT));
+    io::Error::new(e.kind(), format!("{text}; {back}{hint}"))
+}
+
 /// [`ACCESS_DENIED_HINT`] for `e` when it applies (see [`failed`]), else nothing.
 fn hint(e: &io::Error, exe: bool) -> &'static str {
     if exe && cfg!(windows) && e.raw_os_error() == Some(5) {
@@ -463,8 +472,9 @@ fn place(src: Source<'_>, dest: &Path) -> io::Result<Placed> {
     let mut new = dest.as_os_str().to_owned();
     new.push(NEW_MARK);
     let new = PathBuf::from(new);
-    // Tried again while a scanner holds the fresh `.new`, as the renames below.
-    if let Err(e) = retry_while_in_use(|| std::fs::copy(src.path, &new)) {
+    // Tried again while a scanner holds the fresh `.new`, but never after an `ACCESS_DENIED`: on a copy that is
+    // the antivirus refusing it, and each try is another notification.
+    if let Err(e) = retry_while_shared(|| std::fs::copy(src.path, &new)) {
         // A copy that failed part way (a full disk) leaves no half file behind.
         let _ = std::fs::remove_file(&new);
         return Err(failed(
@@ -926,5 +936,17 @@ mod tests {
             failed(step, &denied, true).to_string(),
             format!("{step}: {denied}")
         );
+
+        // A failed roll-back is named after the step, and the hint (on Windows) stays last.
+        let back =
+            io::Error::other("putting the old pair back failed: nomo.exe: the new copy stays");
+        let both = with_roll_back(&failed(step, &denied, true), &back);
+        assert_eq!(both.kind(), denied.kind());
+        assert_eq!(
+            both.to_string(),
+            format!("{step}: {denied}; {back}{}", hint(&denied, true))
+        );
+        #[cfg(windows)]
+        assert!(both.to_string().ends_with(ACCESS_DENIED_HINT), "{both}");
     }
 }
