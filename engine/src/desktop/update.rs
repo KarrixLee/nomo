@@ -519,7 +519,7 @@ fn listed<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
 /// # Errors
 ///
 /// Why there is none to read.
-fn sums_beside(engine: &Path) -> Result<String, String> {
+pub(crate) fn sums_beside(engine: &Path) -> Result<String, String> {
     let sums_file = engine
         .parent()
         .map(|bin| bin.join(SUMS_FILE))
@@ -532,7 +532,7 @@ fn sums_beside(engine: &Path) -> Result<String, String> {
 /// # Errors
 ///
 /// Why it is not the file the release ships: a name `sums` does not list, another hash, unreadable.
-fn shipped(sums: &str, file: &Path) -> Result<String, String> {
+pub(crate) fn shipped(sums: &str, file: &Path) -> Result<String, String> {
     let name = file
         .file_name()
         .and_then(|n| n.to_str())

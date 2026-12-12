@@ -406,8 +406,12 @@ spec("BS-AG-814", "installer on Windows, OpenCode through git: a ~/.nomo checkou
   const from = JSON.parse(readFileSync(manifest, "utf8")).version;
   const release = (version: string) => {
     writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")), version }, null, 2));
-    appendFileSync(join(up, "plugin", "bin", "nomo-windows-x86_64.exe"), `\nbuild ${version}\n`); // still a program: Windows ignores trailing bytes
-    git(up, "commit", "-q", "-am", version);
+    const upEngine = join(up, "plugin", "bin", "nomo-windows-x86_64.exe");
+    appendFileSync(upEngine, `\nbuild ${version}\n`); // still a program: Windows ignores trailing bytes
+    // As a release ships it: the updater runs a pulled engine only when its SHA256SUMS lists it.
+    writeFileSync(join(up, "plugin", "bin", "SHA256SUMS"), `${sha(readFileSync(upEngine))}  nomo-windows-x86_64.exe\n`);
+    git(up, "add", "-A");
+    git(up, "commit", "-q", "-m", version);
   };
   release("9.9.9");
 
