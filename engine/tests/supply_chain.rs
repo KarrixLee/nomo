@@ -109,16 +109,27 @@ fn no_http2_in_the_dependency_tree() {
     );
 }
 
-/// The engine's only `unsafe` is in three audited modules, each function a lint opt-in of its own:
-/// `sysctl(KERN_PROCARGS2)` in `base/procs/macos_argv.rs` (owner decision, NOM-227) and `SetHandleInformation` in
-/// `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101), one `unsafe {` block each; and
-/// the Windows process FFI in `base/procs/windows_direct.rs` (owner decision 2026-12-11, NOM-374; AV audit item 1),
-/// one block per FFI call. `read`: `OpenProcess`, two `OwnedHandle::from_raw_handle`, two
-/// `NtQueryInformationProcess`, `OpenProcessToken`, `GetTokenInformation`. `created_of`: `GetProcessTimes`.
-/// `image_of`: `QueryFullProcessImageNameW`. `list`: `CreateToolhelp32Snapshot`, `OwnedHandle::from_raw_handle`,
-/// `Process32FirstW`, `Process32NextW`. `terminate`: `OpenProcess`, `OwnedHandle::from_raw_handle`,
-/// `TerminateProcess`. `own_token_elevated` (the AV audit of 2026-12-12): one `GetTokenInformation` on our own
-/// token. A new block anywhere fails here.
+/// The engine's only `unsafe` lives in three audited places, each with its lint opt-ins counted here:
+/// - `base/procs/macos_argv.rs` (owner decision, NOM-227): one opt-in, one block (`sysctl(KERN_PROCARGS2)`).
+/// - `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101): one opt-in, one block
+///   (`SetHandleInformation`).
+/// - `base/procs/windows_direct.rs` (owner decision 2026-12-11, NOM-374; AV audit items 1 and 4): ten opt-ins and
+///   twenty-nine blocks, one block per FFI call:
+///   - `read`, the one-pid process read: 7 blocks (`OpenProcess`, two `OwnedHandle::from_raw_handle`, two
+///     `NtQueryInformationProcess`, `OpenProcessToken`, `GetTokenInformation`);
+///   - `created_of`: 1 block (`GetProcessTimes`);
+///   - `image_of`: 1 block (`QueryFullProcessImageNameW`);
+///   - `list`: 4 blocks (`CreateToolhelp32Snapshot`, `OwnedHandle::from_raw_handle`, `Process32FirstW`,
+///     `Process32NextW`);
+///   - `terminate`: 3 blocks (`OpenProcess`, `OwnedHandle::from_raw_handle`, `TerminateProcess`);
+///   - `own_token_elevated`: 1 block (`GetTokenInformation` on our own token's pseudo-handle);
+///   - `new_job`: 3 blocks (`CreateJobObjectW`, `OwnedHandle::from_raw_handle`, `SetInformationJobObject`);
+///   - `make_inheritable`: 1 block (`SetHandleInformation`);
+///   - `spawn_in_job`: 6 blocks (two `InitializeProcThreadAttributeList`, `UpdateProcThreadAttribute`,
+///     `CreateProcessW`, `DeleteProcThreadAttributeList`, one `from_raw_handle` block for the process and thread);
+///   - `wait_for_exit`: 2 blocks (`WaitForSingleObject`, `GetExitCodeProcess`).
+///
+/// A new block or opt-in anywhere fails here.
 #[test]
 fn unsafe_lives_only_in_the_audited_places() {
     fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
@@ -159,10 +170,11 @@ fn unsafe_lives_only_in_the_audited_places() {
     let audited = [
         ("src/base/procs/macos_argv.rs:", 1 + 1),
         ("src/base/no_inherit.rs:", 1 + 1),
+        // 10 opt-ins; blocks: read 7, created_of 1, image_of 1, list 4, terminate 3, own_token_elevated 1,
+        // new_job 3, make_inheritable 1, spawn_in_job 6, wait_for_exit 2.
         (
             "src/base/procs/windows_direct.rs:",
-            // read + created_of + image_of + list + terminate + own_token_elevated
-            (1 + 7) + (1 + 1) + (1 + 1) + (1 + 4) + (1 + 3) + (1 + 1),
+            10 + 7 + 1 + 1 + 4 + 3 + 1 + 3 + 1 + 6 + 2,
         ),
     ];
     for (place, lines) in audited {

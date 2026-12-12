@@ -1,6 +1,7 @@
-//! The audited Windows process FFI (NOM-374, AV audit item 1): the kernel's process list from one Toolhelp
-//! snapshot ([`list`]), one process read by its pid ([`read`]) and one hard stop ([`terminate`]). Every process is
-//! opened with ONE access right, the least each question needs, and never with `PROCESS_VM_READ`: no read of
+//! The audited Windows process FFI (NOM-374, AV audit items 1 and 4): the kernel's process list from one Toolhelp
+//! snapshot ([`list`]), one process read by its pid ([`read`]), one hard stop ([`terminate`]), our own token's
+//! elevation ([`own_token_elevated`]) and one child started inside its own job ([`spawn_in_job`]). Every process
+//! is opened with ONE access right, the least each question needs, and never with `PROCESS_VM_READ`: no read of
 //! another process's memory anywhere.
 //!
 //! Why it exists: sysinfo answers a one-pid question with a Toolhelp snapshot of EVERY process (~1.7 ms on a CI
@@ -11,15 +12,38 @@
 //! PROCESS_VM_READ`, and its working-folder read copied the other process's parameters block with
 //! `ReadProcessMemory`: to a behaviour engine an LSASS open with `VM_READ` is the classic credential-theft step
 //! (Bitdefender's ATC deleted Nomo Desktop on the owner's test PC, 2026-12-12). sysinfo is now a test-only
-//! reference.
+//! reference. The job spawn (for the usage collector's sandbox) exists because joining a job after the start lets
+//! a grandchild started in the first moments escape, so process-wrap started the child SUSPENDED, joined it, then
+//! found its thread in a snapshot of every thread on the computer and resumed it: suspend, snapshot, resume is how
+//! process hollowing starts, and a behaviour engine scores it so. Born inside a new kill-on-close job through
+//! `PROC_THREAD_ATTRIBUTE_JOB_LIST` (Windows 10+), the child needs none of that; std cannot pass the attribute
+//! (`raw_attribute` is unstable at 1.100).
 //!
 //! The THIRD audited `unsafe` in the engine (owner decision 2026-12-11; RUST-STYLE section 4;
-//! `tests/supply_chain.rs` counts it): [`read`], [`created_of`], [`image_of`], [`list`], [`terminate`] and
-//! [`own_token_elevated`] are the functions that opt in, and each of their blocks holds one FFI call with its
-//! `SAFETY` argument. Every call writes only into locals whose exact sizes it passes, every handle we open is an
-//! `OwnedHandle` from the moment it exists (closed on every path, panics included; [`own_token_elevated`] opens
-//! none: it reads our own token through its never-closed pseudo-handle), and every answer is decoded by safe code
-//! that checks each offset and length against the bytes the kernel said it wrote.
+//! `tests/supply_chain.rs` counts it). Ten functions opt in, each with its own `#[expect(unsafe_code, ..)]`, and
+//! each of their blocks holds one FFI call with its `SAFETY` argument:
+//! - [`read`]: `OpenProcess` (`PROCESS_QUERY_LIMITED_INFORMATION`), two `NtQueryInformationProcess`,
+//!   `OpenProcessToken`, `GetTokenInformation(TokenUser)`, and the two `OwnedHandle::from_raw_handle`.
+//! - [`created_of`]: `GetProcessTimes` on a handle [`read`] or [`terminate`] opened.
+//! - [`image_of`]: `QueryFullProcessImageNameW` on [`read`]'s handle.
+//! - [`list`]: `CreateToolhelp32Snapshot`, its `OwnedHandle::from_raw_handle`, `Process32FirstW`,
+//!   `Process32NextW`; it opens no process.
+//! - [`terminate`]: `OpenProcess` (`PROCESS_TERMINATE` and the limited right only), its
+//!   `OwnedHandle::from_raw_handle`, `TerminateProcess` once the start read on that same handle matches.
+//! - [`own_token_elevated`]: `GetTokenInformation(TokenElevation)` on our own token's pseudo-handle.
+//! - [`spawn_in_job`]: two `InitializeProcThreadAttributeList` (size, then init), `UpdateProcThreadAttribute`,
+//!   `CreateProcessW`, `DeleteProcThreadAttributeList`, and one `OwnedHandle::from_raw_handle` block for the
+//!   child's process and thread.
+//! - [`new_job`]: `CreateJobObjectW`, its `OwnedHandle::from_raw_handle`, `SetInformationJobObject`
+//!   (kill-on-close).
+//! - [`make_inheritable`]: `SetHandleInformation(HANDLE_FLAG_INHERIT)` on one of the child's three ends.
+//! - [`wait_for_exit`]: `WaitForSingleObject`, `GetExitCodeProcess` on the child's handle.
+//!
+//! Every call writes only into locals whose exact sizes it passes, and every answer is decoded by safe code that
+//! checks each offset and length against the bytes the kernel said it wrote. Every handle we open is an
+//! `OwnedHandle` from the moment it exists (closed on every path, panics included). One handle is not, on
+//! purpose: [`own_token_elevated`] reads our own token through `GetCurrentProcessToken()`'s pseudo-handle, which
+//! is never opened or closed.
 //!
 //! Access: `PROCESS_QUERY_LIMITED_INFORMATION` is granted for most processes of other users and of higher
 //! integrity too, so "it opened" never means "ours": the owner is the token's user SID, compared by the caller.
@@ -27,20 +51,23 @@
 //! copies the text for us: no read of the other process's memory, so no `PROCESS_VM_READ`. The program file comes
 //! from `QueryFullProcessImageNameW`, which needs the same limited right.
 
-use std::ffi::OsString;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::mem::{offset_of, size_of};
-use std::os::windows::ffi::OsStringExt as _;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
-use std::path::PathBuf;
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::windows::io::{
+    AsHandle as _, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle,
+};
+use std::path::{Path, PathBuf};
 
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
+    ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, NTSTATUS,
     STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH, STATUS_PENDING,
-    UNICODE_STRING,
+    SetHandleInformation, UNICODE_STRING, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{
     GetTokenInformation, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
@@ -49,10 +76,18 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::JobObjects::{
+    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
-    TerminateProcess,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, GetProcessTimes, INFINITE,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_BASIC_INFORMATION,
+    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 /// What one pid reads as.
@@ -443,6 +478,325 @@ fn unicode_string(buf: &[u64], written: u32) -> Option<Vec<u16>> {
     )
 }
 
+/// What [`spawn_in_job`] started: the child, born inside its own job, and the reading ends of its output.
+#[derive(Debug)]
+pub(crate) struct JobChild {
+    /// The child's process handle, to wait on ([`wait_for_exit`]).
+    pub(crate) process: OwnedHandle,
+    /// The job: kill-on-close, and this is its only handle (the child never gets one), so dropping it ends
+    /// every process in the job, the child and all it started.
+    pub(crate) job: OwnedHandle,
+    pub(crate) stdout: io::PipeReader,
+    pub(crate) stderr: io::PipeReader,
+}
+
+/// The attributes [`spawn_in_job`] hands `CreateProcessW`: the job and the handle list.
+const ATTRIBUTES: u32 = 2;
+
+/// Start `program` with `args` as a child born inside a new kill-on-close job (`PROC_THREAD_ATTRIBUTE_JOB_LIST`,
+/// Windows 10+), so it is never started suspended and no thread is looked up to resume it: everything it ever
+/// starts is in the job from its first instruction. Exactly `vars` as its environment, `cwd` as its working
+/// folder, `flags` as its creation flags, stdin the null device, stdout and stderr pipes whose reading ends come
+/// back, and a handle list naming only those three, so no other inheritable handle of ours reaches it.
+///
+/// # Errors
+///
+/// A NUL inside the program, an argument or a variable (`InvalidInput`), or the OS error of the step that
+/// failed; nothing is left running.
+#[expect(unsafe_code, reason = "the audited job spawn, AV audit item 4")]
+pub(crate) fn spawn_in_job(
+    program: &Path,
+    args: &[&str],
+    vars: &[(String, OsString)],
+    cwd: &Path,
+    flags: u32,
+) -> io::Result<JobChild> {
+    let application = wide_nul(program.as_os_str())?;
+    let mut line = command_line(program.as_os_str(), args)?;
+    let environment = environment_block(vars)?;
+    let directory = wide_nul(cwd.as_os_str())?;
+
+    let job = new_job()?;
+
+    let (stdout, child_stdout) = io::pipe()?;
+    let (stderr, child_stderr) = io::pipe()?;
+    let child_stdin = std::fs::File::open(r"\\.\NUL")?;
+    // The three handles the child gets, in STARTUPINFO's order. The handle list below requires them inheritable.
+    // ponytail: from here to the `drop` after `CreateProcessW` returns, which spans the whole call
+    // (milliseconds, longer while an antivirus scans the new image), a std spawn on another thread (no handle
+    // list) would inherit them too, and that child would hold our pipes until it exits: the read then ends
+    // after DRAIN_GRACE with `Note::PipesHeld`. std's own spawn lock is private; at Rust 1.101
+    // `Command::inherit_handles(false)` (NOM-361) closes this for every std spawn of ours.
+    let ends = [
+        child_stdin.as_handle(),
+        child_stdout.as_handle(),
+        child_stderr.as_handle(),
+    ];
+    for end in ends {
+        make_inheritable(end)?;
+    }
+    let inherited: [HANDLE; 3] = ends.map(|end| end.as_raw_handle());
+
+    let mut list_len = 0usize;
+    // SAFETY: the size query: a null list, as the call documents for it, and `list_len`, a local, receives the
+    // size. It "fails" with ERROR_INSUFFICIENT_BUFFER by design, so its answer is the size alone.
+    let _ = unsafe {
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), ATTRIBUTES, 0, &raw mut list_len)
+    };
+    let mut list_buf = vec![0usize; list_len.div_ceil(size_of::<usize>())];
+    let list: LPPROC_THREAD_ATTRIBUTE_LIST = list_buf.as_mut_ptr().cast();
+    // SAFETY: `list` points at `list_buf`, at least `list_len` bytes (pointer-aligned), which the kernel
+    // initialises for `ATTRIBUTES` attributes; `list_buf` lives, unmoved, until after the delete below.
+    if unsafe { InitializeProcThreadAttributeList(list, ATTRIBUTES, 0, &raw mut list_len) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let job_value: HANDLE = job.as_raw_handle();
+    let attributes: [(u32, *const std::ffi::c_void, usize); 2] = [
+        (
+            PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            (&raw const job_value).cast(),
+            size_of::<HANDLE>(),
+        ),
+        (
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inherited.as_ptr().cast(),
+            size_of_val(&inherited),
+        ),
+    ];
+    let mut created = Ok(());
+    for (attribute, value, len) in attributes {
+        // SAFETY: `list` was initialised above for `ATTRIBUTES` attributes and this adds each one once. The
+        // list keeps the POINTER `value`, which points at `len` bytes of `job_value` or `inherited`, locals that
+        // outlive `CreateProcessW` below; the optional out-pointers are null, as the call allows.
+        let updated = unsafe {
+            UpdateProcThreadAttribute(
+                list,
+                0,
+                usize::try_from(attribute).unwrap_or(usize::MAX),
+                value,
+                len,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if updated == 0 {
+            created = Err(io::Error::last_os_error());
+            break;
+        }
+    }
+    let mut info = PROCESS_INFORMATION::default();
+    if created.is_ok() {
+        let startup = STARTUPINFOEXW {
+            StartupInfo: STARTUPINFOW {
+                cb: u32::try_from(size_of::<STARTUPINFOEXW>()).unwrap_or(0),
+                dwFlags: STARTF_USESTDHANDLES,
+                hStdInput: child_stdin.as_raw_handle(),
+                hStdOutput: child_stdout.as_raw_handle(),
+                hStdError: child_stderr.as_raw_handle(),
+                ..STARTUPINFOW::default()
+            },
+            lpAttributeList: list,
+        };
+        // SAFETY: every pointer is to a local alive until the call returns: `application`, `directory` and
+        // `environment` NUL-terminated (the block double-NUL-terminated, UTF-16 as CREATE_UNICODE_ENVIRONMENT
+        // says), `line` NUL-terminated and writable (the call may modify it), `startup` an initialised
+        // STARTUPINFOEXW whose `cb` is its size (EXTENDED_STARTUPINFO_PRESENT says so) and whose list is set up
+        // above, `info` written once. The handles in `startup` are open locals. Null security attributes.
+        let ok = unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                environment.as_ptr().cast(),
+                directory.as_ptr(),
+                (&raw const startup).cast(),
+                &raw mut info,
+            )
+        };
+        if ok == 0 {
+            created = Err(io::Error::last_os_error());
+        }
+    }
+    // SAFETY: `list` was initialised above (an early return covers the failed init) and is deleted once, here,
+    // after its last use; `list_buf` still holds its memory.
+    unsafe { DeleteProcThreadAttributeList(list) };
+    created?;
+    // Our copies of the child's ends close now: the pipes end when the child's tree is done with them.
+    drop((child_stdin, child_stdout, child_stderr));
+    // SAFETY: `CreateProcessW` succeeded, so both are fresh, non-null handles opened for us that nothing else
+    // holds; each `OwnedHandle` is its only owner and closes it once (the thread's on return: unused).
+    let [process, _thread] =
+        [info.hProcess, info.hThread].map(|raw| unsafe { OwnedHandle::from_raw_handle(raw) });
+    Ok(JobChild {
+        process,
+        job,
+        stdout,
+        stderr,
+    })
+}
+
+/// A new job whose only limit is kill-on-close: the processes in it end when its last handle closes. The
+/// handle returned is that last handle (nothing else gets one).
+#[expect(unsafe_code, reason = "the audited job spawn's job, AV audit item 4")]
+fn new_job() -> io::Result<OwnedHandle> {
+    // SAFETY: `CreateJobObjectW` with null attributes and a null name reads no memory of ours. The handle it
+    // returns, when not null, is owned by the `OwnedHandle` built from it next.
+    let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw_job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw_job` is a non-null job handle `CreateJobObjectW` just created for us and nothing else holds;
+    // the `OwnedHandle` is its only owner and closes it once, on every path.
+    let job = unsafe { OwnedHandle::from_raw_handle(raw_job) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let limits_len = u32::try_from(size_of_val(&limits)).map_err(io::Error::other)?;
+    // SAFETY: `job` is open; the kernel reads exactly `limits_len` bytes, the size of `limits`, a local of the
+    // type this class takes, alive until the call returns.
+    let limited = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            limits_len,
+        )
+    };
+    if limited == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
+}
+
+/// Mark `handle` inheritable: only a handle the list in [`spawn_in_job`] names reaches the child.
+///
+/// # Errors
+///
+/// The OS error of a refused call.
+#[expect(unsafe_code, reason = "the audited spawn's handles, AV audit item 4")]
+fn make_inheritable(handle: BorrowedHandle<'_>) -> io::Result<()> {
+    // SAFETY: `SetHandleInformation` takes a handle value and two flag words and touches no memory of ours;
+    // `handle` is borrowed, so open for the call. Only the inherit flag is set.
+    if unsafe {
+        SetHandleInformation(
+            handle.as_raw_handle(),
+            HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Block until `process` exits, then its exit code. Run on tokio's blocking pool: a kernel wait, no timer.
+///
+/// # Errors
+///
+/// The OS error of a failed wait or read (a handle without the rights, which `CreateProcessW`'s never lacks).
+#[expect(unsafe_code, reason = "the audited job spawn's wait, AV audit item 4")]
+pub(crate) fn wait_for_exit(process: &OwnedHandle) -> io::Result<u32> {
+    // SAFETY: `process` is open for the whole borrow; the wait takes a handle value and a timeout and touches
+    // no memory of ours.
+    if unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut code = 0u32;
+    // SAFETY: `process` is open; the kernel writes one u32 into `code`, a local alive until the call returns.
+    if unsafe { GetExitCodeProcess(process.as_raw_handle(), &raw mut code) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(code)
+}
+
+const QUOTE: u16 = b'"' as u16;
+const BACKSLASH: u16 = b'\\' as u16;
+
+/// `text` as UTF-16 with a closing NUL; a NUL inside would cut it short, so it is refused.
+fn wide_nul(text: &OsStr) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = text.encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+/// The command line std builds for `Command::new(program).args(args)`, NUL-terminated: the program always in
+/// quotes (a file name cannot hold `"`, so one that does is refused), each argument quoted when it is empty or
+/// holds a space or tab, and a `"` escaped with a backslash, the backslashes before it (and before a closing
+/// quote) doubled, as the C runtime's split undoes it.
+fn command_line(program: &OsStr, args: &[&str]) -> io::Result<Vec<u16>> {
+    let mut line = vec![QUOTE];
+    line.extend(program.encode_wide());
+    if line.iter().skip(1).any(|u| *u == QUOTE) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    line.push(QUOTE);
+    for arg in args {
+        line.push(u16::from(b' '));
+        let quote = arg.is_empty() || arg.contains([' ', '\t']);
+        if quote {
+            line.push(QUOTE);
+        }
+        let mut backslashes = 0;
+        for unit in arg.encode_utf16() {
+            if unit == BACKSLASH {
+                backslashes += 1;
+            } else {
+                if unit == QUOTE {
+                    line.extend(std::iter::repeat_n(BACKSLASH, backslashes + 1));
+                }
+                backslashes = 0;
+            }
+            line.push(unit);
+        }
+        if quote {
+            line.extend(std::iter::repeat_n(BACKSLASH, backslashes));
+            line.push(QUOTE);
+        }
+    }
+    if line.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    line.push(0);
+    Ok(line)
+}
+
+/// `vars` as the block `CreateProcessW` takes with `CREATE_UNICODE_ENVIRONMENT`: `NAME=value`, each NUL-terminated,
+/// sorted by name ignoring case (ASCII: every name we pass is), a later name replacing an earlier one in any case
+/// (Windows names are case-blind), then a closing NUL. A name that is empty or holds `=`, or a NUL anywhere, is
+/// refused.
+fn environment_block(vars: &[(String, OsString)]) -> io::Result<Vec<u16>> {
+    let mut sorted = BTreeMap::new();
+    for (name, value) in vars {
+        if name.is_empty() || name.contains(['=', '\0']) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        sorted.insert(name.to_ascii_uppercase(), (name, value));
+    }
+    let mut block = Vec::new();
+    for (name, value) in sorted.into_values() {
+        block.extend(name.encode_utf16());
+        block.push(u16::from(b'='));
+        let start = block.len();
+        block.extend(value.encode_wide());
+        if block.iter().skip(start).any(|u| *u == 0) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        block.push(0);
+    }
+    // An empty block is two NULs.
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,5 +923,174 @@ mod tests {
         assert_eq!(user_sid(&buf, written).as_deref(), Some(&sid[..]));
         assert_eq!(user_sid(&buf, written - 1), None, "a SID cut short");
         assert_eq!(user_sid(&buf, 4), None);
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    /// std's quoting (`Command::args` on Windows): the program always quoted, an argument only when it is
+    /// empty or holds a blank, a `"` escaped, backslashes doubled only before a quote.
+    #[test]
+    fn the_command_line_quotes_as_std_does() {
+        let line = command_line(
+            OsStr::new(r"C:\a b\x.exe"),
+            &["/c", "a b", "", r#"q"x"#, r"tail\", r"sp ace\", r#"b\"q"#],
+        )
+        .unwrap();
+        assert_eq!(
+            line,
+            wide("\"C:\\a b\\x.exe\" /c \"a b\" \"\" q\\\"x tail\\ \"sp ace\\\\\" b\\\\\\\"q\0")
+        );
+        assert!(command_line(OsStr::new(r#"C:\"x.exe"#), &[]).is_err());
+        assert!(command_line(OsStr::new(r"C:\x.exe"), &["a\0b"]).is_err());
+    }
+
+    #[test]
+    fn the_environment_block_is_sorted_case_blind_and_double_nul_terminated() {
+        let var = |name: &str, value: &str| (name.to_owned(), OsString::from(value));
+        let vars = [var("b", "2"), var("A", "1"), var("B", "3")];
+        assert_eq!(environment_block(&vars).unwrap(), wide("A=1\0B=3\0\0"));
+        assert_eq!(environment_block(&[]).unwrap(), [0, 0]);
+        assert!(environment_block(&[var("a=b", "1")]).is_err());
+        assert!(environment_block(&[var("", "1")]).is_err());
+        assert!(environment_block(&[var("a", "1\0x")]).is_err());
+    }
+
+    fn cmd() -> std::path::PathBuf {
+        let root = crate::base::paths::process_env("SystemRoot").unwrap();
+        Path::new(&root).join(r"System32\cmd.exe")
+    }
+
+    fn root_var() -> [(String, OsString); 1] {
+        [(
+            "SystemRoot".to_owned(),
+            crate::base::paths::process_env("SystemRoot")
+                .unwrap()
+                .into(),
+        )]
+    }
+
+    /// `pipe` read to its end on a thread: its text, or `None` when it is still open after `limit` (a test
+    /// that would otherwise hang fails instead).
+    fn read_within(mut pipe: io::PipeReader, limit: std::time::Duration) -> Option<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut pipe, &mut text);
+            let _ = tx.send(text);
+        });
+        rx.recv_timeout(limit).ok()
+    }
+
+    /// The child runs (never left suspended), in the folder and with exactly the variables given, its output
+    /// reaches the pipes and its exit code the wait.
+    #[test]
+    fn a_child_born_in_its_job_runs_and_its_output_is_captured() {
+        let dir = crate::base::fsx::testdir::TestDir::new("job-spawn-run");
+        let vars = [
+            root_var()[0].clone(),
+            ("JOB_TEST_VAR".to_owned(), OsString::from("a b")),
+        ];
+        let child = spawn_in_job(
+            &cmd(),
+            &["/d", "/c", "echo %JOB_TEST_VAR%& cd & echo err>&2& exit 7"],
+            &vars,
+            dir.path(),
+            0x0800_0000,
+        )
+        .unwrap();
+        let JobChild {
+            process,
+            job,
+            stdout,
+            stderr,
+        } = child;
+        let limit = std::time::Duration::from_secs(10);
+        let out = read_within(stdout, limit);
+        let err = read_within(stderr, limit);
+        // Before the assertions: a child still running dies with its job, so a failure never hangs.
+        drop(job);
+        assert_eq!(wait_for_exit(&process).unwrap(), 7);
+        assert_eq!(out, Some(format!("a b\r\n{}\r\n", dir.path().display())));
+        assert_eq!(err.as_deref().map(str::trim_end), Some("err"));
+    }
+
+    /// Closing the job's handle ends the child at once (kill-on-close): it was in the job from its start.
+    #[test]
+    fn the_child_dies_when_its_job_closes() {
+        let dir = crate::base::fsx::testdir::TestDir::new("job-spawn-close");
+        let ping = Path::new(&crate::base::paths::process_env("SystemRoot").unwrap())
+            .join(r"System32\PING.EXE")
+            .display()
+            .to_string();
+        let script = format!("{ping} -n 60 127.0.0.1");
+        let child = spawn_in_job(
+            &cmd(),
+            &["/d", "/c", &script],
+            &root_var(),
+            dir.path(),
+            0x0800_0000,
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        drop(child.job);
+        wait_for_exit(&child.process).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        // The ping it started was in the job too: nothing holds the pipe any more.
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut &child.stdout, &mut rest).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    /// The handle list: an inheritable handle of ours that the list does not name never reaches the child. A
+    /// marker pipe's write end is made inheritable; once ours is closed the pipe ends at once while the child
+    /// (and the ping it waits on) still run, which it would not if they held a copy.
+    #[test]
+    fn only_the_listed_handles_are_inherited() {
+        let dir = crate::base::fsx::testdir::TestDir::new("job-spawn-handles");
+        let (marker, marker_end) = io::pipe().unwrap();
+        make_inheritable(marker_end.as_handle()).unwrap();
+        let ping = Path::new(&crate::base::paths::process_env("SystemRoot").unwrap())
+            .join(r"System32\PING.EXE")
+            .display()
+            .to_string();
+        let script = format!("{ping} -n 30 127.0.0.1 >nul");
+        let child = spawn_in_job(
+            &cmd(),
+            &["/d", "/c", &script],
+            &root_var(),
+            dir.path(),
+            0x0800_0000,
+        )
+        .unwrap();
+        // The child's exit, watched on a thread: proof it still runs once the marker pipe has ended.
+        let process = child.process.try_clone().unwrap();
+        let (tx, exited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(wait_for_exit(&process));
+        });
+        drop(marker_end);
+        let ended = read_within(marker, std::time::Duration::from_secs(5));
+        let still_running = exited
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .is_err();
+        drop(child.job);
+        assert_eq!(
+            ended.as_deref(),
+            Some(""),
+            "the child holds the marker pipe: an unlisted handle was inherited"
+        );
+        assert!(
+            still_running,
+            "the child had exited, so the ended pipe proves nothing"
+        );
+    }
+
+    #[test]
+    fn a_missing_program_is_not_found() {
+        let dir = crate::base::fsx::testdir::TestDir::new("job-spawn-missing");
+        let err = spawn_in_job(&dir.path().join("nope.exe"), &[], &[], dir.path(), 0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 }

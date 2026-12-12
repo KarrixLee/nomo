@@ -21,7 +21,7 @@ mod windows;
 #[cfg(any(windows, test))]
 mod windows_cmdline;
 #[cfg(windows)]
-mod windows_direct;
+pub(crate) mod windows_direct;
 #[cfg(windows)]
 pub(crate) use windows_direct::own_token_elevated;
 

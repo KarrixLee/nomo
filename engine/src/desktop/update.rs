@@ -513,7 +513,7 @@ pub(super) fn sha256_of(file: &Path) -> io::Result<String> {
 }
 
 /// The hash `sums` (a `SHA256SUMS` text: `<hex>  <name>` per line) lists for `name`.
-fn listed<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn listed<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
     sums.lines().find_map(|line| {
         let (hash, file) = line.split_once(char::is_whitespace)?;
         // `sha256sum`'s binary-mode marker.
@@ -529,12 +529,25 @@ fn listed<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
 /// # Errors
 ///
 /// Why there is none to read.
-fn sums_beside(engine: &Path) -> Result<String, String> {
+pub(crate) fn sums_beside(engine: &Path) -> Result<String, String> {
+    sums_beside_if_any(engine)?.ok_or_else(|| format!("no readable {SUMS_FILE}"))
+}
+
+/// The `SHA256SUMS` beside the plugin's engine, `None` only when no such file exists at all.
+///
+/// # Errors
+///
+/// Why one that exists cannot be read (a link, too large, an I/O error), or there is no plugin folder.
+pub(crate) fn sums_beside_if_any(engine: &Path) -> Result<Option<String>, String> {
     let sums_file = engine
         .parent()
         .map(|bin| bin.join(SUMS_FILE))
         .ok_or("no plugin folder")?;
-    fsx::read_limited(&sums_file, 4096).map_err(|_| format!("no readable {SUMS_FILE}"))
+    match fsx::read_limited(&sums_file, 4096) {
+        Ok(sums) => Ok(Some(sums)),
+        Err(fsx::ReadError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(format!("no readable {SUMS_FILE}")),
+    }
 }
 
 /// `file`'s SHA-256, checked against what `sums` lists for its name, before anything is copied.
@@ -542,7 +555,7 @@ fn sums_beside(engine: &Path) -> Result<String, String> {
 /// # Errors
 ///
 /// Why it is not the file the release ships: a name `sums` does not list, another hash, unreadable.
-fn shipped(sums: &str, file: &Path) -> Result<String, String> {
+pub(crate) fn shipped(sums: &str, file: &Path) -> Result<String, String> {
     let name = file
         .file_name()
         .and_then(|n| n.to_str())

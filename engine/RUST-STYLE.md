@@ -61,7 +61,7 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   process's argv on macOS, because no vetted crate exposes it safely. It lives in one isolated module,
   `engine/src/base/procs/macos_argv.rs`: one private function carries `#[allow(unsafe_code)]`, its block
   holds the one FFI call with a written `SAFETY` argument, the parser around it is safe, Miri-checked and
-  fuzzed. The crate lint is `unsafe_code = "deny"` (not `forbid`) only so these three functions can opt in;
+  fuzzed. The crate lint is `unsafe_code = "deny"` (not `forbid`) only so these audited functions can opt in;
   `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` and `unsafe_op_in_unsafe_fn` are denied,
   and `engine/tests/supply_chain.rs` fails if `unsafe` appears anywhere else. The second (owner decision,
   NOM-328) is Windows only: `engine/src/base/no_inherit.rs`, one `pub fn keep_std_handles_from_children`
@@ -73,7 +73,7 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   2026-12-11, NOM-374) is Windows only too: `engine/src/base/procs/windows_direct.rs`, one `fn read` carrying
   `#[expect(unsafe_code, reason = ..)]`, which opens ONE process by its pid with
   `PROCESS_QUERY_LIMITED_INFORMATION` and asks the kernel for its pid and parent, start time, owner SID and
-  command line: one block per FFI call (`OpenProcess`, `NtQueryInformationProcess` twice, `GetProcessTimes`,
+  command line: one block per FFI call (`OpenProcess`, `NtQueryInformationProcess` twice,
   `OpenProcessToken`, `GetTokenInformation`, and the two `OwnedHandle::from_raw_handle` that close both handles
   on every path), each with its `SAFETY` argument, every write into a local whose exact size is passed, every
   answer decoded by safe code that checks each offset against the bytes written. sysinfo answered a one-pid
@@ -83,13 +83,19 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   `fn image_of` (`QueryFullProcessImageNameW` on `read`'s handle, same limited right), the start time,
   `fn created_of` (`GetProcessTimes`, shared by `read` and the stop), and the hard stop, `fn terminate`
   (`OpenProcess` with `PROCESS_TERMINATE` and the limited right only, the start checked on that same handle, then
-  `TerminateProcess`), each opting in the same way, so sysinfo left the shipped build:
-  its whole-table reads opened every process, `lsass.exe` included, with `PROCESS_VM_READ`, and its working-folder
-  read used `ReadProcessMemory`, which a behaviour engine scores as credential theft (Bitdefender deleted Nomo
-  Desktop on the owner's test PC). No `PROCESS_VM_READ` and no `ReadProcessMemory`, ever. It also holds
-  `fn own_token_elevated`, one block, `GetTokenInformation(TokenElevation)` on our own token's pseudo-handle, which
-  replaced a write-access open of `HKLM\SOFTWARE` as the elevation probe (behaviour engines score that open).
-  `supply_chain.rs` pins each place's block count.
+  `TerminateProcess`), so sysinfo left the shipped build: its whole-table reads opened every process,
+  `lsass.exe` included, with `PROCESS_VM_READ`, and its working-folder read used `ReadProcessMemory`, which a
+  behaviour engine scores as credential theft (Bitdefender deleted Nomo Desktop on the owner's test PC). No
+  `PROCESS_VM_READ` and no `ReadProcessMemory`, ever. It holds `fn own_token_elevated` (one block,
+  `GetTokenInformation(TokenElevation)` on our own token's never-closed pseudo-handle), which replaced a
+  write-access open of `HKLM\SOFTWARE` as the elevation probe (behaviour engines score that open). And it starts
+  the usage collector's child inside its own kill-on-close job (AV audit item 4): `fn spawn_in_job`
+  (`CreateProcessW` with `PROC_THREAD_ATTRIBUTE_JOB_LIST`, so the child is never started suspended and no thread
+  snapshot finds it to resume, the pattern behaviour engines score as process hollowing), its helpers
+  `fn new_job` and `fn make_inheritable`, and `fn wait_for_exit`; std cannot pass the attribute (`raw_attribute`
+  is unstable). Ten functions in all (`read`, `created_of`, `image_of`, `list`, `terminate`,
+  `own_token_elevated`, `spawn_in_job`, `new_job`, `make_inheritable`, `wait_for_exit`), each with its own
+  `#[expect(unsafe_code, ..)]` and one block per FFI call. `supply_chain.rs` pins each place's block count.
   Nowhere else, ever.
 - **No clever macros, trait gymnastics or generic layers with one user.** Boring and obvious wins.
 

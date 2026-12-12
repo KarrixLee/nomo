@@ -267,22 +267,6 @@ notify = { version = "=9.0.0", default-features = false }
 # the windows-sys 0.61 that tokio/mio already link on Windows, so the Windows build gains this one small crate
 # and macOS and Linux link nothing new.
 winapi-util = { version = "0.1.11", default-features = false }
-# The usage collector's process-tree kill (NOM-343 gap 4): the child starts suspended (CREATE_SUSPENDED), joins
-# a new job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, and only then runs, so everything it ever starts
-# is in the job (an orphan whose parent exited included) and dies with one TerminateJobObject or when the
-# job's last handle closes (the helper dying too). Each step is `unsafe` FFI, and the resume needs the
-# child's main thread, which neither std nor tokio hands out; process-wrap keeps all of it inside the crate,
-# so ours stays `deny(unsafe_code)`. Not win32job (a safe job API, but it cannot resume a suspended child:
-# joining after the start lets a grandchild started in the first moments escape), not windows-sys alone or
-# our own calls (a second owner exception to RUST-STYLE 4). Its `windows` is the 0.62.2 sysinfo already
-# links; new on Windows: process-wrap, futures and its executor/io/macro parts (process-wrap's tokio wrapper
-# names `futures::try_join3`), all MIT OR Apache-2.0. No thread or timer of its own: we never call
-# `JobObjectChild::wait`, which re-checks the job every 100 ms (banned in clippy.toml; usage/sandbox.rs
-# `wait_leader` waits on the tokio child). Its resume (a whole-system thread snapshot, ~10 ms) runs on
-# tokio's blocking pool, never the helper's thread. Features:
-# the tokio wrapper, the job, our creation flags kept beside CREATE_SUSPENDED, and kill-on-close. Pinned
-# EXACTLY: it holds the FFI. macOS and Linux link nothing new.
-process-wrap = { version = "=11.0.0", default-features = false, features = ["tokio1", "job-object", "creation-flags", "kill-on-drop"] }
 
 # Nomo Desktop's start at sign-in (NOM-328, bin/nomo-desktop/run_key.rs): the `Run` value under HKCU, written
 # in-process. Not `reg.exe`: a console child that writes a Run key is exactly what behaviour engines score as
@@ -302,7 +286,16 @@ winreg = { version = "=0.56.0", default-features = false }
 # AV audit item 1: the process list (`CreateToolhelp32Snapshot`, `Process32FirstW`/`NextW`), the program file
 # (`QueryFullProcessImageNameW`) and the hard stop (`TerminateProcess`) in the same module, replacing sysinfo,
 # which opened every process (lsass.exe included) with PROCESS_VM_READ: one more feature (ToolHelp), kernel32 only.
-windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_Threading", "Wdk_System_Threading"] }
+# AV audit item 4: the usage collector's child born inside its kill-on-close job (`spawn_in_job` in the same
+# audited module), so everything it ever starts is in the job and dies with it: `CreateProcessW` with
+# `PROC_THREAD_ATTRIBUTE_JOB_LIST`, `CreateJobObjectW`/`SetInformationJobObject` (one more feature,
+# `Win32_System_JobObjects`; kernel32 again). It replaces process-wrap, which started the child suspended and
+# resumed it after a snapshot of every thread on the computer (the start of process hollowing, to a behaviour
+# engine); process-wrap and the futures crates it named leave the Windows build.
+windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_Threading", "Wdk_System_Threading"] }
+# The usage collector reads its child's output pipes as tokio reads a child's pipes on Windows (a blocking-pool
+# read): `tokio::fs::File` over the pipe handle. A feature of the tokio already in the tree, Windows only.
+tokio = { version = "1", default-features = false, features = ["fs"] }
 # Nomo Desktop's Win32 message loop (NOM-339), on the thread that owns the tray icon: tray-icon and muda leave
 # the loop to their host, and `GetMessage`/`DispatchMessage` are `unsafe` FFI in windows-sys (and in winsafe,
 # whose `DispatchMessage` is `unsafe fn`). This crate runs that loop inside itself behind a safe `block_on`,
@@ -332,8 +325,8 @@ tokio = { version = "1", default-features = false, features = ["test-util"] }
 # base/procs/macos_argv.rs (owner decision, NOM-227), the Windows `SetHandleInformation` call in
 # base/no_inherit.rs (NOM-328, until Rust 1.101's `Command::inherit_handles`) and the Windows process
 # FFI in base/procs/windows_direct.rs (owner decision 2026-12-11, NOM-374; its process list and hard stop, AV audit
-# item 1); RUST-STYLE section 4. `deny`, not `forbid`, only so those functions can opt in; tests/supply_chain.rs
-# fails on any other.
+# item 1; its own-token elevation read; its job spawn, AV audit item 4); RUST-STYLE section 4. `deny`, not
+# `forbid`, only so those functions can opt in; tests/supply_chain.rs fails on any other.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"

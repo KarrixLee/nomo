@@ -47,7 +47,7 @@ skip = [
     # getrandom 0.4 on Windows; the binary links ours, 0.2 (Cargo.toml). Nothing of 0.4 ships.
     { crate = "getrandom@0.4.3", reason = "Windows build scripts only (cc -> jobserver); never linked" },
     # Windows only, and compile-time only: the windows crate's proc macros (windows-implement,
-    # windows-interface; under process-wrap and sysinfo) are still on syn 2; everything else is on 3.
+    # windows-interface; under sysinfo) are still on syn 2; everything else is on 3.
     { crate = "syn@2.0.119", reason = "Windows proc macros (windows-implement/-interface) only; never linked" },
 ]
 
