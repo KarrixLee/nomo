@@ -331,6 +331,64 @@ fn cursor_hooks_not_firing_seams() {
     assert!(out.iter().any(|l| l.contains("firing · last")), "{out:#?}");
 }
 
+/// The Approvals row follows the switch and the plan on every OS: Windows holds Claude Code and OpenCode
+/// prompts too since 2.5.8, so its old "not on Windows yet" row is gone.
+#[test]
+fn the_approvals_row_follows_the_switch_on_every_os() {
+    use crate::base::fsx::testdir::TestDir;
+    let dir = TestDir::new("status-approvals");
+    let root = dir.path().to_string_lossy().into_owned();
+    let paths = StatePaths::at(dir.path().join("state"));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    std::fs::write(
+        paths.config(),
+        r#"{"url":"http://127.0.0.1:9","pairingId":"0123456789abcdef0123456789abcdef","pcSecret":"s","e2eKeyB64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
+    )
+    .unwrap();
+    let env = |k: &str| (k == "HOME").then(|| format!("{root}/home"));
+    let no_socket = || false;
+    let now = ms_f64(Seams::from_env(&|_: &str| None).clock.now());
+    let approvals = || {
+        let inputs = Inputs {
+            paths: &paths,
+            env: &env,
+            now,
+            outbox_env_off: false,
+            codex_socket: &no_socket,
+        };
+        let out = status_lines(&inputs, Some(Agent::Claude), false);
+        let at = out.iter().position(|l| l.starts_with("Approvals")).unwrap();
+        out[at..].iter().take(2).cloned().collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        approvals()[0],
+        row(
+            "Approvals",
+            "on — permission prompts are held and sent to your phone"
+        )
+    );
+    std::fs::write(paths.no_hold(), "").unwrap();
+    assert_eq!(
+        approvals(),
+        [
+            row(
+                "Approvals",
+                "PAUSED — prompts stay in this terminal, your phone is never asked"
+            ),
+            cont("→ run /nomo-cc:approvals on"),
+        ]
+    );
+    std::fs::write(paths.free_mode(), (now - 60_000.0).to_string()).unwrap();
+    assert_eq!(
+        approvals()[0],
+        row(
+            "Approvals",
+            "off — free pairing, prompts stay in this terminal"
+        )
+    );
+}
+
 /// The LAN trace's `lid` is shown through `String(v)`, which walks nested arrays: a trace value as deep as a
 /// parse allows (the line object, then 511 arrays) is written out on the smallest stack.
 #[test]
