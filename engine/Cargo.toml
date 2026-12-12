@@ -263,11 +263,14 @@ notify = { version = "=9.0.0", default-features = false }
 # and program files) and the working folder. One pid is no longer read through it (NOM-374): sysinfo answers a
 # one-pid question with a snapshot of every process and splits command lines with shell32, about 12 ms of a
 # 20 ms hook, so base/procs/windows_direct.rs reads one pid itself (the audited exception, RUST-STYLE 4).
-# `system` only (process facts; no disks, networks, components or users). deny.toml allows sysinfo only as our direct
+# `system` for process facts and `network` (NOM-347, LAN on Windows): the adapters' addresses and prefixes for
+# the LAN host hint and the listener's attached-subnet check (`GetIfTable2` + `GetAdaptersAddresses` inside sysinfo,
+# no `unsafe` of ours, no new crate: only more of the `windows` crate sysinfo already links). No disks, components
+# or users. deny.toml allows sysinfo only as our direct
 # dependency and tests/supply_chain.rs only here, on Windows (NOM-359): on macOS and Linux its argv parser
 # reads environment strings as arguments (NOM-227); on Windows the command line is one string the kernel
 # keeps, not an argv block. Pinned EXACTLY: it holds the FFI.
-sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system", "network"] }
 # Windows-only file facts (NOM-326), without `unsafe` in our code: the volume serial number and file index of
 # an open file or folder (`GetFileInformationByHandle`), the Windows counterpart of (st_dev, st_ino) for
 # `fsx::dir_id`, `fsx::FileIdentity` and the profile check of the state folder. std has them only behind the

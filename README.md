@@ -881,6 +881,15 @@ section is what runs and how it is kept safe.
   exceptions under [Installer](#installer-nomo-setup). Claude Code's hooks run `bin/nomo-hook.exe`, the
   same engine, with no shell ([Claude Code hooks](#claude-code-hooks)). Nothing Nomo starts goes through
   `cmd.exe` or PowerShell.
+- **The LAN listener and Windows Firewall.** The helper opens its LAN socket (`0.0.0.0`, the same sealed
+  `POST /v1/lan` as on the Mac, with the same guards) only on the first sweep with a completed Nomo
+  Pro pairing, never while unpaired, mid-pairing or free, and at most once per start. That bind is when Windows
+  Defender Firewall asks whether to allow `nomo.exe`, so it comes a few seconds after the QR is scanned, and
+  the pairing page says to tick Private networks only. Nomo adds no firewall rule itself (no `netsh`, no
+  administrator), reads none, and never asks again: whatever the answer, Windows keeps a rule for the program's
+  path, which updates never change. Declined or blocked, the phone uses the relay. The addresses the phone is
+  told (sealed, [LAN fast path](#lan-fast-path)) come from the adapters Windows lists as up, without loopback
+  and without adapters that have no hardware address (VPN tunnels).
 - **State folder privacy.** Windows has no `0600`/`0700` modes. Nomo changes no access list either: it
   relies on the one Windows already gives your user folder (your account, SYSTEM and the Administrators
   group). It uses the state folder only inside your user folder, and only when no folder on the way is a

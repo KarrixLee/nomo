@@ -118,7 +118,7 @@ fn lan_trace_round_trip() {
         render_lan_trace(&parse_lan_trace(&raw), t),
         [
             "listening on port 51234 (id abcdef12) since 5m ago",
-            "phone last reached this Mac 30s ago (ping)",
+            &format!("phone last reached {THIS_MACHINE} 30s ago (ping)"),
             "address last advertised 2m ago (2 interfaces)",
             "last request REFUSED 10s ago: decrypt",
         ]
@@ -137,19 +137,23 @@ fn lan_trace_round_trip() {
         render_lan_trace(&parse_lan_trace(&failed), t),
         [
             "NOT listening — bind failed 2h ago (EADDRINUSE)",
-            "phone last reached this Mac 5s ago",
+            &format!("phone last reached {THIS_MACHINE} 5s ago"),
             "address NEVER advertised — it rides on watchdog POSTs, so this needs an active session",
         ]
     );
-    let hint = line(60_000.0, r#""result":"hint","hosts":1"#);
-    assert_eq!(
-        render_lan_trace(&parse_lan_trace(&hint), t),
-        [
-            "not listening",
-            "phone has NEVER reached this Mac — LAN has not worked yet on this machine",
-            "address last advertised 1m ago (1 interface)",
-        ]
-    );
+    // Advertised, never reached; a hold's loopback answer-poll is not the phone.
+    let hint = [
+        line(60_000.0, r#""result":"hint","hosts":1"#),
+        line(1_000.0, r#""result":"ok","op":"answer-poll""#),
+    ]
+    .join("\n");
+    let mut want = vec!["not listening"];
+    want.extend(NEVER_REACHED);
+    want.push("address last advertised 1m ago (1 interface)");
+    assert_eq!(render_lan_trace(&parse_lan_trace(&hint), t), want);
+    if cfg!(windows) {
+        assert!(NEVER_REACHED.concat().contains("Windows Firewall"));
+    }
     // `String(lid)` for a non-string lid.
     let numeric = line(0.0, r#""result":"bound","port":1,"lid":123456789012"#);
     assert_eq!(

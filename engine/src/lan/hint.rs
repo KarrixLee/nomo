@@ -18,7 +18,6 @@
 //! loop calls [`LanHint::take`] / [`LanHint::settle`] / [`LanHint::due`] synchronously from its POST code,
 //! with no await and no lock.
 
-#[cfg(unix)]
 use std::net::IpAddr;
 
 #[cfg(unix)]
@@ -138,11 +137,40 @@ pub fn system_host_addresses() -> Vec<String> {
     }))
 }
 
-/// Windows: listing interfaces is the LAN slice's (after 2.5.8), so nothing is advertised, as when the
-/// enumeration fails.
+/// Windows: every address of every adapter that is Up, as `(address, prefix length)`, sorted (sysinfo lists
+/// adapters in a `HashMap`, so an unsorted list would read as a changed hint on every enumeration). sysinfo
+/// (`GetIfTable2` + `GetAdaptersAddresses`) already leaves out what the Mac's `IFF_RUNNING` test would: adapters
+/// whose media is disconnected or that have no link speed, plus every adapter without a MAC address, which is
+/// the loopback pseudo-interface and layer-3 tunnels (wintun: a fake-IP proxy's 198.18.x, most VPNs).
+/// Hyper-V and WSL `vEthernet` adapters stay, as the Mac keeps `bridge100`: an External switch carries the real
+/// LAN address, and the phone probes the hint's hosts in parallel. A failed enumeration lists nothing.
+#[cfg(windows)]
+pub(crate) fn interface_networks() -> Vec<(IpAddr, u8)> {
+    let Ok(networks) = sysinfo::Networks::new_with_refreshed_list() else {
+        return Vec::new();
+    };
+    let mut listed: Vec<(IpAddr, u8)> = networks
+        .values()
+        .filter(|n| n.operational_state() == sysinfo::InterfaceOperationalState::Up)
+        .flat_map(|n| n.ip_networks().iter().map(|net| (net.addr, net.prefix)))
+        .collect();
+    listed.sort_unstable();
+    listed.dedup();
+    listed
+}
+
+/// This machine's advertisable addresses on Windows ([`interface_networks`], then [`host_addresses`]).
 #[cfg(windows)]
 pub fn system_host_addresses() -> Vec<String> {
-    Vec::new()
+    let listed: Vec<(String, bool, bool)> = interface_networks()
+        .into_iter()
+        .map(|(ip, _)| (ip.to_string(), ip.is_ipv6(), ip.is_loopback()))
+        .collect();
+    host_addresses(listed.iter().map(|(a, v6, internal)| HostEntry {
+        address: Some(a),
+        v6: *v6,
+        internal: *internal,
+    }))
 }
 
 #[derive(Serialize)]
@@ -500,6 +528,27 @@ mod tests {
         for h in system_host_addresses() {
             assert!(h != "127.0.0.1" && h != "::1", "{h}");
         }
+    }
+
+    /// Windows (NOM-347): the hint advertises this PC's IPv4 address, first. A CI runner and a PC both have a
+    /// connected adapter; an empty list here would mean the phone is never told where to connect.
+    #[cfg(windows)]
+    #[test]
+    fn windows_advertises_an_ipv4_address_first() {
+        let hosts = system_host_addresses();
+        assert!(
+            hosts
+                .first()
+                .is_some_and(|h| h.parse::<std::net::Ipv4Addr>().is_ok()),
+            "{hosts:?}"
+        );
+        let mut sorted = interface_networks();
+        sorted.sort_unstable();
+        assert_eq!(
+            interface_networks(),
+            sorted,
+            "a stable order, or every hint reads as changed"
+        );
     }
 
     #[test]

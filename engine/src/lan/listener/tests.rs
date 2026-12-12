@@ -51,6 +51,7 @@ fn options(dir: &TestDir) -> ListenerOptions {
     frames.watch = false;
     ListenerOptions {
         host: Ipv4Addr::LOCALHOST,
+        bind_when_keyed: false,
         state_path: paths.lan_json(),
         trace: LanTrace::new(paths.session_trace(), clock),
         clock,

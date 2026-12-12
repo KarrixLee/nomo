@@ -72,9 +72,12 @@ const POLL_3: &str = r#"
         "#;
 /// The success card's last line(s). Windows (NOM-339): Windows 11 puts a new tray icon in the hidden-icons
 /// overflow, and there is no supported way for a program to promote it (Nomo never writes `IsPromoted`), so the
-/// page says how to show it.
+/// page says how to show it. Windows (NOM-347): a few seconds after the claim the helper opens its LAN socket,
+/// which is when Windows Defender Firewall asks about `nomo.exe` (it has no version resource, so that is the
+/// name the dialog shows); the card is still on screen, so it says what the dialog is and what to choose.
 const PAIRED_NOTE: &str = if cfg!(windows) {
     r#"'<p class="sub">You can close this window.</p>' +
+        '<p class="sub">Windows may ask whether to allow nomo.exe on your networks. Tick Private networks only, then choose Allow access, so your phone can connect directly on your home Wi-Fi. Cancel is fine too: your phone then connects through the cloud.</p>' +
         '<p class="sub">Can’t see Nomo Desktop’s icon by the clock? Click ^ (Show hidden icons), or turn it on in Settings › Personalization › Taskbar › Other system tray icons.</p>';"#
 } else {
     r#"'<p class="sub">You can close this window.</p>';"#

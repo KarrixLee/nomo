@@ -55,7 +55,7 @@ async function lanAt(sb: Sandbox, host: string, op: string, payload: Record<stri
   return body.p ? JSON.parse(await crypto.openText(k, body.p)).payload : null;
 }
 
-spec("BS-TR-37", "answer: first writer wins, loopback-only answer-poll (Windows: the LAN address is refused), one delayed decision/resolve echo", { entries: ["cc-watchdog"] }, async (sb) => {
+spec("BS-TR-37", "answer: first writer wins, loopback-only answer-poll, one delayed decision/resolve echo", { entries: ["cc-watchdog"] }, async (sb) => {
   await startLan(sb);
   const first = await sb.phone.answer({ requestId: "r1", decision: "allow" });
   const second = await sb.phone.answer({ requestId: "r1", decision: "deny" });
@@ -85,16 +85,9 @@ spec("BS-TR-37", "answer: first writer wins, loopback-only answer-poll (Windows:
 
   const ip = lanIPv4();
   expect(ip).toBeDefined(); // the case needs one non-internal IPv4 interface on this machine
-  if (process.platform === "win32") {
-    // Windows binds the listener to loopback only (NOM-347: no firewall prompt for a LAN no phone uses
-    // yet), so the LAN address refuses the connect. The Windows LAN slice (P-NOM-10) lifts this branch.
-    const err = await lanAt(sb, ip!, "ping", {}).then(() => null, (e: { code?: string; message?: string }) => `${e.code} ${e.message}`);
-    expect(err).toMatch(/ConnectionRefused|ECONNREFUSED/);
-  } else {
-    // Off loopback, answer-poll does not exist: the same sealed bad-op as any unknown op.
-    expect(await lanAt(sb, ip!, "answer-poll", { requestId: "r1" })).toEqual({ ok: false, err: "bad-op" });
-    expect(await lanAt(sb, ip!, "ping", {})).toEqual({ ok: true });
-  }
+  // Off loopback, answer-poll does not exist: the same sealed bad-op as any unknown op.
+  expect(await lanAt(sb, ip!, "answer-poll", { requestId: "r1" })).toEqual({ ok: false, err: "bad-op" });
+  expect(await lanAt(sb, ip!, "ping", {})).toEqual({ ok: true });
 
   // The stored answer lives 120 s (scaled), then answer-poll reads pending again.
   await Bun.sleep(Math.max(0, t0 + 120_000 * SCALE + 300 - Date.now()));
