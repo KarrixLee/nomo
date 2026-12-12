@@ -1,6 +1,7 @@
 // AG: /nomo-update entry (src/entries/opencode-update.ts). The checkout OpenCode loads Nomo from is found through
 // the installed stub; git is a PATH stand-in scripted per state (the entry runs `git -C <dir> …` by name).
 import { expect } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { rustBinary, spec, type Sandbox } from "../../harness";
@@ -10,13 +11,16 @@ const INSTALLER = `${rustBinary()} setup opencode-install`; // the hint names th
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 type Answer = string | { out?: string; err?: string; code?: number };
 
-/** A Nomo checkout at <root>/nomo with a stand-in engine that logs "<args>|<cwd>" (exit $INSTALL_EXIT). */
+/** A Nomo checkout at <root>/nomo with a stand-in engine that logs "<args>|<cwd>" (exit $INSTALL_EXIT), listed in
+ *  the SHA256SUMS beside it (the update runs only an engine that matches). */
 function checkout(sb: Sandbox, version = "2.1.22"): { root: string; target: string; installs: string } {
   const root = join(sb.root, "nomo");
   const installs = join(sb.root, "tmp", "installs.log");
   sb.write(join(root, "plugin", "dist", "opencode.js"), "export default {};\n");
   sb.write(join(root, "plugin", ".claude-plugin", "plugin.json"), { name: "nomo", version });
-  sb.write(join(root, "plugin", "bin", ENGINE), `#!/bin/sh\n[ "$1" = --entries ] && { echo opencode-update; [ -n "$NO_SETUP" ] || echo setup; exit 0; }\necho "$*|$(pwd -P)" >> ${shq(installs)}\nexit \${INSTALL_EXIT:-0}\n`, { mode: 0o755 });
+  const engine = `#!/bin/sh\n[ "$1" = --entries ] && { echo opencode-update; [ -n "$NO_SETUP" ] || echo setup; exit 0; }\necho "$*|$(pwd -P)" >> ${shq(installs)}\nexit \${INSTALL_EXIT:-0}\n`;
+  sb.write(join(root, "plugin", "bin", ENGINE), engine, { mode: 0o755 });
+  sb.write(join(root, "plugin", "bin", "SHA256SUMS"), `${createHash("sha256").update(engine).digest("hex")}  ${ENGINE}\n`);
   return { root, target: join(root, "plugin", "dist", "opencode.js"), installs };
 }
 const stubText = (target: string) => `// nomo-opencode-install — regenerate with x\nexport { default } from "${target}";\n`;
@@ -30,6 +34,8 @@ function fakeGit(sb: Sandbox, answers: Record<string, Answer>): void {
   });
   sb.fakeBin("git", `shift 2\ncase "$*" in\n${arms.join("\n")}\n  *) exit 1;;\nesac`);
 }
+/** The commit the checkout is on before an update (what a refused engine puts it back to). */
+const HEAD = "0123456789abcdef0123456789abcdef01234567";
 /** A healthy checkout one commit behind origin/main, which carries 2.1.23. */
 const healthy = (root: string): Record<string, Answer> => ({
   "rev-parse --show-toplevel": root,
@@ -41,6 +47,7 @@ const healthy = (root: string): Record<string, Answer> => ({
   "merge-base --is-ancestor origin/main HEAD": { code: 1 },
   "merge-base --is-ancestor HEAD origin/main": "",
   "show origin/main:plugin/.claude-plugin/plugin.json": '{"name":"nomo","version":"2.1.23"}',
+  "rev-parse HEAD": HEAD,
   "merge --ff-only origin/main": "",
 });
 
@@ -144,6 +151,24 @@ spec("BS-AG-327", "a behind checkout is fast-forwarded and its installer re-run 
     `Nomo could not fast-forward ${root} — fatal: Not possible to fast-forward, aborting.`, `→ run it by hand: git -C ${root} merge --ff-only origin/main`,
   ]);
   expect(() => readFileSync(installs)).toThrow(); // the installer never ran
+
+  // A pulled engine that is not the file the pulled SHA256SUMS lists never runs (not even `--entries`), and the
+  // fast-forward is undone so OpenCode keeps the version that worked.
+  const sums = join(root, "plugin", "bin", "SHA256SUMS");
+  const goodSums = readFileSync(sums, "utf8");
+  sb.write(sums, `${"0".repeat(64)}  ${ENGINE}\n`);
+  rmSync(join(sb.root, "fake-calls.log"), { force: true });
+  fakeGit(sb, { ...healthy(root), [`reset --keep ${HEAD}`]: "" });
+  r = await sb.run("opencode-update");
+  expect(r.exitCode).toBe(1);
+  expect(r.stdout.trim().split("\n").slice(-3)).toEqual([
+    `Nomo pulled 2.1.23 but did not run its installer: ${ENGINE} is not the file SHA256SUMS lists.`,
+    `${root} is back on 2.1.22, as before the update.`,
+    "→ try /nomo-update again later; if this repeats, re-install: bunx nomo-ai --opencode",
+  ]);
+  expect(() => readFileSync(installs)).toThrow();
+  expect(sb.fakeCalls("git").slice(-2)).toEqual([["-C", root, "merge", "--ff-only", "origin/main"], ["-C", root, "reset", "--keep", HEAD]]);
+  sb.write(sums, goodSums);
 
   // A project-scope stub re-installs with --project, from the project folder.
   rmSync(globalStub(sb));

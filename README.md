@@ -334,8 +334,8 @@ counterpart of the list above: `SystemRoot`, `SystemDrive`, `windir`, `ComSpec`,
 user folders (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`), `ProgramData`,
 `ProgramFiles`, `USERNAME`, `USERDOMAIN`, the same proxy and CA settings, and
 `AGY_CLI_DISABLE_AUTO_UPDATE=true`. `TEMP` and `TMP` point to the private folder. It starts with no console
-window, at below-normal priority, inside its own Windows job object: it joins the job before it runs its
-first instruction, so does everything it starts, and nothing can leave it. When the read ends the whole job
+window, at below-normal priority, inside its own Windows job object: it is created inside the job (never
+started suspended and resumed later), so does everything it starts, and nothing can leave it. When the read ends the whole job
 is stopped, a process whose own parent already exited included, and if the helper itself dies Windows
 closes the job and stops them too. Its answer is read as untrusted input: limited to 8 groups and 32 limits,
 each name cut to 64 characters, nothing else kept. Each limit's group, name, window, fraction left and reset
@@ -600,7 +600,8 @@ real installs never set it, and anything that can set your agent's environment c
   `<checkout>/plugin/dist/opencode.js` and the checkout's `origin` must be this repo on github.com
   (`https://`, `ssh://` or `git@github.com:`), or it refuses before running anything there.
   `bunx nomo-ai` updates global scope only, from your home directory, so the folder you run it in can
-  never pick the checkout.
+  never pick the checkout. After the pull, the checkout's engine runs the installer only if it is the file
+  the pulled `plugin/bin/SHA256SUMS` lists; otherwise nothing of it runs and the pull is undone.
 - `nomo setup opencode-install` refuses to overwrite a same-named file it did not write (`--force` overrides).
 
 ### Cursor hooks

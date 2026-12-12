@@ -546,6 +546,66 @@ pub fn move_running_exes_aside(root: &str, target: &str) -> Result<(), AsideErro
     move_changed_exes_aside(root, target, &real_git)
 }
 
+/// The pulled checkout's engine is the file its `SHA256SUMS` lists (the check `desktop-update` makes before it
+/// copies one). This is integrity, not authenticity: `SHA256SUMS` comes from the same commit as the engine, so it
+/// catches a pull whose files disagree (a half-built or damaged release), not a hostile remote (which
+/// `remote_is_ours` and git's transport answer for).
+///
+/// No engine passes only for a real checkout from before the Rust engine (2.5.5), whose installer is a script:
+/// no `SHA256SUMS`, or one that does not list this engine. An engine the sums list but that is missing or a
+/// dangling link fails, so it can never fall through to the unchecked script.
+///
+/// # Errors
+///
+/// Why it is not: no readable `SHA256SUMS`, a name it does not list, another hash, a listed engine missing, or
+/// (with no engine) a `SHA256SUMS` that exists but cannot be read.
+fn shipped_engine(engine: &Path) -> Result<(), String> {
+    use crate::desktop::update::{listed, shipped, sums_beside, sums_beside_if_any};
+    if !engine.exists() {
+        // Fail closed: only no SHA256SUMS at all, or one that does not list the engine, passes; one that cannot
+        // be read (a link, too large, an I/O error) is refused like a mismatch.
+        return match sums_beside_if_any(engine)? {
+            Some(sums) if listed(&sums, ENGINE_FILE).is_some() => {
+                Err(format!("{ENGINE_FILE} is missing, but SHA256SUMS lists it"))
+            }
+            _ => Ok(()),
+        };
+    }
+    let sums = sums_beside(engine)?;
+    shipped(&sums, engine).map(drop)
+}
+
+/// The pulled engine failed [`shipped_engine`]: nothing of it runs, and the fast-forward is undone back to
+/// `head`, the commit the checkout was on before it, so OpenCode keeps loading the version that worked and never
+/// starts the unchecked engine either. Says so plainly, with the exact by-hand step when the undo fails.
+fn refuse_unshipped(
+    root: &str,
+    head: &str,
+    (to, from): (Option<&str>, &str),
+    why: &str,
+    git: &Git<'_>,
+) {
+    print(&format!(
+        "Nomo pulled {} but did not run its installer: {why}.",
+        to.unwrap_or("the update")
+    ));
+    let back = git(root, &["reset", "--keep", head]);
+    if back.status == 0 {
+        print(&format!("{root} is back on {from}, as before the update."));
+        print(
+            "→ try /nomo-update again later; if this repeats, re-install: bunx nomo-ai --opencode",
+        );
+    } else {
+        print(&format!(
+            "Nomo could not put {root} back{}",
+            git_why(&back.stderr)
+        ));
+        print(&format!(
+            "→ put it back by hand: git -C {root} reset --keep {head}"
+        ));
+    }
+}
+
 /// `opencodeUpdate`: check, then (only when behind) fast-forward and re-run the installer. 0 for both
 /// "updated" and "already current", 1 for anything refused.
 fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
@@ -572,6 +632,15 @@ fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
     };
     print(&format!("OpenCode plugin: {root}"));
     print(&line);
+    // Where the checkout is now, by commit: what a refused engine puts it back to ([`refuse_unshipped`]).
+    let head = git(&root, &["rev-parse", "HEAD"]).stdout;
+    if head.is_empty() || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        print(&format!(
+            "Nomo could not read which commit {root} is on, so it changed nothing."
+        ));
+        print(&format!("→ check it: git -C {root} status"));
+        return 1;
+    }
     if cfg!(windows)
         && let Err(e) = move_changed_exes_aside(&root, &upstream, git)
     {
@@ -601,10 +670,16 @@ fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
 
     // Re-run the installer ALWAYS: it refreshes the stub and installs any new /nomo-* command the pulled
     // version added, and it is idempotent. The PULLED checkout's own engine runs it (binaries are committed
-    // on the branches a checkout follows), so the files match the version just pulled. Inherited stdio, so
-    // its lines land between ours.
+    // on the branches a checkout follows), so the files match the version just pulled: the engine already
+    // running here may predate what the pulled files need. Inherited stdio, so its lines land between ours.
     let plugin = node::join(&root, "plugin");
     let engine = node::join(&plugin, &format!("bin/{ENGINE_FILE}"));
+    // Never run a pulled engine the release did not ship: it is checked against the pulled SHA256SUMS first
+    // (desktop-update's check), before even `--entries` runs it.
+    if let Err(why) = shipped_engine(Path::new(&engine)) {
+        refuse_unshipped(&root, &head, (to.as_deref(), &from), &why, git);
+        return 1;
+    }
     // A checkout pulled to a version before 2.5.8 has no `nomo setup` (and an unknown entry exits 0 in
     // silence): its own opencode-install.sh is then the installer that matches it.
     let mut command = if crate::setup::engine_has_setup(std::path::Path::new(&engine)) {
@@ -918,6 +993,193 @@ mod tests {
                 line: "OpenCode has no global Nomo plugin stub, so there is nothing to update globally. If you installed Nomo into a project, run /nomo-update inside OpenCode there.".to_owned(),
                 hint: format!("install it: /p/bin/{ENGINE_FILE} setup opencode-install"),
             }
+        );
+    }
+
+    /// The pulled engine is checked against the pulled `SHA256SUMS`: listed with its hash passes, anything else
+    /// says why; no engine at all (a checkout from before the Rust engine) passes.
+    #[test]
+    fn a_pulled_engine_must_be_the_file_sha256sums_lists() {
+        let dir = TestDir::new("ocshipped");
+        let engine = dir.path().join(ENGINE_FILE);
+        assert_eq!(shipped_engine(&engine), Ok(()));
+        std::fs::write(&engine, "engine").unwrap();
+        assert_eq!(
+            shipped_engine(&engine),
+            Err("no readable SHA256SUMS".to_owned())
+        );
+        let sums = dir.path().join("SHA256SUMS");
+        std::fs::write(&sums, format!("{}  other\n", "0".repeat(64))).unwrap();
+        assert_eq!(
+            shipped_engine(&engine),
+            Err(format!("SHA256SUMS does not list {ENGINE_FILE}"))
+        );
+        std::fs::write(&sums, format!("{}  {ENGINE_FILE}\n", "0".repeat(64))).unwrap();
+        assert_eq!(
+            shipped_engine(&engine),
+            Err(format!("{ENGINE_FILE} is not the file SHA256SUMS lists"))
+        );
+        let hash = crate::crypto::hex(&crate::crypto::kdf::sha256(
+            &std::fs::read(&engine).unwrap(),
+        ));
+        std::fs::write(&sums, format!("{hash}  {ENGINE_FILE}\n")).unwrap();
+        assert_eq!(shipped_engine(&engine), Ok(()));
+    }
+
+    /// No engine passes only for a real pre-Rust checkout (no SHA256SUMS, or one not listing the engine): an
+    /// engine the sums list but that is gone (or a dangling link) never falls through to the unchecked script.
+    #[test]
+    fn a_missing_engine_passes_only_when_sha256sums_does_not_list_it() {
+        let dir = TestDir::new("ocmissing");
+        let engine = dir.path().join(ENGINE_FILE);
+        let sums = dir.path().join("SHA256SUMS");
+        assert_eq!(shipped_engine(&engine), Ok(()), "no engine, no sums");
+        std::fs::write(&sums, format!("{}  other\n", "0".repeat(64))).unwrap();
+        assert_eq!(shipped_engine(&engine), Ok(()), "sums without this engine");
+        std::fs::write(&sums, format!("{}  {ENGINE_FILE}\n", "0".repeat(64))).unwrap();
+        let missing = Err(format!("{ENGINE_FILE} is missing, but SHA256SUMS lists it"));
+        assert_eq!(shipped_engine(&engine), missing);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("gone"), &engine).unwrap();
+            assert_eq!(shipped_engine(&engine), missing, "a dangling link");
+            std::fs::remove_file(&engine).unwrap();
+        }
+        // Fail closed: a SHA256SUMS that exists but cannot be read is not "none".
+        let unreadable = Err("no readable SHA256SUMS".to_owned());
+        std::fs::write(&sums, vec![b'0'; 8192]).unwrap();
+        assert_eq!(shipped_engine(&engine), unreadable, "too large");
+        std::fs::remove_file(&sums).unwrap();
+        std::fs::create_dir(&sums).unwrap();
+        assert_eq!(
+            shipped_engine(&engine),
+            unreadable,
+            "a folder (an I/O error)"
+        );
+    }
+
+    /// The git a real update of `root` (one commit behind `origin/main`, at commit `0123abcd`) asks, answered.
+    #[cfg(unix)]
+    fn behind_script(root: &str) -> [(&str, i32, &str); 11] {
+        [
+            ("rev-parse --show-toplevel", 0, root),
+            (
+                "remote get-url origin",
+                0,
+                "https://github.com/KarrixLee/nomo.git",
+            ),
+            ("symbolic-ref --short -q HEAD", 0, "main"),
+            ("status --porcelain", 0, ""),
+            (
+                "rev-parse --abbrev-ref --symbolic-full-name @{u}",
+                0,
+                "origin/main",
+            ),
+            ("fetch --quiet", 0, ""),
+            ("merge-base --is-ancestor HEAD origin/main", 0, ""),
+            (
+                "show origin/main:plugin/.claude-plugin/plugin.json",
+                0,
+                r#"{"version":"2.1.23"}"#,
+            ),
+            ("rev-parse HEAD", 0, "0123abcd"),
+            ("merge --ff-only origin/main", 0, ""),
+            ("reset --keep 0123abcd", 0, ""),
+        ]
+    }
+
+    /// An update whose pulled engine is not what its `SHA256SUMS` lists never runs it (not even `--entries`),
+    /// undoes the fast-forward and fails.
+    #[cfg(unix)] // a shell-script engine; the check itself is the platform-neutral case above
+    #[test]
+    fn a_pulled_engine_that_fails_its_checksum_is_never_run() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TestDir::new("ocmismatch");
+        let root = dir.path().join("nomo").to_string_lossy().into_owned();
+        let target = format!("{root}/plugin/dist/opencode.js");
+        std::fs::create_dir_all(format!("{root}/plugin/dist")).unwrap();
+        std::fs::create_dir_all(format!("{root}/plugin/.claude-plugin")).unwrap();
+        std::fs::create_dir_all(format!("{root}/plugin/bin")).unwrap();
+        std::fs::write(&target, "").unwrap();
+        std::fs::write(
+            format!("{root}/{VERSION_MANIFEST}"),
+            r#"{"version":"2.1.22"}"#,
+        )
+        .unwrap();
+        let ran = dir.path().join("ran");
+        let engine = format!("{root}/plugin/bin/{ENGINE_FILE}");
+        std::fs::write(
+            &engine,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            format!("{root}/plugin/bin/SHA256SUMS"),
+            format!("{}  {ENGINE_FILE}\n", "0".repeat(64)),
+        )
+        .unwrap();
+        let stub = dir.path().join("nomo.js").to_string_lossy().into_owned();
+        std::fs::write(&stub, format!("export {{ default }} from \"{target}\";\n")).unwrap();
+        let stubs = [stub];
+        let env = UpdateEnv {
+            stub_paths: &stubs,
+            cwd: "/nonexistent",
+            global: true,
+            plugin_root: "/p",
+        };
+        let script = behind_script(&root);
+        let answers = scripted(&script);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let git = |dir: &str, args: &[&str]| {
+            calls.borrow_mut().push(args.join(" "));
+            answers(dir, args)
+        };
+        assert_eq!(opencode_update(&env, &git), 1);
+        assert!(!ran.exists(), "the unchecked engine ran");
+        {
+            let calls = calls.borrow();
+            assert_eq!(
+                calls
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["reset --keep 0123abcd", "merge --ff-only origin/main"],
+                "the fast-forward is undone: {calls:?}"
+            );
+        }
+
+        // The same checkout with the right hash: the installer runs (proof the stand-in would have shown it).
+        let hash = crate::crypto::hex(&crate::crypto::kdf::sha256(
+            &std::fs::read(&engine).unwrap(),
+        ));
+        std::fs::write(
+            format!("{root}/plugin/bin/SHA256SUMS"),
+            format!("{hash}  {ENGINE_FILE}\n"),
+        )
+        .unwrap();
+        opencode_update(&env, &git);
+        assert!(ran.exists(), "the checked engine never ran");
+
+        // A listed engine that is missing never falls through to the unchecked script installer.
+        std::fs::remove_file(&ran).unwrap();
+        std::fs::remove_file(&engine).unwrap();
+        std::fs::create_dir_all(format!("{root}/plugin/scripts")).unwrap();
+        let script = format!("{root}/plugin/scripts/opencode-install.sh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho sh >> '{}'\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        calls.borrow_mut().clear();
+        assert_eq!(opencode_update(&env, &git), 1);
+        assert!(!ran.exists(), "the unchecked script ran");
+        assert_eq!(
+            calls.borrow().last().map(String::as_str),
+            Some("reset --keep 0123abcd")
         );
     }
 }

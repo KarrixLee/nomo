@@ -6,17 +6,7 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
-# process-wrap (Windows only, NOM-343): its job-object child's wait waits for the WHOLE job by re-checking it
-# every 100 ms (`spawn_blocking(completion_port.wait(RECHECK_INTERVAL))` in a loop until the job is empty), a
-# polling timer the helper must never run; `try_wait` is the zero-timeout form, and the default `kill` and
-# `wait_with_output` go through `wait`. Clippy resolves these calls to the trait's methods, so the trait is
-# banned whole; the one audited call (`usage/sandbox.rs` `wait_leader`, the tokio child inside) carries an
-# `#[expect]`. `allow-invalid`: macOS and Linux do not link process-wrap.
 disallowed-methods = [
-    { path = "process_wrap::tokio::ChildWrapper::wait", reason = "JobObjectChild::wait polls the job every 100 ms; wait on the tokio child inside (sandbox::wait_leader)", allow-invalid = true },
-    { path = "process_wrap::tokio::ChildWrapper::try_wait", reason = "JobObjectChild::try_wait reads the job's completion port; wait on the tokio child inside (sandbox::wait_leader)", allow-invalid = true },
-    { path = "process_wrap::tokio::ChildWrapper::kill", reason = "the default kill awaits JobObjectChild::wait, which polls the job every 100 ms; terminate the job (GroupKill)", allow-invalid = true },
-    { path = "process_wrap::tokio::ChildWrapper::wait_with_output", reason = "awaits JobObjectChild::wait, which polls the job every 100 ms; read the pipes and wait_leader", allow-invalid = true },
     # The environment (NOM-388): read only through `base::paths::process_env`, which reads a test seam
     # (`NOMO_TEST_*`, `NOMO_*_TEST_*`) as unset outside a developer's build. A direct read would let a seam
     # work in a release. The exceptions, `#[expect]`ed: build.rs (build time) and update_schedule's list of

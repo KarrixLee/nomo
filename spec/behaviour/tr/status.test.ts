@@ -1,6 +1,5 @@
 // TR: `status` (status-cmd) (checklist TR-145…TR-152).
 import { expect } from "bun:test";
-import { rmSync } from "node:fs";
 import { PLUGIN_VERSION, spec, terminalCommand, TEST_PAIRING, type Sandbox } from "../../harness";
 
 // Ages on this screen are floored to whole seconds/minutes, so every case pins "now" for the status
@@ -9,9 +8,8 @@ const at = (T: number) => ({ NOMO_TEST_NOW_MS: String(T) });
 const PENDING = { url: "http://127.0.0.1:9", pairingId: TEST_PAIRING.pairingId, pcSecret: TEST_PAIRING.pcSecret, qrSecretB64: "AQEBAQEBAQEBAQEBAQEBAQ", createdAt: 1 };
 const pad = (label: string, value: string) => `${label.padEnd(14)}${value}`;
 const cont = (text: string) => `${" ".repeat(14)}${text}`;
-// Windows (2.5.8, usage only): no agent runs there, so no prompt is held.
+// Windows has its own wording for some rows.
 const WINDOWS = process.platform === "win32";
-const APPROVALS_WINDOWS = "not on Windows yet — agent sessions and their prompts come in a later version";
 // The LAN rows call a Windows PC "this computer", and there a phone that never arrived most likely met the
 // firewall (NOM-347), which the computer cannot read: it says so as a likelihood.
 const MACHINE = WINDOWS ? "this computer" : "this Mac";
@@ -19,7 +17,7 @@ const NEVER_REACHED = WINDOWS
   ? ["phone has not reached this computer directly yet — it uses the cloud",
      "if Local network is on in the app and both are on the same Wi-Fi, Windows Firewall is probably blocking Nomo engine (nomo.exe): allow it on Private networks"]
   : ["phone has NEVER reached this Mac — LAN has not worked yet on this machine"];
-// No hooks or turns on Windows: Nomo Desktop starts the helper at sign-in.
+// Windows: Nomo Desktop starts the helper at sign-in and keeps it running.
 const HELPER_IDLE_WINDOWS = "helper not running — Nomo Desktop starts it at sign-in";
 
 // Every case runs `status-cmd` through status() below, outside the case bodies the harness scans: the
@@ -66,19 +64,7 @@ spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's 
   let out = await status(sb, ["claude"], at(T));
   expect(out).toContain(pad("Plan", "Nomo Pro"));
   expect(out).toContain(pad("Delivery", `last event sent 30s ago · ${WINDOWS ? "helper" : "watchdog"} running (pid ${pid})`));
-  if (WINDOWS) {
-    // No agent hooks on Windows yet (2.5.8 is usage only): nothing is held, whatever the switch or the plan says.
-    for (const prep of [() => {}, () => rmSync(sb.path("no-hold")), () => sb.write("free-mode", String(T - 60_000))]) {
-      prep();
-      out = await status(sb, ["claude"], at(T));
-      expect(out.filter((l) => l.startsWith("Approvals") || l.includes("approvals on"))).toEqual([pad("Approvals", APPROVALS_WINDOWS)]);
-    }
-    // No helper running: Nomo Desktop starts it at sign-in (no turns on Windows).
-    sb.write("watchdog.pid", `${await sb.deadPid()} ${PLUGIN_VERSION}`);
-    sb.write("last-send", "");
-    expect(await status(sb, [], at(T))).toContain(pad("Delivery", `nothing sent yet · ${HELPER_IDLE_WINDOWS}`));
-    return;
-  }
+  // The Approvals rows are the same on Windows, where Claude Code and OpenCode hold prompts too (2.5.8).
   const paused = out.indexOf(pad("Approvals", "PAUSED — prompts stay in this terminal, your phone is never asked"));
   expect(paused).toBeGreaterThan(0);
   expect(out[paused + 1]).toBe(cont("→ run /nomo-cc:approvals on"));
@@ -88,7 +74,7 @@ spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's 
   sb.write("last-send", "");
   await sb.run("cc-permission", { args: ["on"] });
   out = await status(sb, [], at(T));
-  expect(out).toContain(pad("Delivery", "nothing sent yet · watchdog idle (the next turn starts it)"));
+  expect(out).toContain(pad("Delivery", `nothing sent yet · ${WINDOWS ? HELPER_IDLE_WINDOWS : "watchdog idle (the next turn starts it)"}`));
   expect(out).toContain(pad("Approvals", "on — permission prompts are held and sent to your phone"));
 
   // A fresh free-mode marker: the Free plan rows, and approvals are off whatever no-hold says.

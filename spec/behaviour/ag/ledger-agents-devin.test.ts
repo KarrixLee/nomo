@@ -49,7 +49,9 @@ spec("BS-AG-339", "Devin SIGKILLing the approve hook's shell withdraws the card 
   expect(resolve.json).toEqual({ requestId: post.json.requestId });
   const r = await run;
   expect(r.stdout).toBe("");
-  await sb.waitFor(() => rec(sb).lastEvent === "working", { what: "the row settled working" });
+  // The hold settles the row BEFORE it unlinks its marker (the LAN feed reads them apart), and writes
+  // `exit-event` last: wait for that line, not for the row.
+  await sb.waitFor(() => sb.trace("exit-event", "permission-trace.log").length > 0, { what: "the hold's exit-event" });
   expect(rec(sb)).toMatchObject({ agent: "devin", lastEvent: "working", op: "update", prio: 0 });
   expect(sb.file(`sessions/${ID}.hold`).exists).toBe(false);
 });

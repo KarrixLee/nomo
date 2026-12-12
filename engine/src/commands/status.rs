@@ -608,8 +608,7 @@ const NEVER_REACHED: &[&str] = if cfg!(windows) {
 };
 
 /// A Windows helper that is not the installed engine never opens the LAN socket (`lan::listener::refuse_bind`).
-const NOT_INSTALLED: &str =
-    "not listening — a direct connection needs Nomo Desktop installed; your phone uses the cloud";
+const NOT_INSTALLED: &str = "not listening — a direct connection needs Nomo Desktop installed; your phone uses the cloud";
 
 /// `renderLanTrace`: the LAN rows; empty when this machine has no LAN history at all (LAN is opt-in on
 /// the phone). `served` is the number this exists for: the phone's own arrival, stamped by us.
@@ -1540,11 +1539,7 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
     Some(parts.join(" · "))
 }
 
-/// The Approvals row on Windows (2.5.8, usage only): no agent hook holds a prompt there.
-const APPROVALS_NOT_ON_WINDOWS: &str =
-    "not on Windows yet — agent sessions and their prompts come in a later version";
-
-/// The Delivery row's helper half on Windows when it is not running (no hooks or turns there to start it).
+/// The Delivery row's helper half on Windows when it is not running: Nomo Desktop keeps it running there.
 const HELPER_IDLE_ON_WINDOWS: &str = "helper not running — Nomo Desktop starts it at sign-in";
 
 /// The paired-only machine rows: Delivery, Outbox, LAN, Approvals.
@@ -1555,8 +1550,8 @@ fn push_paired_rows<E: EnvLookup>(
     out: &mut Vec<String>,
 ) {
     let (paths, now) = (i.paths, i.now);
-    // The watchdog is spawned BY the hooks, so "not running" on an idle machine is normal: say so. Windows
-    // (2.5.8, usage only) has no hooks and no turns: Nomo Desktop starts the helper at sign-in.
+    // The watchdog is spawned BY the hooks, so "not running" on an idle machine is normal: say so. Windows:
+    // Nomo Desktop starts the helper at sign-in and keeps it running, so that is the line there.
     let watchdog = fsx::read_state_prefix(&paths.watchdog_pid(), MARKER_READ_LIMIT)
         .ok()
         .and_then(|t| js_parse_int(js_trim(&t)))
@@ -1632,10 +1627,8 @@ fn push_paired_rows<E: EnvLookup>(
     }
 
     // The whole answer to "why didn't my phone ask me?". A free pairing never holds, so it outranks the
-    // switch ("on" would be false). Windows outranks both: no agent hooks run there yet, so nothing is held.
-    if cfg!(windows) {
-        out.push(row("Approvals", APPROVALS_NOT_ON_WINDOWS));
-    } else if tier::is_free_mode(paths, ms_from(now)) {
+    // switch ("on" would be false). The same on Windows, where Claude Code and OpenCode hold prompts too.
+    if tier::is_free_mode(paths, ms_from(now)) {
         out.push(row(
             "Approvals",
             "off — free pairing, prompts stay in this terminal",

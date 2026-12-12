@@ -602,10 +602,6 @@ BS-NEW-15  freezes the helper with SIGSTOP; Windows has no stop signal
 # The case renames the state folder under a running helper, whose working folder it is (D86). Windows refuses (EBUSY); the swap the case guards against cannot happen there.
 BS-NEW-128  renames a folder a running helper has open (EBUSY)
 
-# ── Approvals are not on Windows yet (1)
-# 2.5.8 is usage only: no agent hook holds a prompt on Windows, so `status` says "not on Windows yet" whatever the switch says (BS-TR-59). The PAUSED row and its fix never show there.
-BS-TR-95  the Approvals PAUSED fix; Approvals are not on Windows yet (BS-TR-59)
-
 # ── Developer tooling (1)
 # plugin/build.ts runs on the developer's Mac/Linux machine, never on a user's Windows PC.
 BS-AG-38  developer build tooling, not run on Windows
