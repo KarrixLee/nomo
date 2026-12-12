@@ -9,7 +9,7 @@
 # (LOAD_LIBRARY_SEARCH_SYSTEM32, engine/build.rs): static imports come from System32 only, never from beside
 # the exe.
 # Neither exe may import a function that reads another process's memory (ReadProcessMemory and its kin).
-# --desktop: nomo-desktop.exe (NOM-331 ships it), the engine's list plus the tray icon's own DLLs.
+# --desktop: nomo-desktop.exe (NOM-331 ships it), checked against its own exact list (the tray icon's DLLs, no ws2_32).
 set -eu
 desktop=
 [ "${1:-}" = --desktop ] && { desktop=1; shift; }
@@ -17,21 +17,24 @@ desktop=
 f=$1
 readobj=${LLVM_READOBJ:-$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-readobj}
 
-# The tray icon's user32/gdi32/comctl32/uxtheme/dwmapi belong to nomo-desktop.exe, never here (NOM-338/339).
+# Each list is exactly what the shipped exe imports (2.5.8 release binaries, f34da74), so a DLL that comes back
+# fails here. pdh, powrprof and psapi left nomo.exe with sysinfo (Toolhelp walk #197, CreateProcessW #199, sysinfo
+# dev-only). The tray icon's user32/gdi32/comctl32 belong to nomo-desktop.exe, never here (NOM-338/339).
 # nomo delay-loads nothing (engine/build.rs): shell32 and oleaut32, which it delay-loaded for sysinfo and
 # windows-result (NOM-349), left with sysinfo and process-wrap (AV audit items 1 and 4), so a delay-load showing up
 # again fails here. Only KnownDLLs may ever be delay-loaded: the delay-load helper searches beside the exe, which
 # the dependent-load flag is not documented to stop, and a KnownDLL always comes from System32. dbghelp.dll is no
 # import (std loads it with LoadLibrary only to print a backtrace).
-allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll kernel32.dll ntdll.dll pdh.dll powrprof.dll psapi.dll userenv.dll ws2_32.dll"
+allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll kernel32.dll ntdll.dll userenv.dll ws2_32.dll"
 delay_expected=
-# Nomo Desktop starts once per sign-in, not per hook: the tray icon's windowing DLLs are fine there, and it
-# links shell32 and oleaut32 statically (no delay-load). msimg32 is muda's: its dark menu-bar painter
-# (platform_impl/windows/dark_menu_bar.rs) calls AlphaBlend, which windows-sys links from msimg32.dll. A tray
-# popup never runs that code, but msimg32 is no KnownDLL, so it stays static (System32 only, by the flag above)
-# rather than delay-loaded (the helper would also search beside the exe).
+# Nomo Desktop starts once per sign-in, not per hook: the tray icon's windowing DLLs are fine there, and it links
+# shell32 statically (no delay-load). Its own list, not the engine's plus extras: it opens no socket, so no
+# ws2_32. msimg32 is muda's: its dark menu-bar painter (platform_impl/windows/dark_menu_bar.rs) calls AlphaBlend,
+# which windows-sys links from msimg32.dll. A tray popup never runs that code, but msimg32 is no KnownDLL, so it
+# stays static (System32 only, by the flag above) rather than delay-loaded (the helper would also search beside
+# the exe).
 if [ -n "$desktop" ]; then
-  allowed="$allowed comctl32.dll dwmapi.dll gdi32.dll msimg32.dll ole32.dll oleaut32.dll shell32.dll user32.dll uxtheme.dll"
+  allowed="advapi32.dll api-ms-win-core-synch-l1-2-0.dll bcrypt.dll bcryptprimitives.dll comctl32.dll gdi32.dll kernel32.dll msimg32.dll ntdll.dll shell32.dll user32.dll userenv.dll"
   delay_expected=
 fi
 
