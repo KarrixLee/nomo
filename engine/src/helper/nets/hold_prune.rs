@@ -1,6 +1,7 @@
 //! The `.hold` marker gate and housekeeping (`decisionHoldIsLive`, `pruneStaleDecisionHolds`;
 //! `cc-watchdog.ts:2095-2135`, `:3805-3854`).
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Serialize;
@@ -10,12 +11,14 @@ use crate::base::config::Config;
 use crate::base::json::to_js_json;
 use crate::base::procs::{self, Pid};
 use crate::base::version::PluginVersion;
+use crate::hold::poll::RESOLVE_TIMEOUT;
 use crate::hook::guards::HOLD_MAX_AGE_MS;
 use crate::session::SessionId;
-use crate::session::marker::{DECISION_HOLD_SUFFIX, parse_hold, read_decision_hold_text};
-use crate::wire::relay::{Auth, decision_resolve_request};
+use crate::session::marker::{
+    DECISION_HOLD_SUFFIX, clear_decision_hold, parse_hold, read_decision_hold_text,
+};
+use crate::wire::relay::{Auth, RelayError, decision_resolve_request};
 
-use crate::helper::post::POST_TIMEOUT;
 use crate::helper::run::HelperEnv;
 
 /// `stateHoldLive(hold, alive, now)` over the marker on disk (`decisionHoldIsLive`): a non-empty blob, a
@@ -64,6 +67,42 @@ struct ResolveBody<'a> {
     request_id: &'a str,
 }
 
+/// `{event:"hold-resolve", requestId, status | error}`: one dead holder's card resolve, as it went.
+#[derive(Debug, Serialize)]
+struct HoldResolveTrace<'a> {
+    event: &'static str,
+    #[serde(rename = "requestId")]
+    request_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'static str>,
+}
+
+/// How many sweeps try a dead holder's card resolve before its marker goes anyway: the sweep right after
+/// the holder died, then two more (~15 s at the 5 s cadence), inside the worker's own 30 s poll-liveness
+/// expiry, which is the net after that.
+const RESOLVE_TRIES: u8 = 3;
+
+/// The dead holders whose card resolve has failed so far, by requestId, with the sweeps that tried it.
+/// BOUND: every pass rebuilds it from the markers it saw that are still owed a resolve, so an entry lives
+/// at most [`RESOLVE_TRIES`] sweeps and never outlives its marker.
+#[derive(Debug, Default)]
+pub struct ResolveRetries(HashMap<String, u8>);
+
+impl ResolveRetries {
+    /// One more failed try of `request_id`'s resolve, kept in `next` while it may still be retried. True
+    /// when the marker must stay for the next sweep.
+    fn retry(&self, request_id: &str, next: &mut HashMap<String, u8>) -> bool {
+        let tries = self.0.get(request_id).map_or(1, |t| t.saturating_add(1));
+        if tries >= RESOLVE_TRIES {
+            return false;
+        }
+        next.insert(request_id.to_owned(), tries);
+        true
+    }
+}
+
 /// `pruneStaleDecisionHolds(files, {resolveCard})`: remove every `.hold` marker among `names` (the sweep's
 /// one listing) whose holding process is gone. A hook killed before its `finally` could compare-and-clear
 /// leaves its marker behind, one file per killed hook, indefinitely. Returns how many were removed.
@@ -75,21 +114,23 @@ struct ResolveBody<'a> {
 /// nothing.
 ///
 /// NOM-165: when the holder is gone (Codex SIGKILLs the hook when a network approval ends; a closed
-/// terminal SIGTERMs it) nobody will ever read an answer, so a paired sweep retires the phone's card now
-/// instead of leaving live Allow/Deny up until the worker's 30 s poll-liveness sweep. Fire-and-forget off
-/// the sweep path; a resolve on an already-answered record is a worker no-op.
-#[expect(
-    clippy::unused_async,
-    reason = "the sweep's fixed call site awaits it; the marker reads are small local files, read synchronously"
-)]
+/// terminal SIGTERMs it; Claude Code on Windows ends it on a terminal No while its own withdraw is still in
+/// flight) nobody will ever read an answer, so a paired sweep retires the phone's card now instead of
+/// leaving live Allow/Deny up until the worker's 30 s poll-liveness sweep. THE MARKER IS THE HAND-OFF: a
+/// hold keeps it until its own withdraw is done, so a hook killed at any point before that leaves this
+/// sweep its requestId. The resolve is AWAITED and traced, and the marker goes only once the worker has
+/// answered it: a resolve that fails (the old fire-and-forget lost one on the Windows PC, 2.5.8 test, Dec
+/// 2026, and the phone kept a live card the user then tapped) keeps the marker for the next sweeps ([`RESOLVE_TRIES`]).
+/// A resolve on an already-answered or unknown record is a worker no-op.
 pub async fn prune_stale_holds(
     env: &HelperEnv,
     config: Option<&Config>,
+    retries: &mut ResolveRetries,
     dir: &Path,
     names: &[String],
-    _now: UnixMillis,
 ) -> usize {
     let mut removed = 0;
+    let mut owed = HashMap::new();
     for name in names {
         let Some(id) = name
             .strip_suffix(DECISION_HOLD_SUFFIX)
@@ -100,26 +141,41 @@ pub async fn prune_stale_holds(
         let text = read_decision_hold_text(dir, &id);
         let mut scratch = None;
         let hold = text.as_deref().and_then(|t| parse_hold(t, &mut scratch));
-        if let Some(pid) = hold
+        let holder = hold
             .as_ref()
             .and_then(|h| h.pid.0)
             .filter(|p| p.is_finite())
-        {
-            // Only a marker this sweep has POSITIVELY established nobody owns may go: guessing the other
-            // way would delete a card the user is looking at.
-            if Pid::from_f64(pid).is_some_and(procs::alive) {
-                continue;
-            }
+            .and_then(Pid::from_f64);
+        // Only a marker this sweep has POSITIVELY established nobody owns may go: guessing the other way
+        // would delete a card the user is looking at.
+        if holder.is_some_and(procs::alive) {
+            continue;
         }
         if let (Some(config), Some(request_id)) =
             (config, hold.as_ref().and_then(|h| h.request_id.get()))
+            && !resolve_card(env, config, request_id).await
+            && retries.retry(request_id, &mut owed)
         {
-            resolve_card_detached(env, config, request_id);
+            continue;
         }
-        // Best-effort, like every write here: a marker already gone still counts.
-        let _ = std::fs::remove_file(dir.join(name));
-        removed += 1;
+        // The resolve was awaited: a hook of this session may have stamped a NEWER hold meanwhile, so a
+        // marker with a holder is compare-and-cleared against that dead holder (NOM-265), never unlinked
+        // blind. Best-effort, like every write here: a marker already gone still counts.
+        let cleared = if let Some(pid) = holder {
+            clear_decision_hold(
+                dir,
+                &id,
+                pid,
+                hold.as_ref().and_then(|h| h.hold_id.get()),
+                || {},
+            )
+        } else {
+            let _ = std::fs::remove_file(dir.join(name));
+            true
+        };
+        removed += usize::from(cleared);
     }
+    retries.0 = owed;
     if removed > 0 {
         env.trace(&HoldPruneTrace {
             event: "hold-prune",
@@ -129,12 +185,12 @@ pub async fn prune_stale_holds(
     removed
 }
 
-/// `resolveOnRelay(config, requestId)`, fire-and-forget: `POST /v1/cc/decision/resolve {requestId}` with
-/// the default 2 s budget, every failure swallowed (the worker's poll-liveness sweep expires the card if
-/// this cleanup misses). The request is owned by the detached task, which shares the helper's one client.
-fn resolve_card_detached(env: &HelperEnv, config: &Config, request_id: &str) {
+/// `resolveOnRelay(config, requestId)`: `POST /v1/cc/decision/resolve {requestId}`, awaited within the
+/// hook's own withdraw cap and traced. True once the worker has answered for good: any reply but a 5xx or
+/// a 429 (an unknown or already-terminal record answers too, and a retry would change nothing).
+async fn resolve_card(env: &HelperEnv, config: &Config, request_id: &str) -> bool {
     let Ok(body) = to_js_json(&ResolveBody { request_id }) else {
-        return;
+        return true; // a string body always serialises; nothing to retry if it ever did not
     };
     let auth = Auth {
         pairing_id: &config.pairing_id,
@@ -145,11 +201,42 @@ fn resolve_card_detached(env: &HelperEnv, config: &Config, request_id: &str) {
         auth,
         &PluginVersion::current(),
         body,
-        POST_TIMEOUT,
+        RESOLVE_TIMEOUT,
     );
-    // Ownership splits on purpose: the detached send outlives this sweep (the client is a shared handle).
-    let client = env.relay.clone();
-    tokio::task::spawn_local(async move {
-        let _ = client.send(&request).await;
+    let (status, error) = match env.relay.send(&request).await {
+        Ok(res) => (Some(res.status), None),
+        Err(RelayError::Timeout) => (None, Some("timeout")),
+        Err(_) => (None, Some("network")),
+    };
+    env.trace(&HoldResolveTrace {
+        event: "hold-resolve",
+        request_id,
+        status,
+        error,
     });
+    status.is_some_and(|s| s < 500 && s != 429)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// BOUND: a failed resolve is tried on at most [`RESOLVE_TRIES`] sweeps in all, then leaves no entry.
+    #[test]
+    fn a_failed_resolve_is_retried_a_bounded_number_of_sweeps() {
+        let mut retries = ResolveRetries::default();
+        let mut sweeps = 0;
+        loop {
+            sweeps += 1;
+            let mut next = HashMap::new();
+            let keep = retries.retry("R", &mut next);
+            retries.0 = next;
+            if !keep {
+                break;
+            }
+            assert!(sweeps < 10, "never gives up");
+        }
+        assert_eq!(sweeps, usize::from(RESOLVE_TRIES));
+        assert!(retries.0.is_empty(), "the given-up marker leaves no entry");
+    }
 }

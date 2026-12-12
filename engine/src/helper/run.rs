@@ -182,6 +182,9 @@ pub struct HelperState {
     /// The Cursor question tick (NOM-292). BOUND: one entry per live Cursor session
     /// (`agents/cursor_question.rs`).
     pub cursor_questions: nets::cursor_question::CursorQuestions,
+    /// The dead holders' card resolves still owed a retry (`nets/hold_prune.rs`). BOUND: rebuilt by every
+    /// sweep from the `.hold` markers it listed, each entry at most three sweeps.
+    pub hold_resolves: nets::hold_prune::ResolveRetries,
 }
 
 impl HelperState {
@@ -200,6 +203,7 @@ impl HelperState {
             socket_commands: None,
             records: RecordCache::default(),
             cursor_questions: nets::cursor_question::CursorQuestions::new(),
+            hold_resolves: nets::hold_prune::ResolveRetries::default(),
         }
     }
 

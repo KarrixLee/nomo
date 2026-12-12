@@ -1403,7 +1403,10 @@ impl<'h, 'c> Hold<'h, 'c> {
     }
 
     /// `withdrawCard`: retire THIS hold's worker record. The caller has already written its `exit` line
-    /// (so a SIGKILL inside the 3 s window still leaves it); this writes the `withdraw` outcome line.
+    /// (so a SIGKILL inside the 3 s window still leaves it); this writes the `withdraw` outcome line. The
+    /// `.hold` marker stays until after this returns, so a hook killed mid-withdraw (Claude Code on Windows
+    /// ends it on a terminal No, no signal first) still hands the card to the helper's hold prune
+    /// (`helper/nets/hold_prune.rs`), which resolves it.
     async fn withdraw_card(&self, g: &Granted<'_>, tag: Withdraw<'_>) {
         let Ok(body) = to_js_json(&ResolveBody {
             request_id: g.request_id,
