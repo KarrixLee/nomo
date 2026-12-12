@@ -990,7 +990,17 @@ fn unicast_ipv4(bytes: &[u8], base: usize, first: usize) -> Vec<(Ipv4Addr, u8)> 
             offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, Address)
                 + offset_of!(SOCKET_ADDRESS, lpSockaddr),
         );
+        // The socket address must say it is at least a `SOCKADDR_IN` long before one is read there.
+        let length_field = offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, Address)
+            + offset_of!(SOCKET_ADDRESS, iSockaddrLength);
+        let long_enough = entry
+            .get(length_field..length_field + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(i32::from_ne_bytes)
+            .and_then(|n| usize::try_from(n).ok())
+            .is_some_and(|n| n >= size_of::<SOCKADDR_IN>());
         let address = sockaddr
+            .filter(|_| long_enough)
             .and_then(|at| inside(bytes, base, at, size_of::<SOCKADDR_IN>()))
             .and_then(|sa| {
                 let family = sa.get(offset_of!(SOCKADDR_IN, sin_family)..)?.get(..2)?;
@@ -1371,6 +1381,13 @@ mod tests {
                 let field = offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, Address)
                     + offset_of!(SOCKET_ADDRESS, lpSockaddr);
                 layout.put(entry + field, &(base + sockaddr).to_ne_bytes());
+                let length = i32::try_from(size_of::<SOCKADDR_IN>()).unwrap();
+                layout.put(
+                    entry
+                        + offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, Address)
+                        + offset_of!(SOCKET_ADDRESS, iSockaddrLength),
+                    &length.to_ne_bytes(),
+                );
                 layout.put(
                     entry + offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, OnLinkPrefixLength),
                     &[*prefix],
@@ -1440,6 +1457,58 @@ mod tests {
             walk_adapters(&[0u64; 4]),
             [],
             "a buffer too small for one adapter"
+        );
+
+        // One up adapter with one address, then each fault patched into it, in place (the buffer, and so every
+        // pointer in it, stays where it is). Offsets as `adapters` lays them out.
+        let one: &[Adapter<'_>] = &[(6, true, true, &[([192, 168, 0, 9], 24)])];
+        let patched = |at: usize, value: &dyn Fn(usize, usize) -> Vec<u8>| {
+            let mut buf = adapters(one, false);
+            let (base, end) = (buf.as_ptr() as usize, buf.len() * size_of::<u64>());
+            let mut bytes = written_bytes(&buf, u32::MAX);
+            let value = value(base, end);
+            bytes[at..at + value.len()].copy_from_slice(&value);
+            for (word, chunk) in buf.iter_mut().zip(bytes.as_chunks::<8>().0) {
+                *word = u64::from_ne_bytes(*chunk);
+            }
+            buf
+        };
+        let entry = size_of::<IP_ADAPTER_ADDRESSES_LH>().next_multiple_of(8);
+        let socket = entry + offset_of!(IP_ADAPTER_UNICAST_ADDRESS_LH, Address);
+        assert_eq!(
+            walk_adapters(&adapters(one, false)),
+            [(Ipv4Addr::new(192, 168, 0, 9), 24)]
+        );
+        let outside = patched(
+            socket + offset_of!(SOCKET_ADDRESS, lpSockaddr),
+            &|base, end| (base + end + 4096).to_ne_bytes().to_vec(),
+        );
+        assert_eq!(
+            walk_adapters(&outside),
+            [],
+            "a socket address outside the buffer"
+        );
+        let short = patched(
+            socket + offset_of!(SOCKET_ADDRESS, iSockaddrLength),
+            &|_, _| 8i32.to_ne_bytes().to_vec(),
+        );
+        assert_eq!(walk_adapters(&short), [], "a short iSockaddrLength");
+        let past_end = patched(
+            offset_of!(IP_ADAPTER_ADDRESSES_LH, FirstUnicastAddress),
+            &|base, end| (base + end - 8).to_ne_bytes().to_vec(),
+        );
+        assert_eq!(
+            walk_adapters(&past_end),
+            [],
+            "an entry that starts inside but runs past the end"
+        );
+        let cycle = patched(offset_of!(IP_ADAPTER_ADDRESSES_LH, Next), &|base, _| {
+            base.to_ne_bytes().to_vec()
+        });
+        assert_eq!(
+            walk_adapters(&cycle).len(),
+            MAX_ADAPTERS,
+            "a Next cycle ends at the walk's bound (the hint dedups the repeats)"
         );
     }
 
