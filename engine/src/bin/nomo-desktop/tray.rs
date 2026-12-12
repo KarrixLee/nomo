@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use nomo::base::clock::Clock;
 use nomo::base::paths::StatePaths;
 use nomo::base::trace::TraceFile;
-use nomo::base::version::{BUILD_STAMP, PLUGIN_VERSION};
+use nomo::base::version::PLUGIN_VERSION;
 use nomo::base::watch::{Files, FolderWatch};
 use nomo::desktop::agents::{self, Failed, Outcome, PerAgent, Start, Which};
 use nomo::desktop::login_item::LoginItemOs;
@@ -153,7 +153,6 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
     let start = agents::at_start(
         agents::read_marker(&paths).as_deref(),
         PLUGIN_VERSION,
-        BUILD_STAMP,
         &found.map(|f| f.installed),
     );
     let which = match start {

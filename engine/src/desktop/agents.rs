@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::base::fsx;
 use crate::base::paths::StatePaths;
-use crate::base::version::{BUILD_STAMP, version_outranks};
+use crate::base::version::version_outranks;
 use crate::setup::agents::{ALL, AgentId};
 use crate::setup::ctx::Ctx;
 use crate::setup::out::Out;
@@ -212,52 +212,32 @@ pub enum Start {
     Nothing,
     /// First launch: every detected agent (`--yes`), and the pairing page when not paired.
     FirstLaunch,
-    /// The first start of a newer version (or of another build of this one) for someone who already set Nomo up:
-    /// only the agents set up now, so
+    /// The first start of a newer version for someone who already set Nomo up: only the agents set up now, so
     /// `~/.nomo` follows the app's plugin copy (Windows: the one built into the engine, which every update path
     /// swaps with the engine, NOM-378). An agent the user removed Nomo from is not set up, so it is never put back.
     Refresh(PerAgent<bool>),
 }
 
-/// What this start runs. `marker`: the version and build that last set up agents
-/// ([`StatePaths::desktop_setup`], written by every `nomo setup` install, this app's own runs included); `set_up`:
-/// the agents set up now.
+/// What this start runs. `marker`: the version that last set up agents ([`StatePaths::desktop_setup`],
+/// written by every `nomo setup` install, this app's own runs included); `set_up`: the agents set up now.
 ///
 /// No marker is a first launch only when no agent is set up: someone who set Nomo up before 2.5.8 (no marker
 /// then) is an existing user, whose set-up agents are refreshed and nothing else is added. A refresh needs the
-/// marker OLDER than `version` (`version_outranks`), or this version from another build: a newer one
-/// (`npx nomo-ai@newer`) is never downgraded, and one that does not parse is left alone. The build is there for an
-/// upgrade that keeps the version (a test round's rebuilds, 2.5.8 on the owner's PC): `~/.nomo` stayed on the old
-/// build's copy while Nomo Desktop ran the new one. A marker from before builds were recorded counts as another
-/// build, so it is refreshed once.
-pub fn at_start(
-    marker: Option<&str>,
-    version: &str,
-    build: &str,
-    set_up: &PerAgent<bool>,
-) -> Start {
+/// marker OLDER than `version` (`version_outranks`): a newer one (`npx nomo-ai@newer`) is never downgraded, and
+/// one that does not parse is left alone.
+pub fn at_start(marker: Option<&str>, version: &str, set_up: &PerAgent<bool>) -> Start {
     let any = set_up.iter().any(|s| *s);
     match marker {
         None if any => Start::Refresh(*set_up),
         None => Start::FirstLaunch,
-        Some(marker) if any && set_up_before(marker, version, build) => Start::Refresh(*set_up),
+        Some(marker) if any && version_outranks(version, Some(marker)) => Start::Refresh(*set_up),
         Some(_) => Start::Nothing,
     }
 }
 
-/// Did `marker` (`<version> <build>`, or a bare version from before 2.5.8's builds were recorded) come from an older
-/// version, or from another build of `version`?
-fn set_up_before(marker: &str, version: &str, build: &str) -> bool {
-    let mut words = marker.split_whitespace();
-    match words.next() {
-        Some(set_by) if set_by == version => words.next() != Some(build),
-        set_by => version_outranks(version, set_by),
-    }
-}
-
-/// Record that `version`, this build, set up agents ([`StatePaths::desktop_setup`], `<version> <build>`): `nomo
-/// setup` before any leg, and Nomo Desktop before any run it starts by itself, so a start that could not run
-/// setup never opens the pairing page again at the next start.
+/// Record that `version` set up agents ([`StatePaths::desktop_setup`]): `nomo setup` before any leg, and Nomo
+/// Desktop before any run it starts by itself, so a start that could not run setup never opens the pairing
+/// page again at the next start.
 ///
 /// # Errors
 ///
@@ -265,7 +245,7 @@ fn set_up_before(marker: &str, version: &str, build: &str) -> bool {
 pub fn write_marker(paths: &StatePaths, version: &str) -> std::io::Result<()> {
     fsx::atomic_write(
         &paths.desktop_setup(),
-        format!("{version} {BUILD_STAMP}").as_bytes(),
+        version.as_bytes(),
         Some(fsx::MODE_OWNER_ONLY),
     )
 }
@@ -403,46 +383,17 @@ mod tests {
     #[test]
     fn the_first_launch_runs_once_and_an_update_refreshes_only_what_is_set_up() {
         let set_up = only(&[AgentId::Claude, AgentId::Cursor]);
-        assert_eq!(at_start(None, "2.5.8", "b", &NONE), Start::FirstLaunch);
+        assert_eq!(at_start(None, "2.5.8", &NONE), Start::FirstLaunch);
+        assert_eq!(at_start(Some("2.5.8"), "2.5.8", &set_up), Start::Nothing);
+        assert_eq!(at_start(Some("2.5.8"), "2.5.8", &NONE), Start::Nothing);
         assert_eq!(
-            at_start(Some("2.5.8 b"), "2.5.8", "b", &set_up),
-            Start::Nothing
-        );
-        assert_eq!(
-            at_start(Some("2.5.8 b"), "2.5.8", "b", &NONE),
-            Start::Nothing
-        );
-        assert_eq!(
-            at_start(Some("2.5.7 b"), "2.5.8", "b", &set_up),
+            at_start(Some("2.5.7"), "2.5.8", &set_up),
             Start::Refresh(set_up)
         );
         assert_eq!(
-            at_start(Some("2.5.7"), "2.5.8", "b", &NONE),
+            at_start(Some("2.5.7"), "2.5.8", &NONE),
             Start::Nothing,
             "nothing set up, nothing to refresh"
-        );
-    }
-
-    /// An upgrade that keeps the version (2.5.8 on the owner's PC: build 1fd9ad1, then s42dr) refreshes `~/.nomo`
-    /// once, a marker from before builds were recorded included; the run's own marker then stops it.
-    #[test]
-    fn another_build_of_this_version_refreshes_once() {
-        let set_up = only(&[AgentId::Claude, AgentId::OpenCode]);
-        for marker in ["2.5.8 1fd9ad1", "2.5.8"] {
-            assert_eq!(
-                at_start(Some(marker), "2.5.8", "s42dr", &set_up),
-                Start::Refresh(set_up),
-                "{marker}"
-            );
-        }
-        assert_eq!(
-            at_start(Some("2.5.8 s42dr"), "2.5.8", "s42dr", &set_up),
-            Start::Nothing
-        );
-        assert_eq!(
-            at_start(Some("2.5.9 old"), "2.5.8", "s42dr", &set_up),
-            Start::Nothing,
-            "a newer version is never downgraded, whatever its build"
         );
     }
 
@@ -452,13 +403,13 @@ mod tests {
         let set_up = only(&[AgentId::Claude]);
         for marker in ["2.5.9", "2.10.0", "3", "not-a-version"] {
             assert_eq!(
-                at_start(Some(marker), "2.5.8", "b", &set_up),
+                at_start(Some(marker), "2.5.8", &set_up),
                 Start::Nothing,
                 "{marker}"
             );
         }
         assert_eq!(
-            at_start(Some("2.5.10 a"), "2.6.0", "b", &set_up),
+            at_start(Some("2.5.10"), "2.6.0", &set_up),
             Start::Refresh(set_up)
         );
     }
@@ -468,7 +419,7 @@ mod tests {
     #[test]
     fn no_marker_with_an_agent_set_up_is_an_existing_user_not_a_first_launch() {
         let set_up = only(&[AgentId::Claude]);
-        let start = at_start(None, "2.5.8", "b", &set_up);
+        let start = at_start(None, "2.5.8", &set_up);
         assert_eq!(start, Start::Refresh(set_up));
         let Start::Refresh(agents) = start else {
             panic!("an existing user is refreshed");
@@ -483,7 +434,7 @@ mod tests {
     #[test]
     fn an_update_never_puts_back_an_agent_the_user_removed() {
         let set_up = only(&[AgentId::Claude, AgentId::OpenCode]);
-        let Start::Refresh(agents) = at_start(Some("2.5.7"), "2.5.8", "b", &set_up) else {
+        let Start::Refresh(agents) = at_start(Some("2.5.7"), "2.5.8", &set_up) else {
             panic!("an update with agents set up refreshes them");
         };
         assert_eq!(
@@ -634,7 +585,7 @@ mod tests {
         write_failed(&paths, &[None; ALL.len()]).unwrap();
         assert!(!paths.agents_failed().exists(), "an empty list is no file");
         write_marker(&paths, "2.5.8").unwrap();
-        assert_eq!(read_marker(&paths), Some(format!("2.5.8 {BUILD_STAMP}")));
+        assert_eq!(read_marker(&paths).as_deref(), Some("2.5.8"));
     }
 
     /// macOS: the bundle's copy, once whole. Elsewhere none, even with a `plugin` folder beside the engine (an

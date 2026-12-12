@@ -103,7 +103,7 @@ spec("BS-AG-819", "installer: every agent install (not a dry run, not an uninsta
 
   const r = await cli.run(["--json", "--claude"]);
   expect(r.exitCode).toBe(0);
-  expect(readFileSync(marker, "utf8")).toMatch(new RegExp(`^${PLUGIN_VERSION.replaceAll(".", "\\.")} \\S+$`)); // "<version> <build>"
+  expect(readFileSync(marker, "utf8")).toBe(PLUGIN_VERSION);
 
   // Nomo Desktop's own runs pass --agents-only (Windows: never Nomo itself); elsewhere it changes nothing.
   const own = await cli.run(["--json", "--agents-only", "--claude"]);

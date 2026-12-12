@@ -60,7 +60,7 @@ spec("BS-AG-35", "with no helper a hook spawns cc-watchdog detached in its own s
   expect(await othersAfterSettle(sb)).toEqual([]);
 });
 
-spec("BS-AG-36", "a live helper of this version is left alone, from this build or another (2.5.8: two builds of one version never take turns)", { helper: true, env: QUIET, entries: ["cc-status", "cc-watchdog"] }, async (sb) => {
+spec("BS-AG-36", "a live helper of this version and build is left alone; the same version from another build is replaced", { helper: true, env: QUIET, entries: ["cc-status", "cc-watchdog"] }, async (sb) => {
   await sb.helper.start({ env: QUIET }); // this build's stamp, as its own helper writes it
   const build = pidfile(sb)?.build;
   expect(build).toBeTruthy();
@@ -72,12 +72,11 @@ spec("BS-AG-36", "a live helper of this version is left alone, from this build o
   expect(await othersAfterSettle(sb, [incumbent.pid])).toEqual([]);
   expect(alive(incumbent.pid)).toBe(true);
 
-  // Another build of this version (another plugin copy still on it, e.g. Claude Code's cache against ~/.nomo): kept.
-  // Only Nomo Desktop replaces a helper an older Nomo Desktop build started (engine unit tests).
   sb.write("watchdog.pid", `${incumbent.pid} ${PLUGIN_VERSION} 0rebuilt`);
   await hook(sb);
-  expect(await othersAfterSettle(sb, [incumbent.pid])).toEqual([]);
-  expect(alive(incumbent.pid)).toBe(true);
+  await sb.waitFor(() => !alive(incumbent.pid), { what: "the stale-build helper to get SIGTERM and exit" });
+  const replacement = await spawned(sb, [incumbent.pid]);
+  expect(await othersAfterSettle(sb, [replacement.pid])).toEqual([]);
 });
 
 spec("BS-AG-37", "versions: a newer or unreadable live helper is left alone, an older one is replaced, a recycled pid is ignored", { helper: true, env: QUIET, entries: ["cc-status", "cc-watchdog"] }, async (sb) => {

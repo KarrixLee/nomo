@@ -149,7 +149,7 @@ impl NoClaim {
 
 /// Become THE companion: take `companion.lock` and write `companion.pid`.
 ///
-/// The slot rule ([`ownership::companion_keeps_slot`]): a live companion of this build or a newer
+/// The slot rule is the helper's ([`ownership::keeps_slot`]): a live companion of this build or a newer
 /// version keeps it. An older one (the app was updated in place while it ran) is asked to stop with SIGTERM,
 /// only when its executable is named `nomo-desktop` (a recycled pid is never signalled). Whenever the lock is
 /// held and no live companion keeps the slot, the lock is waited for, within [`TAKEOVER_WAIT`]. On Windows an
@@ -167,7 +167,10 @@ pub fn claim_companion(paths: &StatePaths) -> Result<CompanionClaim, NoClaim> {
         Err(TryLockError::WouldBlock) => {
             let holder = ownership::read_pidfile(&paths.companion_pid())
                 .filter(|h| h.pid != Pid::current() && is_live_companion(h.pid));
-            if holder.as_ref().is_some_and(ownership::companion_keeps_slot) {
+            if holder
+                .as_ref()
+                .is_some_and(|h| ownership::keeps_slot(h, false))
+            {
                 return Err(NoClaim::Kept);
             }
             take_over(paths, lock, holder.map(|h| h.pid))?
