@@ -1341,6 +1341,25 @@ mod across_processes {
         assert!(!file.exists());
     }
 
+    /// A request pinned to a start time goes out only while the pid still runs the process that started then:
+    /// with another start time (a recycled pid) nothing is written.
+    #[cfg(windows)]
+    #[test]
+    fn a_pinned_request_goes_only_to_the_process_that_started_then() {
+        let dir = TestDir::new("stop-pinned");
+        let file = dir.path().join("watchdog.stop");
+        let me = Pid::current();
+        let started = started_at(me).unwrap();
+        let recycled = crate::base::clock::UnixSeconds(started.0 - 100);
+        assert!(StopRequest::send_if_started(file.clone(), me, recycled).is_none());
+        assert!(!file.exists(), "a request went to another process");
+
+        let asked = StopRequest::send_if_started(file.clone(), me, started).unwrap();
+        assert!(stop_requested(&file, &stop_request_text(me)));
+        asked.clear();
+        assert!(!file.exists());
+    }
+
     const INCUMBENT: &str = "NOMO_TEST_HELPER_INCUMBENT";
     const CLAIMED: &str = "nomo-test-helper-claimed";
     const TEST: &str = "helper::ownership::across_processes::one_helper_across_processes";
