@@ -325,6 +325,11 @@ sysinfo = { version = "=0.40.5", default-features = false, features = ["system"]
 # sees it (dev-dependency features stay out of `cargo build`).
 tokio = { version = "1", default-features = false, features = ["test-util"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Tests only: tests/tty_name_churn.rs opens pseudo-terminals without unsafe code. A feature of the rustix
+# already in the tree (same exact pin), kept out of `cargo build` like tokio's test-util above.
+rustix = { version = "=1.1.6", default-features = false, features = ["pty"] }
+
 [lints.rust]
 # No unsafe in our code, with THREE audited exceptions: the `sysctl(KERN_PROCARGS2)` call in
 # base/procs/macos_argv.rs (owner decision, NOM-227), the Windows `SetHandleInformation` call in
