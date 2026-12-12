@@ -78,7 +78,12 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   on every path), each with its `SAFETY` argument, every write into a local whose exact size is passed, every
   answer decoded by safe code that checks each offset against the bytes written. sysinfo answered a one-pid
   question with a snapshot of every process and split command lines with shell32, about 12 ms of a 20 ms hook
-  on a runner; the whole table still comes from sysinfo. `supply_chain.rs` pins each place's block count.
+  on a runner; the whole table still comes from sysinfo. The same module starts the usage collector's child
+  inside its own kill-on-close job (AV audit item 4, 2026-12-12): `fn spawn_in_job` (`CreateProcessW` with
+  `PROC_THREAD_ATTRIBUTE_JOB_LIST`, so the child is never started suspended and no thread snapshot finds it to
+  resume, the pattern behaviour engines score as process hollowing) and `fn wait_for_exit`, each with its own
+  `#[expect(unsafe_code, ..)]` and one block per FFI call; std cannot pass the attribute (`raw_attribute` is
+  unstable). `supply_chain.rs` pins each place's block count.
   Nowhere else, ever.
 - **No clever macros, trait gymnastics or generic layers with one user.** Boring and obvious wins.
 

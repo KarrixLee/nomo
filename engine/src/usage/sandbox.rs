@@ -5,8 +5,8 @@
 //! with a bound so a process stuck in the kernel never stalls the collector.
 //!
 //! Unix: its own process group at nice 10, the group killed (SIGKILL), `TMPDIR` = the private 0700 folder.
-//! Windows (NOM-330, NOM-343): no console window and below-normal priority (creation flags), started
-//! suspended inside its own job object (kill-on-close) and only then resumed, the job terminated as a whole,
+//! Windows (NOM-330, NOM-343): no console window and below-normal priority (creation flags), born inside its
+//! own kill-on-close job object (never started suspended: AV audit item 4), the job closed as a whole,
 //! `TEMP`/`TMP` = the private folder (whose access list is the profile's: NOM-326). The kill lives in ONE
 //! guard, [`GroupKill`].
 
@@ -14,8 +14,6 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-#[cfg(windows)]
-use process_wrap::tokio::ChildWrapper as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 /// The most stdout kept: more is a broken tool, and the read fails as [`RunError::TooLarge`].
@@ -157,20 +155,21 @@ pub enum Note {
 /// wrapped round to it and a new process made itself leader there, never within the microseconds between
 /// the reap and the kill.
 ///
-/// Windows: the child's job object (NOM-343), which holds every process the child ever started: it joined
-/// the job before its first instruction ([`spawn_guarded`]), and so did everything it started, an orphan
-/// whose parent already exited included. Breakaway is not allowed, and a job the tool makes for its own
-/// children nests inside this one (Windows 8+), so it still dies with it. The kill is ONE
-/// `TerminateJobObject`, which does not wait for the exits: like the Unix group kill, cheap enough for the
-/// helper's thread. The guard's own handle keeps the job (never a pid) nameable from arming to disarming,
-/// and the job is kill-on-close: if the helper itself dies, Windows closes its handles and ends the tree.
+/// Windows: the child's job object (NOM-343), which holds every process the child ever started: it was born
+/// in the job ([`spawn_guarded`]), and so was everything it started, an orphan whose parent already exited
+/// included. Breakaway is not allowed, and a job the tool makes for its own children nests inside this one
+/// (Windows 8+), so it still dies with it. The guard holds the job's ONLY handle and the job is
+/// kill-on-close, so the kill is closing that handle: Windows ends every process in the job without waiting
+/// for the exits (like the Unix group kill, cheap enough for the helper's thread). The job is named by its
+/// handle, never a pid, and if the helper itself dies, Windows closes its handles and ends the tree the same
+/// way. Disarming is closing it too: on Windows a run never leaves anything of the tool running.
 #[derive(Debug)]
 struct GroupKill(Option<Target>);
 
 #[cfg(unix)]
 type Target = rustix::process::Pid;
 #[cfg(windows)]
-type Target = process_wrap::tokio::JobObjectHandle;
+type Target = std::os::windows::io::OwnedHandle;
 
 impl GroupKill {
     /// Unix: armed for `child`'s process group. Unarmed (a no-op) when its pid is unknown.
@@ -184,17 +183,15 @@ impl GroupKill {
         )
     }
 
-    fn kill(&self) {
+    fn kill(&mut self) {
         #[cfg(unix)]
         if let Some(group) = self.0 {
             // ESRCH (the group is already gone) is the outcome we want anyway.
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         }
+        // Closing the job's only handle ends everything in it (kill-on-close); a second kill finds none.
         #[cfg(windows)]
-        if let Some(job) = &self.0 {
-            // An empty job terminates as a no-op; a refusal leaves the kill-on-close as the backstop.
-            let _ = job.terminate(1);
-        }
+        drop(self.0.take());
     }
 
     fn disarm(&mut self) {
@@ -208,22 +205,21 @@ impl Drop for GroupKill {
     }
 }
 
-/// The spawned leader. Windows: process-wrap's job-object child, of which only the tokio child inside is
-/// ever waited on ([`wait_leader`]).
+/// The spawned leader.
 #[cfg(unix)]
 type Leader = tokio::process::Child;
-#[cfg(windows)]
-type Leader = process_wrap::tokio::JobObjectChild;
 
-/// Start `command` with its kill guard armed. Unix: its own process group, reniced. Windows: through
-/// process-wrap, which adds `CREATE_SUSPENDED` to our flags (no console window, below-normal priority), puts
-/// the child in a new kill-on-close job and only then resumes it; a failed join or resume kills the child
-/// and is a spawn error. Blocking on Windows: [`run_sandboxed`] calls it on tokio's blocking pool. ponytail:
-/// the resume finds the child's thread through a snapshot of every thread on the computer (std and tokio
-/// never hand out the thread handle): ~10 ms per spawn on a CI runner with ~1,400 threads, once per read,
-/// off the helper's thread (approvals and the courier share that runtime); the job itself costs nothing
-/// measurable. Upgrade path: our own `ResumeThread` on the thread handle, if that `unsafe` is ever accepted
-/// (RUST-STYLE 4).
+/// The spawned leader on Windows: its process handle (waited on by [`wait_leader`]) and the reading ends of
+/// its output, read on tokio's blocking pool as tokio's own child pipes are there.
+#[cfg(windows)]
+#[derive(Debug)]
+struct Leader {
+    process: std::os::windows::io::OwnedHandle,
+    stdout: Option<tokio::fs::File>,
+    stderr: Option<tokio::fs::File>,
+}
+
+/// Start `command` with its kill guard armed: its own process group, reniced.
 #[cfg(unix)]
 fn spawn_guarded(mut command: tokio::process::Command) -> io::Result<(Leader, GroupKill)> {
     command.process_group(0);
@@ -241,27 +237,37 @@ fn spawn_guarded(mut command: tokio::process::Command) -> io::Result<(Leader, Gr
     Ok((child, group))
 }
 
+/// Start `program` with its kill guard armed: born inside a new kill-on-close job (never suspended, no thread
+/// looked up: `windows_direct::spawn_in_job`), with our creation flags (no console window, below-normal
+/// priority), exactly `vars`, `cwd` as its working folder, stdin the null device. A failure leaves nothing
+/// running and is a spawn error.
 #[cfg(windows)]
-fn spawn_guarded(command: tokio::process::Command) -> io::Result<(Leader, GroupKill)> {
-    use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, JobObjectChild, KillOnDrop};
-    let child: Box<dyn std::any::Any + Send + Sync> = CommandWrap::from(command)
-        .wrap(CreationFlags(CREATION_FLAGS))
-        .wrap(JobObject)
-        .wrap(KillOnDrop)
-        .spawn()?;
-    // The job wrapper is the outermost (the other two wrap no child), so this always holds; were it ever
-    // not, dropping the box still closes the job and so kills the child.
-    let child = child
-        .downcast::<JobObjectChild>()
-        .map_err(|_| io::Error::from(io::ErrorKind::Unsupported))?;
-    // The guard's own handle to the same job (a shared kernel handle, not a second job).
-    let group = GroupKill(Some(child.job_handle().clone()));
-    Ok((*child, group))
+fn spawn_guarded(
+    spec: &ChildSpec<'_>,
+    vars: &[(&str, std::ffi::OsString)],
+    cwd: &Path,
+) -> io::Result<(Leader, GroupKill)> {
+    let child = crate::base::procs::windows_direct::spawn_in_job(
+        spec.program,
+        spec.args,
+        vars,
+        cwd,
+        CREATION_FLAGS,
+    )?;
+    let pipe = |end: io::PipeReader| {
+        Some(tokio::fs::File::from_std(std::fs::File::from(
+            std::os::windows::io::OwnedHandle::from(end),
+        )))
+    };
+    let leader = Leader {
+        process: child.process,
+        stdout: pipe(child.stdout),
+        stderr: pipe(child.stderr),
+    };
+    Ok((leader, GroupKill(Some(child.job))))
 }
 
-/// Wait for the leader alone: what it left is the guard's. Windows: the tokio child's own wait (a kernel
-/// wait on its handle), never `JobObjectChild::wait`, which waits for the whole job by re-checking it every
-/// 100 ms on a blocking thread (a polling timer the helper must not run).
+/// Wait for the leader alone: what it left is the guard's.
 #[cfg(unix)]
 fn wait_leader(
     child: &mut Leader,
@@ -269,15 +275,18 @@ fn wait_leader(
     child.wait()
 }
 
+/// Windows: a kernel wait on the leader's handle (a copy of it) on tokio's blocking pool. Dropped before the
+/// leader exits, the wait thread ends with the leader, whom the guard's kill ends at the latest.
 #[cfg(windows)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one audited ChildWrapper::wait: `inner_mut()` is the tokio child, whose wait is a kernel wait; never the job child's polling wait (clippy.toml)"
-)]
-fn wait_leader(
-    child: &mut Leader,
-) -> impl std::future::Future<Output = io::Result<std::process::ExitStatus>> + '_ {
-    child.inner_mut().wait()
+async fn wait_leader(child: &mut Leader) -> io::Result<std::process::ExitStatus> {
+    use std::os::windows::process::ExitStatusExt as _;
+    let process = child.process.try_clone()?;
+    let code = tokio::task::spawn_blocking(move || {
+        crate::base::procs::windows_direct::wait_for_exit(&process)
+    })
+    .await
+    .map_err(io::Error::other)??;
+    Ok(std::process::ExitStatus::from_raw(code))
 }
 
 /// Run `spec` in `tmp` (made fresh and private here) with the environment `env` lets through. `note`
@@ -298,39 +307,37 @@ pub async fn run_sandboxed(
     // `remove_dir_all` never follows a link planted there (it removes the link).
     let _ = std::fs::remove_dir_all(tmp);
     crate::base::fsx::create_private_dir_all(tmp).map_err(|e| RunError::Spawn(e.kind()))?;
-    let mut command = tokio::process::Command::new(spec.program);
-    command
-        .args(spec.args)
-        .env_clear()
-        .current_dir(tmp)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+    // The whole environment, in order: the allow-list, the temp folder, then the adapter's own.
+    let mut vars: Vec<(&str, std::ffi::OsString)> = Vec::new();
     for name in ENV_ALLOW {
         if let Some(value) = env(name) {
-            command.env(name, value);
+            vars.push((name, value.into()));
         }
     }
     for name in TMP_VARS {
-        command.env(name, tmp);
+        vars.push((name, tmp.as_os_str().to_owned()));
     }
     for (name, value) in spec.env {
-        command.env(name, value);
+        vars.push((name, (*value).into()));
     }
     #[cfg(unix)]
-    let spawned = spawn_guarded(command);
-    // Off the helper's thread (see `spawn_guarded`). Dropped while it runs, the finished spawn's guard and
-    // child are dropped with the task's output: the job is terminated and closed, so the child still dies.
+    let spawned = {
+        let mut command = tokio::process::Command::new(spec.program);
+        command
+            .args(spec.args)
+            .env_clear()
+            .envs(vars)
+            .current_dir(tmp)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        spawn_guarded(command)
+    };
     #[cfg(windows)]
-    let spawned = tokio::task::spawn_blocking(move || spawn_guarded(command))
-        .await
-        .unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
+    let spawned = spawn_guarded(spec, &vars, tmp);
     let (mut child, mut group) = spawned.map_err(|e| RunError::Spawn(e.kind()))?;
-    #[cfg(unix)]
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    #[cfg(windows)]
-    let (stdout, stderr) = (child.stdout().take(), child.stderr().take());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let work = async {
         let mut reads = std::pin::pin!(async {
@@ -367,7 +374,9 @@ pub async fn run_sandboxed(
     group.kill();
     if result.is_err() {
         // The leader by its own handle too: an unarmed guard (Unix, pid unreadable) killed nothing, and a hung
-        // leader must still die at the timeout. An exited one refuses, which is fine. Windows: the job again.
+        // leader must still die at the timeout. An exited one refuses, which is fine. Windows: the guard is
+        // always armed, and the leader was in the job it just closed.
+        #[cfg(unix)]
         let _ = child.start_kill();
         // Reap the leader (the kill makes this immediate), but never wait on it for long.
         match tokio::time::timeout(REAP_BOUND, wait_leader(&mut child)).await {
