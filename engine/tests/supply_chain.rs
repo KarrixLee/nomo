@@ -590,7 +590,7 @@ fn pe_resource(exe: &[u8], kind: u32) -> Option<&[u8]> {
 #[test]
 fn the_windows_exes_carry_their_version_and_manifest() {
     let version = env!("CARGO_PKG_VERSION");
-    let nomo = std::fs::read(env!("CARGO_BIN_EXE_nomo")).unwrap();
+    let nomo = std::fs::read(support::nomo_file()).unwrap();
     assert_eq!(
         pe_resource(&nomo, 16),
         build_script::version_info("nomo", "Nomo engine", version).as_deref()
@@ -599,7 +599,7 @@ fn the_windows_exes_carry_their_version_and_manifest() {
         pe_resource(&nomo, 24),
         Some(build_script::ENGINE_MANIFEST.as_bytes())
     );
-    let desktop = std::fs::read(env!("CARGO_BIN_EXE_nomo-desktop")).unwrap();
+    let desktop = std::fs::read(support::nomo_desktop_file()).unwrap();
     assert_eq!(
         pe_resource(&desktop, 16),
         build_script::version_info("nomo-desktop", "Nomo Desktop", version).as_deref()
