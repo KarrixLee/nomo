@@ -584,7 +584,7 @@ impl Ctx {
         }
         let paths = crate::base::paths::StatePaths::at(self.cc_dir());
         if let Some(Some(running)) = crate::desktop::running(&paths)
-            && crate::helper::ownership::keeps_slot(&running, false)
+            && crate::helper::ownership::companion_keeps_slot(&running)
         {
             self.say("  Nomo Desktop is running (in the menu bar).");
             return Ok(());
@@ -983,17 +983,17 @@ mod tests {
     #[test]
     fn only_another_build_is_started_over_a_running_one() {
         use crate::base::version::{BUILD_STAMP, PLUGIN_VERSION};
-        use crate::helper::ownership::{Pidfile, keeps_slot};
+        use crate::helper::ownership::{Pidfile, companion_keeps_slot};
         let pf = |version: &str, build: &str| Pidfile {
             pid: crate::base::procs::Pid(1),
             version: Some(version.to_owned()),
             build: Some(build.to_owned()),
             from_desktop: false,
         };
-        assert!(keeps_slot(&pf(PLUGIN_VERSION, BUILD_STAMP), false));
-        assert!(!keeps_slot(&pf(PLUGIN_VERSION, "other-build"), false));
+        assert!(companion_keeps_slot(&pf(PLUGIN_VERSION, BUILD_STAMP)));
+        assert!(!companion_keeps_slot(&pf(PLUGIN_VERSION, "other-build")));
         assert!(
-            !keeps_slot(&pf("0", BUILD_STAMP), false),
+            !companion_keeps_slot(&pf("0", BUILD_STAMP)),
             "an older version"
         );
     }

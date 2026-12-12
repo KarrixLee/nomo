@@ -102,7 +102,7 @@ spec("BS-AG-821", "installer on Windows: --agents-only (Nomo Desktop's own runs)
   ]);
   expect(existsSync(p.installed)).toBe(false);
   expect(r.stderr).not.toContain("not starting Nomo Desktop");
-  expect(readFileSync(join(p.env.NOMO_CC_DIR, "desktop-setup"), "utf8").split(" ")[0]).toBe(PLUGIN_VERSION); // agents set up by this version ("<version> <build>")
+  expect(readFileSync(join(p.env.NOMO_CC_DIR, "desktop-setup"), "utf8")).toMatch(new RegExp(`^${PLUGIN_VERSION.replaceAll(".", "\\.")} \\S+$`)); // "<version> <build>"
 });
 
 spec("BS-AG-808", "installer on Windows: --json gives one `unsupported` result per named agent that is not set up on Windows, a `failed` Claude Code row with no claude.exe on PATH (Nomo still installed, exit 1); --dry-run writes nothing; no Nomo Desktop beside the engine fails with exit 1", WINDOWS, async (sb) => {

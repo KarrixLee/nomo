@@ -104,7 +104,7 @@ spec("BS-HK-56", "a pidfile naming a live process that is not a watchdog is stal
   expect(alive(stranger.pid)).toBe(true);
 });
 
-spec("BS-HK-57", "a live helper is SIGTERMed and replaced only when this build outranks it (older, bare pid, or another bundle of the same version)", { helper: true, env: QUIET, entries: ["cc-status", "cc-watchdog"] }, async (sb) => {
+spec("BS-HK-57", "a live helper is SIGTERMed and replaced only when this build outranks it (older or bare pid; another build of the same version is kept)", { helper: true, env: QUIET, entries: ["cc-status", "cc-watchdog"] }, async (sb) => {
   // This build's stamp, as its own helper writes it into the pidfile.
   await sb.helper.start({ env: QUIET });
   const build = pidfile(sb)?.build;
@@ -133,7 +133,7 @@ spec("BS-HK-57", "a live helper is SIGTERMed and replaced only when this build o
   await holderWith(null, true);                             // bare pid = version unknown = older
   await holderWith(`${PLUGIN_VERSION} ${build}`, false);    // same version, same build
   await holderWith(PLUGIN_VERSION, false);                  // same version, build unknown
-  await holderWith(`${PLUGIN_VERSION} 0stale0`, true);      // same version rebuilt in place → replaced
+  await holderWith(`${PLUGIN_VERSION} 0stale0`, false);     // same version, another build: kept (2.5.8: two builds of one version never take turns)
   await holderWith("99.0.0", false);                        // newer peer install
   await holderWith("not-a-version", false);                 // unparseable: never evict
 });
