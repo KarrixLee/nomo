@@ -52,8 +52,6 @@ mod os;
 #[cfg(windows)]
 pub use os::quit_soon;
 
-const HELP_URL: &str = "https://docs.nomo.gg/sessions/troubleshooting";
-
 /// "Pair with iPhone…" and the first launch: open the pairing page, then wait for the scan.
 const PAIR_STEPS: &[&[&str]] = &[&["pair"], &["pair", "wait"]];
 
@@ -299,6 +297,11 @@ fn recheck() {
 /// One icon for `view`, with `guid` when given. `Icon` is a shared handle: a clone is the same loaded image.
 fn build_icon(guid: Option<u128>, glyph: Option<&Icon>, view: View) -> tray_icon::Result<TrayIcon> {
     let mut builder = TrayIconBuilder::new();
+    // Where the user Command-drags it survives a restart (Windows keys its icon by the GUID instead).
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.with_autosave_name(os::AUTOSAVE_NAME);
+    }
     if let Some(guid) = guid {
         builder = builder.with_guid(guid);
     }
@@ -415,7 +418,7 @@ fn act(id: &str) {
                 menu::set_login(paths, on, paired, tray.login.as_mut()).map(|quit| stop = quit)
             }
             "help" => nomo::commands::pair::browser_program().map_or(Ok(()), |browser| {
-                run_in_background(detached_command(&browser, &[HELP_URL]))
+                run_in_background(detached_command(&browser, &[os::HELP_PAGE]))
             }),
             // An agent that needs Git (NOM-400). Windows: Git for Windows' download page.
             #[cfg(windows)]
