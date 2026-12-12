@@ -134,6 +134,13 @@ pub fn holder(pidfile: &Pidfile, my_euid: u32) -> Holder<'_> {
 /// `CLAUDE_CONFIG_DIR` or proxy), so a caller that is NOT Nomo Desktop (`me_desktop` false: a hook, the
 /// OpenCode bridge) replaces it once with a helper in its own environment. Nomo Desktop then keeps that one
 /// (it confirms any same-build helper), so this happens once per Desktop-started helper, never back and forth.
+///
+/// And one exception to "same version, rebuilt → evict": across the line between Nomo Desktop and the agents'
+/// plugins ([`other_side`]) the incumbent stays. Two builds of one version each evict the other, so with Nomo
+/// Desktop's keeper restarting its helper at once, a hook of another build (an agent's plugin copy not yet
+/// updated, which no shipped build can be taught otherwise) and the keeper replaced each other on every hook
+/// (2.5.8, 34 helpers in 5 minutes on a test PC). Whoever started the running helper keeps it; on the same side
+/// (hook against hook, Desktop against a helper an older Nomo Desktop left) the rebuild still wins.
 pub fn ensure_decision(
     holder: Holder<'_>,
     my_version: &str,
@@ -149,10 +156,14 @@ pub fn ensure_decision(
             from_desktop,
         } => {
             let same_version = version == Some(my_version);
-            let same_build = same_version && !build_differs(build, my_build);
-            if same_build && !gives_way(from_desktop, me_desktop)
-                || !same_version && !version_outranks(my_version, version)
-            {
+            let kept = if !same_version {
+                !version_outranks(my_version, version)
+            } else if build_differs(build, my_build) {
+                other_side(from_desktop, me_desktop)
+            } else {
+                !gives_way(from_desktop, me_desktop)
+            };
+            if kept {
                 EnsureDecision::Confirmed {
                     pid,
                     version: version.map(str::to_owned),
@@ -687,7 +698,15 @@ fn gives_way(holder_from_desktop: bool, me_desktop: bool) -> bool {
     holder_from_desktop && !me_desktop
 }
 
+/// A same-version helper of ANOTHER build stays when it was started across the line between Nomo Desktop and the
+/// agents' plugins (one side Desktop, the other not): the side that did not start it never fights it
+/// ([`ensure_decision`]).
+fn other_side(holder_from_desktop: bool, me_desktop: bool) -> bool {
+    holder_from_desktop != me_desktop
+}
+
 /// Does the pidfile name a helper of this very build (same version, builds not both known and different)?
+#[cfg(any(windows, test))]
 pub(crate) fn is_this_build(holder: &Pidfile) -> bool {
     holder.version.as_deref() == Some(PLUGIN_VERSION)
         && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
@@ -696,14 +715,25 @@ pub(crate) fn is_this_build(holder: &Pidfile) -> bool {
 /// Does the live helper this pidfile names keep the slot from this build? Same version and build, or a NEWER
 /// version: a live newer helper is never overthrown (2.5.3), highest version wins, as in [`ensure_helper`].
 /// But a same-build helper Nomo Desktop started gives way to one that Desktop did not (`me_desktop` false), as
-/// [`ensure_decision`] says. Nomo Desktop's own takeover follows the same rule
-/// ([`crate::desktop::claim_companion`]; its pidfile never carries the Desktop word).
+/// [`ensure_decision`] says, and a same-version helper of another build keeps it from the other side of the
+/// Desktop line ([`other_side`]). Nomo Desktop's own takeover follows the same rule
+/// ([`crate::desktop::claim_companion`]; its pidfile never carries the Desktop word, so it takes the plain rule).
 pub(crate) fn keeps_slot(holder: &Pidfile, me_desktop: bool) -> bool {
-    is_this_build(holder) && !gives_way(holder.from_desktop, me_desktop)
-        || holder
-            .version
-            .as_deref()
-            .is_some_and(|v| version_outranks(v, Some(PLUGIN_VERSION)))
+    keeps_slot_from(holder, PLUGIN_VERSION, BUILD_STAMP, me_desktop)
+}
+
+/// [`keeps_slot`] for any build (pure, for the tests).
+fn keeps_slot_from(holder: &Pidfile, my_version: &str, my_build: &str, me_desktop: bool) -> bool {
+    let Some(version) = holder.version.as_deref() else {
+        return false;
+    };
+    if version != my_version {
+        version_outranks(version, Some(my_version))
+    } else if build_differs(holder.build.as_deref(), Some(my_build)) {
+        other_side(holder.from_desktop, me_desktop)
+    } else {
+        !gives_way(holder.from_desktop, me_desktop)
+    }
 }
 
 /// Our pidfile, written with the umask's mode, atomically, as today; with the fourth word when Nomo Desktop
@@ -1019,6 +1049,137 @@ mod tests {
             confirmed(Some("2.5.5")),
             "a newer one is left alone, whoever started it"
         );
+    }
+
+    /// 2.5.8 PC churn: the same version on another build stays when the other side of the Desktop line started it,
+    /// and is still replaced from its own side.
+    #[test]
+    fn the_eviction_matrix_for_mixed_builds() {
+        let holder = |version, build, from_desktop| Holder::Live {
+            pid: Pid(9),
+            version,
+            build,
+            from_desktop,
+        };
+        let live = |version, build| holder(version, build, false);
+        let desktop = |version, build| holder(version, build, true);
+        let confirmed = |v: Option<&str>| EnsureDecision::Confirmed {
+            pid: Pid(9),
+            version: v.map(str::to_owned),
+        };
+        let evict = EnsureDecision::Spawn {
+            evict: Some(Pid(9)),
+        };
+        assert_eq!(
+            ensure_decision(live(Some("2.5.4"), Some("a")), "2.5.4", Some("b"), true),
+            confirmed(Some("2.5.4")),
+            "Nomo Desktop never fights a hook's helper of another build"
+        );
+        assert_eq!(
+            ensure_decision(desktop(Some("2.5.4"), Some("a")), "2.5.4", Some("b"), false),
+            confirmed(Some("2.5.4")),
+            "a hook of another build never fights Nomo Desktop's helper"
+        );
+        assert_eq!(
+            ensure_decision(desktop(Some("2.5.4"), Some("a")), "2.5.4", Some("b"), true),
+            evict,
+            "Nomo Desktop replaces a helper an older Nomo Desktop build left"
+        );
+        assert_eq!(
+            ensure_decision(desktop(Some("2.5.3"), Some("b")), "2.5.4", Some("b"), false),
+            evict,
+            "an older version is replaced, whoever started it"
+        );
+    }
+
+    /// The helper's own claim takes the same rule as [`ensure_decision`], from both sides of the Desktop line.
+    #[test]
+    fn the_slot_rule_for_mixed_builds() {
+        let pf = |version: &str, build: &str, from_desktop| Pidfile {
+            pid: Pid(9),
+            version: Some(version.to_owned()),
+            build: Some(build.to_owned()),
+            from_desktop,
+        };
+        let keeps =
+            |holder: &Pidfile, me_desktop| keeps_slot_from(holder, "2.5.8", "new", me_desktop);
+        // This build: Desktop's own gives way once to a hook's (NOM-338), never the reverse.
+        assert!(keeps(&pf("2.5.8", "new", true), true));
+        assert!(!keeps(&pf("2.5.8", "new", true), false));
+        assert!(
+            keeps(&pf("2.5.8", "new", false), true) && keeps(&pf("2.5.8", "new", false), false)
+        );
+        // Another build: kept across the line, taken over on the same side.
+        assert!(
+            keeps(&pf("2.5.8", "old", false), true),
+            "Desktop's helper leaves a hook's"
+        );
+        assert!(
+            keeps(&pf("2.5.8", "old", true), false),
+            "a hook's helper leaves Desktop's"
+        );
+        assert!(
+            !keeps(&pf("2.5.8", "old", false), false),
+            "a hook rebuild replaces a hook's"
+        );
+        assert!(
+            !keeps(&pf("2.5.8", "old", true), true),
+            "Desktop replaces an older Desktop's"
+        );
+        // Versions: newer kept, older replaced, whoever started it; a bare pid is older.
+        for side in [true, false] {
+            assert!(keeps(&pf("2.5.9", "x", !side), side));
+            assert!(!keeps(&pf("2.5.7", "x", !side), side));
+        }
+        let bare = Pidfile {
+            version: None,
+            build: None,
+            ..pf("2.5.8", "new", false)
+        };
+        assert!(!keeps(&bare, true) && !keeps(&bare, false));
+    }
+
+    /// The 2.5.8 PC loop, replayed: a SHIPPED hook build of the same version (which evicts every other build, Desktop's
+    /// helper included) and this build's Nomo Desktop keeper, each acting on every turn. Before the fix every turn
+    /// replaced the helper; now the hook's helper replaces the keeper's once and stays.
+    #[test]
+    fn a_shipped_hook_of_another_build_and_the_keeper_settle() {
+        // The rule every shipped 2.5.8 build before this one runs (`ensure_decision` as it was).
+        let shipped_hook = |holder: Holder<'_>| match holder {
+            Holder::Absent => true,
+            Holder::Live {
+                version,
+                build,
+                from_desktop,
+                ..
+            } => {
+                let same_version = version == Some("2.5.8");
+                let same_build = same_version && !build_differs(build, Some("old"));
+                !(same_build && !gives_way(from_desktop, false)
+                    || !same_version && !version_outranks("2.5.8", version))
+            }
+        };
+        // (build, started by Nomo Desktop) of the running helper: the keeper's to begin with.
+        let mut running = ("new", true);
+        let mut replaced = 0;
+        for _ in 0..20 {
+            let holder = |(build, from_desktop): (&'static str, bool)| Holder::Live {
+                pid: Pid(9),
+                version: Some("2.5.8"),
+                build: Some(build),
+                from_desktop,
+            };
+            if shipped_hook(holder(running)) {
+                running = ("old", false);
+                replaced += 1;
+            }
+            let keeper = ensure_decision(holder(running), "2.5.8", Some("new"), true);
+            if matches!(keeper, EnsureDecision::Spawn { .. }) {
+                running = ("new", true);
+                replaced += 1;
+            }
+        }
+        assert_eq!((running, replaced), (("old", false), 1));
     }
 
     #[test]

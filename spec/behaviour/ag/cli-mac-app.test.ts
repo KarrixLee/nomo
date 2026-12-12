@@ -112,7 +112,7 @@ spec("BS-AG-822", "installer on macOS: through npx the agents, then Nomo Desktop
     expect(r.stderr).toContain(`  $ installed ${join(apps, APP)}\n  not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)\n  ok\n`);
     expect(existsSync(join(sb.root, "Applications"))).toBe(false);
     // The marker is written before the legs, so the app's first launch does not set the agents up again.
-    expect(readFileSync(join(sb.ccDir, "desktop-setup"), "utf8")).toBe(PLUGIN_VERSION);
+    expect(readFileSync(join(sb.ccDir, "desktop-setup"), "utf8").split(" ")[0]).toBe(PLUGIN_VERSION); // "<version> <build>"
 
     // This release's app is there (its nomo is this very engine, as the release builds it, and the bundle is
     // signed): kept, no download. Signing changes a program, so the engine run here is the signed copy.
