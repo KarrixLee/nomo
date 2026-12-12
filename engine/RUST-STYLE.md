@@ -93,9 +93,15 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   (`CreateProcessW` with `PROC_THREAD_ATTRIBUTE_JOB_LIST`, so the child is never started suspended and no thread
   snapshot finds it to resume, the pattern behaviour engines score as process hollowing), its helpers
   `fn new_job` and `fn make_inheritable`, and `fn wait_for_exit`; std cannot pass the attribute (`raw_attribute`
-  is unstable). Ten functions in all (`read`, `created_of`, `image_of`, `list`, `terminate`,
-  `own_token_elevated`, `spawn_in_job`, `new_job`, `make_inheritable`, `wait_for_exit`), each with its own
-  `#[expect(unsafe_code, ..)]` and one block per FFI call. `supply_chain.rs` pins each place's block count.
+  is unstable). It lists the network adapters' IPv4 addresses for LAN (NOM-347): `fn adapter_networks`
+  (`GetAdaptersAddresses` into an aligned buffer, retried on `ERROR_BUFFER_OVERFLOW`, the linked list walked by
+  safe code that follows only pointers landing inside that buffer) and its loader `fn get_adapters_addresses`
+  (`LoadLibraryExW` of iphlpapi.dll from System32, `GetProcAddress`, one `transmute` to the documented
+  signature), so iphlpapi is loaded in the helper only and no hook start maps it; sysinfo's `network` feature
+  would have linked it statically. Twelve functions in all (`read`, `created_of`, `image_of`, `list`,
+  `terminate`, `own_token_elevated`, `spawn_in_job`, `new_job`, `make_inheritable`, `wait_for_exit`,
+  `get_adapters_addresses`, `adapter_networks`), each with its own `#[expect(unsafe_code, ..)]` and one block
+  per FFI call, plus one measuring test. `supply_chain.rs` pins each place's block count.
   Nowhere else, ever.
 - **No clever macros, trait gymnastics or generic layers with one user.** Boring and obvious wins.
 

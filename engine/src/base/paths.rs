@@ -809,6 +809,7 @@ mod tests {
             ("NOMO_TEST_PROC_ROOT", "77"),
             ("NOMO_TEST_HOSTNAME", "stand-in"),
             ("NOMO_TEST_WRITE_GATE", "/x/gate"),
+            ("NOMO_TEST_LAN_ANY_EXE", "1"),
             ("NOMO_TEST_PANIC", "cc-status"),
             ("NOMO_CURSOR_INSTALL_TEST_GATE", "/x/dir"),
             ("NOMO_CC_DIR", "/x/cc"),
@@ -835,6 +836,10 @@ mod tests {
         assert_eq!(seams.hostname, None);
         assert_eq!(seams.write_gate, None);
         assert!(
+            !seams.lan_any_exe,
+            "a release binds LAN only as the installed engine"
+        );
+        assert!(
             (seams.poll_ms - Seams::DEFAULT_POLL_MS).abs() < f64::EPSILON,
             "an unnamed seam (NOM-389)"
         );
@@ -843,6 +848,7 @@ mod tests {
         assert_eq!(seams.clock.now().0 / 100_000, 0, "the seam's clock");
         assert_eq!(seams.test_platform.as_deref(), Some("linux"));
         assert_eq!(seams.test_uid, Some(4242));
+        assert!(seams.lan_any_exe);
     }
 
     #[test]

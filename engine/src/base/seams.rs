@@ -85,6 +85,9 @@ pub struct Seams {
     /// `<dir>/pass` exists, writing `<dir>/pass.waiting` while paused (at most 10 s), so a case can hold a
     /// pass in flight across a re-pair.
     pub lan_gates: Option<std::path::PathBuf>,
+    /// `NOMO_TEST_LAN_ANY_EXE=1`: a Windows helper opens its LAN socket from any path, not only as the
+    /// installed engine (`lan::listener`), since the suite's helpers run from the checkout.
+    pub lan_any_exe: bool,
     /// `NOMO_TEST_ACTIVITY_GATES=<dir>`: an activity cycle pauses at its start, on its blocking thread, while
     /// `<dir>/cycle` exists, writing `<dir>/cycle.waiting` while paused (at most 10 s), so a case can hold a
     /// cycle in flight across a stop (NOM-261).
@@ -180,6 +183,7 @@ impl Seams {
             lan_gates: env("NOMO_TEST_LAN_GATES")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
+            lan_any_exe: env("NOMO_TEST_LAN_ANY_EXE").as_deref() == Some("1"),
             activity_gates: env("NOMO_TEST_ACTIVITY_GATES")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),

@@ -34,6 +34,8 @@
 //! HOW THE RUN LOOP DRIVES IT: `start` once, after the single-instance claim (never fatal: a listener that
 //! cannot bind is a degraded feature); [`LanListener::sync`] every sweep with the LAN-gated config (`None`
 //! while unpaired or under any free-mode marker); [`LanListener::stop`] at every teardown (idempotent).
+//! On Windows the socket opens in the first `sync` that gets a config instead of in `start`
+//! ([`ListenerOptions::bind_when_keyed`]): that bind is what shows Windows Defender Firewall's dialog.
 //! Commands arrive on the `mpsc::Receiver<LanCommand>` the loop created (capacity 32).
 
 use std::convert::Infallible;
@@ -153,28 +155,70 @@ struct TraceResult {
     why: Option<&'static str>,
 }
 
-/// Where the helper's listener binds. `0.0.0.0` (every IPv4 interface: that is the entire point of LAN).
-///
-/// Windows: `127.0.0.1` until the LAN slice (after 2.5.8, NOM-347). LAN is deferred there: the host hint
-/// advertises no address ([`super::hint::system_host_addresses`]), so no phone ever connects, while a
-/// socket on every interface makes Windows Defender Firewall ask the user (an admin prompt) the first
-/// time the helper starts. The loopback half still serves the hold's `answer-poll` (`hold/loopback.rs`),
-/// which wakes a waiting hold on a decided frame. The LAN slice lifts this with the interface list and
-/// the firewall plan.
-fn production_host() -> Ipv4Addr {
-    if cfg!(windows) {
-        Ipv4Addr::LOCALHOST
-    } else {
-        Ipv4Addr::UNSPECIFIED
+/// Where the helper's listener binds: `0.0.0.0`, every IPv4 interface. That is the entire point of LAN; the
+/// phone learns which addresses to try from the sealed host hint ([`super::hint`]).
+const PRODUCTION_HOST: Ipv4Addr = Ipv4Addr::UNSPECIFIED;
+
+/// Windows opens the socket only once the pairing is keyed (NOM-347, LAN on Windows in 2.5.8). Listening on a
+/// non-loopback address makes Windows Defender Firewall ask the user, once per program path, whether to allow
+/// `nomo.exe`; whatever the answer (Cancel, or any answer from a standard user, leaves block rules), Windows
+/// never asks again. So the dialog must come when the user expects it: a few seconds after the QR is scanned,
+/// while the pairing page says what it is and to tick Private networks only, or right after a Free→Pro
+/// upgrade. Never while unpaired, mid-pairing or free (LAN is Pro), and never at a random later time: one bind
+/// attempt per helper, never retried. Until then nothing listens on Windows at all, and nothing needs to: a
+/// hold's `answer-poll` reads only from a keyed listener. macOS and Linux bind at start, as they always have.
+const PRODUCTION_BIND_WHEN_KEYED: bool = cfg!(windows);
+
+/// The `bind-failed` reason when a Windows helper is not the installed engine ([`refuse_bind`]); `nomo status`
+/// says what it means.
+pub const LAN_NOT_INSTALLED: &str = "not-installed";
+
+/// Windows: why this helper must never open the LAN socket, or `None`. Only the installed engine
+/// (`%LOCALAPPDATA%\Programs\Nomo Desktop\nomo.exe`) binds: its path never changes, so Windows asks about one
+/// program once. A helper started from the plugin's own versioned file (no Nomo Desktop, an older installed
+/// copy, an update marked bad: `helper::ownership::helper_program`) would make Windows ask again in the middle of
+/// a session, after every plugin update; it stays unbound and the phone uses the cloud.
+/// `NOMO_TEST_LAN_ANY_EXE=1` (test seam): the spec suite's helpers run from the checkout.
+#[cfg(windows)]
+fn refuse_bind(seams: &Seams) -> Option<&'static str> {
+    if seams.lan_any_exe {
+        return None;
     }
+    let me = std::env::current_exe().ok();
+    let installed = crate::desktop::install::installed(&crate::base::paths::process_env)
+        .map(|installed| installed.engine);
+    (!runs_installed(me.as_deref(), installed.as_deref())).then_some(LAN_NOT_INSTALLED)
+}
+
+/// macOS and Linux bind wherever the helper runs.
+#[cfg(not(windows))]
+fn refuse_bind(_seams: &Seams) -> Option<&'static str> {
+    None
+}
+
+/// Is `me` the installed engine? Also compared as canonical paths, so a short `KARRIX~1` folder name or a case
+/// difference reads as the same file.
+#[cfg(any(windows, test))]
+fn runs_installed(me: Option<&std::path::Path>, installed: Option<&std::path::Path>) -> bool {
+    let (Some(me), Some(installed)) = (me, installed) else {
+        return false;
+    };
+    me == installed
+        || std::fs::canonicalize(me)
+            .is_ok_and(|me| std::fs::canonicalize(installed).is_ok_and(|installed| me == installed))
 }
 
 /// How the listener is set up. [`ListenerOptions::production`] is what the helper uses.
 #[derive(Debug, Clone)]
 pub struct ListenerOptions {
-    /// The production address ([`production_host`]): every IPv4 interface on macOS and Linux, loopback only
-    /// on Windows for now; tests bind `127.0.0.1`.
+    /// The production address ([`PRODUCTION_HOST`]): every IPv4 interface; tests bind `127.0.0.1`.
     pub host: Ipv4Addr,
+    /// Bind in the first [`LanListener::sync`] that gets a config, not in [`LanListener::start`]
+    /// ([`PRODUCTION_BIND_WHEN_KEYED`]: Windows only).
+    pub bind_when_keyed: bool,
+    /// Why that deferred bind must not happen at all ([`refuse_bind`]): the first keyed `sync` traces it as
+    /// `bind-failed` instead of binding.
+    pub refuse_bind: Option<&'static str>,
     /// `<CC_DIR>/lan.json`.
     pub state_path: PathBuf,
     pub trace: LanTrace,
@@ -195,7 +239,9 @@ impl ListenerOptions {
     pub fn production(paths: &StatePaths, seams: &Seams, cc_sessions_dir: Option<PathBuf>) -> Self {
         let echo_ms = scaled(LAN_ANSWER_ECHO_DELAY_MS, seams.time_scale);
         ListenerOptions {
-            host: production_host(),
+            host: PRODUCTION_HOST,
+            bind_when_keyed: PRODUCTION_BIND_WHEN_KEYED,
+            refuse_bind: refuse_bind(seams),
             state_path: paths.lan_json(),
             trace: LanTrace::new(paths.session_trace(), seams.clock),
             clock: seams.clock,
@@ -308,8 +354,25 @@ pub struct LanListener {
     seen_for: Option<([u8; 32], Arc<Mutex<SeenNonces>>)>,
     auth: watch::Sender<Option<Arc<EchoAuth>>>,
     address: watch::Sender<Option<LanAddress>>,
-    settled: watch::Receiver<bool>,
+    /// True once the bind attempt has settled (bound or failed).
+    settled: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
+    /// The bind still to come ([`ListenerOptions::bind_when_keyed`]), taken by the first keyed `sync`.
+    unbound: Option<Unbound>,
+}
+
+/// What a deferred bind needs: the options and the request context, kept until the pairing is keyed.
+struct Unbound {
+    options: ListenerOptions,
+    ctx: Arc<Ctx>,
+}
+
+impl std::fmt::Debug for Unbound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Unbound")
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for Epoch {
@@ -319,15 +382,15 @@ impl std::fmt::Debug for Epoch {
 }
 
 impl LanListener {
-    /// Create the listener and start binding it (off the caller's stack: returns at once, and nothing in
-    /// the sweep ever waits on a socket). The frame store's watchers are armed now, so the phone's very
-    /// first request is answered from a warm map. Must be called inside the helper's runtime.
+    /// Create the listener and bind it (on the caller's stack, see [`bind`]; nothing in the sweep ever waits
+    /// on a socket), or, with [`ListenerOptions::bind_when_keyed`], leave the bind to the first keyed
+    /// [`LanListener::sync`]. The frame store's watchers are armed now either way, so the phone's very first
+    /// request is answered from a warm map. Must be called inside the helper's runtime.
     pub fn start(options: ListenerOptions, deps: ListenerDeps) -> LanListener {
         let frames = FrameStore::spawn(options.frames.clone());
         let (epoch_tx, epoch_rx) = watch::channel(None);
         let (auth_tx, auth_rx) = watch::channel(None);
         let (address_tx, address_rx) = watch::channel(None);
-        let (settled_tx, settled_rx) = watch::channel(false);
         let ctx = Arc::new(Ctx {
             epoch: epoch_rx,
             ops: OpsContext {
@@ -348,13 +411,7 @@ impl LanListener {
                 .ok()
                 .and_then(|b| SymmetricKey::from_slice(&b).ok()),
         });
-        let bound = bind(&options);
-        settled_tx.send_replace(true);
-        let task = bound.map(|(socket, addr)| {
-            address_tx.send_replace(Some(addr));
-            tokio::spawn(accept_loop(options, ctx, socket))
-        });
-        LanListener {
+        let mut listener = LanListener {
             frames,
             answers: deps.answers,
             epoch: epoch_tx,
@@ -362,9 +419,27 @@ impl LanListener {
             seen_for: None,
             auth: auth_tx,
             address: address_tx,
-            settled: settled_rx,
-            task,
+            settled: watch::Sender::new(false),
+            task: None,
+            unbound: None,
+        };
+        let unbound = Unbound { options, ctx };
+        if unbound.options.bind_when_keyed {
+            listener.unbound = Some(unbound);
+        } else {
+            listener.open(unbound);
         }
+        listener
+    }
+
+    /// Bind, publish the address and start accepting. Called once per listener.
+    fn open(&mut self, Unbound { options, ctx }: Unbound) {
+        let bound = bind(&options);
+        self.settled.send_replace(true);
+        self.task = bound.map(|(socket, addr)| {
+            self.address.send_replace(Some(addr));
+            tokio::spawn(accept_loop(options, ctx, socket))
+        });
     }
 
     /// Every sweep, with the LAN-gated config (`None` = unpaired or any free-mode marker → every request
@@ -430,6 +505,24 @@ impl LanListener {
                 })
             }));
         }
+        // Last, so the key is already live when the socket opens; no request can slip in between, since the
+        // helper's runtime is one thread and nothing here awaits. Bound on the caller's stack, so this
+        // sweep's POSTs already carry the host hint (BS-TR-44).
+        if config.is_some()
+            && let Some(unbound) = self.unbound.take()
+        {
+            match unbound.options.refuse_bind {
+                Some(why) => {
+                    unbound.options.trace.write(&TraceResult {
+                        event: "lan",
+                        result: "bind-failed",
+                        why: Some(why),
+                    });
+                    self.settled.send_replace(true);
+                }
+                None => self.open(unbound),
+            }
+        }
     }
 
     /// The bound address, `None` while unbound, after a failed bind, or after stop.
@@ -442,10 +535,10 @@ impl LanListener {
         self.address.subscribe()
     }
 
-    /// Resolves once the initial bind attempt has SETTLED (bound or failed). Tests and diagnostics only:
-    /// the run loop never waits on it.
+    /// Resolves once the bind attempt has SETTLED (bound or failed); a deferred bind settles in the first
+    /// keyed `sync`. Tests and diagnostics only: the run loop never waits on it.
     pub async fn ready(&self) -> Option<LanAddress> {
-        let mut settled = self.settled.clone();
+        let mut settled = self.settled.subscribe();
         let _ = settled.wait_for(|s| *s).await;
         self.address()
     }
@@ -462,8 +555,9 @@ impl LanListener {
 
     /// Tear down: the frame store FIRST (it answers every held long-poll, so no response is still parked
     /// on a socket about to go), then every connection and the listening socket (the accept task owns
-    /// both; aborting it drops them). Idempotent.
+    /// both; aborting it drops them). A bind still to come never happens. Idempotent.
     pub fn stop(&mut self) {
+        self.unbound = None;
         self.frames.stop();
         self.address.send_replace(None);
         if let Some(task) = self.task.take() {
@@ -898,19 +992,162 @@ mod tests;
 #[cfg(test)]
 mod production_tests {
     use super::*;
+    use crate::base::config::parse_config;
+    use crate::base::fsx::testdir::TestDir;
 
-    /// NOM-347: the helper's listener never opens a socket beyond loopback on Windows (no firewall prompt
-    /// while LAN is deferred there); elsewhere it listens on every interface.
+    /// The helper listens on every IPv4 interface everywhere; only Windows waits for a keyed pairing to
+    /// open the socket (the firewall dialog, NOM-347).
     #[test]
-    fn the_production_listener_is_loopback_only_on_windows() {
-        let dir = crate::base::fsx::testdir::TestDir::new("lan-production-host");
+    fn the_production_listener_binds_every_interface_and_waits_for_a_key_on_windows_only() {
+        let dir = TestDir::new("lan-production-host");
         let paths = StatePaths::at(dir.path());
         let seams = Seams::from_env(&|_: &str| None);
-        let host = ListenerOptions::production(&paths, &seams, None).host;
-        if cfg!(windows) {
-            assert_eq!(host, Ipv4Addr::LOCALHOST);
+        let options = ListenerOptions::production(&paths, &seams, None);
+        assert_eq!(options.host, Ipv4Addr::UNSPECIFIED);
+        assert_eq!(options.bind_when_keyed, cfg!(windows));
+        // A test binary is never the installed engine.
+        let refused = if cfg!(windows) {
+            Some(LAN_NOT_INSTALLED)
         } else {
-            assert_eq!(host, Ipv4Addr::UNSPECIFIED);
+            None
+        };
+        assert_eq!(options.refuse_bind, refused);
+    }
+
+    /// Only the installed engine's own path binds on Windows; anything else (the plugin's versioned file, an
+    /// unknown path, no install) stays unbound.
+    #[test]
+    fn only_the_installed_engine_opens_the_socket() {
+        let dir = TestDir::new("lan-installed-engine");
+        let installed = dir.path().join("Nomo Desktop").join("nomo.exe");
+        let plugin = dir.path().join("plugin").join("bin").join("nomo-hook.exe");
+        for file in [&installed, &plugin] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"engine").unwrap();
         }
+        let roundabout = dir
+            .path()
+            .join("plugin")
+            .join("..")
+            .join("Nomo Desktop")
+            .join("nomo.exe");
+        assert!(runs_installed(Some(&installed), Some(&installed)));
+        assert!(
+            runs_installed(Some(&roundabout), Some(&installed)),
+            "the same file by another spelling"
+        );
+        assert!(!runs_installed(Some(&plugin), Some(&installed)));
+        assert!(
+            !runs_installed(Some(&plugin), None),
+            "no Nomo Desktop installed"
+        );
+        assert!(!runs_installed(None, Some(&installed)));
+    }
+
+    fn deferred(dir: &TestDir) -> ListenerOptions {
+        let paths = StatePaths::at(dir.path());
+        let clock = Clock::real();
+        let mut frames = FrameStoreOptions::new(paths.sessions_dir(), None, 1.0, clock);
+        frames.watch = false;
+        ListenerOptions {
+            // Loopback in a test: the deferral is what is under test, not the address.
+            host: Ipv4Addr::LOCALHOST,
+            bind_when_keyed: true,
+            refuse_bind: None,
+            state_path: paths.lan_json(),
+            trace: LanTrace::new(paths.session_trace(), clock),
+            clock,
+            echo_delay: Duration::from_millis(20),
+            keepalive: LAN_KEEPALIVE,
+            request_timeout: LAN_REQUEST_TIMEOUT,
+            frames,
+            limits: Limits::PRODUCTION,
+        }
+    }
+
+    fn start(options: ListenerOptions) -> LanListener {
+        LanListener::start(
+            options,
+            ListenerDeps {
+                answers: AnswerStore::default(),
+                commands: mpsc::channel(32).0,
+                relay: RelayClient::new().unwrap(),
+            },
+        )
+    }
+
+    fn config() -> Config {
+        parse_config(&format!(
+            r#"{{"url":"http://127.0.0.1:9","pairingId":"0123456789abcdef0123456789abcdef","pcSecret":"secret","e2eKeyB64":"{}"}}"#,
+            b64::encode_url(&[7; 32])
+        ))
+        .unwrap()
+    }
+
+    /// A deferred listener holds no socket and writes no lan.json until a sweep brings a key; then it binds
+    /// once and keeps the socket when the key goes away (unpaired again: the opaque 400s, as on the Mac).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_deferred_listener_binds_on_the_first_keyed_sync_and_only_then() {
+        let dir = TestDir::new("lan-deferred");
+        let lan_json = StatePaths::at(dir.path()).lan_json();
+        let mut listener = start(deferred(&dir));
+        listener.sync(None);
+        assert_eq!(listener.address(), None);
+        assert!(!lan_json.exists());
+
+        let cfg = config();
+        listener.sync(Some(&cfg));
+        let bound = listener.address().unwrap();
+        assert_eq!(listener.ready().await, Some(bound.clone()));
+        assert!(lan_json.exists());
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", bound.port))
+                .await
+                .is_ok()
+        );
+
+        // Unpaired, then keyed again: the same socket, never a second bind.
+        listener.sync(None);
+        listener.sync(Some(&cfg));
+        assert_eq!(listener.address(), Some(bound));
+        let trace = std::fs::read_to_string(StatePaths::at(dir.path()).session_trace()).unwrap();
+        assert_eq!(trace.matches(r#""result":"bound""#).count(), 1, "{trace}");
+        listener.stop();
+        assert_eq!(listener.address(), None);
+    }
+
+    /// Not the installed engine: the first keyed sync traces why, once, and never binds.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_deferred_listener_never_binds_and_says_why_once() {
+        let dir = TestDir::new("lan-deferred-refused");
+        let mut listener = start(ListenerOptions {
+            refuse_bind: Some(LAN_NOT_INSTALLED),
+            ..deferred(&dir)
+        });
+        let cfg = config();
+        listener.sync(Some(&cfg));
+        listener.sync(None);
+        listener.sync(Some(&cfg));
+        assert_eq!(listener.ready().await, None);
+        assert!(!StatePaths::at(dir.path()).lan_json().exists());
+        let trace = std::fs::read_to_string(StatePaths::at(dir.path()).session_trace()).unwrap();
+        assert_eq!(
+            trace.matches(r#""why":"not-installed""#).count(),
+            1,
+            "{trace}"
+        );
+        assert!(!trace.contains(r#""result":"bound""#), "{trace}");
+        listener.stop();
+    }
+
+    /// Stopped before any key arrived (a teardown while free or unpaired): it never binds afterwards.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stopped_deferred_listener_never_binds() {
+        let dir = TestDir::new("lan-deferred-stop");
+        let mut listener = start(deferred(&dir));
+        listener.stop();
+        listener.sync(Some(&config()));
+        assert_eq!(listener.address(), None);
+        assert!(!StatePaths::at(dir.path()).lan_json().exists());
     }
 }

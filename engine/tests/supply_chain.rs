@@ -113,8 +113,9 @@ fn no_http2_in_the_dependency_tree() {
 /// - `base/procs/macos_argv.rs` (owner decision, NOM-227): one opt-in, one block (`sysctl(KERN_PROCARGS2)`).
 /// - `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101): one opt-in, one block
 ///   (`SetHandleInformation`).
-/// - `base/procs/windows_direct.rs` (owner decision 2026-12-11, NOM-374; AV audit items 1 and 4): ten opt-ins and
-///   twenty-nine blocks, one block per FFI call:
+/// - `base/procs/windows_direct.rs` (owner decision 2026-12-11, NOM-374; AV audit items 1 and 4; NOM-347):
+///   thirteen opt-ins (twelve functions and one measuring test), thirty-six blocks, one block per FFI call, and
+///   one type line (`GetAdaptersAddressesFn`, the `unsafe extern "system" fn` iphlpapi exports):
 ///   - `read`, the one-pid process read: 7 blocks (`OpenProcess`, two `OwnedHandle::from_raw_handle`, two
 ///     `NtQueryInformationProcess`, `OpenProcessToken`, `GetTokenInformation`);
 ///   - `created_of`: 1 block (`GetProcessTimes`);
@@ -127,7 +128,11 @@ fn no_http2_in_the_dependency_tree() {
 ///   - `make_inheritable`: 1 block (`SetHandleInformation`);
 ///   - `spawn_in_job`: 6 blocks (two `InitializeProcThreadAttributeList`, `UpdateProcThreadAttribute`,
 ///     `CreateProcessW`, `DeleteProcThreadAttributeList`, one `from_raw_handle` block for the process and thread);
-///   - `wait_for_exit`: 2 blocks (`WaitForSingleObject`, `GetExitCodeProcess`).
+///   - `wait_for_exit`: 2 blocks (`WaitForSingleObject`, `GetExitCodeProcess`);
+///   - `get_adapters_addresses`: 3 blocks (`LoadLibraryExW`, `GetProcAddress`, the `transmute` to its signature);
+///   - `adapter_networks`: 1 block (`GetAdaptersAddresses`);
+///   - the test `hook_lookups_timing_iphlpapi_load`: 3 blocks (`GetModuleHandleW`, `LoadLibraryExW`,
+///     `FreeLibrary`).
 ///
 /// A new block or opt-in anywhere fails here.
 #[test]
@@ -170,11 +175,12 @@ fn unsafe_lives_only_in_the_audited_places() {
     let audited = [
         ("src/base/procs/macos_argv.rs:", 1 + 1),
         ("src/base/no_inherit.rs:", 1 + 1),
-        // 10 opt-ins; blocks: read 7, created_of 1, image_of 1, list 4, terminate 3, own_token_elevated 1,
-        // new_job 3, make_inheritable 1, spawn_in_job 6, wait_for_exit 2.
+        // 13 opt-ins; blocks: read 7, created_of 1, image_of 1, list 4, terminate 3, own_token_elevated 1,
+        // new_job 3, make_inheritable 1, spawn_in_job 6, wait_for_exit 2, get_adapters_addresses 3,
+        // adapter_networks 1, the load-cost test 3; plus the `GetAdaptersAddressesFn` type line.
         (
             "src/base/procs/windows_direct.rs:",
-            10 + 7 + 1 + 1 + 4 + 3 + 1 + 3 + 1 + 6 + 2,
+            13 + 7 + 1 + 1 + 4 + 3 + 1 + 3 + 1 + 6 + 2 + 3 + 1 + 3 + 1,
         ),
     ];
     for (place, lines) in audited {
