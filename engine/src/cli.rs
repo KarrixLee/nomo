@@ -129,7 +129,41 @@ fn leave_hook_session() {
     let _ = rustix::process::setsid();
 }
 
+/// What a person may type for an entry: `status` is `status-cmd`, as the short `nomo` command maps it
+/// (`setup/commands.rs`). No hook line or shim names `status` (their whitelists stop it first).
+fn entry_name(typed: &str) -> &str {
+    if typed == "status" {
+        "status-cmd"
+    } else {
+        typed
+    }
+}
+
+/// The one stderr line for an unknown or missing entry, shown only to a person at a terminal.
+fn unknown_command_line(entry: Option<&str>) -> String {
+    let commands = if cfg!(windows) {
+        "pair, unpair, reset, status, usage, update"
+    } else {
+        "pair, unpair, reset, status, usage"
+    };
+    match entry {
+        Some(name) => format!("nomo: unknown command '{name}' — the commands are {commands}"),
+        None => format!("nomo: no command given — the commands are {commands}"),
+    }
+}
+
+/// An unknown or missing entry: one line on stderr when it is a terminal (a hook's stderr is a pipe), exit 0.
+fn unknown_entry(entry: Option<&str>) -> i32 {
+    use std::io::{IsTerminal as _, Write as _};
+    let mut err = std::io::stderr().lock();
+    if err.is_terminal() {
+        let _ = writeln!(err, "{}", unknown_command_line(entry));
+    }
+    0
+}
+
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
+    let entry = entry.map(entry_name);
     // THE STATE-FOLDER GUARD (plan D93, D94), before anything reads or writes there (the shim upkeep and
     // the panic hook's trace line included): one check for every entry instead of one per caller.
     if let Some(name) = entry.filter(|e| ENTRIES.contains(e)) {
@@ -245,9 +279,9 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
             0
         }
-        // The other entry (opencode-bridge) never reads stdin; not implemented yet: exit 0. Unknown or
-        // missing entry: exit 0 in silence.
-        _ => 0,
+        // Unknown or missing entry: exit 0 with stdout empty (an older or newer hook line naming an entry this
+        // build lacks must never fail loudly); a person at a terminal gets one hint on stderr.
+        _ => unknown_entry(entry),
     }
 }
 
@@ -697,7 +731,28 @@ fn write_lines<'a>(lines: impl Iterator<Item = &'a str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::panic_location;
+    use super::{entry_name, panic_location, unknown_command_line};
+
+    /// `nomo status` runs the status report, like the short command; every other name is unchanged.
+    #[test]
+    fn status_is_the_status_report() {
+        assert_eq!(entry_name("status"), "status-cmd");
+        for name in ["status-cmd", "cc-status", "pair", "statuss", ""] {
+            assert_eq!(entry_name(name), name);
+        }
+    }
+
+    /// The hint names the command and what a person can type instead.
+    #[test]
+    fn an_unknown_command_names_the_commands() {
+        let line = unknown_command_line(Some("statsu"));
+        assert!(
+            line.starts_with("nomo: unknown command 'statsu' — the commands are pair, unpair, reset, status, usage"),
+            "{line}"
+        );
+        assert_eq!(line.ends_with(", update"), cfg!(windows), "{line}");
+        assert!(unknown_command_line(None).starts_with("nomo: no command given — "));
+    }
 
     #[test]
     fn panic_locations_carry_no_home_path() {

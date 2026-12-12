@@ -423,7 +423,7 @@ pub fn instance_lock_path(pidfile_path: &Path) -> std::path::PathBuf {
 
 // ---- asking a Windows process to stop (NOM-328) ---------------------------------------------------------
 // A detached Windows process has no signal to catch (a console control event needs a shared console and
-// `unsafe`), and `procs::terminate` there is a hard stop (`taskkill /F`) that skips the teardown. So a stop is
+// `unsafe`), and `procs::terminate` there is a hard stop (`TerminateProcess`) that skips the teardown. So a stop is
 // ASKED for with a file: `watchdog.stop` for the helper, `companion.stop` for Nomo Desktop. It names its
 // target by pid AND start time, because Windows reuses pids quickly and a request left behind (a crash, a hard
 // stop) must never stop a later process. The target watches the state folder, stops through its normal path
@@ -504,11 +504,11 @@ impl StopRequest {
 
     /// Stop it hard, but only while its pid still runs the process asked (same start time, checked right
     /// before the kill): never one that got the pid since, and never one whose start time was unknown. True
-    /// when it was stopped.
-    // ponytail: a pid-plus-start-time check, then `taskkill`; a recycled pid between the two needs both in
-    // one instant. A process handle held from the check to `TerminateProcess` closes that, with `unsafe`.
+    /// when it was stopped. On Windows the start is checked on the handle the stop goes through
+    /// ([`procs::terminate_started`]), so a pid recycled in between is never hit.
     pub fn terminate_if_same(&self) -> bool {
-        self.started.is_some() && self.still_running() && procs::terminate(self.pid)
+        self.started
+            .is_some_and(|started| procs::terminate_started(self.pid, started))
     }
 
     /// Remove the request while it is still ours.

@@ -141,9 +141,8 @@ spec("BS-AG-355", "status and Cursor: its own reader sees it lead, firing and re
 
   // The commands it names are the /nomo-* family Cursor accepts: approvals paused points at Cursor's own
   // /nomo-approvals skill (NOM-289), and unpaired names Cursor's own /nomo-pair.
-  // (Windows: Approvals are "not on Windows yet", with no fix to name.)
   sb.write("no-hold", "");
-  if (process.platform !== "win32") expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-approvals on`);
+  expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-approvals on`);
   rmSync(sb.path("no-hold"));
   rmSync(sb.path("config.json"));
   expect((await status("cursor")).split("\n")).toContain(`${" ".repeat(14)}→ run /nomo-pair, or ${terminalCommand("pair")} in a terminal`);

@@ -1500,14 +1500,12 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
     Some(parts.join(" · "))
 }
 
-/// The LAN row on Windows (2.5.8, usage only), whatever the trace holds.
+/// The LAN row on Windows, whatever the trace holds: the listener binds loopback only there until the LAN
+/// slice (NOM-347, `lan/listener.rs`).
 const LAN_NOT_ON_WINDOWS: &str =
     "not on Windows yet — your phone reaches this computer through the cloud";
-/// The Approvals row on Windows (2.5.8, usage only): no agent hook holds a prompt there.
-const APPROVALS_NOT_ON_WINDOWS: &str =
-    "not on Windows yet — agent sessions and their prompts come in a later version";
 
-/// The Delivery row's helper half on Windows when it is not running (no hooks or turns there to start it).
+/// The Delivery row's helper half on Windows when it is not running: Nomo Desktop keeps it running there.
 const HELPER_IDLE_ON_WINDOWS: &str = "helper not running — Nomo Desktop starts it at sign-in";
 
 /// The paired-only machine rows: Delivery, Outbox, LAN, Approvals.
@@ -1518,8 +1516,8 @@ fn push_paired_rows<E: EnvLookup>(
     out: &mut Vec<String>,
 ) {
     let (paths, now) = (i.paths, i.now);
-    // The watchdog is spawned BY the hooks, so "not running" on an idle machine is normal: say so. Windows
-    // (2.5.8, usage only) has no hooks and no turns: Nomo Desktop starts the helper at sign-in.
+    // The watchdog is spawned BY the hooks, so "not running" on an idle machine is normal: say so. Windows:
+    // Nomo Desktop starts the helper at sign-in and keeps it running, so that is the line there.
     let watchdog = fsx::read_state_prefix(&paths.watchdog_pid(), MARKER_READ_LIMIT)
         .ok()
         .and_then(|t| js_parse_int(js_trim(&t)))
@@ -1577,8 +1575,8 @@ fn push_paired_rows<E: EnvLookup>(
     }
 
     // LAN, from the trace the listener already writes; silent with no LAN history. Windows: the listener
-    // binds loopback only (firewall prompt) and no agent runs there to advertise an address (2.5.8 is usage
-    // only), so its rows would only read as alarms: one calm line instead.
+    // binds loopback only (no firewall prompt) and advertises no address (NOM-347), so its rows would only
+    // read as alarms: one calm line instead.
     let trace = fsx::read_limited(&paths.session_trace(), TRACE_READ_LIMIT).unwrap_or_default();
     let mut lan = render_lan_trace(&parse_lan_trace(&trace), now);
     if cfg!(windows) && !lan.is_empty() {
@@ -1599,10 +1597,8 @@ fn push_paired_rows<E: EnvLookup>(
     }
 
     // The whole answer to "why didn't my phone ask me?". A free pairing never holds, so it outranks the
-    // switch ("on" would be false). Windows outranks both: no agent hooks run there yet, so nothing is held.
-    if cfg!(windows) {
-        out.push(row("Approvals", APPROVALS_NOT_ON_WINDOWS));
-    } else if tier::is_free_mode(paths, ms_from(now)) {
+    // switch ("on" would be false). The same on Windows, where Claude Code and OpenCode hold prompts too.
+    if tier::is_free_mode(paths, ms_from(now)) {
         out.push(row(
             "Approvals",
             "off — free pairing, prompts stay in this terminal",

@@ -102,6 +102,9 @@ spec("BS-AG-177", "through the real wrapper, queued replies are injected oldest 
   // POST timeout first, and the relay would have seen the request aborted before the wrapper returned.
   expect(sb.relay.find("POST /v1/cc/event").filter((q) => q.abortedAt !== undefined || q.answeredAt !== undefined)).toEqual([]);
   expect(sb.ls("sessions").filter((n) => n.endsWith(".agy-inbox"))).toEqual([]);
+  // The `d` receipts are written only once the line is handed over, so AFTER the wrapper may return: wait
+  // for the entry's `reply injected` trace line, which it writes after them.
+  await sb.waitFor(() => sb.trace("reply").some((t) => t.result === "injected"), { what: "the reply-injected trace line" });
   expect([sb.file(`sessions/${CONV}.mid-first0.agy-reply`).text, sb.file(`sessions/${CONV}.mid-second.agy-reply`).text]).toEqual(["d", "d"]);
 
   const req = await sb.relay.waitFor("POST /v1/cc/event", { count: 1, timeoutMs: 10_000 });

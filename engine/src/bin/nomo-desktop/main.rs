@@ -98,6 +98,10 @@ fn main() {
 fn keep(paths: &StatePaths, engine: &std::path::Path) -> ! {
     #[cfg(windows)]
     if let Some(mut run_key) = run_key::RunKey::for_installed_companion() {
+        // The copies the last install renamed aside: its own prune ran while the old pair still ran from them.
+        if let Some(dir) = engine.parent() {
+            desktop::update::prune_old_copies_at_start(paths, dir);
+        }
         // Held for the companion's life: dropping it would end the schedule.
         let _updates = desktop::update_schedule::start(paths, engine, &process_env);
         desktop::keeper::keep_helper_running(paths, engine, &mut run_key)
