@@ -497,7 +497,7 @@ fn new_job() -> io::Result<OwnedHandle> {
 /// # Errors
 ///
 /// The OS error of a refused call.
-#[expect(unsafe_code, reason = "the audited job spawn's handles, AV audit 4")]
+#[expect(unsafe_code, reason = "the audited spawn's handles, AV audit item 4")]
 fn make_inheritable(handle: BorrowedHandle<'_>) -> io::Result<()> {
     // SAFETY: `SetHandleInformation` takes a handle value and two flag words and touches no memory of ours;
     // `handle` is borrowed, so open for the call. Only the inherit flag is set.
@@ -873,13 +873,26 @@ mod tests {
             0x0800_0000,
         )
         .unwrap();
+        // The child's exit, watched on a thread: proof it still runs once the marker pipe has ended.
+        let process = child.process.try_clone().unwrap();
+        let (tx, exited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(wait_for_exit(&process));
+        });
         drop(marker_end);
         let ended = read_within(marker, std::time::Duration::from_secs(5));
+        let still_running = exited
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .is_err();
         drop(child.job);
         assert_eq!(
             ended.as_deref(),
             Some(""),
             "the child holds the marker pipe: an unlisted handle was inherited"
+        );
+        assert!(
+            still_running,
+            "the child had exited, so the ended pipe proves nothing"
         );
     }
 

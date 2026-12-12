@@ -557,12 +557,15 @@ pub fn move_running_exes_aside(root: &str, target: &str) -> Result<(), AsideErro
 ///
 /// # Errors
 ///
-/// Why it is not: no readable `SHA256SUMS`, a name it does not list, another hash, a listed engine missing.
+/// Why it is not: no readable `SHA256SUMS`, a name it does not list, another hash, a listed engine missing, or
+/// (with no engine) a `SHA256SUMS` that exists but cannot be read.
 fn shipped_engine(engine: &Path) -> Result<(), String> {
-    use crate::desktop::update::{listed, shipped, sums_beside};
+    use crate::desktop::update::{listed, shipped, sums_beside, sums_beside_if_any};
     if !engine.exists() {
-        return match sums_beside(engine) {
-            Ok(sums) if listed(&sums, ENGINE_FILE).is_some() => {
+        // Fail closed: only no SHA256SUMS at all, or one that does not list the engine, passes; one that cannot
+        // be read (a link, too large, an I/O error) is refused like a mismatch.
+        return match sums_beside_if_any(engine)? {
+            Some(sums) if listed(&sums, ENGINE_FILE).is_some() => {
                 Err(format!("{ENGINE_FILE} is missing, but SHA256SUMS lists it"))
             }
             _ => Ok(()),
@@ -1040,7 +1043,19 @@ mod tests {
         {
             std::os::unix::fs::symlink(dir.path().join("gone"), &engine).unwrap();
             assert_eq!(shipped_engine(&engine), missing, "a dangling link");
+            std::fs::remove_file(&engine).unwrap();
         }
+        // Fail closed: a SHA256SUMS that exists but cannot be read is not "none".
+        let unreadable = Err("no readable SHA256SUMS".to_owned());
+        std::fs::write(&sums, vec![b'0'; 8192]).unwrap();
+        assert_eq!(shipped_engine(&engine), unreadable, "too large");
+        std::fs::remove_file(&sums).unwrap();
+        std::fs::create_dir(&sums).unwrap();
+        assert_eq!(
+            shipped_engine(&engine),
+            unreadable,
+            "a folder (an I/O error)"
+        );
     }
 
     /// The git a real update of `root` (one commit behind `origin/main`, at commit `0123abcd`) asks, answered.
