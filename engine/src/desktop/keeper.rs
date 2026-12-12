@@ -2,7 +2,8 @@
 //! it again when it stops. With no polling timer: it sleeps in the OS until something happens.
 //!
 //! - Paired: make sure a helper runs (`ownership::ensure_helper_with`, the call a hook makes, so "newest wins"
-//!   holds: an older helper is replaced, a newer one is left alone). The helper takes its `watchdog.lock`
+//!   holds: an older helper is replaced, a newer one is left alone; so is one a hook started from another build
+//!   of this version, or the two would replace each other on every hook). The helper takes its `watchdog.lock`
 //!   BEFORE it writes its pidfile, so the pidfile's rename, which rings the state folder's doorbell
 //!   (`base/watch.rs`), means the lock is held. Then block on a SHARED lock of `watchdog.lock`: the OS returns
 //!   it only when the helper is gone, crash included. Zero wake-ups while it runs.
@@ -184,6 +185,7 @@ impl Keeper<'_> {
 
     /// Make sure a helper runs, behind `reset.lock`, and wait until it holds its lock (or [`START_WAIT`]).
     fn start(&self, bell: &mut Doorbell) -> Start {
+        let began = Instant::now();
         let _gate = self.reset_gate();
         // From here: the hand-off's stop counts against the same bound, so `reset.lock` is never held past it.
         let deadline = Instant::now() + START_WAIT;
@@ -192,7 +194,7 @@ impl Keeper<'_> {
         let mut starting = None;
         let doorbell = bell.sender();
         ownership::ensure_helper_with(&self.pidfile, false, true, &mut || {
-            starting = self.spawn_helper(&doorbell);
+            starting = self.spawn_helper(&doorbell, began.elapsed());
         });
         loop {
             bell.ensure_watch();
@@ -248,8 +250,9 @@ impl Keeper<'_> {
 
     /// `<engine> cc-watchdog --from-desktop`, detached as a hook starts it, and reaped by a thread that sleeps
     /// in `wait` (the companion outlives its helpers; an unreaped one would linger as a zombie) and then rings
-    /// the loop. The child's pid, or `None` when it could not be spawned.
-    fn spawn_helper(&self, doorbell: &Sender<Event>) -> Option<u32> {
+    /// the loop. The child's pid, or `None` when it could not be spawned. `waited`: how long this start took
+    /// before the spawn (the `reset.lock` wait, a Windows hand-off), traced with the child's pid.
+    fn spawn_helper(&self, doorbell: &Sender<Event>, waited: Duration) -> Option<u32> {
         let mut child =
             match ownership::spawn_detached(self.engine, &["cc-watchdog", "--from-desktop"]) {
                 Ok(child) => child,
@@ -259,6 +262,15 @@ impl Keeper<'_> {
                 }
             };
         let pid = child.id();
+        self.trace.write(
+            Clock::real().now(),
+            &SpawnTrace {
+                event: "desktop-keeper",
+                result: "spawn",
+                child: pid,
+                wait_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+            },
+        );
         let doorbell = doorbell.clone();
         let reaper = std::thread::Builder::new()
             .name("nomo-helper-reaper".to_owned())
@@ -365,6 +377,17 @@ struct KeeperTrace<'a> {
     event: &'static str,
     result: &'a str,
     why: &'a str,
+}
+
+/// `{event:"desktop-keeper",result:"spawn",child,wait_ms}`: a helper started, `wait_ms` after its start began.
+/// With the child's `helper-start` line it splits a slow start into the keeper's wait, the process start and
+/// the helper's claim.
+#[derive(Serialize)]
+struct SpawnTrace {
+    event: &'static str,
+    result: &'static str,
+    child: u32,
+    wait_ms: u64,
 }
 
 /// What wakes the loop.
