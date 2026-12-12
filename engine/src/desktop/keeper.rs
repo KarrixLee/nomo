@@ -50,7 +50,8 @@ use crate::base::trace::TraceFile;
 use crate::base::watch::{Files, FolderWatch};
 use crate::helper::ownership;
 
-/// How long a start may hold `reset.lock` (shared) before the new helper holds its own lock. A Unix helper
+/// How long a start may hold `reset.lock` (shared) before the new helper holds its own lock, a Windows hand-off's
+/// stop (`Keeper::hand_off_to_installed`, at most `STOP_GRACE` plus 2 s) included. A Unix helper
 /// waits up to 1 s for an outranked one's pidfile and 2 s for its lock, a Windows one up to 15 s for the lock
 /// (`WINDOWS_TAKEOVER_WAIT`). Past it a `reset` may run; the loop goes on following the helper. A `reset` waits
 /// a little longer than this before it calls the holder stuck (`commands::reset`).
@@ -184,6 +185,8 @@ impl Keeper<'_> {
     /// Make sure a helper runs, behind `reset.lock`, and wait until it holds its lock (or [`START_WAIT`]).
     fn start(&self, bell: &mut Doorbell) -> Start {
         let _gate = self.reset_gate();
+        // From here: the hand-off's stop counts against the same bound, so `reset.lock` is never held past it.
+        let deadline = Instant::now() + START_WAIT;
         #[cfg(windows)]
         self.hand_off_to_installed();
         let mut starting = None;
@@ -191,7 +194,6 @@ impl Keeper<'_> {
         ownership::ensure_helper_with(&self.pidfile, false, true, &mut || {
             starting = self.spawn_helper(&doorbell);
         });
-        let deadline = Instant::now() + START_WAIT;
         loop {
             bell.ensure_watch();
             match self.lock() {
@@ -273,10 +275,9 @@ impl Keeper<'_> {
 
     /// Windows (NOM-347 L2): a live helper of this build that runs from another program file than `engine` (the
     /// plugin's own, started before Nomo Desktop was installed) is asked to stop, so the start that follows runs
-    /// one from the installed engine, the only one that opens the LAN socket (`lan::listener::lan_moves_to`).
-    /// Every other starter of this build already picks the installed engine (`ownership::helper_program`), so
-    /// this happens once, when Nomo Desktop is installed over a running helper. One read of the helper's program
-    /// file per start, no timer.
+    /// one from the installed engine, the only one that opens the LAN socket ([`hand_off_due`]). One open of the
+    /// helper per start, no timer. The helper's start time is read first and the stop is pinned to it, so a pid
+    /// reused meanwhile is never asked nor stopped hard.
     #[cfg(windows)]
     fn hand_off_to_installed(&self) {
         use crate::base::paths::process_env;
@@ -284,22 +285,38 @@ impl Keeper<'_> {
         if crate::base::seams::Seams::from_env(&process_env).lan_any_exe {
             return;
         }
-        let Some(holder) = ownership::read_pidfile(&self.pidfile)
-            .filter(|h| ownership::is_this_build(h) && ownership::holder_is_live(h))
+        let Some(installed) = super::install::installed(&process_env) else {
+            return;
+        };
+        let Some(holder) = ownership::read_pidfile(&self.pidfile) else {
+            return;
+        };
+        let Some(started) = crate::base::procs::process(holder.pid).and_then(|p| p.started_at)
         else {
             return;
         };
+        if !ownership::holder_is_live(&holder) {
+            return;
+        }
         let Some(program) = crate::base::procs::exe_path(holder.pid) else {
             return;
         };
-        let installed = super::install::installed(&process_env).map(|i| i.engine);
-        if !crate::lan::listener::lan_moves_to(&program, self.engine, installed.as_deref()) {
+        let folder = super::install::installed_build(&installed.dir);
+        if !hand_off_due(
+            &holder,
+            &program,
+            self.engine,
+            &installed.engine,
+            folder.as_deref(),
+        ) {
             return;
         }
-        let why = match ownership::stop_helper_and_wait(&self.pidfile, holder.pid) {
-            HelperStop::Exited => "exited",
-            HelperStop::Killed => "killed",
-            HelperStop::NotStopped => "not-stopped",
+        let why = match ownership::stop_helper_started_and_wait(&self.pidfile, holder.pid, started)
+        {
+            None => "pid-reused",
+            Some(HelperStop::Exited) => "exited",
+            Some(HelperStop::Killed) => "killed",
+            Some(HelperStop::NotStopped) => "not-stopped",
         };
         self.note("hand-off", why);
     }
@@ -307,6 +324,26 @@ impl Keeper<'_> {
     fn note(&self, result: &str, why: &str) {
         let _ = note(&self.trace, result, why);
     }
+}
+
+/// Windows (NOM-347 L2): should Nomo Desktop ask the live helper `holder`, running from `program`, to stop so it
+/// can start one from its own `engine`? Only when all hold:
+/// - the helper is this very build (an older one is replaced anyway, a newer one is never touched);
+/// - the install folder holds this build too (`folder_build`, its stamp): the rule `ownership::helper_program`
+///   uses, so every other starter of this build also picks the installed engine and no hook starts the plugin's
+///   file again (a missing stamp, mid-uninstall or after a failed roll-back, or a mixed pair: no hand-off);
+/// - `engine` is the installed engine and `program` is not ([`crate::lan::listener::lan_moves_to`]).
+#[cfg(any(windows, test))]
+fn hand_off_due(
+    holder: &ownership::Pidfile,
+    program: &Path,
+    engine: &Path,
+    installed_engine: &Path,
+    folder_build: Option<&str>,
+) -> bool {
+    ownership::is_this_build(holder)
+        && folder_build == Some(super::install::this_build().as_str())
+        && crate::lan::listener::lan_moves_to(program, engine, Some(installed_engine))
 }
 
 /// One `{event:"desktop-keeper",result,why}` line: something the loop could not do, and went on without, or a
@@ -455,6 +492,63 @@ impl Pause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hand-off rule (NOM-347 L2): a same-build helper from the plugin's file gives way to the installed
+    /// engine, only while the install folder holds this build; never the reverse, never another build.
+    #[test]
+    fn a_plugin_path_helper_hands_off_only_to_an_installed_engine_of_this_build()
+    -> std::io::Result<()> {
+        use crate::base::version::{BUILD_STAMP, PLUGIN_VERSION};
+        let dir = crate::base::fsx::testdir::TestDir::new("keeper-hand-off");
+        let installed = dir.path().join("Nomo Desktop").join("nomo.exe");
+        let plugin = dir.path().join("plugin").join("bin").join("nomo-hook.exe");
+        for file in [&installed, &plugin] {
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(file, b"engine")?;
+        }
+        let helper = |version: &str, build: &str| ownership::Pidfile {
+            pid: crate::base::procs::Pid(4242),
+            version: Some(version.to_owned()),
+            build: Some(build.to_owned()),
+            from_desktop: false,
+        };
+        let same = helper(PLUGIN_VERSION, BUILD_STAMP);
+        let this = super::super::install::this_build();
+        let folder = Some(this.as_str());
+        assert!(hand_off_due(&same, &plugin, &installed, &installed, folder));
+        // The install folder is not this build: hooks would start the plugin's file again.
+        assert!(
+            !hand_off_due(&same, &plugin, &installed, &installed, None),
+            "no stamp"
+        );
+        assert!(
+            !hand_off_due(&same, &plugin, &installed, &installed, Some("0.0.1 other")),
+            "a mixed pair"
+        );
+        // Already the installed engine, or Nomo Desktop not running from the install folder.
+        assert!(!hand_off_due(
+            &same, &installed, &installed, &installed, folder
+        ));
+        assert!(!hand_off_due(&same, &plugin, &plugin, &installed, folder));
+        // Another build: the usual "newest wins" rules, not this one.
+        assert!(!hand_off_due(
+            &helper("0.0.1", BUILD_STAMP),
+            &plugin,
+            &installed,
+            &installed,
+            folder
+        ));
+        assert!(!hand_off_due(
+            &helper(PLUGIN_VERSION, "otherstamp"),
+            &plugin,
+            &installed,
+            &installed,
+            folder
+        ));
+        Ok(())
+    }
 
     /// A state folder that is gone is not made again: its parent is watched, so the folder's return rings, and
     /// the watch moves onto it (so the config written there rings too).

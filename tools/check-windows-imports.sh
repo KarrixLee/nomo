@@ -9,7 +9,7 @@
 # (LOAD_LIBRARY_SEARCH_SYSTEM32, engine/build.rs): static imports come from System32 only, never from beside
 # the exe.
 # Neither exe may import a function that reads another process's memory (ReadProcessMemory and its kin).
-# --desktop: nomo-desktop.exe (NOM-331 ships it), the engine's list plus the tray icon's own DLLs.
+# --desktop: nomo-desktop.exe (NOM-331 ships it), checked against its own exact list (the tray icon's DLLs, no ws2_32).
 set -eu
 desktop=
 [ "${1:-}" = --desktop ] && { desktop=1; shift; }
