@@ -152,7 +152,7 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
         };
     };
     let now = env.now();
-    nets::hold_prune::prune_stale_holds(env, None, &dir, &names, now).await;
+    nets::hold_prune::prune_stale_holds(env, None, &mut state.hold_resolves, &dir, &names).await;
     nets::pending_done::prune_orphans(&dir, &names);
     let mut remaining = 0;
     let mut listed = HashSet::new();
@@ -199,8 +199,16 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     };
     let now = cx.env.now();
     // Housekeeping FIRST, off the listing we already have: retire the `.hold` markers of hooks killed
-    // before their `finally` could compare-and-clear, and the done-debt counters of records now gone.
-    nets::hold_prune::prune_stale_holds(cx.env, Some(cx.config), &dir, &names, now).await;
+    // before their `finally` could compare-and-clear (each dead holder's card resolve awaited, one POST
+    // like the nets below; only after a killed hook), and the done-debt counters of records now gone.
+    nets::hold_prune::prune_stale_holds(
+        cx.env,
+        Some(cx.config),
+        &mut cx.state.hold_resolves,
+        &dir,
+        &names,
+    )
+    .await;
     nets::pending_done::prune_orphans(&dir, &names);
     let mut remaining = 0;
     let mut delivered = false;
