@@ -647,15 +647,19 @@ fn gives_way(holder_from_desktop: bool, me_desktop: bool) -> bool {
     holder_from_desktop && !me_desktop
 }
 
+/// Does the pidfile name a helper of this very build (same version, builds not both known and different)?
+pub(crate) fn is_this_build(holder: &Pidfile) -> bool {
+    holder.version.as_deref() == Some(PLUGIN_VERSION)
+        && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
+}
+
 /// Does the live helper this pidfile names keep the slot from this build? Same version and build, or a NEWER
 /// version: a live newer helper is never overthrown (2.5.3), highest version wins, as in [`ensure_helper`].
 /// But a same-build helper Nomo Desktop started gives way to one that Desktop did not (`me_desktop` false), as
 /// [`ensure_decision`] says. Nomo Desktop's own takeover follows the same rule
 /// ([`crate::desktop::claim_companion`]; its pidfile never carries the Desktop word).
 pub(crate) fn keeps_slot(holder: &Pidfile, me_desktop: bool) -> bool {
-    holder.version.as_deref() == Some(PLUGIN_VERSION)
-        && !build_differs(holder.build.as_deref(), Some(BUILD_STAMP))
-        && !gives_way(holder.from_desktop, me_desktop)
+    is_this_build(holder) && !gives_way(holder.from_desktop, me_desktop)
         || holder
             .version
             .as_deref()

@@ -24,6 +24,10 @@
 //! A state folder that is gone (uninstalled, or removed by hand) is never made again here
 //! (`fsx::keep_state_root`): its parent is watched instead, so the `nomo pair` that makes it rings at once.
 //!
+//! - Windows: a helper of this build that runs from outside the install folder (started from the plugin's own
+//!   file before Nomo Desktop was installed) is asked to stop as a start begins, so the start runs one from the
+//!   installed engine, the only one that opens the LAN socket (NOM-347 L2, `Keeper::hand_off_to_installed`).
+//!
 //! The helpers it starts carry `--from-desktop` (their pidfile says so): they run in the login session's
 //! environment, so the first hook replaces such a helper once with one in its own environment
 //! (`ownership::ensure_decision`), and this loop keeps that one.
@@ -180,6 +184,8 @@ impl Keeper<'_> {
     /// Make sure a helper runs, behind `reset.lock`, and wait until it holds its lock (or [`START_WAIT`]).
     fn start(&self, bell: &mut Doorbell) -> Start {
         let _gate = self.reset_gate();
+        #[cfg(windows)]
+        self.hand_off_to_installed();
         let mut starting = None;
         let doorbell = bell.sender();
         ownership::ensure_helper_with(&self.pidfile, false, true, &mut || {
@@ -265,12 +271,46 @@ impl Keeper<'_> {
         Some(pid)
     }
 
+    /// Windows (NOM-347 L2): a live helper of this build that runs from another program file than `engine` (the
+    /// plugin's own, started before Nomo Desktop was installed) is asked to stop, so the start that follows runs
+    /// one from the installed engine, the only one that opens the LAN socket (`lan::listener::lan_moves_to`).
+    /// Every other starter of this build already picks the installed engine (`ownership::helper_program`), so
+    /// this happens once, when Nomo Desktop is installed over a running helper. One read of the helper's program
+    /// file per start, no timer.
+    #[cfg(windows)]
+    fn hand_off_to_installed(&self) {
+        use crate::base::paths::process_env;
+        use crate::helper::ownership::HelperStop;
+        if crate::base::seams::Seams::from_env(&process_env).lan_any_exe {
+            return;
+        }
+        let Some(holder) = ownership::read_pidfile(&self.pidfile)
+            .filter(|h| ownership::is_this_build(h) && ownership::holder_is_live(h))
+        else {
+            return;
+        };
+        let Some(program) = crate::base::procs::exe_path(holder.pid) else {
+            return;
+        };
+        let installed = super::install::installed(&process_env).map(|i| i.engine);
+        if !crate::lan::listener::lan_moves_to(&program, self.engine, installed.as_deref()) {
+            return;
+        }
+        let why = match ownership::stop_helper_and_wait(&self.pidfile, holder.pid) {
+            HelperStop::Exited => "exited",
+            HelperStop::Killed => "killed",
+            HelperStop::NotStopped => "not-stopped",
+        };
+        self.note("hand-off", why);
+    }
+
     fn note(&self, result: &str, why: &str) {
         let _ = note(&self.trace, result, why);
     }
 }
 
-/// One `{event:"desktop-keeper",result,why}` line: something the loop could not do, and went on without.
+/// One `{event:"desktop-keeper",result,why}` line: something the loop could not do, and went on without, or a
+/// `hand-off` (Windows: a helper from outside the install folder asked to stop).
 /// `false` when the line could not be written.
 fn note(trace: &TraceFile, result: &str, why: &str) -> bool {
     trace.wrote(

@@ -177,7 +177,8 @@ pub const LAN_NOT_INSTALLED: &str = "not-installed";
 /// (`%LOCALAPPDATA%\Programs\Nomo Desktop\nomo.exe`) binds: its path never changes, so Windows asks about one
 /// program once. A helper started from the plugin's own versioned file (no Nomo Desktop, an older installed
 /// copy, an update marked bad: `helper::ownership::helper_program`) would make Windows ask again in the middle of
-/// a session, after every plugin update; it stays unbound and the phone uses the cloud.
+/// a session, after every plugin update; it stays unbound and the phone uses the cloud, until Nomo Desktop replaces
+/// it with the installed engine's ([`lan_moves_to`]).
 /// `NOMO_TEST_LAN_ANY_EXE=1` (test seam): the spec suite's helpers run from the checkout.
 #[cfg(windows)]
 fn refuse_bind(seams: &Seams) -> Option<&'static str> {
@@ -206,6 +207,20 @@ fn runs_installed(me: Option<&std::path::Path>, installed: Option<&std::path::Pa
     me == installed
         || std::fs::canonicalize(me)
             .is_ok_and(|me| std::fs::canonicalize(installed).is_ok_and(|installed| me == installed))
+}
+
+/// Windows: should a helper running from `holder` (its program file) give way to one from `engine` (NOM-347
+/// L2)? Yes when `engine` is the installed engine and `holder` is not: only the installed engine opens the LAN
+/// socket ([`refuse_bind`]), once per helper, so a helper started from the plugin's own file before Nomo Desktop
+/// was installed would keep LAN off until it ended. Nomo Desktop asks it as it starts a helper
+/// (`desktop::keeper`).
+#[cfg(any(windows, test))]
+pub(crate) fn lan_moves_to(
+    holder: &std::path::Path,
+    engine: &std::path::Path,
+    installed: Option<&std::path::Path>,
+) -> bool {
+    runs_installed(Some(engine), installed) && !runs_installed(Some(holder), installed)
 }
 
 /// How the listener is set up. [`ListenerOptions::production`] is what the helper uses.
@@ -1042,6 +1057,14 @@ mod production_tests {
             "no Nomo Desktop installed"
         );
         assert!(!runs_installed(None, Some(&installed)));
+        // Nomo Desktop replaces the plugin's helper with the installed engine's (L2), and never the reverse.
+        assert!(lan_moves_to(&plugin, &installed, Some(&installed)));
+        assert!(!lan_moves_to(&roundabout, &installed, Some(&installed)));
+        assert!(!lan_moves_to(&installed, &plugin, Some(&installed)));
+        assert!(
+            !lan_moves_to(&plugin, &installed, None),
+            "no Nomo Desktop installed"
+        );
     }
 
     fn deferred(dir: &TestDir) -> ListenerOptions {
