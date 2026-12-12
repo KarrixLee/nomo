@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use libproc::bsd_info::BSDInfo;
 use libproc::file_info::{ListFDs, PIDFDInfo, PIDFDInfoFlavor, ProcFDType, pidfdinfo};
@@ -191,10 +191,25 @@ pub(super) fn open_files(pid: Pid) -> Vec<PathBuf> {
 }
 
 /// `devname(dev, S_IFCHR)` without libc: the `/dev` character device whose device number matches,
-/// preferring `tty*` names (what `ps` prints) over aliases. Read on demand: only `tty`-printing callers
-/// pay for the directory scan.
+/// preferring `tty*` names (what `ps` prints) over aliases.
+///
+/// A pseudo-terminal (every terminal window, tmux pane and `script` run) is looked up by its own name
+/// first, one `lstat`, and the directory is scanned only for anything else. The scan alone can miss a LIVE
+/// pty: a `/dev` listing comes in `getdirentries64` batches, devfs resumes each batch at a byte offset
+/// counted from the head of its node list (xnu `devfs_readdir`), and a pty closing anywhere earlier in the
+/// list between two batches shifts that offset past the next entry. With other terminals closing, a
+/// session's TUI then read as terminal-less and dropped out of discovery and "Open on Mac" (BS-AD-27 on
+/// macos-15-intel, run 49015467999: both scans of one sweep missed the newest pty).
 pub(super) fn tty_name(dev: TtyDev) -> Option<String> {
     let wanted = u64::try_from(dev.0).ok()?;
+    // xnu names a pty replica `ttys%03d` after its minor (the low 24 bits of a `dev_t`); the device number
+    // check keeps any other device that happens to carry that name from answering.
+    let pty = format!("ttys{:03}", wanted & 0x00ff_ffff);
+    if std::fs::symlink_metadata(Path::new("/dev").join(&pty))
+        .is_ok_and(|meta| meta.file_type().is_char_device() && meta.rdev() == wanted)
+    {
+        return Some(pty);
+    }
     let mut fallback = None;
     for entry in std::fs::read_dir("/dev").ok()?.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
