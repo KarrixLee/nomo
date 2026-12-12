@@ -2,7 +2,8 @@
 //! it again when it stops. With no polling timer: it sleeps in the OS until something happens.
 //!
 //! - Paired: make sure a helper runs (`ownership::ensure_helper_with`, the call a hook makes, so "newest wins"
-//!   holds: an older helper is replaced, a newer one is left alone). The helper takes its `watchdog.lock`
+//!   holds: an older helper is replaced, a newer one is left alone; so is one a hook started from another build
+//!   of this version, or the two would replace each other on every hook). The helper takes its `watchdog.lock`
 //!   BEFORE it writes its pidfile, so the pidfile's rename, which rings the state folder's doorbell
 //!   (`base/watch.rs`), means the lock is held. Then block on a SHARED lock of `watchdog.lock`: the OS returns
 //!   it only when the helper is gone, crash included. Zero wake-ups while it runs.
