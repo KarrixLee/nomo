@@ -559,9 +559,10 @@ fn stop_running(dir: &Path) -> Result<usize, String> {
 
 /// This user's processes running a program of ours from `dir` (`install::is_ours`: the engine, Nomo Desktop, a
 /// copy an update moved aside), by the image Windows loaded, never this process. The folder is compared by
-/// identity, so another spelling of it (case, a short 8.3 name) still counts. Another user's process, or one
-/// started as administrator, is not found at all (its image cannot be read, so sysinfo gives no path): the
-/// delete that follows then fails with "access denied" (5), and the error names what to quit.
+/// identity, so another spelling of it (case, a short 8.3 name) still counts. Only the processes named like
+/// ours are opened (`procs::exe_paths`). Another user's process is not found at all: the delete that follows
+/// then fails with "access denied" (5), and the error names what to quit. One of ours started as administrator
+/// is found but refuses the stop, so it costs the settle wait before that same error.
 #[cfg(windows)]
 fn programs_in(dir: &Path) -> Vec<crate::base::procs::Pid> {
     use crate::base::fsx::dir_id;
@@ -569,16 +570,9 @@ fn programs_in(dir: &Path) -> Vec<crate::base::procs::Pid> {
         return Vec::new();
     };
     let me = crate::base::procs::Pid::current();
-    crate::base::procs::all_exe_paths()
+    crate::base::procs::exe_paths(install::is_ours)
         .into_iter()
-        .filter(|(pid, exe)| {
-            *pid != me
-                && exe
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(install::is_ours)
-                && exe.parent().and_then(dir_id) == Some(id)
-        })
+        .filter(|(pid, exe)| *pid != me && exe.parent().and_then(dir_id) == Some(id))
         .map(|(pid, _)| pid)
         .collect()
 }

@@ -30,13 +30,13 @@ confidence-threshold = 0.93
 multiple-versions = "deny"
 wildcards = "deny"
 # Never in the engine: an OpenSSL to link, a second TLS crypto provider. sysinfo only as the engine's own
-# direct dependency, and only on Windows (Cargo.toml's `[target.'cfg(windows)'.dependencies]`, which
-# tests/supply_chain.rs holds it to; cargo-deny cannot scope a ban to a target).
+# direct dependency, and only as a Windows dev-dependency (Cargo.toml's `[target.'cfg(windows)'.dev-dependencies]`,
+# which tests/supply_chain.rs holds it to; cargo-deny cannot scope a ban to a target).
 deny = [
     { crate = "openssl", reason = "rustls only (plan 3.4)" },
     { crate = "openssl-sys", reason = "rustls only (plan 3.4)" },
     { crate = "native-tls", reason = "rustls only (plan 3.4)" },
-    { crate = "sysinfo", wrappers = ["nomo"], reason = "macOS and Linux: heavy, and its argv parser reads environment strings as arguments (NOM-227). Windows only (NOM-321): the whole process table (parent chain, process list) without unsafe FFI of ours; a command line there is one string the kernel keeps, not an argv block, and one pid is read by base/procs/windows_direct.rs (NOM-374)" },
+    { crate = "sysinfo", wrappers = ["nomo"], reason = "macOS and Linux: heavy, and its argv parser reads environment strings as arguments (NOM-227). Windows tests only (AV audit item 1): the reference the process tests compare base/procs/windows_direct.rs against; never shipped, as it opened every process, lsass.exe included, with PROCESS_VM_READ" },
     { crate = "ring", reason = "aws-lc-rs is the TLS provider: ring has no ML-KEM (NOM-300)" },
 ]
 skip = [

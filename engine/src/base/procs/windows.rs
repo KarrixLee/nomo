@@ -1,15 +1,14 @@
-//! Process facts on Windows (NOM-321, NOM-374): alive, start time, owner, command line, parent chain, working
-//! folder and the process list.
+//! Process facts on Windows (NOM-321, NOM-374, AV audit item 1): alive, start time, owner, command line, parent
+//! chain, program files and the process list.
 //!
-//! One pid is read straight from the kernel ([`windows_direct::read`], the audited `unsafe`): opened once, no
-//! process-table snapshot, and its command line split by our own [`joined_args`], so shell32 never loads. A
-//! paired hook asks three such questions (its parent, the helper check, the drainer check); as Toolhelp snapshots
-//! through sysinfo they were ~12 of its 20 ms on a runner (NOM-348).
-//!
-//! The whole table (the parent chain [`table`], the process list with owners [`all_processes`], the program
-//! files [`all_exe_paths`]) and the working folder still come from `sysinfo`, whose FFI stays inside the crate:
-//! a table walk needs the snapshot anyway, and the parent chain is read from ONE snapshot of the whole table
-//! rather than one per hop. Command lines are always ours, so every matcher reads the same text from every path.
+//! Everything comes from [`windows_direct`] (the audited `unsafe`): one pid read straight from the kernel, opened
+//! once with the least access right there is, its command line split by our own [`joined_args`] (shell32 never
+//! loads); the pids of a whole-table read from one Toolhelp snapshot ([`windows_direct::list`]), which opens no
+//! process. No process is ever opened with `PROCESS_VM_READ`, and no other process's memory is read: sysinfo's
+//! table opened EVERY process, `lsass.exe` included, with `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ`, the
+//! classic first step of credential theft to a behaviour engine (Bitdefender deleted Nomo Desktop on the owner's
+//! test PC). Each caller opens only the processes it asks about: the parent chain its own ancestors
+//! ([`walk`]), the uninstall the processes named like ours ([`exe_paths`]).
 //!
 //! "Unknown" is never "dead": a process another user owns, or one running elevated or protected, is alive like
 //! any other; its unreadable facts come back as `None` (start time), its owner as not ours, and another user's
@@ -22,14 +21,13 @@
 //!
 //! No terminal device: [`Proc::tty`] is always `None`, so [`terminal_command_lines`] is empty and
 //! [`tty_name`] never names one (Claude Code's headless rules read the command line only:
-//! `agents/claude.rs`). [`open_files`] is empty: only the Codex rollout reads it (a later milestone).
+//! `agents/claude.rs`). [`open_files`] is empty and [`cwd`] is `None`: another process's open files and working
+//! folder can only be read from its memory, and only the Codex rollout fallbacks ask (a later milestone).
 
 use std::path::PathBuf;
 
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-
 use super::windows_cmdline::joined_args;
-use super::windows_direct::{self, Opened};
+use super::windows_direct::{self, Facts, Opened, Texts};
 use super::{Pid, Proc, THIS_USER, TtyDev};
 use crate::base::clock::UnixSeconds;
 
@@ -38,73 +36,18 @@ use crate::base::clock::UnixSeconds;
 /// user as us?" ([`THIS_USER`]).
 const OTHER_USER: u32 = u32::MAX;
 
-fn sys_pid(pid: Pid) -> sysinfo::Pid {
-    sysinfo::Pid::from_u32(pid.0)
-}
-
-fn our_pid(pid: sysinfo::Pid) -> Pid {
-    Pid(pid.as_u32())
-}
-
-/// One Toolhelp snapshot through sysinfo, with `kind` read for `pid` and for this process: what [`terminate`]
-/// and [`cwd`] still need. `None` when the snapshot itself (or sysinfo's set-up) failed: this process is always in
-/// a good one, so its absence tells a failed snapshot ("unknown") from a pid that is not running ("gone"). Pid 0
-/// is the idle pseudo-process, never a real one (as `kill(0, 0)` is never a process on Unix): `None` too.
-fn refresh(pid: Pid, kind: ProcessRefreshKind) -> Option<System> {
-    if pid.0 == 0 {
-        return None;
-    }
-    let mut sys = System::new().ok()?;
-    let me = sys_pid(Pid::current());
-    let seen =
-        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[sys_pid(pid), me]), false, kind);
-    (seen > 0).then_some(sys)
-}
-
-/// The start time `GetProcessTimes` gave sysinfo. 0 = it refused (an elevated or protected process): unknown,
-/// never "started at the epoch", which would make any pid look older than every record and pass for its old
-/// process.
-fn started_at(p: &sysinfo::Process) -> Option<UnixSeconds> {
-    i64::try_from(p.start_time())
-        .ok()
-        .filter(|s| *s > 0)
-        .map(UnixSeconds)
-}
-
-/// The owner as [`Proc::uid`] holds it: [`THIS_USER`] when it is `mine`, else [`OTHER_USER`].
-fn owner(p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> u32 {
-    if mine.is_some() && p.user_id() == mine {
-        THIS_USER
-    } else {
-        OTHER_USER
-    }
-}
-
-/// The facts of one process in a sysinfo table ([`all_processes`]). `ppid` is the parent pid the snapshot names,
-/// unchecked: the parent may be dead and its pid reused ([`walk`] and [`verified_parent`] check it).
-fn facts(pid: Pid, p: &sysinfo::Process, mine: Option<&sysinfo::Uid>) -> Proc {
-    let uid = owner(p, mine);
-    Proc {
-        pid,
-        ppid: p.parent().map_or(Pid(0), our_pid),
-        tty: None,
-        started_at: started_at(p),
-        uid,
-        euid: uid,
-        // An exited process leaves the table, whoever still holds a handle to it, but only once the kernel
-        // has torn it down, 7 to 55 ms after a wait on it returned on a runner (NOM-381). The exit checks
-        // (`alive`, `still_running`, `process`) read the pid directly, never the table.
-        zombie: false,
-    }
-}
-
 /// `pid` read straight from the kernel ([`windows_direct::read`]), its command line too when `with_command` and
 /// it is our own user's ([`command_of`]). Pid 0 is the idle pseudo-process, never a real one: gone.
 fn read(pid: Pid, with_command: bool) -> Opened {
     if pid.0 == 0 {
         return Opened::Gone;
     }
-    windows_direct::read(pid.0, my_owner().filter(|_| with_command))
+    let texts = my_owner().filter(|_| with_command).map(|owner| Texts {
+        owner,
+        command: true,
+        image: false,
+    });
+    windows_direct::read(pid.0, texts)
 }
 
 /// This process's owner (its token's user SID), for "same user as us?" ([`proc_of`]).
@@ -118,13 +61,19 @@ fn my_owner() -> Option<&'static [u8]> {
     .as_deref()
 }
 
-/// A `FILETIME` start as whole seconds since the epoch, computed exactly as sysinfo's (a record written from one
-/// is compared with the other). 0 or earlier is unknown, never "started at the epoch" ([`started_at`]).
+/// A `FILETIME` start as whole seconds since the epoch, computed exactly as sysinfo's (a record written by an older
+/// build, which read it through sysinfo, is compared with it). 0 or earlier is unknown, never "started at the
+/// epoch", which would make any pid look older than every record and pass for its old process.
 fn started_at_ticks(ticks: u64) -> Option<UnixSeconds> {
     i64::try_from((ticks / 10_000_000).saturating_sub(11_644_473_600))
         .ok()
         .filter(|s| *s > 0)
         .map(UnixSeconds)
+}
+
+/// The start of a read process ([`started_at_ticks`]); `None` when the kernel did not say.
+fn started(facts: &Facts) -> Option<UnixSeconds> {
+    facts.created.and_then(started_at_ticks)
 }
 
 /// The facts of a pid read directly; `None` when no process has it. One that refused even the least access
@@ -151,7 +100,7 @@ fn proc_of(pid: Pid, opened: &Opened, mine: Option<&[u8]>) -> Option<Proc> {
             };
             Some(Proc {
                 ppid: Pid(facts.parent),
-                started_at: facts.created.and_then(started_at_ticks),
+                started_at: started(facts),
                 uid,
                 euid: uid,
                 // An exited process reads as gone (`windows_direct::read`), so never a zombie.
@@ -162,13 +111,18 @@ fn proc_of(pid: Pid, opened: &Opened, mine: Option<&[u8]>) -> Option<Proc> {
     }
 }
 
+/// The command line a read process carried, joined like `ps -o args=` ([`joined_args`]).
+fn joined(facts: &Facts) -> Option<String> {
+    joined_args(facts.command.as_deref()?)
+}
+
 /// The command line of a pid read directly, joined like `ps -o args=` ([`joined_args`]); only for a process of
 /// our own user. The kernel would hand over another user's too (it needs only the limited access right), but
 /// sysinfo's read of the other process's memory never could, and macOS answers only for our own uid: no matcher
 /// ever sees another user's agents: [`windows_direct::read`] copies it only for a process [`my_owner`] owns.
 fn command_of(opened: &Opened) -> Option<String> {
     match opened {
-        Opened::Read(facts) => joined_args(facts.command.as_deref()?),
+        Opened::Read(facts) => joined(facts),
         Opened::Gone | Opened::Refused => None,
     }
 }
@@ -196,83 +150,58 @@ pub(super) fn process_and_command_line(pid: Pid) -> Option<(Proc, Option<String>
     Some((facts, command_of(&opened)))
 }
 
-/// The hard stop: `sysinfo`'s kill is `taskkill.exe /PID <pid> /F` (Windows has no SIGTERM to catch, and a
-/// console control event needs `unsafe`). Never the idle (0) or System (4) process. The program is named
-/// bare inside the crate, which plan D86 rules out for our own spawns because `execvp` reads relative
-/// `PATH` entries against the project folder; Rust's Windows lookup never does that: this binary's own
-/// folder first, then the system folders (where `taskkill.exe` always is), `PATH` only after them.
+/// The hard stop: [`windows_direct::terminate`] (Windows has no SIGTERM to catch, and a console control event
+/// reaches only a console sharer). In-process, never a `taskkill.exe` child: a console program that ends
+/// processes is one more thing a behaviour engine scores. Never the idle (0) or System (4) process.
 pub(super) fn terminate(pid: Pid) -> bool {
-    if pid.0 <= 4 {
-        return false;
-    }
-    refresh(pid, ProcessRefreshKind::nothing())
-        .and_then(|sys| sys.process(sys_pid(pid)).map(sysinfo::Process::kill))
-        .unwrap_or(false)
+    pid.0 > 4 && windows_direct::terminate(pid.0)
 }
 
-/// The whole process table with every process's parent and start time, from ONE snapshot. Each Toolhelp
-/// snapshot costs about as much as the kernel's whole list (~1.7 ms on CI), so a walk of one snapshot per
-/// hop (~20 on a typical chain) cost ~38 ms; opening every process once is cheaper than that. `None` when
-/// the snapshot failed.
-fn table() -> Option<System> {
-    let mut sys = System::new().ok()?;
-    let seen = sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        false,
-        ProcessRefreshKind::nothing(),
-    );
-    (seen > 0).then_some(sys)
-}
-
-/// `pid`'s ancestors in a loaded table ([`super::ancestors`]' walk: at most `max_depth` hops, stopping at pid
-/// ≤ 1, a cycle or a process that cannot be read), where a hop also ends the chain when the parent started
-/// after its child: Windows keeps a dead parent's pid on the child and gives the pid to the next process,
-/// which starts later. A start time that cannot be read proves nothing, so it ends the chain too. Whole
-/// seconds: a pid reused within the child's own start second would pass. `sys` holds a handle to every
-/// process it read, so no pid in it can be reused while it lives.
-fn walk(sys: &System, pid: Pid, max_depth: usize) -> Vec<Pid> {
-    let mut chain = Vec::new();
-    let Some(mut child) = sys.process(sys_pid(pid)) else {
+/// `pid`'s ancestors ([`super::ancestors`]' walk: at most `max_depth` hops, stopping at pid ≤ 1, a cycle or a
+/// process that cannot be read), each with its command line when `with_commands`. A hop also ends the chain when
+/// the parent started after its child: Windows keeps a dead parent's pid on the child and gives the pid to the
+/// next process, which starts later. A start time that cannot be read proves nothing, so it ends the chain too.
+/// Whole seconds: a pid reused within the child's own start second would pass.
+///
+/// Each hop is ONE direct read of that process (its parent pid, start time and command line from one handle), so
+/// only the chain's own processes are opened and a command line always belongs to the process whose start was
+/// checked. No snapshot: a direct read costs microseconds, a whole-table read milliseconds.
+fn walk(pid: Pid, max_depth: usize, with_commands: bool) -> Vec<(Pid, Option<String>)> {
+    let mut chain: Vec<(Pid, Option<String>)> = Vec::new();
+    let Opened::Read(mut child) = read(pid, false) else {
         return chain;
     };
     for _ in 0..max_depth {
-        let Some(cur) = child
-            .parent()
-            .map(our_pid)
-            .filter(|p| p.0 > 1 && *p != pid && !chain.contains(p))
-        else {
+        let cur = Pid(child.parent);
+        if cur.0 <= 1 || cur == pid || chain.iter().any(|(p, _)| *p == cur) {
+            break;
+        }
+        let Opened::Read(parent) = read(cur, with_commands) else {
             break;
         };
-        let Some(parent) = sys.process(sys_pid(cur)) else {
-            break;
-        };
-        let started_first = started_at(parent)
-            .zip(started_at(child))
+        let started_first = started(&parent)
+            .zip(started(&child))
             .is_some_and(|(parent, child)| parent.0 <= child.0);
         if !started_first {
             break;
         }
-        chain.push(cur);
+        chain.push((cur, joined(&parent)));
         child = parent;
     }
     chain
 }
 
-/// [`super::ancestors`] on Windows: [`walk`] over one [`table`].
+/// [`super::ancestors`] on Windows: [`walk`].
 pub(super) fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
-    table().map_or_else(Vec::new, |sys| walk(&sys, pid, max_depth))
+    walk(pid, max_depth, false)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
 }
 
-/// [`super::ancestor_commands`] on Windows: [`walk`] over one [`table`], then each ancestor's command line read
-/// directly while the table's handles keep every pid in it from being reused: one snapshot, whatever the depth.
+/// [`super::ancestor_commands`] on Windows: [`walk`], each ancestor's command line read with its facts.
 pub(super) fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
-    let Some(sys) = table() else {
-        return Vec::new();
-    };
-    walk(&sys, pid, max_depth)
-        .into_iter()
-        .map(|p| (p, command_line(p)))
-        .collect()
+    walk(pid, max_depth, true)
 }
 
 /// The parent pid the kernel names for `pid`, unchecked (see [`Proc::ppid`]), from one direct read.
@@ -287,7 +216,7 @@ pub(super) fn parent_pid(pid: Pid) -> Option<Pid> {
 /// or its start time cannot be read.
 fn start_and_parent(pid: Pid) -> Option<(UnixSeconds, Pid)> {
     match read(pid, false) {
-        Opened::Read(facts) => Some((facts.created.and_then(started_at_ticks)?, Pid(facts.parent))),
+        Opened::Read(facts) => Some((started(&facts)?, Pid(facts.parent))),
         Opened::Gone | Opened::Refused => None,
     }
 }
@@ -311,77 +240,54 @@ pub(super) fn still_running(pid: Pid, started: UnixSeconds) -> bool {
 /// no start time to compare, so false, as the snapshot this read replaces gave for a process whose start time it
 /// could not read: a dead approval parent's pid handed to a SYSTEM process must withdraw the card, not hold it
 /// to its deadline.
-fn runs_since(opened: &Opened, started: UnixSeconds) -> bool {
+fn runs_since(opened: &Opened, started_at: UnixSeconds) -> bool {
     match opened {
-        Opened::Read(facts) => facts.created.and_then(started_at_ticks) == Some(started),
+        Opened::Read(facts) => started(facts) == Some(started_at),
         Opened::Refused | Opened::Gone => false,
     }
 }
 
-/// Every process with its facts (owner included), from one full refresh. A parent pid is kept only when
-/// that parent is in the table and did not start after its child; else `Pid(0)`, "no parent" (see
-/// [`walk`]; a parent whose start time cannot be read is kept, as the table gives no better answer).
-pub(super) fn all_processes() -> Vec<Proc> {
-    let Ok(mut sys) = System::new() else {
-        return Vec::new();
-    };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        false,
-        ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
-    );
-    let mine = sys
-        .process(sys_pid(Pid::current()))
-        .and_then(sysinfo::Process::user_id);
-    let table = sys.processes();
-    table
-        .iter()
-        .filter(|(pid, _)| pid.as_u32() != 0)
-        .map(|(pid, p)| {
-            let mut proc = facts(our_pid(*pid), p, mine);
-            let parent = table.get(&sys_pid(proc.ppid));
-            let younger = parent
-                .and_then(started_at)
-                .zip(proc.started_at)
-                .is_some_and(|(parent, child)| parent.0 > child.0);
-            if parent.is_none() || younger {
-                proc.ppid = Pid(0);
-            }
-            proc
-        })
-        .collect()
+/// A whole-table read never opens the Local Security Authority, not even with the least access right: any open
+/// of `lsass.exe` is what behaviour engines watch for credential theft, and it is SYSTEM's, so its command line
+/// was never ours to read.
+fn never_opened(exe: &str) -> bool {
+    exe.eq_ignore_ascii_case("lsass.exe")
 }
 
-/// The command line of every process that answers (see [`command_line`]): one [`table`] for the pids, then each
-/// read directly while the table's handles keep its pids from being reused. The helper's whole-table matchers,
-/// never a hook.
+/// The command line of every process of ours that answers (see [`command_line`]): the pids from one
+/// [`windows_direct::list`], which opens nothing, then each read directly with the least access right (owner and
+/// text from the same handle). The helper's whole-table matchers, never a hook.
 pub(super) fn all_command_lines() -> Vec<(Pid, String)> {
-    let Some(sys) = table() else {
-        return Vec::new();
-    };
-    sys.processes()
-        .keys()
-        .filter_map(|pid| {
-            let pid = our_pid(*pid);
+    windows_direct::list()
+        .into_iter()
+        .filter(|p| !never_opened(&p.exe))
+        .filter_map(|p| {
+            let pid = Pid(p.pid);
             Some((pid, command_line(pid)?))
         })
         .collect()
 }
 
-/// The program file (`GetModuleFileNameEx`'s path) of every process whose image can be read, from one full
-/// refresh: never a hook's (setup's uninstall finds what runs from the install folder with it).
-pub(super) fn all_exe_paths() -> Vec<(Pid, PathBuf)> {
-    let Ok(mut sys) = System::new() else {
+/// The program file of each of our own processes whose program's file name `named` accepts: the names from one
+/// [`windows_direct::list`], which opens nothing, then ONLY the processes named so read directly, the path by
+/// `QueryFullProcessImageNameW`. Never a hook's (setup's uninstall finds what runs from the install folder with
+/// it). Another user's process is not listed, as sysinfo's `GetModuleFileNameEx` could not read it.
+pub(super) fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, PathBuf)> {
+    let Some(owner) = my_owner() else {
         return Vec::new();
     };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        false,
-        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
-    );
-    sys.processes()
-        .iter()
-        .filter_map(|(pid, p)| Some((our_pid(*pid), p.exe()?.to_path_buf())))
+    let texts = Texts {
+        owner,
+        command: false,
+        image: true,
+    };
+    windows_direct::list()
+        .into_iter()
+        .filter(|p| p.pid != 0 && named(&p.exe))
+        .filter_map(|p| match windows_direct::read(p.pid, Some(texts)) {
+            Opened::Read(facts) => Some((Pid(p.pid), facts.image?)),
+            Opened::Gone | Opened::Refused => None,
+        })
         .collect()
 }
 
@@ -390,17 +296,12 @@ pub(super) fn terminal_command_lines() -> Vec<(Pid, String)> {
     Vec::new()
 }
 
-/// The working folder from the process's parameters block, without the trailing `\` Windows keeps on it
-/// (`C:\work\` reads `C:\work`, as `/proc/<pid>/cwd` and macOS give it; a drive root stays `C:\`). `None`
-/// when gone or unreadable.
-pub(super) fn cwd(pid: Pid) -> Option<PathBuf> {
-    let sys = refresh(
-        pid,
-        ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
-    )?;
-    let raw = sys.process(sys_pid(pid))?.cwd()?;
-    let path: PathBuf = raw.components().collect();
-    (!path.as_os_str().is_empty()).then_some(path)
+/// `None`: another process's working folder lives only in its own memory (its parameters block), and reading it
+/// takes `PROCESS_VM_READ` and `ReadProcessMemory`, which Nomo never does (see the module notes). Only the Codex
+/// rollout fallbacks ask, behind a terminal check that never passes on Windows or with "unknown" as their safe
+/// answer.
+pub(super) fn cwd(_pid: Pid) -> Option<PathBuf> {
+    None
 }
 
 /// Empty: only the Codex rollout reads open files (a later milestone).
@@ -424,6 +325,24 @@ mod tests {
         parent_of_this_process,
     };
     use super::*;
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    fn sys_pid(pid: Pid) -> sysinfo::Pid {
+        sysinfo::Pid::from_u32(pid.0)
+    }
+
+    /// One Toolhelp snapshot through sysinfo, with `kind` read for `pid` and this process only: the reference the
+    /// direct read is compared with (sysinfo is a dev-dependency only: never in a shipped build).
+    fn refresh(pid: Pid, kind: ProcessRefreshKind) -> Option<System> {
+        let mut sys = System::new().ok()?;
+        let me = sys_pid(Pid::current());
+        let seen = sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[sys_pid(pid), me]),
+            false,
+            kind,
+        );
+        (seen > 0).then_some(sys)
+    }
 
     /// The command line as sysinfo gives it: shell32's `CommandLineToArgvW`, the arguments joined by single spaces.
     /// The reference [`joined_args`] must match (`the_split_matches_command_line_to_argv`).
@@ -451,7 +370,24 @@ mod tests {
         let mine = sys
             .process(sys_pid(Pid::current()))
             .and_then(sysinfo::Process::user_id);
-        Some(facts(pid, sys.process(sys_pid(pid))?, mine))
+        let p = sys.process(sys_pid(pid))?;
+        let uid = if mine.is_some() && p.user_id() == mine {
+            THIS_USER
+        } else {
+            OTHER_USER
+        };
+        Some(Proc {
+            pid,
+            ppid: p.parent().map_or(Pid(0), |p| Pid(p.as_u32())),
+            tty: None,
+            started_at: i64::try_from(p.start_time())
+                .ok()
+                .filter(|s| *s > 0)
+                .map(UnixSeconds),
+            uid,
+            euid: uid,
+            zombie: false,
+        })
     }
 
     fn now_secs() -> i64 {
@@ -527,11 +463,8 @@ mod tests {
         assert!(!alive(pid), "a killed child reads as dead");
         assert_eq!(process(pid), None);
         assert_eq!(trimmed_command_line(pid), None);
-        // `terminate` finds its target in the snapshot, which lists an exited process until the kernel has torn
-        // it down (up to 55 ms on a runner): once it has, there is nothing left to kill.
-        eventually(|| sysinfo_facts(pid).is_none().then_some(()))
-            .expect("the snapshot drops an exited process whose handle we hold");
-        assert!(!terminate(pid));
+        // Our handle keeps the exited process in existence; `TerminateProcess` refuses it ("access denied").
+        assert!(!terminate(pid), "an exited process is not stopped again");
         drop(child);
     }
 
@@ -569,6 +502,7 @@ mod tests {
                 created,
                 owner: None,
                 command: None,
+                image: None,
             })
         };
         assert!(runs_since(&read_at(ticks(1_800_000_000)), started));
@@ -612,13 +546,9 @@ mod tests {
         assert_eq!(cargo, trimmed_command_line(me.ppid).as_deref());
         assert!(cargo.is_some_and(|c| c.contains("cargo")), "{cargo:?}");
         assert_eq!(
-            cwd(Pid::current()).map(|c| c.canonicalize().unwrap()),
-            Some(std::env::current_dir().unwrap().canonicalize().unwrap())
-        );
-        assert!(
-            all_processes()
-                .iter()
-                .any(|p| p.pid == Pid::current() && p.ppid == me.ppid)
+            cwd(Pid::current()),
+            None,
+            "never read from another process's memory"
         );
         let lines = all_command_lines();
         let mine = lines.iter().find(|(pid, _)| *pid == Pid::current());
@@ -629,7 +559,52 @@ mod tests {
             "{mine:?}"
         );
         assert!(terminal_command_lines().is_empty(), "no tty on Windows");
-        assert_eq!(cwd(Pid(0)), None);
+    }
+
+    /// The Toolhelp list names this process (by its program's name) and its parent; the start times the direct
+    /// read gives both match sysinfo's; the program file is this test binary's.
+    #[test]
+    fn the_list_finds_this_process_and_its_parent() {
+        let me = process(Pid::current()).unwrap();
+        let list = windows_direct::list();
+        let listed = |pid: Pid| list.iter().find(|p| p.pid == pid.0);
+        let mine = listed(Pid::current()).expect("this process is listed");
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        assert!(
+            mine.exe.eq_ignore_ascii_case(name),
+            "{} vs {name}",
+            mine.exe
+        );
+        assert!(listed(me.ppid).is_some(), "cargo is listed");
+        for pid in [Pid::current(), me.ppid] {
+            let direct = process(pid).unwrap().started_at;
+            assert!(direct.is_some(), "{pid:?}");
+            assert_eq!(
+                direct,
+                sysinfo_facts(pid).and_then(|p| p.started_at),
+                "{pid:?}"
+            );
+        }
+        assert_eq!(
+            verified_parent(Pid::current()),
+            Some((me.ppid, process(me.ppid).unwrap().started_at.unwrap()))
+        );
+        // Only the processes named like this one are read, and the path is this binary's.
+        let paths = exe_paths(|n| n.eq_ignore_ascii_case(name));
+        let path = paths
+            .iter()
+            .find(|(p, _)| *p == Pid::current())
+            .map(|(_, p)| p);
+        assert_eq!(
+            path.map(|p| p.canonicalize().unwrap()),
+            Some(exe.canonicalize().unwrap())
+        );
+        assert_eq!(exe_paths(|_| false), []);
+        // The System process (pid 4) is listed and is never ours: no program file for it.
+        assert!(listed(Pid(4)).is_some_and(|p| p.exe == "System"));
+        assert_eq!(exe_paths(|n| n == "System"), []);
+        assert!(never_opened("LSASS.EXE") && !never_opened("nomo.exe"));
     }
 
     /// A child, then a grandchild: the chain, the parent's identity and the working folder; then the parent
@@ -648,10 +623,11 @@ mod tests {
             .unwrap();
         let parent = Pid(child.id());
         let grandchild = eventually(|| {
-            all_processes()
+            windows_direct::list()
                 .into_iter()
-                .find(|p| p.ppid == parent)
-                .map(|p| p.pid)
+                .filter(|p| p.exe.eq_ignore_ascii_case("ping.exe"))
+                .map(|p| Pid(p.pid))
+                .find(|p| parent_pid(*p) == Some(parent))
         })
         .expect("cmd started ping");
         let line = eventually(|| trimmed_command_line(grandchild)).unwrap();
@@ -670,10 +646,16 @@ mod tests {
             !still_running(parent, UnixSeconds(parent_started.0 - 1)),
             "another start = another process"
         );
-        let same_folder =
-            |pid| cwd(pid).and_then(|c| c.canonicalize().ok()) == dir.path().canonicalize().ok();
-        assert!(same_folder(parent), "{:?}", cwd(parent));
-        assert!(same_folder(grandchild), "{:?}", cwd(grandchild));
+        assert_eq!(
+            ancestor_commands(grandchild, ANCESTOR_DEPTH)
+                .first()
+                .map(|(p, line)| (
+                    *p,
+                    line.as_deref().is_some_and(|l| l.contains("ping -n 38"))
+                )),
+            Some((parent, true)),
+            "the parent's own command line, read with its facts"
+        );
 
         child.kill().unwrap();
         child.wait().unwrap();
@@ -684,11 +666,6 @@ mod tests {
         assert_eq!(process(grandchild).map(|p| p.ppid), Some(parent));
         assert_eq!(verified_parent(grandchild), None);
         assert_eq!(ancestors(grandchild, ANCESTOR_DEPTH), Vec::<Pid>::new());
-        assert!(
-            all_processes()
-                .iter()
-                .any(|p| p.pid == grandchild && p.ppid == Pid(0))
-        );
 
         assert!(terminate(grandchild));
     }
@@ -848,21 +825,37 @@ mod tests {
                 })
                 .collect(),
         );
-        let processes = table().map_or(0, |sys| sys.processes().len());
-        let (whole_lo, whole, _) = median(
+        let processes = windows_direct::list().len();
+        let (list_lo, list, _) = median(
             (0..30)
                 .map(|_| {
                     let start = Instant::now();
-                    table();
+                    assert!(!windows_direct::list().is_empty());
+                    start.elapsed()
+                })
+                .collect(),
+        );
+        // What the chain cost before (AV audit item 1): sysinfo's whole table, which opened every process with
+        // `PROCESS_VM_READ`, before a single command line was read.
+        let (table_lo, table, _) = median(
+            (0..10)
+                .map(|_| {
+                    let start = Instant::now();
+                    let mut sys = System::new().unwrap();
+                    sys.refresh_processes_specifics(
+                        ProcessesToUpdate::All,
+                        false,
+                        ProcessRefreshKind::nothing(),
+                    );
                     start.elapsed()
                 })
                 .collect(),
         );
         eprintln!(
-            "one snapshot {snapshot:?} (min {snapshot_lo:?}); the whole table ({processes} processes) {whole:?} (min {whole_lo:?})"
+            "one snapshot {snapshot:?} (min {snapshot_lo:?}); the Toolhelp list ({processes} processes) {list:?} (min {list_lo:?}); sysinfo's whole table, the chain's old first step, {table:?} (min {table_lo:?})"
         );
         // No fixed milliseconds: a shared runner can be 2-3x slower than another (PR #118's run took 17.6 ms
-        // for the chain against a 15 ms limit), so every bound is a count of this run's own snapshots, and
+        // for the chain against a 15 ms limit), so every bound is a count of this run's own measurements, and
         // each side is a min of 30 (the run least disturbed by the runner). The 5 ms target (NOM-321) is
         // printed, not asserted.
         // - A paired hook reads two processes directly and takes no snapshot (NOM-374): below ONE snapshot, and
@@ -875,11 +868,11 @@ mod tests {
             every_lo < before_lo,
             "every hook {every_lo:?} not below the snapshot form {before_lo:?}"
         );
-        // - The chain is one whole table plus direct reads of the parent and each ancestor; twice one table
-        //   and a snapshot is a regression guard that scales with the runner.
+        // - The chain is direct reads of the parent and each ancestor, no table at all: below the whole table
+        //   it used to read first.
         assert!(
-            first_lo < (snapshot_lo + whole_lo) * 2,
-            "with the chain {first_lo:?} against snapshot {snapshot_lo:?} and table {whole_lo:?}"
+            first_lo < table_lo,
+            "with the chain {first_lo:?} not below sysinfo's whole table {table_lo:?}"
         );
     }
 }

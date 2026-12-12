@@ -96,7 +96,9 @@ pub fn process(pid: Pid) -> Option<Proc> {
     platform::process(pid)
 }
 
-/// Every process the kernel lists, read one by one; a process that exits mid-scan is simply absent.
+/// Every process the kernel lists, read one by one; a process that exits mid-scan is simply absent. Unix only:
+/// nothing in the engine asks it, and on Windows it would open every process (AV audit item 1).
+#[cfg(unix)]
 pub fn all_processes() -> Vec<Proc> {
     platform::all_processes()
 }
@@ -232,11 +234,12 @@ pub fn all_command_lines() -> Vec<(Pid, String)> {
     platform::all_command_lines()
 }
 
-/// The program file of every process whose image can be read, from one pass over the table. Windows only:
-/// setup's uninstall stops what runs from the install folder before it deletes the files.
+/// The program file of each of this user's processes whose program's file name `named` accepts, from one pass
+/// over the process list that opens only the processes so named. Windows only: setup's uninstall stops what runs
+/// from the install folder before it deletes the files.
 #[cfg(windows)]
-pub fn all_exe_paths() -> Vec<(Pid, PathBuf)> {
-    platform::all_exe_paths()
+pub fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, PathBuf)> {
+    platform::exe_paths(named)
 }
 
 /// [`all_command_lines`] restricted to the processes with a controlling terminal ([`Proc::tty`] set), for
@@ -247,7 +250,8 @@ pub fn terminal_command_lines() -> Vec<(Pid, String)> {
     platform::terminal_command_lines()
 }
 
-/// The working directory, `None` when unreadable (another user's process, or gone).
+/// The working directory, `None` when unreadable (another user's process, or gone). Always `None` on Windows,
+/// where it lives only in the other process's memory, which Nomo never reads.
 pub fn cwd(pid: Pid) -> Option<PathBuf> {
     platform::cwd(pid)
 }
@@ -420,7 +424,7 @@ pub fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
 }
 
 /// [`ancestors`] of `pid`, each with its [`command_line`] (`pidAncestors` + `pidCommand`): who invoked a
-/// hook. One call so Windows can read it in two snapshots in all instead of two per hop.
+/// hook. One call so Windows reads each hop once, its command line with its facts.
 #[cfg(windows)]
 pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
     platform::ancestor_commands(pid, max_depth)
@@ -435,7 +439,7 @@ pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>
 }
 
 /// [`ancestors`] of `pid`, each with its [`command_line`] (`pidAncestors` + `pidCommand`): who invoked a
-/// hook. One call so Windows can read it in two snapshots in all instead of two per hop.
+/// hook. One call so Windows reads each hop once, its command line with its facts.
 #[cfg(unix)]
 pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
     ancestors(pid, max_depth)

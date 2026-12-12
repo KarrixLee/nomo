@@ -109,12 +109,15 @@ fn no_http2_in_the_dependency_tree() {
     );
 }
 
-/// The engine's only `unsafe` is three audited functions, each one lint opt-in in a module of its own:
+/// The engine's only `unsafe` is in three audited modules, each function a lint opt-in of its own:
 /// `sysctl(KERN_PROCARGS2)` in `base/procs/macos_argv.rs` (owner decision, NOM-227) and `SetHandleInformation` in
 /// `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101), one `unsafe {` block each; and
-/// the one-pid process read in `base/procs/windows_direct.rs` (owner decision 2026-12-11, NOM-374), one block per
-/// FFI call: `OpenProcess`, two `OwnedHandle::from_raw_handle`, two `NtQueryInformationProcess`,
-/// `GetProcessTimes`, `OpenProcessToken`, `GetTokenInformation`. A new block anywhere fails here.
+/// the Windows process FFI in `base/procs/windows_direct.rs` (owner decision 2026-12-11, NOM-374; AV audit item 1),
+/// one block per FFI call. `read`: `OpenProcess`, two `OwnedHandle::from_raw_handle`, two
+/// `NtQueryInformationProcess`, `GetProcessTimes`, `OpenProcessToken`, `GetTokenInformation`. `image_of`:
+/// `QueryFullProcessImageNameW`. `list`: `CreateToolhelp32Snapshot`, `OwnedHandle::from_raw_handle`,
+/// `Process32FirstW`, `Process32NextW`. `terminate`: `OpenProcess`, `OwnedHandle::from_raw_handle`,
+/// `TerminateProcess`. A new block anywhere fails here.
 #[test]
 fn unsafe_lives_only_in_the_audited_places() {
     fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
@@ -155,7 +158,10 @@ fn unsafe_lives_only_in_the_audited_places() {
     let audited = [
         ("src/base/procs/macos_argv.rs:", 1 + 1),
         ("src/base/no_inherit.rs:", 1 + 1),
-        ("src/base/procs/windows_direct.rs:", 1 + 8),
+        (
+            "src/base/procs/windows_direct.rs:",
+            (1 + 8) + (1 + 1) + (1 + 4) + (1 + 3),
+        ),
     ];
     for (place, lines) in audited {
         assert_eq!(
@@ -266,9 +272,11 @@ fn cargo_deny_policy_is_in_place() {
 }
 
 /// The other half of deny.toml's sysinfo exception, which cargo-deny cannot scope to a target: sysinfo is
-/// in the resolved graph on Windows only (NOM-359). On macOS and Linux its argv parser reads environment
-/// strings as arguments (NOM-227). Checked for the platform the tests run on (each CI engine job covers its
-/// own), with the lock file and no network: `--offline` can only resolve the crates this machine fetched.
+/// in the resolved graph on Windows only (NOM-359), and there only as a dev-dependency, never in a shipped
+/// build: it opened every process, `lsass.exe` included, with `PROCESS_VM_READ` (AV audit item 1). On macOS and
+/// Linux its argv parser reads environment strings as arguments (NOM-227). Checked for the platform the tests
+/// run on (each CI engine job covers its own), with the lock file and no network: `--offline` can only
+/// resolve the crates this machine fetched.
 #[test]
 fn sysinfo_is_a_windows_only_dependency() {
     let os = match std::env::consts::OS {
@@ -297,6 +305,21 @@ fn sysinfo_is_a_windows_only_dependency() {
             .any(|n| n["id"].as_str().is_some_and(|id| id.contains("#sysinfo@")))
     });
     assert_eq!(linked, cfg!(windows), "sysinfo in the {triple} graph");
+    // How the engine depends on it: dev only.
+    let kinds: Vec<&str> = meta["resolve"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["id"].as_str().is_some_and(|id| id.contains("#nomo@")))
+        .flat_map(|n| n["deps"].as_array().into_iter().flatten())
+        .filter(|d| d["name"] == "sysinfo")
+        .flat_map(|d| d["dep_kinds"].as_array().into_iter().flatten())
+        .map(|k| k["kind"].as_str().unwrap_or("normal"))
+        .collect();
+    assert!(
+        kinds.iter().all(|k| *k == "dev") && kinds.is_empty() != cfg!(windows),
+        "sysinfo must be a Windows dev-dependency only: {kinds:?}"
+    );
 }
 
 /// The build stamp covers everything that decides what the binary does (review N1): every file under
