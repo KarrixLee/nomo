@@ -81,7 +81,8 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   on a runner; the whole table still comes from sysinfo. The same module starts the usage collector's child
   inside its own kill-on-close job (AV audit item 4, 2026-12-12): `fn spawn_in_job` (`CreateProcessW` with
   `PROC_THREAD_ATTRIBUTE_JOB_LIST`, so the child is never started suspended and no thread snapshot finds it to
-  resume, the pattern behaviour engines score as process hollowing) and `fn wait_for_exit`, each with its own
+  resume, the pattern behaviour engines score as process hollowing), its helpers `fn new_job` and
+  `fn make_inheritable`, and `fn wait_for_exit`, each with its own
   `#[expect(unsafe_code, ..)]` and one block per FFI call; std cannot pass the attribute (`raw_attribute` is
   unstable). `supply_chain.rs` pins each place's block count.
   Nowhere else, ever.

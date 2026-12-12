@@ -240,16 +240,20 @@ fn spawn_guarded(mut command: tokio::process::Command) -> io::Result<(Leader, Gr
 /// Start `program` with its kill guard armed: born inside a new kill-on-close job (never suspended, no thread
 /// looked up: `windows_direct::spawn_in_job`), with our creation flags (no console window, below-normal
 /// priority), exactly `vars`, `cwd` as its working folder, stdin the null device. A failure leaves nothing
-/// running and is a spawn error.
+/// running and is a spawn error. Blocking: `CreateProcessW` takes milliseconds, longer while an antivirus
+/// scans the image, so [`run_sandboxed`] calls it on tokio's blocking pool, off the helper's thread
+/// (approvals and the courier share that runtime).
 #[cfg(windows)]
 fn spawn_guarded(
-    spec: &ChildSpec<'_>,
-    vars: &[(&str, std::ffi::OsString)],
+    program: &Path,
+    args: &[String],
+    vars: &[(String, std::ffi::OsString)],
     cwd: &Path,
 ) -> io::Result<(Leader, GroupKill)> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let child = crate::base::procs::windows_direct::spawn_in_job(
-        spec.program,
-        spec.args,
+        program,
+        &args,
         vars,
         cwd,
         CREATION_FLAGS,
@@ -308,17 +312,17 @@ pub async fn run_sandboxed(
     let _ = std::fs::remove_dir_all(tmp);
     crate::base::fsx::create_private_dir_all(tmp).map_err(|e| RunError::Spawn(e.kind()))?;
     // The whole environment, in order: the allow-list, the temp folder, then the adapter's own.
-    let mut vars: Vec<(&str, std::ffi::OsString)> = Vec::new();
+    let mut vars: Vec<(String, std::ffi::OsString)> = Vec::new();
     for name in ENV_ALLOW {
         if let Some(value) = env(name) {
-            vars.push((name, value.into()));
+            vars.push((name.to_owned(), value.into()));
         }
     }
     for name in TMP_VARS {
-        vars.push((name, tmp.as_os_str().to_owned()));
+        vars.push((name.to_owned(), tmp.as_os_str().to_owned()));
     }
     for (name, value) in spec.env {
-        vars.push((name, (*value).into()));
+        vars.push(((*name).to_owned(), (*value).into()));
     }
     #[cfg(unix)]
     let spawned = {
@@ -334,8 +338,16 @@ pub async fn run_sandboxed(
             .kill_on_drop(true);
         spawn_guarded(command)
     };
+    // Off the helper's thread (see `spawn_guarded`). Dropped while it runs, the finished spawn's guard and
+    // child are dropped with the task's output: the job is closed, so the child still dies.
     #[cfg(windows)]
-    let spawned = spawn_guarded(spec, &vars, tmp);
+    let spawned = {
+        let (program, cwd) = (spec.program.to_owned(), tmp.to_owned());
+        let args: Vec<String> = spec.args.iter().map(|a| (*a).to_owned()).collect();
+        tokio::task::spawn_blocking(move || spawn_guarded(&program, &args, &vars, &cwd))
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::Other.into()))
+    };
     let (mut child, mut group) = spawned.map_err(|e| RunError::Spawn(e.kind()))?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let (mut out, mut err) = (Vec::new(), Vec::new());

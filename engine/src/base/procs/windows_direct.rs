@@ -23,8 +23,8 @@
 //! removed Nomo on the owner's PC). std cannot pass the attribute (`raw_attribute` is unstable at 1.100).
 //!
 //! The THIRD audited `unsafe` in the engine (owner decision 2026-12-11; RUST-STYLE section 4;
-//! `tests/supply_chain.rs` counts it): [`read`], [`spawn_in_job`] with its [`new_job`], and [`wait_for_exit`] are
-//! the functions that opt in, and each of their blocks holds one FFI call with its `SAFETY` argument. Every call
+//! `tests/supply_chain.rs` counts it): [`read`], [`spawn_in_job`] with its [`new_job`] and [`make_inheritable`],
+//! and [`wait_for_exit`] are the functions that opt in, and each of their blocks holds one FFI call with its `SAFETY` argument. Every call
 //! writes only into locals whose exact sizes it passes, every handle is an `OwnedHandle` from the moment it
 //! exists (closed on every path, panics included), and every answer is decoded by safe code that checks each
 //! offset and length against the bytes the kernel said it wrote.
@@ -34,7 +34,9 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::OsStrExt as _;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::os::windows::io::{
+    AsHandle as _, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle,
+};
 use std::path::Path;
 
 use windows_sys::Wdk::System::Threading::{
@@ -327,7 +329,7 @@ const ATTRIBUTES: u32 = 2;
 pub(crate) fn spawn_in_job(
     program: &Path,
     args: &[&str],
-    vars: &[(&str, OsString)],
+    vars: &[(String, OsString)],
     cwd: &Path,
     flags: u32,
 ) -> io::Result<JobChild> {
@@ -342,23 +344,20 @@ pub(crate) fn spawn_in_job(
     let (stderr, child_stderr) = io::pipe()?;
     let child_stdin = std::fs::File::open(r"\\.\NUL")?;
     // The three handles the child gets, in STARTUPINFO's order. The handle list below requires them inheritable.
-    // ponytail: from here to the `drop` after `CreateProcessW` (microseconds) a std spawn on another thread
-    // (no handle list) would inherit them too, and that child would hold our pipes until it exits: the read
-    // then ends after DRAIN_GRACE with `Note::PipesHeld`. std's own spawn lock is private; at Rust 1.101
+    // ponytail: from here to the `drop` after `CreateProcessW` returns, which spans the whole call
+    // (milliseconds, longer while an antivirus scans the new image), a std spawn on another thread (no handle
+    // list) would inherit them too, and that child would hold our pipes until it exits: the read then ends
+    // after DRAIN_GRACE with `Note::PipesHeld`. std's own spawn lock is private; at Rust 1.101
     // `Command::inherit_handles(false)` (NOM-361) closes this for every std spawn of ours.
-    let inherited: [HANDLE; 3] = [
-        child_stdin.as_raw_handle(),
-        child_stdout.as_raw_handle(),
-        child_stderr.as_raw_handle(),
+    let ends = [
+        child_stdin.as_handle(),
+        child_stdout.as_handle(),
+        child_stderr.as_handle(),
     ];
-    for handle in inherited {
-        // SAFETY: `SetHandleInformation` takes a handle value and two flag words and touches no memory of
-        // ours; `handle` belongs to one of the three locals above, open until they drop below. Only the
-        // inherit flag is set.
-        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+    for end in ends {
+        make_inheritable(end)?;
     }
+    let inherited: [HANDLE; 3] = ends.map(|end| end.as_raw_handle());
 
     let mut list_len = 0usize;
     // SAFETY: the size query: a null list, as the call documents for it, and `list_len`, a local, receives the
@@ -493,6 +492,28 @@ fn new_job() -> io::Result<OwnedHandle> {
     Ok(job)
 }
 
+/// Mark `handle` inheritable: only a handle the list in [`spawn_in_job`] names reaches the child.
+///
+/// # Errors
+///
+/// The OS error of a refused call.
+#[expect(unsafe_code, reason = "the audited job spawn's handles, AV audit 4")]
+fn make_inheritable(handle: BorrowedHandle<'_>) -> io::Result<()> {
+    // SAFETY: `SetHandleInformation` takes a handle value and two flag words and touches no memory of ours;
+    // `handle` is borrowed, so open for the call. Only the inherit flag is set.
+    if unsafe {
+        SetHandleInformation(
+            handle.as_raw_handle(),
+            HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Block until `process` exits, then its exit code. Run on tokio's blocking pool: a kernel wait, no timer.
 ///
 /// # Errors
@@ -571,13 +592,13 @@ fn command_line(program: &OsStr, args: &[&str]) -> io::Result<Vec<u16>> {
 /// sorted by name ignoring case (ASCII: every name we pass is), a later name replacing an earlier one in any case
 /// (Windows names are case-blind), then a closing NUL. A name that is empty or holds `=`, or a NUL anywhere, is
 /// refused.
-fn environment_block(vars: &[(&str, OsString)]) -> io::Result<Vec<u16>> {
+fn environment_block(vars: &[(String, OsString)]) -> io::Result<Vec<u16>> {
     let mut sorted = BTreeMap::new();
     for (name, value) in vars {
         if name.is_empty() || name.contains(['=', '\0']) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        sorted.insert(name.to_ascii_uppercase(), (*name, value));
+        sorted.insert(name.to_ascii_uppercase(), (name, value));
     }
     let mut block = Vec::new();
     for (name, value) in sorted.into_values() {
@@ -736,16 +757,13 @@ mod tests {
 
     #[test]
     fn the_environment_block_is_sorted_case_blind_and_double_nul_terminated() {
-        let vars = [
-            ("b", OsString::from("2")),
-            ("A", OsString::from("1")),
-            ("B", OsString::from("3")),
-        ];
+        let var = |name: &str, value: &str| (name.to_owned(), OsString::from(value));
+        let vars = [var("b", "2"), var("A", "1"), var("B", "3")];
         assert_eq!(environment_block(&vars).unwrap(), wide("A=1\0B=3\0\0"));
         assert_eq!(environment_block(&[]).unwrap(), [0, 0]);
-        assert!(environment_block(&[("a=b", OsString::from("1"))]).is_err());
-        assert!(environment_block(&[("", OsString::from("1"))]).is_err());
-        assert!(environment_block(&[("a", OsString::from("1\0x"))]).is_err());
+        assert!(environment_block(&[var("a=b", "1")]).is_err());
+        assert!(environment_block(&[var("", "1")]).is_err());
+        assert!(environment_block(&[var("a", "1\0x")]).is_err());
     }
 
     fn cmd() -> std::path::PathBuf {
@@ -753,24 +771,35 @@ mod tests {
         Path::new(&root).join(r"System32\cmd.exe")
     }
 
-    fn root_var() -> [(&'static str, OsString); 1] {
+    fn root_var() -> [(String, OsString); 1] {
         [(
-            "SystemRoot",
+            "SystemRoot".to_owned(),
             crate::base::paths::process_env("SystemRoot")
                 .unwrap()
                 .into(),
         )]
     }
 
+    /// `pipe` read to its end on a thread: its text, or `None` when it is still open after `limit` (a test
+    /// that would otherwise hang fails instead).
+    fn read_within(mut pipe: io::PipeReader, limit: std::time::Duration) -> Option<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut pipe, &mut text);
+            let _ = tx.send(text);
+        });
+        rx.recv_timeout(limit).ok()
+    }
+
     /// The child runs (never left suspended), in the folder and with exactly the variables given, its output
     /// reaches the pipes and its exit code the wait.
     #[test]
     fn a_child_born_in_its_job_runs_and_its_output_is_captured() {
-        use std::io::Read as _;
         let dir = crate::base::fsx::testdir::TestDir::new("job-spawn-run");
         let vars = [
             root_var()[0].clone(),
-            ("JOB_TEST_VAR", OsString::from("a b")),
+            ("JOB_TEST_VAR".to_owned(), OsString::from("a b")),
         ];
         let child = spawn_in_job(
             &cmd(),
@@ -783,16 +812,17 @@ mod tests {
         let JobChild {
             process,
             job,
-            mut stdout,
-            mut stderr,
+            stdout,
+            stderr,
         } = child;
-        let (mut out, mut err) = (String::new(), String::new());
-        stdout.read_to_string(&mut out).unwrap();
-        stderr.read_to_string(&mut err).unwrap();
-        assert_eq!(wait_for_exit(&process).unwrap(), 7);
-        assert_eq!(out, format!("a b\r\n{}\r\n", dir.path().display()));
-        assert_eq!(err.trim_end(), "err");
+        let limit = std::time::Duration::from_secs(10);
+        let out = read_within(stdout, limit);
+        let err = read_within(stderr, limit);
+        // Before the assertions: a child still running dies with its job, so a failure never hangs.
         drop(job);
+        assert_eq!(wait_for_exit(&process).unwrap(), 7);
+        assert_eq!(out, Some(format!("a b\r\n{}\r\n", dir.path().display())));
+        assert_eq!(err.as_deref().map(str::trim_end), Some("err"));
     }
 
     /// Closing the job's handle ends the child at once (kill-on-close): it was in the job from its start.
@@ -820,6 +850,37 @@ mod tests {
         let mut rest = Vec::new();
         std::io::Read::read_to_end(&mut &child.stdout, &mut rest).unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    /// The handle list: an inheritable handle of ours that the list does not name never reaches the child. A
+    /// marker pipe's write end is made inheritable; once ours is closed the pipe ends at once while the child
+    /// (and the ping it waits on) still run, which it would not if they held a copy.
+    #[test]
+    fn only_the_listed_handles_are_inherited() {
+        let dir = crate::base::fsx::testdir::TestDir::new("job-spawn-handles");
+        let (marker, marker_end) = io::pipe().unwrap();
+        make_inheritable(marker_end.as_handle()).unwrap();
+        let ping = Path::new(&crate::base::paths::process_env("SystemRoot").unwrap())
+            .join(r"System32\PING.EXE")
+            .display()
+            .to_string();
+        let script = format!("{ping} -n 30 127.0.0.1 >nul");
+        let child = spawn_in_job(
+            &cmd(),
+            &["/d", "/c", &script],
+            &root_var(),
+            dir.path(),
+            0x0800_0000,
+        )
+        .unwrap();
+        drop(marker_end);
+        let ended = read_within(marker, std::time::Duration::from_secs(5));
+        drop(child.job);
+        assert_eq!(
+            ended.as_deref(),
+            Some(""),
+            "the child holds the marker pipe: an unlisted handle was inherited"
+        );
     }
 
     #[test]
