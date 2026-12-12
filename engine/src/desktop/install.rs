@@ -8,8 +8,8 @@
 //!
 //! Update-safe: Windows CAN rename a running `.exe` within its folder (the loader opens it with delete
 //! sharing), so a file in use is renamed aside to `<name>.old-<pid>-<nanos>` and the new copy put in its
-//! place. Old copies are deleted whenever nothing runs them any more: at each install (one in use stays
-//! until the next). The same code runs on Unix only in tests.
+//! place. Old copies are deleted whenever nothing runs them any more: at each install and each start of the
+//! installed Nomo Desktop (one in use stays until the next). The same code runs on Unix only in tests.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -185,7 +185,7 @@ impl Staged {
     }
 
     /// Keep the new pair: write `stamp`, then delete every old copy nothing runs any more (one in use stays
-    /// until the next install).
+    /// until the next install or Nomo Desktop start).
     ///
     /// # Errors
     ///
@@ -347,8 +347,8 @@ pub const NOT_STARTED_ELEVATED: &str = "Nomo Desktop was not started: this termi
      Desktop (or, if this account always runs as administrator, set NOMO_ALLOW_ELEVATED=1).";
 
 /// Would this process start Nomo Desktop and the helper elevated, where a normal terminal could have started
-/// them unelevated, with no override? A normal `uninstall` can then neither see nor stop them. `writable`:
-/// HKLM\SOFTWARE opened for writing (only an elevated administrator, or SYSTEM, may; nothing is written).
+/// them unelevated, with no override? A normal `uninstall` can then neither see nor stop them. `elevated`: our
+/// own token is elevated (an administrator's full token, or SYSTEM's).
 /// `enable_lua`: the UAC policy (`Some(0)`: UAC off, every administrator always runs elevated, there is no
 /// normal terminal to ask for). `over_ssh`: an administrator signed in over SSH always gets an elevated token
 /// (the owner's test PC), so there is none there either. `allowed`: [`ALLOW_ELEVATED_VAR`], for the other
@@ -356,25 +356,25 @@ pub const NOT_STARTED_ELEVATED: &str = "Nomo Desktop was not started: this termi
 /// default: EC2, Azure, Windows Server) and Windows Remote Management (PowerShell remoting), which this probe cannot tell apart.
 #[cfg(any(windows, test))]
 pub fn refuses_elevated(
-    writable: bool,
+    elevated: bool,
     enable_lua: Option<u32>,
     over_ssh: bool,
     allowed: bool,
 ) -> bool {
-    writable && enable_lua != Some(0) && !over_ssh && !allowed
+    elevated && enable_lua != Some(0) && !over_ssh && !allowed
 }
 
-/// [`refuses_elevated`] on this computer, with no `unsafe` (RUST-STYLE 4) and no shell: two registry opens
-/// through winreg, which never write. Setup refuses then; `reset` and `pair` start no Nomo Desktop.
+/// [`refuses_elevated`] on this computer, with no shell: our own token's elevation (`base::procs`, the audited
+/// token read, which opens nothing) and one read-only registry open through winreg for the UAC policy. Never a
+/// write-access open of `HKLM\SOFTWARE` (the probe before the AV audit of 2026-12-12: behaviour engines score it,
+/// and it ran at every setup, pair, reset, desktop update and daily update check). A token that cannot be read
+/// counts as not elevated, as a refused open did. Setup refuses then; `reset` and `pair` start no Nomo Desktop.
 #[cfg(windows)]
 pub fn starts_elevated(env: &impl crate::base::paths::EnvLookup) -> bool {
     use winreg::RegKey;
-    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE};
-    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let writable = hklm
-        .open_subkey_with_flags("SOFTWARE", KEY_SET_VALUE)
-        .is_ok();
-    let enable_lua = hklm
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE};
+    let elevated = crate::base::procs::own_token_elevated().unwrap_or(false);
+    let enable_lua = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
             KEY_QUERY_VALUE,
@@ -383,7 +383,7 @@ pub fn starts_elevated(env: &impl crate::base::paths::EnvLookup) -> bool {
         .ok();
     let over_ssh = env("SSH_CONNECTION").is_some() || env("SSH_CLIENT").is_some();
     let allowed = env(ALLOW_ELEVATED_VAR).as_deref() == Some("1");
-    refuses_elevated(writable, enable_lua, over_ssh, allowed)
+    refuses_elevated(elevated, enable_lua, over_ssh, allowed)
 }
 
 /// Nothing runs elevated off Windows in this sense (the companion is started there by the app or `launchd`).
@@ -505,10 +505,12 @@ fn recently_written(entry: &std::fs::DirEntry) -> bool {
 }
 
 /// Delete every renamed-aside copy of ours in `dir` ([`is_ours`]: never a file of the user's that merely has
-/// such a suffix). One that still runs cannot be deleted on Windows and is left for the next install.
-// ponytail: an old copy in use waits for the next install (a few MB on disk); a prune at companion start is
-// the upgrade if that ever matters.
-fn prune_old_copies(dir: &Path) {
+/// such a suffix). Runs at each install and when the installed Nomo Desktop starts
+/// (`update::prune_old_copies_at_start`): the
+/// install's own prune comes moments after the rename, while the old pair still runs from its copies, so those
+/// go at the companion's next start. One that still runs cannot be deleted on Windows; the failure is silent and
+/// the copy waits for the next start or install. Never a delete-at-reboot (`MoveFileEx`): one plain `read_dir`.
+pub(super) fn prune_old_copies(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };

@@ -78,7 +78,10 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   on every path), each with its `SAFETY` argument, every write into a local whose exact size is passed, every
   answer decoded by safe code that checks each offset against the bytes written. sysinfo answered a one-pid
   question with a snapshot of every process and split command lines with shell32, about 12 ms of a 20 ms hook
-  on a runner; the whole table still comes from sysinfo. `supply_chain.rs` pins each place's block count.
+  on a runner; the whole table still comes from sysinfo. The same module holds one more opt-in (the AV audit of
+  2026-12-12): `fn own_token_elevated`, one block, `GetTokenInformation(TokenElevation)` on our own token's
+  pseudo-handle, which replaced a write-access open of `HKLM\SOFTWARE` as the elevation probe (behaviour engines
+  score that open). `supply_chain.rs` pins each place's block count.
   Nowhere else, ever.
 - **No clever macros, trait gymnastics or generic layers with one user.** Boring and obvious wins.
 

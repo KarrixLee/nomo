@@ -22,6 +22,8 @@ mod windows;
 mod windows_cmdline;
 #[cfg(windows)]
 mod windows_direct;
+#[cfg(windows)]
+pub(crate) use windows_direct::own_token_elevated;
 
 #[cfg(target_os = "linux")]
 use linux as platform;

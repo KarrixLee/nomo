@@ -476,6 +476,16 @@ pub fn install_lock(paths: &StatePaths) -> io::Result<InstallLock> {
     }
 }
 
+/// At the installed Nomo Desktop's start: delete the copies the last install renamed aside
+/// ([`install::prune_old_copies`]; that install's own prune ran while the old pair still ran from them). Only
+/// under [`install_lock`], so never in the middle of an install, whose roll-back needs its `.old` copies (an update
+/// starts the new Nomo Desktop before it commits): one that holds the lock prunes at its own commit.
+pub fn prune_old_copies_at_start(paths: &StatePaths, dir: &Path) {
+    if let Ok(_lock) = install_lock(paths) {
+        install::prune_old_copies(dir);
+    }
+}
+
 /// How a `desktop-update` run ended, for its trace line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -1187,6 +1197,42 @@ mod tests {
             std::fs::read_to_string(Installed::at(&dir).engine).unwrap(),
             "engine new"
         );
+    }
+
+    /// AV audit item 6: the installed Nomo Desktop's start deletes the renamed-aside copies of ours, never a file of
+    /// the user's with the same suffix, and nothing at all while an install holds `setup.lock` (its roll-back needs
+    /// them).
+    #[test]
+    fn the_companion_start_prunes_old_copies_only_between_installs() {
+        let tmp = TestDir::new("update-start-prune");
+        let paths = StatePaths::at(tmp.path().join("state"));
+        std::fs::create_dir_all(paths.root()).unwrap();
+        let dir = tmp.path().join("install");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = std::env::consts::EXE_SUFFIX;
+        let old = [
+            dir.join(format!("nomo{exe}.old-41-7")),
+            dir.join(format!("nomo-desktop{exe}.old-41-8")),
+        ];
+        let theirs = [
+            dir.join(format!("notes{exe}.old-41-7")),
+            dir.join("report.old-draft"),
+            dir.join(format!("nomo{exe}")),
+        ];
+        for file in old.iter().chain(&theirs) {
+            write(file, "x");
+        }
+        let held = install_lock(&paths).unwrap();
+        prune_old_copies_at_start(&paths, &dir);
+        assert!(old.iter().all(|f| f.exists()), "an install is running");
+        drop(held);
+        prune_old_copies_at_start(&paths, &dir);
+        for file in &old {
+            assert!(!file.exists(), "{} is an old copy", file.display());
+        }
+        for file in &theirs {
+            assert!(file.exists(), "{} stays", file.display());
+        }
     }
 
     /// A newer version in the folder is never touched, nor the same version under another build stamp in a
