@@ -16,7 +16,7 @@ use crate::hook::HookInput;
 /// Claude Code tool names → the phone's sub-status key (`claudeToolDetail`).
 pub fn tool_detail(tool_name: &str) -> Option<&'static str> {
     Some(match tool_name {
-        "Bash" => "running",
+        "Bash" | "PowerShell" => "running",
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => "editing",
         "Read" => "reading",
         "Grep" | "Glob" => "searching",
@@ -103,14 +103,9 @@ fn has_tool_result_for(row: &serde_json::Value, id: &str) -> bool {
 /// the user answers, so the check is exact. A byte-sliced line fails to parse and is skipped. The ONE
 /// classifier shared by the hold's local-answer watch and the helper's dropped-PreToolUse backstop.
 pub fn tail_pending_approval(tail: &str) -> bool {
-    let rows: Vec<serde_json::Value> = tail
-        .split('\n')
-        .filter(|line| !crate::base::jsstr::js_trim(line).is_empty())
-        .filter(|line| line.contains("tool_use") || line.contains("tool_result"))
-        .filter_map(crate::base::json::parse_object)
-        .filter(|row| row.get("isSidechain") != Some(&serde_json::Value::Bool(true)))
-        .map(serde_json::Value::Object)
-        .collect();
+    let rows = tool_rows(tail, |line| {
+        line.contains("tool_use") || line.contains("tool_result")
+    });
     let Some(last) = rows
         .iter()
         .rposition(|r| r.get("type").and_then(serde_json::Value::as_str) == Some("assistant"))
@@ -125,6 +120,57 @@ pub fn tail_pending_approval(tail: &str) -> bool {
         .unwrap_or_default()
         .iter()
         .any(|r| has_tool_result_for(r, id))
+}
+
+/// The main thread's transcript rows among `tail`'s lines that pass `keep` (a cheap text pre-filter run
+/// before any parse). A byte-sliced first line fails to parse and is skipped; sidechain rows are dropped.
+fn tool_rows(tail: &str, keep: impl Fn(&str) -> bool) -> Vec<serde_json::Value> {
+    tail.split('\n')
+        .filter(|line| !crate::base::jsstr::js_trim(line).is_empty() && keep(line))
+        .filter_map(crate::base::json::parse_object)
+        .filter(|row| row.get("isSidechain") != Some(&serde_json::Value::Bool(true)))
+        .map(serde_json::Value::Object)
+        .collect()
+}
+
+/// The id of the `tool_use` a permission prompt is about, while it is still waiting: the LAST main-thread
+/// `tool_use` named `tool_name` whose input equals the hook's `tool_input` (key order aside), provided no
+/// `tool_result` answers it yet. `None` when the tail holds no such call, its row was cut by the tail, or
+/// it already has a result: the caller then never treats a result as an answer to THIS prompt.
+pub fn tail_pending_tool_use(
+    tail: &str,
+    tool_name: &str,
+    tool_input: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let rows = tool_rows(tail, |line| {
+        line.contains("tool_use") || line.contains("tool_result")
+    });
+    let id = rows.iter().rev().find_map(|row| {
+        if row.get("type").and_then(serde_json::Value::as_str) != Some("assistant") {
+            return None;
+        }
+        content_parts(row)?.iter().rev().find_map(|part| {
+            (part.get("type")?.as_str()? == "tool_use"
+                && part.get("name")?.as_str()? == tool_name
+                && part.get("input")?.as_object()? == tool_input)
+                .then(|| part.get("id")?.as_str().filter(|id| !id.is_empty()))
+                .flatten()
+        })
+    })?;
+    (!rows.iter().any(|r| has_tool_result_for(r, id))).then(|| id.to_owned())
+}
+
+/// Does the tail hold the user row carrying the `tool_result` for `id` (the tool ran, or the user refused
+/// it)? Only a `user` row counts: bookkeeping rows (API request copies, data-flow records) also quote ids.
+pub fn tail_has_tool_result(tail: &str, id: &str) -> bool {
+    tool_rows(tail, |line| {
+        line.contains(id) && line.contains("tool_result")
+    })
+    .iter()
+    .any(|r| {
+        r.get("type").and_then(serde_json::Value::as_str) == Some("user")
+            && has_tool_result_for(r, id)
+    })
 }
 
 #[cfg(test)]
@@ -145,6 +191,62 @@ mod pending_tests {
         assert!(!tail_pending_approval(&format!("{ask}\n{answer}")));
         assert!(!tail_pending_approval(&format!("{ask}\n{bash}")));
         assert!(!tail_pending_approval(""));
+    }
+
+    /// The Windows terminal-answer watch (`hold::local_answer::ToolResultProbe`): the prompt's own call is
+    /// found by name AND input, an earlier identical call that already ran is not it, a parallel call with
+    /// another input is not it, and only a `user` row's result answers it.
+    #[test]
+    fn a_prompt_finds_its_own_call_and_its_result() {
+        use super::{tail_has_tool_result, tail_pending_tool_use};
+        let input = crate::base::json::parse_object(
+            r#"{"description":"Create test.txt","command":"Set-Content test.txt hello"}"#,
+        )
+        .unwrap();
+        // The transcript's key order differs from the hook's: equality ignores it.
+        let call = |id: &str, cmd: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"PowerShell","input":{{"command":"{cmd}","description":"Create test.txt"}}}}]}}}}"#
+            )
+        };
+        let result = |id: &str| {
+            format!(
+                r#"{{"type":"user","message":{{"content":[{{"tool_use_id":"{id}","type":"tool_result","content":"ok"}}]}}}}"#
+            )
+        };
+        let mine = call("toolu_2", "Set-Content test.txt hello");
+        let other = call("toolu_3", "Remove-Item x");
+        let earlier = format!(
+            "{}\n{}",
+            call("toolu_1", "Set-Content test.txt hello"),
+            result("toolu_1")
+        );
+        let tail = format!("{earlier}\n{mine}\n{other}\n");
+        assert_eq!(
+            tail_pending_tool_use(&tail, "PowerShell", &input).as_deref(),
+            Some("toolu_2")
+        );
+        assert_eq!(
+            tail_pending_tool_use(&tail, "Bash", &input),
+            None,
+            "name must match"
+        );
+        assert_eq!(
+            tail_pending_tool_use(&earlier, "PowerShell", &input),
+            None,
+            "a call that already ran is never the pending one"
+        );
+        assert!(!tail_has_tool_result(&tail, "toolu_2"));
+        assert!(!tail_has_tool_result(
+            &format!("{tail}{}", result("toolu_3")),
+            "toolu_2"
+        ));
+        let quoted = r#"{"type":"data-flow-records","records":[{"tool_use_id":"toolu_2","type":"tool_result"}]}"#;
+        assert!(!tail_has_tool_result(&format!("{tail}{quoted}"), "toolu_2"));
+        assert!(tail_has_tool_result(
+            &format!("{tail}{}", result("toolu_2")),
+            "toolu_2"
+        ));
     }
 }
 

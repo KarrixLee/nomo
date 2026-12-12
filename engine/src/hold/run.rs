@@ -60,7 +60,7 @@ use super::emit::{
     stop_deny_line,
 };
 use super::grant::claude_grant_text;
-use super::local_answer::LocalAnswerProbe;
+use super::local_answer::{LocalAnswerProbe, ToolResultProbe};
 use super::loopback::LoopbackPoller;
 use super::poll::{
     FRESH_SESSION_MS, HoldWaits, MAX_CONSECUTIVE_MISSES, MAX_DEFINITIVE_POLL_FAILURES,
@@ -959,6 +959,12 @@ impl<'h, 'c> Hold<'h, 'c> {
         let waits = HoldWaits::from_scale(env.seams.hold_scale);
 
         // ---- first contact ---------------------------------------------------------------------------
+        // Armed BEFORE the card goes up: a quick Yes in the terminal can run the tool before round 1.
+        let mut tool_result = ToolResultProbe::new(agent, tool_name, tool_input, transcript_path);
+        tool_result.arm();
+        if tool_result.armed() {
+            self.trace(&Trace::LocalAnswerWatch { seq: 0 });
+        }
         if let Some(gate) = &env.seams.hold_gate {
             wait_at_hold_gate(gate);
         }
@@ -1090,6 +1096,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                 tool_input,
                 suggestions.as_ref(),
                 transcript_path,
+                &mut tool_result,
                 waits,
             )
             .await;
@@ -1611,6 +1618,7 @@ impl<'h, 'c> Hold<'h, 'c> {
         tool_input: &JsonObject,
         suggestions: Option<&Value>,
         transcript_path: &str,
+        tool_result: &mut ToolResultProbe<'_>,
         waits: HoldWaits,
     ) -> Result<(), HoldError> {
         let agent = self.call.agent;
@@ -1644,10 +1652,19 @@ impl<'h, 'c> Hold<'h, 'c> {
                 return Ok(());
             }
             // ANSWERED AT THE MAC: before the poll, so the latch primes on round 1 and a worker outage can
-            // never keep a settled card on the phone. Nothing is printed; the card is withdrawn.
-            if local.answered_at_the_mac() {
+            // never keep a settled card on the phone. Nothing is printed; the card is withdrawn. Any other
+            // tool: its own result in the transcript (Windows never ends this hook on a terminal answer).
+            let armed = tool_result.armed();
+            let ran = tool_result.answered_at_the_terminal();
+            if !armed && tool_result.armed() {
+                self.trace(&Trace::LocalAnswerWatch { seq });
+            }
+            if ran || local.answered_at_the_mac() {
                 fin.settle = Settle::Working;
-                self.trace(&Trace::LocalAnswer { seq });
+                self.trace(&Trace::LocalAnswer {
+                    seq,
+                    via: ran.then_some("tool-result"),
+                });
                 self.exit(Exit::reason("local-answer"));
                 self.withdraw_card(
                     g,

@@ -462,7 +462,7 @@ pub fn assemble(input: &CardInput<'_>) -> Result<AssembledCard, JsonError> {
     if fitted.detail.is_empty()
         && !raw_detail.is_empty()
         && summary != tool_name
-        && matches!(tool_name, "Bash" | "shell" | "local_shell")
+        && is_shell_tool(tool_name)
     {
         card.summary = Cow::Borrowed(tool_name);
         // As TypeScript: refitted with no questions and no diff tail (a shell tool has neither).
@@ -507,8 +507,10 @@ fn truncate_utf16(s: &str, n: usize) -> Cow<'_, str> {
     }
 }
 
-fn is_shell_tool(tool: &str) -> bool {
-    matches!(tool, "Bash" | "shell" | "local_shell")
+/// A tool whose input is `{command, description?}`: Claude Code's `Bash` and `PowerShell` (its native shell
+/// on Windows, same fields as Bash), Codex's `shell` and `local_shell`.
+pub(super) fn is_shell_tool(tool: &str) -> bool {
+    matches!(tool, "Bash" | "PowerShell" | "shell" | "local_shell")
 }
 
 /// `/^mcp__(.+?)__(.+)$/`: the server is the shortest non-empty run before a `__` that still leaves a
@@ -562,7 +564,7 @@ pub fn build_permission_summary(tool_name: &str, tool_input: &JsonObject) -> Str
     match tool_name {
         // Claude's own description leads (it is what the terminal headlines); Codex sends none, so the
         // first command line it is. Capped in code points so an emoji is never split.
-        "Bash" | "shell" | "local_shell" => {
+        t if is_shell_tool(t) => {
             if let Some(desc) = s("description") {
                 return cap_wire_text(desc, 80).into_owned();
             }
@@ -703,6 +705,21 @@ mod tests {
             "List"
         );
         assert_eq!(build_permission_summary("Bash", &ti("{}")), "Bash");
+        // Windows device pass 2026-12-12: Claude Code's PowerShell tool showed only its own name.
+        assert_eq!(
+            build_permission_summary(
+                "PowerShell",
+                &ti(r#"{"command":"Set-Content test.txt hello\nGet-Item test.txt"}"#)
+            ),
+            "Set-Content test.txt hello"
+        );
+        assert_eq!(
+            build_permission_summary(
+                "PowerShell",
+                &ti(r#"{"command":"Set-Content test.txt hello","description":"Create test.txt"}"#)
+            ),
+            "Create test.txt"
+        );
         assert_eq!(
             build_permission_summary("WebFetch", &ti(r#"{"url":"https://Example.COM:8443/x"}"#)),
             "example.com:8443"
@@ -1022,7 +1039,7 @@ mod tests {
         let ti = |j: &str| parse_object(j).unwrap();
         let detail = |tool: &str, j: &str| build_permission_detail(tool, &ti(j), None).into_owned();
         let multi = r#"{"command":"cd proj\nbun test\necho done"}"#;
-        for shell in ["Bash", "shell", "local_shell"] {
+        for shell in ["Bash", "PowerShell", "shell", "local_shell"] {
             assert_eq!(
                 detail(shell, multi),
                 "cd proj\nbun test\necho done",

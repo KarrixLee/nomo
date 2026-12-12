@@ -15,8 +15,9 @@
 use std::path::PathBuf;
 
 use crate::agents::Agent;
-use crate::agents::claude::tail_pending_approval;
+use crate::agents::claude::{tail_has_tool_result, tail_pending_approval, tail_pending_tool_use};
 use crate::base::fsx;
+use crate::base::json::JsonObject;
 
 /// Transcript tail read per round: the answer is at the END of the file by construction.
 pub const LOCAL_ANSWER_TAIL_BYTES: usize = 64_000;
@@ -31,7 +32,7 @@ pub struct LocalAnswerProbe {
 
 impl LocalAnswerProbe {
     pub fn new(agent: Agent, tool_name: &str, transcript_path: &str) -> Self {
-        let racing = matches!(tool_name, "AskUserQuestion" | "ExitPlanMode");
+        let racing = is_racing_tool(tool_name);
         Self {
             transcript: (agent == Agent::Claude && racing && !transcript_path.is_empty())
                 .then(|| PathBuf::from(transcript_path)),
@@ -52,6 +53,83 @@ impl LocalAnswerProbe {
             return false;
         }
         self.saw_pending
+    }
+}
+
+/// The two tools whose picker Claude Code renders itself: [`LocalAnswerProbe`] watches them.
+fn is_racing_tool(tool_name: &str) -> bool {
+    matches!(tool_name, "AskUserQuestion" | "ExitPlanMode")
+}
+
+/// The terminal-answer watch for every OTHER Claude tool: its own `tool_result` in the transcript.
+///
+/// WHY (Windows device pass, 2026-12-12): on macOS Claude Code ends a waiting `PermissionRequest` hook with
+/// SIGTERM when the user answers in the terminal, and the hold withdraws its card at once. On Windows it does
+/// not end it at all: a `PowerShell` hold answered Yes in the terminal kept polling for 60 s (17 rounds) and
+/// left only on the worker's `superseded` at turn end, while the phone kept a live Deny. No signal, no stdin
+/// and no parent change reaches the hook there, so the one evidence left is the transcript: Claude Code
+/// writes the call's `tool_result` once the tool ran (Yes) or was refused (No).
+///
+/// THE SAME FAIL-SAFE DIRECTION as [`LocalAnswerProbe`]: the probe first has to SEE this prompt's own call
+/// waiting (same name, same input, no result: [`tail_pending_tool_use`]), and only that call's result
+/// releases it. A call it cannot find (a subagent's, whose rows live in another file; one cut by the tail;
+/// an input Claude Code rewrote for the hook) leaves it silent forever, which is what every hold did before.
+#[derive(Debug)]
+pub struct ToolResultProbe<'t> {
+    /// `None` = disabled (not Claude, a racing tool, or no transcript).
+    transcript: Option<PathBuf>,
+    tool_name: &'t str,
+    tool_input: &'t JsonObject,
+    /// The waiting call's id, once seen.
+    tool_use_id: Option<String>,
+}
+
+impl<'t> ToolResultProbe<'t> {
+    pub fn new(
+        agent: Agent,
+        tool_name: &'t str,
+        tool_input: &'t JsonObject,
+        transcript_path: &str,
+    ) -> Self {
+        let watched =
+            agent == Agent::Claude && !is_racing_tool(tool_name) && !transcript_path.is_empty();
+        Self {
+            transcript: watched.then(|| PathBuf::from(transcript_path)),
+            tool_name,
+            tool_input,
+            tool_use_id: None,
+        }
+    }
+
+    /// Has this prompt's own call been seen waiting (the watch is armed)?
+    pub fn armed(&self) -> bool {
+        self.tool_use_id.is_some()
+    }
+
+    /// Look for this prompt's call waiting, until it is found. Called once before the card goes up too: a
+    /// quick Yes in the terminal can run the tool before the first poll round, and a call first seen WITH its
+    /// result is never taken as this prompt's (it may be an earlier identical one).
+    pub fn arm(&mut self) {
+        if self.tool_use_id.is_none()
+            && let Some(tail) = self.tail()
+        {
+            self.tool_use_id = tail_pending_tool_use(&tail, self.tool_name, self.tool_input);
+        }
+    }
+
+    /// One round: true once the call seen waiting has its result (an unarmed probe tries to arm instead).
+    pub fn answered_at_the_terminal(&mut self) -> bool {
+        let Some(id) = &self.tool_use_id else {
+            self.arm();
+            return false;
+        };
+        // A transcript we cannot read is not evidence of an answer.
+        self.tail()
+            .is_some_and(|tail| tail_has_tool_result(&tail, id))
+    }
+
+    fn tail(&self) -> Option<String> {
+        fsx::read_suffix(self.transcript.as_ref()?, LOCAL_ANSWER_TAIL_BYTES).ok()
     }
 }
 
@@ -90,6 +168,51 @@ mod tests {
             !probe.answered_at_the_mac(),
             "an unreadable transcript never releases"
         );
+    }
+
+    /// The Windows terminal answer (device pass 2026-12-12): a `PowerShell` prompt answered in the terminal
+    /// releases once its call's result lands, never before its call was seen waiting, and never for a racing
+    /// tool, another agent or no transcript. Runs on the engine-windows CI job like every unit test.
+    #[test]
+    fn a_tool_result_releases_a_call_seen_waiting() {
+        let dir = TestDir::new("tool-result");
+        let t = dir.path().join("t.jsonl");
+        let path = t.to_string_lossy().into_owned();
+        let input =
+            crate::base::json::parse_object(r#"{"command":"Set-Content test.txt hello"}"#).unwrap();
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_9","name":"PowerShell","input":{"command":"Set-Content test.txt hello"}}]}}"#;
+        let done = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_9","content":""}]}}"#;
+
+        // Already answered when the hold began: never armed, never fires.
+        std::fs::write(&t, format!("{call}\n{done}\n")).unwrap();
+        let mut probe = ToolResultProbe::new(Agent::Claude, "PowerShell", &input, &path);
+        assert!(!probe.answered_at_the_terminal());
+        assert!(!probe.armed());
+
+        std::fs::write(&t, format!("{call}\n")).unwrap();
+        let mut probe = ToolResultProbe::new(Agent::Claude, "PowerShell", &input, &path);
+        assert!(!probe.answered_at_the_terminal());
+        assert!(probe.armed());
+        assert!(!probe.answered_at_the_terminal(), "still waiting");
+        std::fs::remove_file(&t).unwrap();
+        assert!(
+            !probe.answered_at_the_terminal(),
+            "an unreadable transcript never releases"
+        );
+        std::fs::write(&t, format!("{call}\n{done}\n")).unwrap();
+        assert!(probe.answered_at_the_terminal());
+
+        for (agent, tool, p) in [
+            (Agent::Codex, "PowerShell", path.as_str()),
+            (Agent::Claude, "AskUserQuestion", path.as_str()),
+            (Agent::Claude, "PowerShell", ""),
+        ] {
+            let mut off = ToolResultProbe::new(agent, tool, &input, p);
+            assert!(
+                !off.answered_at_the_terminal() && !off.armed(),
+                "{agent:?} {tool}"
+            );
+        }
     }
 
     /// `spec/vectors/ledger-decision-local-answer.json`: `localAnswerProbe` call by call. The vector's
