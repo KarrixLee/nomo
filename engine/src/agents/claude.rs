@@ -133,10 +133,12 @@ fn tool_rows(tail: &str, keep: impl Fn(&str) -> bool) -> Vec<serde_json::Value> 
         .collect()
 }
 
-/// The id of the `tool_use` a permission prompt is about, while it is still waiting: the LAST main-thread
-/// `tool_use` named `tool_name` whose input equals the hook's `tool_input` (key order aside), provided no
-/// `tool_result` answers it yet. `None` when the tail holds no such call, its row was cut by the tail, or
-/// it already has a result: the caller then never treats a result as an answer to THIS prompt.
+/// The id of the `tool_use` a permission prompt is about, while it is still waiting: THE ONE main-thread
+/// `tool_use` named `tool_name` whose input equals the hook's `tool_input` (key order aside) and that no
+/// `tool_result` answers yet. `None` when the tail holds no such call, its row was cut by the tail, or MORE
+/// THAN ONE is waiting: identical calls in parallel (3-4 identical screenshot calls at once are real) cannot
+/// be told apart, and arming on the wrong one would let Allow on one card withdraw another's live card. The
+/// caller then never treats a result as an answer to THIS prompt.
 pub fn tail_pending_tool_use(
     tail: &str,
     tool_name: &str,
@@ -145,19 +147,21 @@ pub fn tail_pending_tool_use(
     let rows = tool_rows(tail, |line| {
         line.contains("tool_use") || line.contains("tool_result")
     });
-    let id = rows.iter().rev().find_map(|row| {
-        if row.get("type").and_then(serde_json::Value::as_str) != Some("assistant") {
-            return None;
-        }
-        content_parts(row)?.iter().rev().find_map(|part| {
+    let mut waiting = rows
+        .iter()
+        .filter(|row| row.get("type").and_then(serde_json::Value::as_str) == Some("assistant"))
+        .filter_map(content_parts)
+        .flatten()
+        .filter_map(|part| {
             (part.get("type")?.as_str()? == "tool_use"
                 && part.get("name")?.as_str()? == tool_name
                 && part.get("input")?.as_object()? == tool_input)
                 .then(|| part.get("id")?.as_str().filter(|id| !id.is_empty()))
                 .flatten()
         })
-    })?;
-    (!rows.iter().any(|r| has_tool_result_for(r, id))).then(|| id.to_owned())
+        .filter(|id| !rows.iter().any(|r| has_tool_result_for(r, id)));
+    let id = waiting.next()?;
+    waiting.next().is_none().then(|| id.to_owned())
 }
 
 /// Does the tail hold the user row carrying the `tool_result` for `id` (the tool ran, or the user refused
@@ -235,6 +239,20 @@ mod pending_tests {
             tail_pending_tool_use(&earlier, "PowerShell", &input),
             None,
             "a call that already ran is never the pending one"
+        );
+        // Two identical calls waiting at once (parallel screenshots): which prompt is whose is unknowable, so
+        // neither arms; once one has its result, the other is the only one left.
+        let twin = call("toolu_4", "Set-Content test.txt hello");
+        let twins = format!("{tail}{twin}\n");
+        assert_eq!(tail_pending_tool_use(&twins, "PowerShell", &input), None);
+        assert_eq!(
+            tail_pending_tool_use(
+                &format!("{twins}{}\n", result("toolu_2")),
+                "PowerShell",
+                &input
+            )
+            .as_deref(),
+            Some("toolu_4")
         );
         assert!(!tail_has_tool_result(&tail, "toolu_2"));
         assert!(!tail_has_tool_result(
