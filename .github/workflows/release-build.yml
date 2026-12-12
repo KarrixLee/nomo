@@ -141,13 +141,16 @@ jobs:
           tools/check-windows-imports.sh --desktop "$d"
           # NOM-341: the app icon (engine/build.rs links it in), for Explorer, the Start menu and Task Manager.
           readobj="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-readobj"
-          "$readobj" --coff-resources "$d" | grep -q GROUP_ICON || { echo "$d has no icon resource (engine/build.rs)" >&2; exit 1; }
+          # Each dump read once into a variable, then searched: `readobj | grep -q` could fail under pipefail when
+          # grep exits at its first match and readobj gets a broken pipe.
+          res_d=$("$readobj" --coff-resources "$d")
+          res_f=$("$readobj" --coff-resources "$f")
+          grep -q GROUP_ICON <<<"$res_d" || { echo "$d has no icon resource (engine/build.rs)" >&2; exit 1; }
           # The AV audit (2026-12-12): both carry a version resource (publisher, product, description), and the engine
           # its asInvoker manifest (engine/build.rs link_resources; tests/supply_chain.rs reads them back byte for byte).
-          for x in "$f" "$d"; do
-            "$readobj" --coff-resources "$x" | grep -q 'VERSIONINFO (ID 16)' || { echo "$x has no version resource (engine/build.rs)" >&2; exit 1; }
-          done
-          "$readobj" --coff-resources "$f" | grep -q 'MANIFEST (ID 24)' || { echo "$f has no manifest (engine/build.rs)" >&2; exit 1; }
+          grep -q 'VERSIONINFO (ID 16)' <<<"$res_d" || { echo "$d has no version resource (engine/build.rs)" >&2; exit 1; }
+          grep -q 'VERSIONINFO (ID 16)' <<<"$res_f" || { echo "$f has no version resource (engine/build.rs)" >&2; exit 1; }
+          grep -q 'MANIFEST (ID 24)' <<<"$res_f" || { echo "$f has no manifest (engine/build.rs)" >&2; exit 1; }
           (cd out-desktop && sha256sum nomo-desktop-windows-x86_64.exe >nomo-desktop-windows-x86_64.exe.sha256 && cat nomo-desktop-windows-x86_64.exe.sha256)
       # NOM-371: Nomo Desktop links no AWS-LC. Its update schedule only spawns `nomo update`; when it called the
       # on-curve key check, AWS-LC's whole key parser came along (+662 KB). AWS-LC is linked statically, so the

@@ -332,7 +332,7 @@ fn link_resources(manifest_dir: &str, out_dir: &str) {
 /// `nomo.exe`'s application manifest (the AV audit of 2026-12-12): it runs as its caller (`asInvoker`: never a UAC
 /// prompt, never the installer-detection heuristic that elevates unmanifested setup-like programs) and targets
 /// Windows 10 and 11 (the version the loader flag above needs anyway), so Windows applies no compatibility shims.
-/// Nomo Desktop's says the same through link.exe (`/MANIFEST:EMBED` adds the `asInvoker` part).
+/// Nomo Desktop's has the same `asInvoker` through link.exe (`/MANIFEST:EMBED` adds it), and no `supportedOS`.
 pub const ENGINE_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
