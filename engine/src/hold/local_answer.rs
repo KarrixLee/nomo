@@ -131,7 +131,44 @@ impl<'t> ToolResultProbe<'t> {
     fn tail(&self) -> Option<String> {
         fsx::read_suffix(self.transcript.as_ref()?, LOCAL_ANSWER_TAIL_BYTES).ok()
     }
+
+    /// Resolves once the armed call's result has landed, checked every [`TOOL_RESULT_TICK`] between poll
+    /// rounds so the card leaves within ~0.5 s of the tool's end, not a whole ~3.4 s round. COST per tick: one
+    /// `stat` of the transcript; the 64 KB tail is read on a round's first tick and then only when its size or
+    /// mtime moved (Claude Code appends little while a prompt waits), and only lines naming this call's id are
+    /// parsed. Never resolves while
+    /// unarmed or disabled: the round's own check arms it.
+    pub async fn result_landed(&self) {
+        let (Some(path), Some(id)) = (&self.transcript, &self.tool_use_id) else {
+            return std::future::pending().await;
+        };
+        let stamp = || {
+            std::fs::metadata(path)
+                .ok()
+                .map(|m| (m.len(), m.modified().ok()))
+        };
+        // The first tick always reads: a result landing between the round's own check and here moved nothing
+        // a stamp taken now could see.
+        let mut seen = None;
+        loop {
+            tokio::time::sleep(TOOL_RESULT_TICK).await;
+            let now = stamp();
+            if now.is_some() && now == seen {
+                continue;
+            }
+            seen = now;
+            if self
+                .tail()
+                .is_some_and(|tail| tail_has_tool_result(&tail, id))
+            {
+                return;
+            }
+        }
+    }
 }
+
+/// How often [`ToolResultProbe::result_landed`] looks at the transcript between poll rounds.
+pub const TOOL_RESULT_TICK: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[cfg(test)]
 mod tests {
@@ -213,6 +250,52 @@ mod tests {
                 "{agent:?} {tool}"
             );
         }
+    }
+
+    /// Between poll rounds the armed probe wakes the wait within a tick of the result landing; an unarmed one
+    /// never does (the round's own check arms it first).
+    #[test]
+    fn a_landed_result_wakes_the_wait_between_rounds() {
+        use std::time::{Duration, Instant};
+        let dir = TestDir::new("tool-result-tick");
+        let t = dir.path().join("t.jsonl");
+        let path = t.to_string_lossy().into_owned();
+        let input =
+            crate::base::json::parse_object(r#"{"command":"Set-Content test.txt hello"}"#).unwrap();
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_9","name":"PowerShell","input":{"command":"Set-Content test.txt hello"}}]}}"#;
+        let done = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_9","content":""}]}}"#;
+        std::fs::write(&t, format!("{call}\n")).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+
+        let unarmed = ToolResultProbe::new(Agent::Claude, "PowerShell", &input, &path);
+        let waited = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_millis(700), unarmed.result_landed()).await
+        });
+        assert!(waited.is_err(), "an unarmed probe never wakes the wait");
+
+        let mut probe = ToolResultProbe::new(Agent::Claude, "PowerShell", &input, &path);
+        probe.arm();
+        assert!(probe.armed());
+        let started = Instant::now();
+        runtime.block_on(async {
+            let write = async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                std::fs::write(&t, format!("{call}\n{done}\n")).unwrap();
+            };
+            let (landed, ()) = tokio::join!(
+                tokio::time::timeout(Duration::from_secs(5), probe.result_landed()),
+                write
+            );
+            assert!(landed.is_ok(), "the landed result woke the wait");
+        });
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// `spec/vectors/ledger-decision-local-answer.json`: `localAnswerProbe` call by call. The vector's

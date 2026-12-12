@@ -381,6 +381,22 @@ fn permission_entry(agent: Agent, args: impl Iterator<Item = OsString>) -> i32 {
 /// reads cannot hang the hook (TypeScript's unref'd 1000 ms timer).
 fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
     use crate::hold::run::{HoldCall, HoldEnv, Stdin, run_hold, trace_exit_event};
+    // WINDOWS: no signal reaches a Claude hold there (NOM-328), so a Claude Code that dies (its window closed)
+    // would leave the card live for good. Claude Code is the hook's direct parent (exec form, no shell between:
+    // device pass 2026-12-12), so its death is the hold's `abandoned`, as SIGTERM/SIGHUP are on Unix. Pinned by
+    // pid AND start time, so a reused pid never keeps the hold open. Unix keeps HD-62: the signal path.
+    #[cfg(windows)]
+    let parent_at_start = (agent == Agent::Claude).then(crate::base::procs::ParentAtStart::read);
+    #[cfg(windows)]
+    let mut parent_gone = || {
+        parent_at_start
+            .as_ref()
+            .is_some_and(crate::base::procs::ParentAtStart::gone)
+    };
+    #[cfg(windows)]
+    let abandoned: Option<&mut dyn FnMut() -> bool> = Some(&mut parent_gone);
+    #[cfg(unix)]
+    let abandoned: Option<&mut dyn FnMut() -> bool> = None;
     let seams = Seams::from_env(&process_env);
     let clock = seams.clock;
     let mut writer: Option<(std::time::Instant, std::sync::mpsc::Receiver<()>)> = None;
@@ -414,7 +430,7 @@ fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
             delegate: &mut delegate,
             emit: &mut emit,
             deadline_at: None,
-            abandoned: None,
+            abandoned,
             stop: None,
             grant: None,
             detail: None,
@@ -754,10 +770,11 @@ mod tests {
     }
 
     /// HD-45 / HD-62 (structural): the ONE place Claude and Codex holds are built (`hold_entry`, behind
-    /// `cc-permission` / `codex-permission`) passes no deadline, no `abandoned` probe (so no parent-death
-    /// exit) and no phone-Stop probe: such a hold ends only by an answer, a terminal record, a give-up
-    /// rule, a local answer or the process's death. The poll loop's behaviour with these unset is
-    /// `hold::run::tests::a_claude_or_codex_hold_polls_until_terminal`.
+    /// `cc-permission` / `codex-permission`) passes no deadline, no `abandoned` probe on Unix (so no
+    /// parent-death exit there: the signal path covers it) and no phone-Stop probe: such a hold ends only by
+    /// an answer, a terminal record, a give-up rule, a local answer or the process's death. On Windows a
+    /// Claude hold's `abandoned` is its parent's death (no signals there). The poll loop's behaviour with these
+    /// unset is `hold::run::tests::a_claude_or_codex_hold_polls_until_terminal`.
     #[test]
     fn claude_codex_holds_are_uncapped() {
         let source = include_str!("cli.rs");
@@ -767,7 +784,13 @@ mod tests {
         let start = source.find("\nfn hold_entry(").unwrap();
         let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
         assert_eq!(body.matches("run_hold(").count(), 1);
-        for field in ["deadline_at: None,", "abandoned: None,", "stop: None,"] {
+        for field in [
+            "deadline_at: None,",
+            "#[cfg(unix)]\n    let abandoned: Option<&mut dyn FnMut() -> bool> = None;",
+            "(agent == Agent::Claude).then(crate::base::procs::ParentAtStart::read)",
+            "abandoned,\n",
+            "stop: None,",
+        ] {
             assert!(body.contains(field), "hold_entry must pass `{field}`");
         }
     }

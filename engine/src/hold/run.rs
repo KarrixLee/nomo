@@ -1807,8 +1807,14 @@ impl<'h, 'c> Hold<'h, 'c> {
                 }
             }
             // THE WORKER CADENCE IS THIS LINE: the LAN race can only cut the wait short, and a signal wakes it.
+            // A terminal answer's tool result cuts it short too (the next round's probe then exits on it).
             let pause = waits.interval + waits.jitter();
-            if let Some(lan) = loopback.wait(self.signals.sleep(pause)).await
+            let sleeping = async {
+                let mut sleep = std::pin::pin!(self.signals.sleep(pause));
+                let mut landed = std::pin::pin!(tool_result.result_landed());
+                race(&mut sleep, &mut landed).await;
+            };
+            if let Some(lan) = loopback.wait(sleeping).await
                 && self.apply_answer(g, fin, &lan, "lan", &req).await? == Applied::Done
             {
                 return Ok(());

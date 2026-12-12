@@ -61,6 +61,19 @@ impl Sandbox {
         self.command(nomo_file())
     }
 
+    /// `nomo <args>` started by `cmd.exe /d /c` (Windows): a parent the test can kill while `nomo` runs on,
+    /// as Claude Code dying leaves its hook. Same emptied environment as [`Sandbox::nomo`].
+    #[cfg(windows)]
+    pub fn nomo_under_cmd(&self, args: &str) -> Command {
+        use std::os::windows::process::CommandExt as _;
+        let root = process_env("SystemRoot").unwrap_or_else(|| "C:\\Windows".to_owned());
+        let mut cmd = self.command(&Path::new(&root).join("System32").join("cmd.exe"));
+        // cmd strips the outer quotes of `""<nomo>" <args>"`, leaving the quoted path and its arguments.
+        cmd.args(["/d", "/c"])
+            .raw_arg(format!("\"\"{}\" {args}\"", nomo_file().display()));
+        cmd
+    }
+
     /// Nomo Desktop (NOM-338), the same way.
     pub fn nomo_desktop(&self) -> Command {
         self.command(nomo_desktop_file())
