@@ -15,6 +15,7 @@ use crate::base::procs::{self, Pid};
 use crate::base::version::PluginVersion;
 use crate::hold::poll::RESOLVE_TIMEOUT;
 use crate::hook::guards::HOLD_MAX_AGE_MS;
+use crate::outbox::courier::ResolveState;
 use crate::session::SessionId;
 use crate::session::marker::{
     DECISION_HOLD_SUFFIX, HoldMarker, clear_decision_hold, parse_hold, read_decision_hold_text,
@@ -62,11 +63,11 @@ struct HoldPruneTrace {
     removed: usize,
 }
 
-/// `{requestId}`, the resolve body.
+/// `{requestId}`, the resolve body (the courier's resolve frames send it too).
 #[derive(Debug, Serialize)]
-struct ResolveBody<'a> {
+pub struct ResolveBody<'a> {
     #[serde(rename = "requestId")]
-    request_id: &'a str,
+    pub request_id: &'a str,
 }
 
 /// `{event:"hold-resolve", requestId, status | error}`: one dead holder's card resolve, as it went.
@@ -113,6 +114,14 @@ struct Dead<'a> {
     holder: Option<Pid>,
 }
 
+/// What became of a dead holder's card this sweep.
+enum Card {
+    /// The courier is resolving it: the marker waits.
+    Wait,
+    /// Resolved for good (true), or the resolve failed (false).
+    Resolved(bool),
+}
+
 /// Every future run to its end at once, the outputs in order (`futures::join_all`; that crate is not a
 /// dependency, and these few futures borrow the sweep's markers, so they cannot be spawned).
 async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
@@ -155,9 +164,15 @@ async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Out
 /// answered it: a resolve that fails (the old fire-and-forget lost one on the Windows PC, 2.5.8 test, Dec
 /// 2026, and the phone kept a live card the user then tapped) keeps the marker for the next sweeps ([`RESOLVE_TRIES`]).
 /// A resolve on an already-answered or unknown record is a worker no-op.
+///
+/// THE COURIER FIRST (`courier`, [`crate::outbox::courier::Courier::resolve_state`]): a hook killed right
+/// after a terminal answer left both its marker and a resolve frame. While the courier is sending that
+/// frame the marker waits for the next sweep (two resolves at once can both find the record pending and
+/// push the phone twice); once the worker answered it, the marker goes without a POST.
 pub async fn prune_stale_holds(
     env: &HelperEnv,
     config: Option<&Config>,
+    courier: &dyn Fn(&str) -> ResolveState,
     retries: &mut ResolveRetries,
     dir: &Path,
     names: &[String],
@@ -199,16 +214,28 @@ pub async fn prune_stale_holds(
     let resolved = join_all(dead.iter().map(|d| async move {
         let request_id = d.hold.as_ref().and_then(|h| h.request_id.get())?;
         let config = config?;
-        Some((request_id, resolve_card(env, config, request_id).await))
+        let card = match courier(request_id) {
+            ResolveState::Sending => Card::Wait,
+            ResolveState::Sent => Card::Resolved(true),
+            ResolveState::Idle => Card::Resolved(resolve_card(env, config, request_id).await),
+        };
+        Some((request_id, card))
     }))
     .await;
     let mut removed = 0;
     let mut owed = HashMap::new();
     for (d, resolved) in dead.iter().zip(resolved) {
-        if let Some((request_id, false)) = resolved
-            && retries.retry(request_id, &mut owed)
-        {
-            continue;
+        match resolved {
+            Some((request_id, Card::Wait)) => {
+                if let Some(tries) = retries.0.get(request_id) {
+                    owed.insert(request_id.to_owned(), *tries);
+                }
+                continue;
+            }
+            Some((request_id, Card::Resolved(false))) if retries.retry(request_id, &mut owed) => {
+                continue;
+            }
+            _ => {}
         }
         // The resolve was awaited: a hook of this session may have stamped a NEWER hold meanwhile, so a
         // marker with a holder is compare-and-cleared against that dead holder (NOM-265), never unlinked
@@ -290,6 +317,59 @@ mod tests {
         }
         assert_eq!(sweeps, usize::from(RESOLVE_TRIES));
         assert!(retries.0.is_empty(), "the given-up marker leaves no entry");
+    }
+
+    /// A killed hook's marker whose card the courier is resolving waits (no second resolve at the same
+    /// time); one the worker already answered for the courier goes without a POST. The relay is a closed
+    /// port: a POST here would fail, keep the marker and write a `hold-resolve` line.
+    #[cfg(unix)] // the helper test rig is Unix-only
+    #[test]
+    fn the_prune_leaves_a_card_the_courier_resolves_to_the_courier() {
+        let rig = crate::helper::run::test_rig::Rig::new("prune-courier");
+        let dir = rig.sessions();
+        let marker = |id: &str, request: &str| {
+            std::fs::write(
+                dir.join(format!("{id}{DECISION_HOLD_SUFFIX}")),
+                format!(r#"{{"blob":"x","at":1,"requestId":"{request}"}}"#),
+            )
+            .unwrap();
+        };
+        marker("s1", "SENT");
+        marker("s2", "SENDING");
+        let names: Vec<String> = ["s1", "s2"]
+            .iter()
+            .map(|id| format!("{id}{DECISION_HOLD_SUFFIX}"))
+            .collect();
+        let courier = |request_id: &str| match request_id {
+            "SENT" => ResolveState::Sent,
+            "SENDING" => ResolveState::Sending,
+            _ => ResolveState::Idle,
+        };
+        let mut retries = ResolveRetries::default();
+        let removed = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(prune_stale_holds(
+                &rig.env,
+                Some(&rig.config),
+                &courier,
+                &mut retries,
+                &dir,
+                &names,
+            ));
+        assert_eq!(removed, 1);
+        assert!(
+            !dir.join(&names[0]).exists(),
+            "answered: cleared without a POST"
+        );
+        assert!(
+            dir.join(&names[1]).exists(),
+            "being sent: left for the next sweep"
+        );
+        assert!(retries.0.is_empty());
+        let trace = std::fs::read_to_string(rig.env.paths.session_trace()).unwrap_or_default();
+        assert!(!trace.contains("hold-resolve"), "{trace}");
     }
 
     /// The dead holders' resolves run at once: N slow ones cost one wait, and the outputs keep their order.

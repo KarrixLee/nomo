@@ -14,6 +14,12 @@
 //!      buzz or the finish would be lost).
 //!
 //! Across sessions every session has its own line; sessions whose next frame is important start first.
+//!
+//! RESOLVE FRAMES (a card to retire, `outbox/resolve.rs`) belong to no session's line: each starts at once,
+//! ahead of every session frame. Two of one request (or one whose request is already on its way) are one
+//! resolve: the oldest goes, the rest are merged away. One older than [`OUTBOX_RESOLVE_EXPIRE_MS`] goes unsent.
+//! One this courier will not send (unpaired, another pairing) is not deleted while its hook may still take it
+//! back ([`OUTBOX_RESOLVE_TAKE_BACK_MS`]): to the hook a missing frame means the courier sent it.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -21,7 +27,7 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 
-use super::frame::OutboxFrame;
+use super::frame::{OutboxFrame, ResolveFrame};
 use crate::base::json::from_json_text;
 use crate::wire::envelope::{Op, Prio};
 
@@ -31,6 +37,12 @@ pub const OUTBOX_UNKNOWN_MAX_MS: i64 = 86_400_000;
 pub const OUTBOX_EXPIRE_MS: i64 = 600_000;
 /// A held `end` is retried for at most an hour after the hook wrote it.
 pub const OUTBOX_HELD_END_MAX_MS: i64 = 3_600_000;
+/// A resolve frame older than this is deleted unsent: the worker's own poll-liveness expiry (30 s) has
+/// retired the card by then, and a hook that lived resolved it directly long before.
+pub const OUTBOX_RESOLVE_EXPIRE_MS: i64 = 30_000;
+/// A resolve frame that will not be sent stays this long for its hook to take back: past the longest grace a
+/// hook waits (`Seams::MAX_RESOLVE_GRACE_MS`, 5 s).
+pub const OUTBOX_RESOLVE_TAKE_BACK_MS: i64 = 10_000;
 
 /// A frame this build sends, with the envelope's `ts` (the order key) read once.
 #[derive(Debug)]
@@ -61,6 +73,8 @@ impl Sendable {
 #[derive(Debug)]
 pub enum Content {
     Frame(Sendable),
+    /// A card to retire.
+    Resolve(ResolveFrame),
     /// It claims this build's format but is not a valid frame (`checkOutboxFrame`): never sent.
     Malformed,
     /// Another format (a newer helper may own it), or not JSON.
@@ -81,7 +95,23 @@ impl PlanEntry {
     pub fn sendable(&self) -> Option<&Sendable> {
         match &self.content {
             Content::Frame(s) => Some(s),
-            Content::Malformed | Content::Unknown => None,
+            Content::Resolve(_) | Content::Malformed | Content::Unknown => None,
+        }
+    }
+
+    /// How long the file may wait before it is deleted unsent.
+    fn max_age(&self) -> i64 {
+        match self.content {
+            Content::Resolve(_) => OUTBOX_RESOLVE_EXPIRE_MS,
+            _ if self.held => OUTBOX_HELD_END_MAX_MS,
+            _ => OUTBOX_EXPIRE_MS,
+        }
+    }
+
+    pub fn resolve(&self) -> Option<&ResolveFrame> {
+        match &self.content {
+            Content::Resolve(r) => Some(r),
+            Content::Frame(_) | Content::Malformed | Content::Unknown => None,
         }
     }
 }
@@ -127,6 +157,8 @@ impl DropReason {
 pub struct PlanInput<'a> {
     pub entries: &'a [Rc<PlanEntry>],
     pub in_flight: &'a [InFlight<'a>],
+    /// The request ids of the resolves on their way.
+    pub resolving: &'a [&'a str],
     /// The current pairing; `None` = unpaired.
     pub pairing_id: Option<&'a str>,
     pub now: i64,
@@ -137,6 +169,8 @@ pub struct PlanInput<'a> {
 /// `OutboxPlan`.
 #[derive(Debug)]
 pub struct OutboxPlan<'a> {
+    /// Resolve frames to start, before any frame, oldest first.
+    pub resolve: Vec<&'a Rc<PlanEntry>>,
     /// Frames to start, in start order.
     pub send: Vec<&'a Rc<PlanEntry>>,
     /// Frames to delete unsent, in decision order.
@@ -199,16 +233,66 @@ fn may_start(next: &Queued<'_>, flying: &[InFlight<'_>], retry_allowed: bool) ->
     next.frame.important() && !hard_end && !flying.iter().any(|f| f.important)
 }
 
+/// The resolves to start, oldest first: one per request, so a request already on its way, or seen just
+/// before, is merged away.
+fn plan_resolves<'a>(
+    mut resolves: Vec<(&'a Rc<PlanEntry>, &'a ResolveFrame)>,
+    resolving: &[&'a str],
+    drop: &mut Vec<(&'a Rc<PlanEntry>, DropReason)>,
+) -> Vec<&'a Rc<PlanEntry>> {
+    resolves.sort_by(|(a, _), (b, _)| {
+        a.written_at
+            .cmp(&b.written_at)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let mut ids: Vec<&str> = resolving.to_vec();
+    let mut start = Vec::new();
+    for (entry, r) in resolves {
+        if ids.contains(&r.request_id.as_str()) {
+            drop.push((entry, DropReason::Merged));
+        } else {
+            ids.push(&r.request_id);
+            start.push(entry);
+        }
+    }
+    start
+}
+
+/// A file of this build's format, before the sending rules.
+enum Triage {
+    Plan,
+    /// Not sent and not deleted: a resolve frame its hook may still take back.
+    Leave,
+    Drop(DropReason),
+}
+
+/// The pairing and expiry rules for one file (`frame_pairing`: the pairing it was written under).
+fn triage(entry: &PlanEntry, frame_pairing: &str, pairing: Option<&str>, age: i64) -> Triage {
+    let unsendable = match pairing {
+        None => Some(DropReason::Unpaired),
+        Some(pairing_id) if frame_pairing != pairing_id => Some(DropReason::Pairing),
+        Some(_) => None,
+    };
+    match unsendable {
+        Some(_) if entry.resolve().is_some() && age <= OUTBOX_RESOLVE_TAKE_BACK_MS => Triage::Leave,
+        Some(reason) => Triage::Drop(reason),
+        None if age > entry.max_age() => Triage::Drop(DropReason::Expired),
+        None => Triage::Plan,
+    }
+}
+
 /// `planOutbox`: decide, for one look at the folder, which frames to start and which to delete unsent.
 pub fn plan_outbox<'a>(input: &PlanInput<'a>) -> OutboxPlan<'a> {
     let now = input.now;
     let mut drop = Vec::new();
     // Insertion-ordered like the JavaScript `Map`: session order breaks start-order ties below.
     let mut by_session: IndexMap<&'a str, Vec<Queued<'a>>> = IndexMap::new();
+    let mut resolves: Vec<(&'a Rc<PlanEntry>, &'a ResolveFrame)> = Vec::new();
     for entry in input.entries {
         let age = now - entry.written_at;
-        let frame = match &entry.content {
-            Content::Frame(frame) => frame,
+        let frame_pairing = match &entry.content {
+            Content::Frame(frame) => frame.frame.pairing_id.as_str(),
+            Content::Resolve(r) => r.pairing_id.as_str(),
             // Malformed: ours but wrong — never sent, gone now. Unknown format: a newer helper may own
             // it; only an old one goes.
             Content::Malformed => {
@@ -222,28 +306,24 @@ pub fn plan_outbox<'a>(input: &PlanInput<'a>) -> OutboxPlan<'a> {
                 continue;
             }
         };
-        let Some(pairing_id) = input.pairing_id else {
-            drop.push((entry, DropReason::Unpaired));
-            continue;
-        };
-        if frame.frame.pairing_id != pairing_id {
-            drop.push((entry, DropReason::Pairing));
-            continue;
+        match triage(entry, frame_pairing, input.pairing_id, age) {
+            Triage::Plan => {}
+            Triage::Leave => continue,
+            Triage::Drop(reason) => {
+                drop.push((entry, reason));
+                continue;
+            }
         }
-        let max_age = if entry.held {
-            OUTBOX_HELD_END_MAX_MS
-        } else {
-            OUTBOX_EXPIRE_MS
-        };
-        if age > max_age {
-            drop.push((entry, DropReason::Expired));
-            continue;
+        match &entry.content {
+            Content::Frame(frame) => by_session
+                .entry(frame.frame.session_id.as_str())
+                .or_default()
+                .push(Queued { entry, frame }),
+            Content::Resolve(r) => resolves.push((entry, r)),
+            Content::Malformed | Content::Unknown => {}
         }
-        by_session
-            .entry(frame.frame.session_id.as_str())
-            .or_default()
-            .push(Queued { entry, frame });
     }
+    let resolve = plan_resolves(resolves, input.resolving, &mut drop);
     let mut flight_by_session: HashMap<&str, Vec<InFlight<'a>>> = HashMap::new();
     for f in input.in_flight {
         flight_by_session.entry(f.session_id).or_default().push(*f);
@@ -302,6 +382,7 @@ pub fn plan_outbox<'a>(input: &PlanInput<'a>) -> OutboxPlan<'a> {
             .then(a.entry.written_at.cmp(&b.entry.written_at))
     });
     OutboxPlan {
+        resolve,
         send: send.into_iter().map(|q| q.entry).collect(),
         drop,
         waiting,
@@ -367,6 +448,7 @@ mod tests {
             let plan = plan_outbox(&PlanInput {
                 entries: &entries,
                 in_flight: &in_flight,
+                resolving: &[],
                 pairing_id: input["pairingId"].as_str(),
                 now: input["now"].as_i64().unwrap(),
                 retry_allowed: input["retryAllowed"].as_bool().unwrap(),
@@ -396,6 +478,96 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 26);
+    }
+
+    /// Resolve frames: each starts at once, before the session frames and outside every session's line;
+    /// one request is one resolve (the oldest frame), and the pairing and expiry rules hold as for frames.
+    #[test]
+    fn resolves_start_at_once_and_one_request_is_one_resolve() {
+        const PAIRING: &str = "0123456789abcdef0123456789abcdef";
+        let now = 1_700_000_100_000_i64;
+        let resolve = |name: &str, request: &str, pairing: &str, written_at: i64| {
+            Rc::new(PlanEntry {
+                name: name.to_owned(),
+                written_at,
+                held: false,
+                content: Content::Resolve(ResolveFrame {
+                    request_id: request.to_owned(),
+                    pairing_id: pairing.to_owned(),
+                    version: crate::base::version::PluginVersion::parse("2.5.8").unwrap(),
+                }),
+            })
+        };
+        let frame = format!(
+            r#"{{"v":1,"sessionId":"s1","op":"update","prio":0,"pairingId":"{PAIRING}","agent":"claude","event":"PostToolUse","version":"2.5.8","writtenAt":{now},"body":{{"v":2,"sessionId":"s1","op":"update","prio":0,"ts":{now},"blob":"QUJD"}}}}"#
+        );
+        let FrameCheck::Send(frame) = check_outbox_frame(&frame) else {
+            panic!("not sendable");
+        };
+        let entries = vec![
+            resolve("a2", "A", PAIRING, now - 10),
+            Rc::new(PlanEntry {
+                name: "f".to_owned(),
+                written_at: now,
+                held: false,
+                content: Content::Frame(Sendable::new(frame).unwrap()),
+            }),
+            resolve("a1", "A", PAIRING, now - 20),
+            resolve("b", "B", PAIRING, now - 5),
+            resolve("c", "C", "ffffffffffffffffffffffffffffffff", now),
+            resolve(
+                "c-old",
+                "C",
+                "ffffffffffffffffffffffffffffffff",
+                now - OUTBOX_RESOLVE_TAKE_BACK_MS - 1,
+            ),
+            resolve("d", "D", PAIRING, now - OUTBOX_RESOLVE_EXPIRE_MS - 1),
+            resolve("e", "E", PAIRING, now - 1),
+        ];
+        let plan = |pairing_id: Option<&str>| {
+            let plan = plan_outbox(&PlanInput {
+                entries: &entries,
+                in_flight: &[],
+                resolving: &["B"],
+                pairing_id,
+                now,
+                retry_allowed: true,
+            });
+            let names = |list: &[&Rc<PlanEntry>]| -> Vec<String> {
+                list.iter().map(|e| e.name.clone()).collect()
+            };
+            let drop: Vec<(String, &str)> = plan
+                .drop
+                .iter()
+                .map(|(e, r)| (e.name.clone(), r.as_str()))
+                .collect();
+            (names(&plan.resolve), names(&plan.send), drop, plan.waiting)
+        };
+        let (resolve, send, drop, waiting) = plan(Some(PAIRING));
+        assert_eq!(resolve, ["a1", "e"]);
+        assert_eq!(send, ["f"]);
+        assert_eq!(
+            drop,
+            [
+                ("c-old".to_owned(), "pairing"),
+                ("d".to_owned(), "expired"),
+                ("a2".to_owned(), "merged"),
+                ("b".to_owned(), "merged"),
+            ]
+        );
+        assert!(waiting.is_empty(), "a resolve is no session's: {waiting:?}");
+        // Unpaired: every frame goes, but a resolve frame its hook may still take back stays.
+        let (resolve, send, drop, _) = plan(None);
+        assert!(resolve.is_empty() && send.is_empty());
+        let mut dropped: Vec<&str> = drop
+            .iter()
+            .map(|(n, r)| {
+                assert_eq!(*r, "unpaired");
+                n.as_str()
+            })
+            .collect();
+        dropped.sort_unstable();
+        assert_eq!(dropped, ["c-old", "d", "f"]);
     }
 
     /// The `parseOutboxFrame` / `parseOutboxName` rows of `ledger-outbox.json`: the two readers the
