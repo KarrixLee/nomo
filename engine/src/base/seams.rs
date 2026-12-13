@@ -100,6 +100,10 @@ pub struct Seams {
     pub outbox_mode: OutboxMode,
     /// `NOMO_NOTIFY_DEFER_MS`: the Codex notify backstop's deferral (default 3000; existing seam).
     pub notify_defer_ms: f64,
+    /// `NOMO_TEST_RESOLVE_GRACE_MS`: how long a hook leaves its resolve frame to a live courier after a
+    /// terminal answer (default and floor 300 ms, at most 5 s), so a slow CI runner cannot lose the race the
+    /// suite measures (BS-WDB-427/428). Not a user setting.
+    pub resolve_claim_grace: std::time::Duration,
     /// `NOMO_TEST_WATCHDOG_CHECK_LOG`: the OpenCode bridge appends `check` to this file for every FULL
     /// helper check it pays for (BS-AG-323, -368).
     pub watchdog_check_log: Option<std::path::PathBuf>,
@@ -138,6 +142,8 @@ impl Seams {
     pub const DEFAULT_HOLD_POLL_MS: f64 = 3000.0;
     pub const DEFAULT_CODEX_REQUIREMENTS: &'static str = "/etc/codex/requirements.toml";
     pub const DEFAULT_NOTIFY_DEFER_MS: f64 = 3000.0;
+    pub const DEFAULT_RESOLVE_GRACE_MS: f64 = 300.0;
+    pub const MAX_RESOLVE_GRACE_MS: f64 = 5000.0;
 
     pub fn from_env(env: &impl EnvLookup) -> Self {
         let hold_ms = env_ms(env, "NOMO_HOLD_POLL_MS", Self::DEFAULT_HOLD_POLL_MS);
@@ -197,6 +203,15 @@ impl Seams {
                 _ => OutboxMode::Normal,
             },
             notify_defer_ms: notify_defer_ms(env),
+            resolve_claim_grace: std::time::Duration::from_secs_f64(
+                env_ms(
+                    env,
+                    "NOMO_TEST_RESOLVE_GRACE_MS",
+                    Self::DEFAULT_RESOLVE_GRACE_MS,
+                )
+                .clamp(Self::DEFAULT_RESOLVE_GRACE_MS, Self::MAX_RESOLVE_GRACE_MS)
+                    / 1000.0,
+            ),
             watchdog_check_log: env("NOMO_TEST_WATCHDOG_CHECK_LOG")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
@@ -299,6 +314,16 @@ mod tests {
         assert!(!s.skip_helper);
         assert_eq!(s.outbox_mode, OutboxMode::Normal);
         assert_eq!(s.notify_defer_ms, 3000.0);
+        assert_eq!(s.resolve_claim_grace, std::time::Duration::from_millis(300));
+    }
+
+    /// The resolve grace only ever lengthens, and never past 5 s.
+    #[test]
+    fn the_resolve_grace_is_bounded() {
+        let grace = |v: &str| seams(&[("NOMO_TEST_RESOLVE_GRACE_MS", v)]).resolve_claim_grace;
+        assert_eq!(grace("2000"), std::time::Duration::from_millis(2000));
+        assert_eq!(grace("5"), std::time::Duration::from_millis(300));
+        assert_eq!(grace("60000"), std::time::Duration::from_secs(5));
     }
 
     #[test]

@@ -42,7 +42,7 @@ use crate::crypto::{SymmetricKey, blob, random_bytes};
 use crate::hook::HookInput;
 use crate::hook::plan::{HookEvent, OpPlan, compose_frame};
 use crate::outbox::frame::NewResolveFrame;
-use crate::outbox::resolve::{Claim, QueuedResolve, RESOLVE_CLAIM_GRACE, queue_resolve};
+use crate::outbox::resolve::{Claim, QueuedResolve, RESOLVE_CLAIM_POLL, Refused, queue_resolve};
 use crate::session::SessionId;
 use crate::session::marker::{DecisionHold, clear_decision_hold, write_decision_hold};
 use crate::session::record::{
@@ -1442,7 +1442,7 @@ impl<'h, 'c> Hold<'h, 'c> {
     }
 
     /// The resolve frame of a terminal answer (`outbox/resolve.rs`): one atomic write, nothing before it.
-    fn queue_resolve(&self, g: &Granted<'_>) -> Option<QueuedResolve> {
+    fn queue_resolve(&self, g: &Granted<'_>) -> Result<QueuedResolve, Refused> {
         let seams = &self.env.seams;
         queue_resolve(
             &self.env.paths,
@@ -1457,24 +1457,36 @@ impl<'h, 'c> Hold<'h, 'c> {
         )
     }
 
-    /// The withdraw after a terminal answer: a live courier gets [`RESOLVE_CLAIM_GRACE`] to claim the
-    /// resolve frame; one it claimed is its to send (`skipped: "courier"`), else the hook takes the frame
-    /// back and resolves directly, as before.
-    async fn withdraw_local_answer(&self, g: &Granted<'_>, queued: Option<QueuedResolve>) {
+    /// The withdraw after a terminal answer: a live courier gets its grace to claim the resolve frame
+    /// (looked at every [`RESOLVE_CLAIM_POLL`], so a claim in milliseconds ends the wait in milliseconds);
+    /// one it claimed is its to send (`skipped: "courier"`), else the hook takes the frame back and resolves
+    /// directly, as before. A signal ends the wait at once.
+    async fn withdraw_local_answer(&self, g: &Granted<'_>, queued: Result<QueuedResolve, Refused>) {
         let tag = Withdraw {
             reason: "local-answer",
             ..Withdraw::default()
         };
-        if let Some(frame) = queued {
-            if frame.courier_may_claim(&self.env.paths, self.env.seams.outbox_mode) {
-                self.signals.sleep(RESOLVE_CLAIM_GRACE).await;
-            }
-            if frame.take_back() == Claim::Courier {
-                self.trace(&Trace::Withdraw(Withdraw {
-                    skipped: Some("courier"),
-                    ..tag
-                }));
-                return;
+        match queued {
+            Err(refused) => self.trace(&Trace::ResolveFrame {
+                refused: refused.as_str(),
+            }),
+            Ok(frame) => {
+                if frame.courier_may_claim(&self.env.paths, self.env.seams.outbox_mode) {
+                    let until = tokio::time::Instant::now() + self.env.seams.resolve_claim_grace;
+                    while !frame.claimed()
+                        && !self.signals.signalled()
+                        && tokio::time::Instant::now() < until
+                    {
+                        self.signals.sleep(RESOLVE_CLAIM_POLL).await;
+                    }
+                }
+                if frame.take_back() == Claim::Courier {
+                    self.trace(&Trace::Withdraw(Withdraw {
+                        skipped: Some("courier"),
+                        ..tag
+                    }));
+                    return;
+                }
             }
         }
         self.withdraw_card(g, tag).await;

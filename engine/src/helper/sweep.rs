@@ -19,6 +19,7 @@ use crate::agents::antigravity::hook::Surface;
 use crate::base::clock::UnixMillis;
 use crate::base::config::PairingId;
 use crate::base::procs::{self, Pid};
+use crate::outbox::courier::ResolveState;
 use crate::session::SessionId;
 use crate::session::marker::forget_devin_grants;
 use crate::session::record::Record;
@@ -152,7 +153,16 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
         };
     };
     let now = env.now();
-    nets::hold_prune::prune_stale_holds(env, None, &mut state.hold_resolves, &dir, &names).await;
+    // Unpaired: nothing is resolved, so the courier has nothing to say.
+    nets::hold_prune::prune_stale_holds(
+        env,
+        None,
+        &|_| ResolveState::Idle,
+        &mut state.hold_resolves,
+        &dir,
+        &names,
+    )
+    .await;
     nets::pending_done::prune_orphans(&dir, &names);
     let mut remaining = 0;
     let mut listed = HashSet::new();
@@ -201,9 +211,11 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     // Housekeeping FIRST, off the listing we already have: retire the `.hold` markers of hooks killed
     // before their `finally` could compare-and-clear (each dead holder's card resolve awaited, one POST
     // like the nets below; only after a killed hook), and the done-debt counters of records now gone.
+    let courier = cx.courier;
     nets::hold_prune::prune_stale_holds(
         cx.env,
         Some(cx.config),
+        &|request_id| courier.resolve_state(request_id),
         &mut cx.state.hold_resolves,
         &dir,
         &names,

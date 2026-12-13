@@ -124,6 +124,11 @@ pub enum Trace<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         via: Option<&'a str>,
     },
+    /// No resolve frame was left for the courier after a terminal answer (`outbox/resolve.rs`): `switch`,
+    /// `untrusted` or `write-failed`. The hook resolves directly.
+    ResolveFrame {
+        refused: &'a str,
+    },
     /// The terminal-answer watch found this prompt's call waiting (`seq` 0: before the card went up).
     LocalAnswerWatch {
         seq: u32,

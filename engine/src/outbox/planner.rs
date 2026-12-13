@@ -18,6 +18,8 @@
 //! RESOLVE FRAMES (a card to retire, `outbox/resolve.rs`) belong to no session's line: each starts at once,
 //! ahead of every session frame. Two of one request (or one whose request is already on its way) are one
 //! resolve: the oldest goes, the rest are merged away. One older than [`OUTBOX_RESOLVE_EXPIRE_MS`] goes unsent.
+//! One this courier will not send (unpaired, another pairing) is not deleted while its hook may still take it
+//! back ([`OUTBOX_RESOLVE_TAKE_BACK_MS`]): to the hook a missing frame means the courier sent it.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -38,6 +40,9 @@ pub const OUTBOX_HELD_END_MAX_MS: i64 = 3_600_000;
 /// A resolve frame older than this is deleted unsent: the worker's own poll-liveness expiry (30 s) has
 /// retired the card by then, and a hook that lived resolved it directly long before.
 pub const OUTBOX_RESOLVE_EXPIRE_MS: i64 = 30_000;
+/// A resolve frame that will not be sent stays this long for its hook to take back: past the longest grace a
+/// hook waits (`Seams::MAX_RESOLVE_GRACE_MS`, 5 s).
+pub const OUTBOX_RESOLVE_TAKE_BACK_MS: i64 = 10_000;
 
 /// A frame this build sends, with the envelope's `ts` (the order key) read once.
 #[derive(Debug)]
@@ -253,6 +258,29 @@ fn plan_resolves<'a>(
     start
 }
 
+/// A file of this build's format, before the sending rules.
+enum Triage {
+    Plan,
+    /// Not sent and not deleted: a resolve frame its hook may still take back.
+    Leave,
+    Drop(DropReason),
+}
+
+/// The pairing and expiry rules for one file (`frame_pairing`: the pairing it was written under).
+fn triage(entry: &PlanEntry, frame_pairing: &str, pairing: Option<&str>, age: i64) -> Triage {
+    let unsendable = match pairing {
+        None => Some(DropReason::Unpaired),
+        Some(pairing_id) if frame_pairing != pairing_id => Some(DropReason::Pairing),
+        Some(_) => None,
+    };
+    match unsendable {
+        Some(_) if entry.resolve().is_some() && age <= OUTBOX_RESOLVE_TAKE_BACK_MS => Triage::Leave,
+        Some(reason) => Triage::Drop(reason),
+        None if age > entry.max_age() => Triage::Drop(DropReason::Expired),
+        None => Triage::Plan,
+    }
+}
+
 /// `planOutbox`: decide, for one look at the folder, which frames to start and which to delete unsent.
 pub fn plan_outbox<'a>(input: &PlanInput<'a>) -> OutboxPlan<'a> {
     let now = input.now;
@@ -278,17 +306,13 @@ pub fn plan_outbox<'a>(input: &PlanInput<'a>) -> OutboxPlan<'a> {
                 continue;
             }
         };
-        let Some(pairing_id) = input.pairing_id else {
-            drop.push((entry, DropReason::Unpaired));
-            continue;
-        };
-        if frame_pairing != pairing_id {
-            drop.push((entry, DropReason::Pairing));
-            continue;
-        }
-        if age > entry.max_age() {
-            drop.push((entry, DropReason::Expired));
-            continue;
+        match triage(entry, frame_pairing, input.pairing_id, age) {
+            Triage::Plan => {}
+            Triage::Leave => continue,
+            Triage::Drop(reason) => {
+                drop.push((entry, reason));
+                continue;
+            }
         }
         match &entry.content {
             Content::Frame(frame) => by_session
@@ -491,6 +515,12 @@ mod tests {
             resolve("a1", "A", PAIRING, now - 20),
             resolve("b", "B", PAIRING, now - 5),
             resolve("c", "C", "ffffffffffffffffffffffffffffffff", now),
+            resolve(
+                "c-old",
+                "C",
+                "ffffffffffffffffffffffffffffffff",
+                now - OUTBOX_RESOLVE_TAKE_BACK_MS - 1,
+            ),
             resolve("d", "D", PAIRING, now - OUTBOX_RESOLVE_EXPIRE_MS - 1),
             resolve("e", "E", PAIRING, now - 1),
         ];
@@ -519,16 +549,25 @@ mod tests {
         assert_eq!(
             drop,
             [
-                ("c".to_owned(), "pairing"),
+                ("c-old".to_owned(), "pairing"),
                 ("d".to_owned(), "expired"),
                 ("a2".to_owned(), "merged"),
                 ("b".to_owned(), "merged"),
             ]
         );
         assert!(waiting.is_empty(), "a resolve is no session's: {waiting:?}");
+        // Unpaired: every frame goes, but a resolve frame its hook may still take back stays.
         let (resolve, send, drop, _) = plan(None);
         assert!(resolve.is_empty() && send.is_empty());
-        assert!(drop.iter().all(|(_, r)| *r == "unpaired") && drop.len() == entries.len());
+        let mut dropped: Vec<&str> = drop
+            .iter()
+            .map(|(n, r)| {
+                assert_eq!(*r, "unpaired");
+                n.as_str()
+            })
+            .collect();
+        dropped.sort_unstable();
+        assert_eq!(dropped, ["c-old", "d", "f"]);
     }
 
     /// The `parseOutboxFrame` / `parseOutboxName` rows of `ledger-outbox.json`: the two readers the

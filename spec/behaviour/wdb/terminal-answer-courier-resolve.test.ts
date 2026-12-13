@@ -9,7 +9,9 @@ import type { Sandbox } from "../../harness";
 
 const HELPER_ENV = { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "60000" }; // no sweep (so no hold prune) during the case
 
-/** A PermissionRequest hold on a PowerShell call, answered No at the terminal once `answer()` runs. */
+/** A PermissionRequest hold on a PowerShell call, answered No at the terminal once `localAnswer()` runs. The
+ *  hook's wait for the courier is stretched to 3 s (test seam) so a slow runner never loses that race; the
+ *  wait ends as soon as the courier claims the frame. */
 async function terminalNo(sb: Sandbox, session: string) {
   sb.record(session, { op: "update", prio: 1, lastEvent: "needsAttention", ts: Date.now() });
   const input = { command: "Remove-Item test.txt" };
@@ -18,7 +20,7 @@ async function terminalNo(sb: Sandbox, session: string) {
   const transcript = sb.claudeTranscript([toolUse], `deny-${session}`);
   const stdin = { session_id: session, hook_event_name: "PermissionRequest", tool_name: "PowerShell", tool_input: input, permission_mode: "default", transcript_path: transcript };
   const decisions = sb.relay.find("POST /v1/cc/decision").length;
-  const hold = sb.start("cc-permission", { stdin, env: { NOMO_HOLD_POLL_MS: "100" }, timeoutMs: 20_000 });
+  const hold = sb.start("cc-permission", { stdin, env: { NOMO_HOLD_POLL_MS: "100", NOMO_TEST_RESOLVE_GRACE_MS: "3000" }, timeoutMs: 20_000 });
   const posted = await sb.relay.waitFor("POST /v1/cc/decision", { count: decisions + 1 });
   await sb.waitFor(() => sb.relay.find("GET /v1/cc/decision/:id").filter((r) => r.path.endsWith(posted.json.requestId)).length >= 2, { what: "the hold polling" });
   const localAnswer = async (): Promise<Record<string, any>> => {
@@ -46,7 +48,9 @@ spec("BS-WDB-427", "a terminal No's resolve reaches the worker through the helpe
   expect(sb.trace("outbox-resolve")).toEqual([expect.objectContaining({ requestId, status: 200 })]);
   expect(sb.relay.decisions.get(requestId)?.status).toBe("superseded");
   const mine = sb.trace(undefined, "permission-trace.log").filter((t) => t.pid === hold.pid);
-  expect(mine.some((t) => t.event === "withdraw")).toBe(false);
+  // The hook sent nothing itself: killed before its withdraw line, or (a claim within milliseconds ends its
+  // wait at once) it saw the courier's claim first.
+  expect(mine.filter((t) => t.event === "withdraw").every((t) => t.skipped === "courier" && !t.resolveSent)).toBe(true);
 
   await Bun.sleep(500); // nothing else resolves it (the hold prune's sweep is a minute away)
   expect(sb.relay.find("POST /v1/cc/decision/resolve")).toHaveLength(1);
