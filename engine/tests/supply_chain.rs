@@ -109,7 +109,7 @@ fn no_http2_in_the_dependency_tree() {
     );
 }
 
-/// The engine's only `unsafe` lives in three audited places, each with its lint opt-ins counted here:
+/// The engine's only `unsafe` lives in four audited places, each with its lint opt-ins counted here:
 /// - `base/procs/macos_argv.rs` (owner decision, NOM-227): one opt-in, one block (`sysctl(KERN_PROCARGS2)`).
 /// - `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101): one opt-in, one block
 ///   (`SetHandleInformation`).
@@ -133,6 +133,8 @@ fn no_http2_in_the_dependency_tree() {
 ///   - `adapter_networks`: 1 block (`GetAdaptersAddresses`);
 ///   - the test `hook_lookups_timing_iphlpapi_load`: 3 blocks (`GetModuleHandleW`, `LoadLibraryExW`,
 ///     `FreeLibrary`).
+/// - `bin/nomo-desktop/tray/windows_balloon.rs` (NOM-398): one opt-in, one block (`Shell_NotifyIconW`, the
+///   first-launch balloon).
 ///
 /// A new block or opt-in anywhere fails here.
 #[test]
@@ -182,6 +184,7 @@ fn unsafe_lives_only_in_the_audited_places() {
             "src/base/procs/windows_direct.rs:",
             13 + 7 + 1 + 1 + 4 + 3 + 1 + 3 + 1 + 6 + 2 + 3 + 1 + 3 + 1,
         ),
+        ("src/bin/nomo-desktop/tray/windows_balloon.rs:", 1 + 1),
     ];
     for (place, lines) in audited {
         assert_eq!(

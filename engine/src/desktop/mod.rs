@@ -12,6 +12,7 @@
 //! included), and the helper asks [`companion_alive`] before an idle exit. No socket, no heartbeat file.
 
 pub mod agents;
+pub mod bubble;
 pub mod install;
 pub mod keeper;
 pub mod login_item;

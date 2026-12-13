@@ -18,6 +18,9 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::run_key::RunKey;
 
+#[path = "windows_balloon.rs"]
+mod balloon;
+
 /// Windows destroys a menu that is replaced while it is open (muda frees its `HMENU`), and a ring can arrive
 /// while it is: only the glyph follows a ring; the menu is rebuilt as it opens and after an action.
 pub const REBUILD_MENU_ON_RING: bool = false;
@@ -113,6 +116,25 @@ pub fn with_glyph(builder: TrayIconBuilder, glyph: Icon) -> TrayIconBuilder {
 pub fn set_glyph(icon: &TrayIcon, glyph: Icon) -> tray_icon::Result<()> {
     icon.set_icon(Some(glyph))
 }
+
+/// The first-launch bubble (NOM-398) once the icon is up: now, through the loop (the shell has taken the icon, or
+/// it waits for the taskbar and refuses the balloon, which then comes at a later start).
+pub fn when_placed(job: impl FnOnce() + Send + 'static) {
+    on_main(job);
+}
+
+/// The first-launch bubble: a balloon on the icon ([`balloon::show`]), its first line the title.
+pub fn show_bubble(icon: &TrayIcon, [title, text]: [&str; 2]) -> Result<(), &'static str> {
+    let guid = guid().ok_or("no-guid")?;
+    if balloon::show(icon.window_handle(), guid, title, text) {
+        Ok(())
+    } else {
+        Err("refused")
+    }
+}
+
+/// Windows hides the balloon itself.
+pub fn close_bubble() {}
 
 // ---- the glyph: the approved colour .ico files in ../glyphs (gen.py builds them) --------------------------------
 
