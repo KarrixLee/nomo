@@ -215,9 +215,10 @@ kqueue = { version = "=1.2.1", default-features = false }
 # depends on both crates, so this adds features, not crates.
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 # NOM-398: the first-launch bubble under the status item, an `NSPopover` holding one label (`NSTextField` in an
-# `NSView`, through an `NSViewController`), all safe calls here too; `objc2-foundation` for its text and geometry.
+# `NSView`, through an `NSViewController`), shown only while the item's `NSWindow` is on screen; all safe calls
+# here too. `objc2-foundation` for its text and geometry.
 # tray-icon already links both crates and these features' foundation parts: features, not crates.
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSPopover", "NSViewController", "NSTextField", "NSControl", "NSView", "NSStatusItem", "NSStatusBarButton", "NSButton"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSPopover", "NSViewController", "NSTextField", "NSControl", "NSView", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation"] }
 # The doorbell thread's hop back to the main thread (the menu and icon live there): libdispatch's main queue,
 # part of libSystem (no framework). Safe `exec_async`; no blocks or Objective-C features.

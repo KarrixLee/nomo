@@ -8,23 +8,41 @@ use crate::base::paths::StatePaths;
 use crate::base::version::PLUGIN_VERSION;
 use crate::desktop::menu::Link;
 
-/// The bubble's two lines for `link`, or `None` once it has been shown. A marker that is a link or cannot be
-/// read still counts as shown: the bubble never nags.
+/// Windows' balloon title holds at most this many UTF-16 units, its NUL included (`NOTIFYICONDATAW::szInfoTitle`).
+pub const WINDOWS_TITLE_UNITS: usize = 64;
+/// Windows' balloon text holds at most this many UTF-16 units, its NUL included (`NOTIFYICONDATAW::szInfo`).
+pub const WINDOWS_TEXT_UNITS: usize = 256;
+
+/// The bubble's two lines for `link` on this OS, or `None` once it has been shown. A marker that is a link or
+/// cannot be read still counts as shown: the bubble never nags.
 pub fn first_launch(paths: &StatePaths, link: Link) -> Option<[&'static str; 2]> {
     if std::fs::symlink_metadata(paths.icon_bubble()).is_ok() {
         return None;
     }
-    Some([
-        "Nomo is running here.",
-        match link {
-            Link::NotPaired => "Click it to pair your iPhone.",
-            Link::Connected | Link::Reconnecting => "Click it to see your status.",
-        },
-    ])
+    Some(lines(link, cfg!(windows)))
 }
 
-/// Never again: written once the OS took the bubble (an icon the taskbar has not taken yet gets it at a later
-/// start). The version that showed it, for the record.
+/// What the bubble says. macOS points at the icon itself. Windows shows a balloon as a notification in the
+/// corner, not by the icon, which is usually among the hidden icons: its text says where to look. On Windows the
+/// first line is the title.
+fn lines(link: Link, windows: bool) -> [&'static str; 2] {
+    let paired = link != Link::NotPaired;
+    match (windows, paired) {
+        (false, false) => ["Nomo is running here.", "Click it to pair your iPhone."],
+        (false, true) => ["Nomo is running here.", "Click it to see your status."],
+        (true, false) => [
+            "Nomo is running",
+            "Find its icon by the clock (under ^ if hidden). Click it to pair your iPhone.",
+        ],
+        (true, true) => [
+            "Nomo is running",
+            "Find its icon by the clock (under ^ if hidden). Click it to see your status.",
+        ],
+    }
+}
+
+/// Never again: written once the OS took the bubble (an icon the taskbar has not taken yet, or a menu bar item
+/// that is hidden, gets it at a later start). The version that showed it, for the record.
 ///
 /// # Errors
 ///
@@ -42,14 +60,19 @@ mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
 
+    const LINKS: [Link; 3] = [Link::NotPaired, Link::Connected, Link::Reconnecting];
+
     /// Once: shown until recorded, then never, whatever the link.
     #[test]
     fn the_bubble_shows_once() {
         let dir = TestDir::new("desktop-bubble");
         let paths = StatePaths::at(dir.path());
-        assert!(first_launch(&paths, Link::NotPaired).is_some());
+        assert_eq!(
+            first_launch(&paths, Link::NotPaired),
+            Some(lines(Link::NotPaired, cfg!(windows)))
+        );
         record_shown(&paths).unwrap();
-        for link in [Link::NotPaired, Link::Connected, Link::Reconnecting] {
+        for link in LINKS {
             assert_eq!(first_launch(&paths, link), None, "{link:?}");
         }
         assert_eq!(
@@ -58,21 +81,47 @@ mod tests {
         );
     }
 
-    /// Not paired: pair. Paired (connected or reconnecting): the status.
+    /// Not paired: pair. Paired (connected or reconnecting): the status. Windows says where the icon is.
     #[test]
-    fn the_second_line_follows_the_pairing() {
-        let dir = TestDir::new("desktop-bubble-text");
-        let paths = StatePaths::at(dir.path());
+    fn the_text_follows_the_pairing_and_the_os() {
         assert_eq!(
-            first_launch(&paths, Link::NotPaired),
-            Some(["Nomo is running here.", "Click it to pair your iPhone."])
+            lines(Link::NotPaired, false),
+            ["Nomo is running here.", "Click it to pair your iPhone."]
+        );
+        assert_eq!(
+            lines(Link::NotPaired, true),
+            [
+                "Nomo is running",
+                "Find its icon by the clock (under ^ if hidden). Click it to pair your iPhone."
+            ]
         );
         for link in [Link::Connected, Link::Reconnecting] {
             assert_eq!(
-                first_launch(&paths, link),
-                Some(["Nomo is running here.", "Click it to see your status."]),
+                lines(link, false),
+                ["Nomo is running here.", "Click it to see your status."],
                 "{link:?}"
             );
+            assert_eq!(
+                lines(link, true),
+                [
+                    "Nomo is running",
+                    "Find its icon by the clock (under ^ if hidden). Click it to see your status."
+                ],
+                "{link:?}"
+            );
+        }
+    }
+
+    /// Every Windows string fits its balloon buffer whole, with room for the NUL: nothing is ever cut.
+    #[test]
+    fn the_windows_text_fits_the_balloon() {
+        for link in LINKS {
+            let [title, text] = lines(link, true);
+            assert!(
+                title.encode_utf16().count() < WINDOWS_TITLE_UNITS,
+                "{title}"
+            );
+            assert!(text.encode_utf16().count() < WINDOWS_TEXT_UNITS, "{text}");
         }
     }
 }

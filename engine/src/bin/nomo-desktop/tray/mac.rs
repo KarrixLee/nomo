@@ -99,6 +99,10 @@ pub fn show_bubble(icon: &TrayIcon, lines: [&str; 2]) -> Result<(), &'static str
         .ns_status_item()
         .and_then(|item| item.button(mtm))
         .ok_or("no-status-item")?;
+    // AppKit raises (an abort here, the marker never written: a crash at every start) when the button has no
+    // window, and shows nothing when its window is off screen (the notch, or "Allow in the Menu Bar" off): both
+    // are left for a later start.
+    on_screen(button.window().map(|window| window.isVisible()))?;
     let label = NSTextField::labelWithString(&NSString::from_str(&lines.join("\n")), mtm);
     label.sizeToFit();
     label.setFrameOrigin(NSPoint::new(BUBBLE_MARGIN, BUBBLE_MARGIN));
@@ -120,6 +124,15 @@ pub fn show_bubble(icon: &TrayIcon, lines: [&str; 2]) -> Result<(), &'static str
     BUBBLE.set(Some(popover));
     let _ = DispatchQueue::main().after(DispatchTime::NOW.time(BUBBLE_FOR_NS), close_bubble);
     Ok(())
+}
+
+/// The status item's window, if it has one, is on screen (`Some(visible)`): only then can a popover point at it.
+fn on_screen(window: Option<bool>) -> Result<(), &'static str> {
+    match window {
+        None => Err("no-window"),
+        Some(false) => Err("hidden"),
+        Some(true) => Ok(()),
+    }
 }
 
 /// Close the first-launch bubble if it shows.
@@ -200,6 +213,15 @@ fn decode(png: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bubble shows only by a status item whose window exists and is on screen; otherwise it waits for a
+    /// later start (no marker).
+    #[test]
+    fn the_bubble_needs_an_icon_on_screen() {
+        assert_eq!(on_screen(None), Err("no-window"));
+        assert_eq!(on_screen(Some(false)), Err("hidden"));
+        assert_eq!(on_screen(Some(true)), Ok(()));
+    }
 
     #[test]
     fn each_state_gets_its_glyph() {
