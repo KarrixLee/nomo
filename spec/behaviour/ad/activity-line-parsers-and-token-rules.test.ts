@@ -1,9 +1,10 @@
 // AD: Activity — line parsers and token rules (Codex rollouts: turns, token_count, subagents, forks).
 import { expect } from "bun:test";
-import { type Sandbox, spec } from "../../harness";
+import { anHourAgo, type Sandbox, spec } from "../../harness";
 
 const PARENT = "11111111-1111-4111-8111-111111111111";
-const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
+const T0 = anHourAgo();
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
 const meta = (payload: object) => ({ timestamp: at(0), type: "session_meta", payload });
 const model = (m: string) => ({ timestamp: at(0), type: "turn_context", payload: { model: m } });
 const started = (turn: string, s: number) => ({ timestamp: at(s), type: "event_msg", payload: { type: "task_started", turn_id: turn } });

@@ -6,12 +6,13 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, copyFileSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { crypto, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
+import { anHourAgo, crypto, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const DAY = 86_400_000;
 const SENT = "Sent your activity summary (heatmap and streak) to your phone.";
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
+const T0 = anHourAgo();
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10); // the sandbox runs in UTC
 
 /** The summary of the last /v1/cc/full, opened. */
@@ -228,8 +229,9 @@ function agyDb(sb: Sandbox, app: string, uuid: string, steps: [number, number, U
     if (traj) db.run("insert into trajectory_metadata_blob (data) values (?)", [traj]);
   });
 }
+const NOW = Date.now(); // read once: a reset across midnight must not move the days a case asserts on
 /** 01:00Z `daysAgo` days back (+ `s` seconds): recent enough to stay hot, on a known UTC day. */
-const dayAt = (daysAgo: number, s = 0) => Date.parse(`${ymd(Date.now() - daysAgo * DAY)}T01:00:00Z`) + s * 1000;
+const dayAt = (daysAgo: number, s = 0) => Date.parse(`${ymd(NOW - daysAgo * DAY)}T01:00:00Z`) + s * 1000;
 
 spec("BS-AD-74", "Antigravity usage: field 10 is the output, the retry mirror and model-only rows are ignored; time is created_at, else the earliest joined step, else the trajectory, else skipped", { entries: ["reset"] }, async (sb) => {
   const U1 = "11111111-1111-4111-8111-111111111111", U2 = "22222222-2222-4222-8222-222222222222", U3 = "33333333-3333-4333-8333-333333333333";

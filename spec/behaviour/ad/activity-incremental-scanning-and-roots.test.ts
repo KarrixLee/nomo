@@ -4,9 +4,10 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import * as zlib from "node:zlib";
-import { type Sandbox, spec } from "../../harness";
+import { anHourAgo, type Sandbox, spec } from "../../harness";
 
-const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
+const T0 = anHourAgo();
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
 const reply = (id: string, s: number, output: number) => JSON.stringify({
   type: "assistant", sessionId: "s", requestId: `r-${id}`, timestamp: at(s),
   message: { id, model: "claude-test-1", usage: { input_tokens: 2, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
@@ -55,7 +56,7 @@ spec("BS-AD-35", "a re-scan reads only appended lines, a replaced file never cou
 
 spec("BS-AD-41", "Codex threads whose rollout is gone are backfilled from state_5.sqlite + thread_history_1.sqlite, unless already counted", async (sb) => {
   const id = "019abcde-0000-7000-8000-000000000041";
-  const created = Math.floor(Date.now() / 1000) - 3600;
+  const created = anHourAgo() / 1000;
   mkdirSync(sb.codexHome, { recursive: true });
   const sqlite = (name: string, table: string, row: (string | number)[]) => {
     const db = new Database(`${sb.codexHome}/${name}`);
@@ -135,7 +136,7 @@ const codexDay = async (sb: Sandbox) => {
 };
 
 spec("BS-AD-401", "a Codex .jsonl.zst rollout is read whole, re-read when it changes, skipped while its size is unchanged", { entries: ["reset"] }, async (sb) => {
-  const created = Math.floor(Date.now() / 1000) - 3600;
+  const created = anHourAgo() / 1000;
   const id = "019abcde-0000-7000-8000-000000000401";
   const path = zstRollout(sb, id, thread(created, "turn-a", 70, 70));
   await sb.run("reset");
@@ -150,7 +151,7 @@ spec("BS-AD-401", "a Codex .jsonl.zst rollout is read whole, re-read when it cha
 });
 
 spec("BS-AD-400", "D4: a thread already counted from SQLite as cx:th keeps that row; its now-readable .jsonl.zst rollout adds no tokens again, while another thread's .zst counts", { entries: ["reset"] }, async (sb) => {
-  const created = Math.floor(Date.now() / 1000) - 3600;
+  const created = anHourAgo() / 1000;
   const backfilled = "019abcde-0000-7000-8000-000000000400";
   const fresh = "019abcde-0000-7000-8000-000000000402";
   const h12 = (s: string) => createHash("sha1").update(s).digest("base64").slice(0, 12);
