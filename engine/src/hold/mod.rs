@@ -217,7 +217,8 @@ pub struct Withdraw<'a> {
     /// `timeout` / `network` when nothing answered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<&'a str>,
-    /// `no-card`: nothing was ever posted, so nothing was sent.
+    /// `no-card`: nothing was ever posted, so nothing was sent. `courier`: the helper's courier claimed the
+    /// resolve frame and sends it (`outbox/resolve.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<&'a str>,
 }

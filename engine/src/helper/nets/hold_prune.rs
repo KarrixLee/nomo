@@ -62,11 +62,11 @@ struct HoldPruneTrace {
     removed: usize,
 }
 
-/// `{requestId}`, the resolve body.
+/// `{requestId}`, the resolve body (the courier's resolve frames send it too).
 #[derive(Debug, Serialize)]
-struct ResolveBody<'a> {
+pub struct ResolveBody<'a> {
     #[serde(rename = "requestId")]
-    request_id: &'a str,
+    pub request_id: &'a str,
 }
 
 /// `{event:"hold-resolve", requestId, status | error}`: one dead holder's card resolve, as it went.

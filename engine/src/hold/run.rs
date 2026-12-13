@@ -41,6 +41,8 @@ use crate::base::version::PluginVersion;
 use crate::crypto::{SymmetricKey, blob, random_bytes};
 use crate::hook::HookInput;
 use crate::hook::plan::{HookEvent, OpPlan, compose_frame};
+use crate::outbox::frame::NewResolveFrame;
+use crate::outbox::resolve::{Claim, QueuedResolve, RESOLVE_CLAIM_GRACE, queue_resolve};
 use crate::session::SessionId;
 use crate::session::marker::{DecisionHold, clear_decision_hold, write_decision_hold};
 use crate::session::record::{
@@ -1439,6 +1441,45 @@ impl<'h, 'c> Hold<'h, 'c> {
         self.trace(&Trace::Withdraw(outcome));
     }
 
+    /// The resolve frame of a terminal answer (`outbox/resolve.rs`): one atomic write, nothing before it.
+    fn queue_resolve(&self, g: &Granted<'_>) -> Option<QueuedResolve> {
+        let seams = &self.env.seams;
+        queue_resolve(
+            &self.env.paths,
+            seams.outbox_mode,
+            Some(seams.state_uid()),
+            &NewResolveFrame::new(
+                g.request_id,
+                g.config.pairing_id.as_str(),
+                g.version.as_str(),
+                seams.clock.now(),
+            ),
+        )
+    }
+
+    /// The withdraw after a terminal answer: a live courier gets [`RESOLVE_CLAIM_GRACE`] to claim the
+    /// resolve frame; one it claimed is its to send (`skipped: "courier"`), else the hook takes the frame
+    /// back and resolves directly, as before.
+    async fn withdraw_local_answer(&self, g: &Granted<'_>, queued: Option<QueuedResolve>) {
+        let tag = Withdraw {
+            reason: "local-answer",
+            ..Withdraw::default()
+        };
+        if let Some(frame) = queued {
+            if frame.courier_may_claim(&self.env.paths, self.env.seams.outbox_mode) {
+                self.signals.sleep(RESOLVE_CLAIM_GRACE).await;
+            }
+            if frame.take_back() == Claim::Courier {
+                self.trace(&Trace::Withdraw(Withdraw {
+                    skipped: Some("courier"),
+                    ..tag
+                }));
+                return;
+            }
+        }
+        self.withdraw_card(g, tag).await;
+    }
+
     /// A signal stopped the hook before its hold began: nothing printed, and a card an earlier POST may have
     /// put up (a timed-out POST can still have landed) is withdrawn.
     async fn exit_on_signal(&self, g: &Granted<'_>) {
@@ -1664,20 +1705,16 @@ impl<'h, 'c> Hold<'h, 'c> {
                 self.trace(&Trace::LocalAnswerWatch { seq });
             }
             if ran || local.answered_at_the_mac() {
+                // FIRST, before any line: the card's resolve, left for the helper's courier. Claude Code on
+                // Windows kills this hook right after a terminal No, before its own resolve lands.
+                let queued = self.queue_resolve(g);
                 fin.settle = Settle::Working;
                 self.trace(&Trace::LocalAnswer {
                     seq,
                     via: ran.then_some("tool-result"),
                 });
                 self.exit(Exit::reason("local-answer"));
-                self.withdraw_card(
-                    g,
-                    Withdraw {
-                        reason: "local-answer",
-                        ..Withdraw::default()
-                    },
-                )
-                .await;
+                self.withdraw_local_answer(g, queued).await;
                 return Ok(());
             }
             // ABANDONED: a signal arrived, or the agent gave up on this hook.
