@@ -47,13 +47,14 @@ spec("BS-AD-48", "presence lists each coding agent once, says whether one waits,
 const SCALE = 0.01;
 const EVERY = 60_000 * SCALE;
 const MIN_GAP = 27_000 * SCALE;
-/** Slack for request latency when a gap is measured between two receipt times. */
-const LATENCY = 25;
+// Gaps are measured from the previous POST's answer (`answeredAt`) to the next one's arrival (`at`): the
+// helper times the next POST from the end of the last attempt, so this needs no slack for latency.
 const scaled = { ...presenceOnly, NOMO_TIME_SCALE: String(SCALE) };
 
 spec("BS-AD-49", "an older worker's 400 to the version keys gets an immediate resend without them, and they stay off afterwards", async (sb) => {
   sb.record("a", { lastEvent: "working", op: "update" });
-  sb.relay.on(ROUTE, (req) => (req.json?.agent !== undefined ? { status: 400, json: { error: "bad presence" } } : undefined));
+  // The 400 comes back slowly (3 checks): timed from the probe's start, the refresh would come early.
+  sb.relay.on(ROUTE, (req) => (req.json?.agent !== undefined ? { status: 400, json: { error: "bad presence" }, delayMs: 150 } : undefined));
   await sb.helper.start({ env: scaled });
   await sb.relay.waitFor(ROUTE, { count: 3, timeoutMs: 10_000, answered: true });
   await sb.helper.stop();
@@ -62,10 +63,10 @@ spec("BS-AD-49", "an older worker's 400 to the version keys gets an immediate re
   expect(probe!.json).toEqual({ coding: ["claude"], waiting: false, agent: "claude", pluginVersion: PLUGIN_VERSION });
   expect(probe!.status).toBe(400);
   expect(resend!.json).toEqual({ coding: ["claude"], waiting: false });
-  expect(resend!.at - probe!.at).toBeLessThan(MIN_GAP); // at once, not after the gap
+  expect(resend!.at - probe!.answeredAt!).toBeLessThan(MIN_GAP); // at once, not after the gap
   expect(refresh!.json).toEqual({ coding: ["claude"], waiting: false });
-  // The refresh is timed from the attempt (probe + resend); `at` is receipt time, so allow the probe's latency.
-  expect(refresh!.at - probe!.at).toBeGreaterThanOrEqual(EVERY - LATENCY);
+  // One attempt is the probe and its resend: the refresh is timed from the resend's answer, the POST stored.
+  expect(refresh!.at - resend!.answeredAt!).toBeGreaterThanOrEqual(EVERY);
 });
 
 spec("BS-AD-50", "two pairing-gone presence answers tear the pairing down; a bare route 404 is not a strike", async (sb) => {
@@ -98,19 +99,19 @@ spec("BS-AD-51", "a state change is posted at the 27 s minimum gap, an unchanged
   const k = 0.05;
   const [check, minGap, every] = [5_000 * k, 27_000 * k, 60_000 * k];
   await sb.helper.start({ env: { ...presenceOnly, NOMO_TIME_SCALE: String(k) } });
-  const first = await sb.relay.waitFor(ROUTE, { count: 1 });
+  const first = await sb.relay.waitFor(ROUTE, { count: 1, answered: true });
   sb.record("a", { lastEvent: "working", op: "update" }); // the state changes right after the first POST
-  const change = await sb.relay.waitFor(ROUTE, { count: 2 });
+  const change = await sb.relay.waitFor(ROUTE, { count: 2, answered: true });
   const refresh = await sb.relay.waitFor(ROUTE, { count: 3, timeoutMs: 15_000 });
   await sb.helper.stop();
 
   expect(first.json.coding).toEqual([]);
   expect(change.json.coding).toEqual(["claude"]);
-  expect(change.at - first.at).toBeGreaterThanOrEqual(minGap - LATENCY);
-  expect(change.at - first.at).toBeLessThan(every); // the change went out on its own, not with the refresh
+  expect(change.at - first.answeredAt!).toBeGreaterThanOrEqual(minGap);
+  expect(change.at - first.answeredAt!).toBeLessThan(every); // the change went out on its own, not with the refresh
   expect(refresh.json.coding).toEqual(["claude"]);
-  expect(refresh.at - change.at).toBeGreaterThanOrEqual(every - LATENCY);
-  expect(refresh.at - change.at).toBeLessThan(every + check + 1000);
+  expect(refresh.at - change.answeredAt!).toBeGreaterThanOrEqual(every);
+  expect(refresh.at - change.answeredAt!).toBeLessThan(every + check + 1000);
 
   // Unpaired: the helper sends nothing.
   rmSync(sb.path("config.json"));
