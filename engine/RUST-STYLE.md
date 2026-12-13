@@ -56,7 +56,7 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
 - **Small functions with honest names.** A function that may spawn a helper says so in its name.
 - **Comments explain why** (a trap, a field incident, a frozen name), never what the next line does.
   Carry over the TypeScript comments that record incidents; that history is the point.
-- **No `unsafe`, with exactly three audited exceptions.** Kernel facts come from vetted crates (plan D2).
+- **No `unsafe`, with exactly four audited exceptions.** Kernel facts come from vetted crates (plan D2).
   The first (owner decision, NOM-227) is the `sysctl(KERN_PROCARGS2)` call that reads another
   process's argv on macOS, because no vetted crate exposes it safely. It lives in one isolated module,
   `engine/src/base/procs/macos_argv.rs`: one private function carries `#[allow(unsafe_code)]`, its block
@@ -101,7 +101,11 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   would have linked it statically. Twelve functions in all (`read`, `created_of`, `image_of`, `list`,
   `terminate`, `own_token_elevated`, `spawn_in_job`, `new_job`, `make_inheritable`, `wait_for_exit`,
   `get_adapters_addresses`, `adapter_networks`), each with its own `#[expect(unsafe_code, ..)]` and one block
-  per FFI call, plus one measuring test. `supply_chain.rs` pins each place's block count.
+  per FFI call, plus one measuring test. The fourth (NOM-398) is Windows only and in Nomo Desktop alone:
+  `engine/src/bin/nomo-desktop/tray/windows_balloon.rs`, one `pub fn show` carrying
+  `#[expect(unsafe_code, reason = ..)]`, whose one block calls `Shell_NotifyIconW(NIM_MODIFY)` to put the
+  first-launch balloon on the tray icon. The shell only reads a whole `NOTIFYICONDATAW` on our stack; tray-icon
+  makes the icon with the same call and exposes no balloon. `supply_chain.rs` pins each place's block count.
   Nowhere else, ever.
 - **No clever macros, trait gymnastics or generic layers with one user.** Boring and obvious wins.
 

@@ -214,7 +214,11 @@ kqueue = { version = "=1.2.1", default-features = false }
 # app's run loop on the main thread (`NSApplication::run`). Both are safe in objc2-app-kit; tray-icon already
 # depends on both crates, so this adds features, not crates.
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+# NOM-398: the first-launch bubble under the status item, an `NSPopover` holding one label (`NSTextField` in an
+# `NSView`, through an `NSViewController`), all safe calls here too; `objc2-foundation` for its text and geometry.
+# tray-icon already links both crates and these features' foundation parts: features, not crates.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSPopover", "NSViewController", "NSTextField", "NSControl", "NSView", "NSStatusItem", "NSStatusBarButton", "NSButton"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation"] }
 # The doorbell thread's hop back to the main thread (the menu and icon live there): libdispatch's main queue,
 # part of libSystem (no framework). Safe `exec_async`; no blocks or Objective-C features.
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
@@ -297,7 +301,10 @@ winreg = { version = "=0.56.0", default-features = false }
 # (`Win32_NetworkManagement_IpHelper`, `_Ndis`, `Win32_Networking_WinSock`) plus `LoadLibraryExW`/`GetProcAddress`
 # (`Win32_System_LibraryLoader`, kernel32): iphlpapi.dll is loaded in the helper only, from System32, so it is
 # no static import and no hook start maps it.
-windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Wdk_System_Threading"] }
+# NOM-398: Nomo Desktop's first-launch balloon, `Shell_NotifyIconW` in the audited
+# `bin/nomo-desktop/tray/windows_balloon.rs` (`Win32_UI_Shell`, whose `NOTIFYICONDATAW` needs
+# `Win32_UI_WindowsAndMessaging`): both features tray-icon enables already, and shell32 is already its import.
+windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Wdk_System_Threading"] }
 # The usage collector reads its child's output pipes as tokio reads a child's pipes on Windows (a blocking-pool
 # read): `tokio::fs::File` over the pipe handle. A feature of the tokio already in the tree, Windows only.
 tokio = { version = "1", default-features = false, features = ["fs"] }
@@ -331,11 +338,12 @@ tokio = { version = "1", default-features = false, features = ["test-util"] }
 rustix = { version = "=1.1.6", default-features = false, features = ["pty"] }
 
 [lints.rust]
-# No unsafe in our code, with THREE audited exceptions: the `sysctl(KERN_PROCARGS2)` call in
+# No unsafe in our code, with FOUR audited exceptions: the `sysctl(KERN_PROCARGS2)` call in
 # base/procs/macos_argv.rs (owner decision, NOM-227), the Windows `SetHandleInformation` call in
-# base/no_inherit.rs (NOM-328, until Rust 1.101's `Command::inherit_handles`) and the Windows process
+# base/no_inherit.rs (NOM-328, until Rust 1.101's `Command::inherit_handles`), the Windows process
 # FFI in base/procs/windows_direct.rs (owner decision 2026-12-11, NOM-374; its process list and hard stop, AV audit
-# item 1; its own-token elevation read; its job spawn, AV audit item 4); RUST-STYLE section 4. `deny`, not
+# item 1; its own-token elevation read; its job spawn, AV audit item 4) and Nomo Desktop's first-launch balloon,
+# `Shell_NotifyIconW` in bin/nomo-desktop/tray/windows_balloon.rs (NOM-398); RUST-STYLE section 4. `deny`, not
 # `forbid`, only so those functions can opt in; tests/supply_chain.rs fails on any other.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

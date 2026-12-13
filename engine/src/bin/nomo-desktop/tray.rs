@@ -31,6 +31,7 @@ use nomo::base::trace::TraceFile;
 use nomo::base::version::PLUGIN_VERSION;
 use nomo::base::watch::{Files, FolderWatch};
 use nomo::desktop::agents::{self, Failed, Outcome, PerAgent, Start, Which};
+use nomo::desktop::bubble;
 use nomo::desktop::login_item::LoginItemOs;
 use nomo::desktop::menu::{self, Approvals, Busy, Entry, Link, Login, View};
 use nomo::helper::ownership::detached_command;
@@ -205,6 +206,7 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
     if let (Some(which), Some(running)) = (which, running) {
         start_at_launch(start, which, running);
     }
+    os::when_placed(show_bubble);
     // Fresh facts as the menu opens: this runs on the main thread before the menu shows (the press comes
     // before the release that opens it).
     TrayIconEvent::set_event_handler(Some(|event| {
@@ -213,6 +215,7 @@ pub fn run(paths: StatePaths, engine: PathBuf) {
             ..
         } = event
         {
+            os::close_bubble();
             refresh(Refresh::Opening);
         }
     }));
@@ -359,6 +362,23 @@ fn refresh(what: Refresh) {
             let _ = tray.icon.set_tooltip(Some(tooltip(link)));
         }
         tray.shown_link = link;
+    });
+}
+
+/// The first-launch bubble by the icon, once ever ([`bubble::first_launch`]); recorded only once the OS took it.
+fn show_bubble() {
+    with_tray(|tray| {
+        let Some(lines) = bubble::first_launch(&tray.paths, tray.shown_link) else {
+            return;
+        };
+        match os::show_bubble(&tray.icon, lines) {
+            Ok(()) => {
+                if let Err(e) = bubble::record_shown(&tray.paths) {
+                    note(&tray.trace, "bubble-record", &e.kind().to_string());
+                }
+            }
+            Err(why) => note(&tray.trace, "bubble-not-shown", why),
+        }
     });
 }
 

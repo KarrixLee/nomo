@@ -1,13 +1,19 @@
 //! The menu bar icon's macOS side (NOM-337): `AppKit`'s run loop on the main thread, libdispatch's main queue for
 //! the hop back onto it, and the approved template glyphs (`glyphs/menubar-*@2x.png`, which macOS tints).
 
-use dispatch2::DispatchQueue;
+use std::cell::RefCell;
+
+use dispatch2::{DispatchQueue, DispatchTime};
 use nomo::base::paths::StatePaths;
 use nomo::desktop::login_item::{LoginItemOs, Unsupported};
 use nomo::desktop::menu::Link;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSPopover, NSPopoverBehavior, NSTextField,
+    NSView, NSViewController,
+};
+use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize, NSString};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::app_service::AppService;
@@ -24,6 +30,19 @@ pub const HELP_PAGE: &str = "https://docs.nomo.gg/setup/mac#cant-see-icon";
 /// app's defaults). Without one it numbers status items by creation order (`Item-0`), which holds only while
 /// this stays the one icon made once per launch. Never rename it: the place saved under the old name is lost.
 pub const AUTOSAVE_NAME: &str = "gg.nomo.desktop.menubar";
+
+/// `AppKit` places the status item a moment after it is made (its frame is empty until then): the first-launch
+/// bubble waits this long (nanoseconds) before it points at it.
+const PLACED_AFTER_NS: i64 = 1_000_000_000;
+/// The first-launch bubble closes by itself after this long (nanoseconds), or at a click on the icon.
+const BUBBLE_FOR_NS: i64 = 8_000_000_000;
+/// The bubble's margin around its text, in points.
+const BUBBLE_MARGIN: f64 = 12.0;
+
+thread_local! {
+    /// The first-launch bubble while it shows (main thread only).
+    static BUBBLE: RefCell<Option<Retained<NSPopover>>> = const { RefCell::new(None) };
+}
 
 /// `AppKit`'s app, made on the main thread.
 pub struct Platform {
@@ -64,6 +83,50 @@ impl Platform {
 /// Run `job` on the main thread, after whatever it is doing now (a menu still open included).
 pub fn on_main(job: impl FnOnce() + Send + 'static) {
     DispatchQueue::main().exec_async(job);
+}
+
+/// Run the first-launch bubble's `job` once `AppKit` has placed the status item (one deferred call, no timer).
+pub fn when_placed(job: impl FnOnce() + Send + 'static) {
+    let _ = DispatchQueue::main().after(DispatchTime::NOW.time(PLACED_AFTER_NS), job);
+}
+
+/// The first-launch bubble (NOM-398): an `NSPopover` under the status item, its two lines in one plain label. It
+/// stays put while other apps come forward (the pairing page opens beside it) and closes after [`BUBBLE_FOR_NS`]
+/// or at a click on the icon ([`close_bubble`]). All of it safe `AppKit` calls; the popover is freed as it closes.
+pub fn show_bubble(icon: &TrayIcon, lines: [&str; 2]) -> Result<(), &'static str> {
+    let mtm = MainThreadMarker::new().ok_or("not-main-thread")?;
+    let button = icon
+        .ns_status_item()
+        .and_then(|item| item.button(mtm))
+        .ok_or("no-status-item")?;
+    let label = NSTextField::labelWithString(&NSString::from_str(&lines.join("\n")), mtm);
+    label.sizeToFit();
+    label.setFrameOrigin(NSPoint::new(BUBBLE_MARGIN, BUBBLE_MARGIN));
+    let text = label.frame().size;
+    let size = NSSize::new(
+        text.width + 2.0 * BUBBLE_MARGIN,
+        text.height + 2.0 * BUBBLE_MARGIN,
+    );
+    let view = NSView::initWithFrame(mtm.alloc(), NSRect::new(NSPoint::new(0.0, 0.0), size));
+    view.addSubview(&label);
+    let content = NSViewController::new(mtm);
+    content.setView(&view);
+    let popover = NSPopover::new(mtm);
+    popover.setContentViewController(Some(&content));
+    popover.setContentSize(size);
+    // Closed only by us: a transient popover would close the moment the pairing page takes the focus.
+    popover.setBehavior(NSPopoverBehavior::ApplicationDefined);
+    popover.showRelativeToRect_ofView_preferredEdge(button.bounds(), &button, NSRectEdge::MinY);
+    BUBBLE.set(Some(popover));
+    let _ = DispatchQueue::main().after(DispatchTime::NOW.time(BUBBLE_FOR_NS), close_bubble);
+    Ok(())
+}
+
+/// Close the first-launch bubble if it shows.
+pub fn close_bubble() {
+    if let Some(popover) = BUBBLE.take() {
+        popover.close();
+    }
 }
 
 /// `SMAppService`, when this is the app bundle's companion (NOM-341); otherwise nothing to switch.
