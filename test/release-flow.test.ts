@@ -872,7 +872,44 @@ describe("NOM-398: the dmg window is laid out in its own job, from pinned and co
     for (const job of Object.values(build.jobs)) expect([job.needs ?? []].flat()).not.toContain("dmg-layout");
     for (const name of ["macos", "macos-app-dry-run"]) expect(JSON.stringify(build.jobs[name])).not.toMatch(/setup-uv|layout\.sh|dmgbuild|python|\buv\b/);
     const guard = readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8");
-    expect(guard).toContain("|uv|python|dmgbuild|layout\\.sh|check-layout|requirements\\.txt|");
+    expect(guard).toContain("|uv|python|dmgbuild|layout\\.sh|check-layout|render-background|requirements\\.txt|");
+    // The CI check also proves its comparison refuses a DS_Store that only decodes the same (an extra alias tag,
+    // bytes in unused space): check-layout-test.py, run by layout.sh when it compares.
+    expect(readFileSync(join(dir, "layout.sh"), "utf8")).toContain(`"$WORK/venv/bin/python" -I "$HERE/check-layout-test.py" "$2"`);
+  });
+
+  // ci.yml's release-guard step, run on copies of the files it reads: it passes on this tree, and fails when a
+  // secret reaches dmg-layout.yml, Python reaches the sign job's script, or a layout tool reaches a secret job.
+  test.each([
+    ["this tree", async () => {}, 0],
+    ["dmg-layout.yml naming a secret", async (d: string) => {
+      const f = join(d, ".github", "workflows", "dmg-layout.yml");
+      await writeFile(f, (await readFile(f, "utf8")).replace("enable-cache: \"false\"", "enable-cache: \"false\"\n          token: ${{ secrets.X }}"));
+    }, 1],
+    ["sign-macos.sh running python", async (d: string) => {
+      const f = join(d, "tools", "sign-macos.sh");
+      await writeFile(f, (await readFile(f, "utf8")).replace("make_dmg() {\n", "make_dmg() {\n  python3 -c 1\n"));
+    }, 1],
+    ["sign-macos.sh running uv", async (d: string) => {
+      const f = join(d, "tools", "sign-macos.sh");
+      await writeFile(f, (await readFile(f, "utf8")).replace("make_dmg() {\n", "make_dmg() {\n  uv run x\n"));
+    }, 1],
+    ["the sign job running render-background.sh", async (d: string) => {
+      const f = join(d, ".github", "workflows", "release.yml");
+      await writeFile(f, (await readFile(f, "utf8")).replace("cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256", "cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256 && installer/macos/render-background.sh"));
+    }, 1],
+  ])("release-guard: %s", async (_what, mutate, code) => {
+    const ci = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8")) as { jobs: Record<string, Job> };
+    const run = ci.jobs["release-guard"]!.steps.find((s) => s.name === "no secrets where release code is built")!.run!;
+    const d = await mkdtemp(join(tmpdir(), "nomo-release-guard-"));
+    dirs.push(d);
+    await mkdir(join(d, ".github", "workflows"), { recursive: true });
+    await mkdir(join(d, "tools"));
+    for (const f of ["release-build.yml", "dmg-layout.yml", "release.yml"]) await copyFile(join(REPO, ".github", "workflows", f), join(d, ".github", "workflows", f));
+    await copyFile(join(REPO, "tools", "sign-macos.sh"), join(d, "tools", "sign-macos.sh"));
+    await mutate(d);
+    const r = sh(d, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run]);
+    if (r.code !== code) throw new Error(r.out);
   });
 
   // The sign job takes exactly two plain files from the build, never an image (review of NOM-398). The bad inputs

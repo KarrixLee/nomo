@@ -10,7 +10,8 @@
 # no image from another job is on the release path. After a design change (background.html, settings.py),
 # regenerate them with `installer/macos/layout.sh installer/macos/dmg-layout` and commit both.
 # With <committed-dir>, the dmg-layout CI check (.github/workflows/dmg-layout.yml): <outdir> is also compared
-# with the committed files (check-layout.py says how), so they can never drift from their source.
+# with the committed files (check-layout.py says how), so they can never drift from their source, and
+# check-layout-test.py proves that comparison refuses a changed file.
 # Needs uv (the CI check installs it, pinned) and hdiutil.
 set -euo pipefail
 [ "$#" = 1 ] || [ "$#" = 2 ] || { echo "usage: $0 <outdir> [<committed-dir>]" >&2; exit 2; }
@@ -45,4 +46,6 @@ cp -X "$mnt/.DS_Store" "$out/DS_Store"
 cp -X "$mnt/.background.tiff" "$out/background.tiff"
 hdiutil detach "$mnt" >/dev/null
 "$WORK/venv/bin/python" -I "$HERE/check-layout.py" "$out" ${2:+"$2"}
+# The comparison's own test: it must refuse a DS_Store that only decodes the same.
+if [ -n "${2:-}" ]; then "$WORK/venv/bin/python" -I "$HERE/check-layout-test.py" "$2"; fi
 (cd "$out" && shasum -a 256 DS_Store background.tiff)
