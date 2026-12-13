@@ -46,10 +46,10 @@ pub const PRESENCE_EVERY_MS: f64 = 60_000.0;
 /// How often the loop re-reads the local session records. Local only: no request unless the state
 /// changed or the heartbeat is due.
 pub const PRESENCE_CHECK_MS: f64 = 5_000.0;
-/// Minimum gap between two presence POSTs, change or not, counted from the previous one's ANSWER. The server
-/// refuses (429) a POST within 25 s of the last one it stored, and it stores before it answers, so the gap it
-/// sees is never shorter than this, however slow the previous request was; +2 s is margin. Also what keeps state flapping from turning into a
-/// POST burst (workers.dev bans those silently).
+/// Minimum gap between two presence POSTs, change or not, counted from the previous one's ANSWER. The
+/// server refuses (429) a POST within 25 s of the last one it stored, and it stores before it answers, so
+/// the gap it sees is never shorter than this, however slow the previous request was; +2 s is margin.
+/// Also what keeps state flapping from turning into a POST burst (workers.dev bans those silently).
 pub const PRESENCE_MIN_GAP_MS: f64 = 27_000.0;
 /// A worker that predates per-agent versions 400s a body carrying them; leave them off this long.
 pub const PRESENCE_VERSION_REPROBE_MS: f64 = 6.0 * 60.0 * 60_000.0;
@@ -236,8 +236,9 @@ pub fn presence_version(
 }
 
 /// `presenceDue`: a changed state goes out on the first check at least `min_gap` after the last attempt
-/// ended; an unchanged one that the server accepted is refreshed `every` after that. `sent_key` is the last state the
-/// server ACCEPTED (`None` after a gone/unknown answer, so it retries); no attempt yet is always due.
+/// ended; an unchanged one that the server accepted is refreshed `every` after that. `sent_key` is the
+/// last state the server ACCEPTED (`None` after a gone/unknown answer, so it retries); no attempt yet is
+/// always due.
 pub fn presence_due(
     key: &str,
     sent_key: Option<&str>,
