@@ -66,7 +66,10 @@ use super::frame::{
     parse_outbox_tmp_name, plain_name, read_outbox_frame_text,
 };
 use super::locks::{SessionLocks, session_lock_name};
-use super::planner::{Content, DropReason, InFlight, PlanEntry, PlanInput, Sendable, plan_outbox};
+use super::planner::{
+    Content, DropReason, InFlight, OUTBOX_RESOLVE_EXPIRE_MS, PlanEntry, PlanInput, Sendable,
+    plan_outbox,
+};
 use super::route::{FALLBACK_LOG_MAX_BYTES, FallbackReason, outbox_dir_problem};
 use crate::base::clock::UnixMillis;
 use crate::base::config::{Config, PairingId, parse_config};
@@ -160,6 +163,9 @@ struct View {
     resolving: HashSet<String>,
     /// Resolve frames waiting for a free slot ([`RESOLVE_MAX_IN_FLIGHT`]).
     resolves_waiting: usize,
+    /// The request ids of the resolve frames this courier will send later: waiting for a slot, or seen while
+    /// `config.json` could not be read.
+    resolves_later: HashSet<String>,
     /// The request ids the worker answered lately (BOUND: [`RESOLVED_KEEP_MAX`]).
     resolved: HashSet<String>,
     /// Lock names another live courier held at the last survey.
@@ -267,10 +273,10 @@ impl Courier {
     }
 
     /// Where the courier stands with one card's resolve, for the hold prune (its marker names the same
-    /// request): sending it now, or the worker answered it lately.
+    /// request): sending it now or later, or the worker answered it lately.
     pub fn resolve_state(&self, request_id: &str) -> ResolveState {
         let view = self.view.borrow();
-        if view.resolving.contains(request_id) {
+        if view.resolving.contains(request_id) || view.resolves_later.contains(request_id) {
             ResolveState::Sending
         } else if view.resolved.contains(request_id) {
             ResolveState::Sent
@@ -526,6 +532,9 @@ struct Actor {
     resolving: HashMap<String, ResolveFlight>,
     /// Resolve frames left for the next scan by [`RESOLVE_MAX_IN_FLIGHT`].
     resolves_waiting: usize,
+    /// Their request ids, and those of the resolve frames a scan saw while the pairing could not be read.
+    /// BOUND: rebuilt from the listing every scan.
+    resolves_later: HashSet<String>,
     /// The resolves the worker answered, oldest first, with when. BOUND: [`RESOLVED_KEEP_MAX`] entries, none
     /// older than [`RESOLVED_KEEP_MS`].
     resolved: VecDeque<(String, i64)>,
@@ -572,6 +581,7 @@ impl Actor {
             in_flight: HashMap::new(),
             resolving: HashMap::new(),
             resolves_waiting: 0,
+            resolves_later: HashSet::new(),
             resolved: VecDeque::new(),
             waiting: HashMap::new(),
             held_count: 0,
@@ -725,6 +735,7 @@ impl Actor {
             view.held = self.held_count;
             view.resolving = resolving;
             view.resolves_waiting = self.resolves_waiting;
+            view.resolves_later.clone_from(&self.resolves_later);
             view.resolved = resolved;
             view.foreign = foreign;
         });
@@ -887,8 +898,18 @@ impl Actor {
     /// Read the pairing, plan, delete what the plan drops and start what it sends.
     fn plan_and_start(&mut self, entries: &[Rc<PlanEntry>], present: &HashSet<&str>, now: i64) {
         let config = match self.load_pairing() {
-            // Not "unpaired": delete nothing, send nothing, look again next scan.
-            Pairing::Unknown => return,
+            // Not "unpaired": delete nothing, send nothing, look again next scan. The resolve frames it will
+            // most likely send then are named for the hold prune (not for `pending()`: a pairing that stays
+            // unreadable must not keep the helper up); only young ones, so the prune is never held off long.
+            Pairing::Unknown => {
+                self.resolves_waiting = 0;
+                self.resolves_later = entries
+                    .iter()
+                    .filter(|e| now - e.written_at <= OUTBOX_RESOLVE_EXPIRE_MS)
+                    .filter_map(|e| e.resolve().map(|r| r.request_id.clone()))
+                    .collect();
+                return;
+            }
             Pairing::Unpaired => None,
             Pairing::Paired(config) => Some(Rc::new(config)),
         };
@@ -937,7 +958,9 @@ impl Actor {
             .filter(|e| e.held && e.sendable().is_some() && !dropped.contains(e.name.as_str()))
             .count();
         let resolves: Vec<Rc<PlanEntry>> = plan.resolve.iter().map(|e| Rc::clone(e)).collect();
-        self.resolves_waiting = 0; // set below when the slots run out
+        // Set below when the slots run out.
+        self.resolves_waiting = 0;
+        self.resolves_later.clear();
         let send: Vec<Rc<PlanEntry>> = plan.send.iter().map(|e| Rc::clone(e)).collect();
         let drops: Vec<(Rc<PlanEntry>, DropReason)> =
             plan.drop.iter().map(|(e, r)| (Rc::clone(e), *r)).collect();
@@ -958,6 +981,10 @@ impl Actor {
                 self.start_resolve(entry, config);
             }
             self.resolves_waiting = later.len();
+            self.resolves_later = later
+                .iter()
+                .filter_map(|e| e.resolve().map(|r| r.request_id.clone()))
+                .collect();
             for entry in &send {
                 self.start_send(entry, config);
             }
@@ -1497,6 +1524,29 @@ mod tests {
         (actor, wake_rx)
     }
 
+    /// An actor and a [`Courier`] handle reading the view it publishes (no command channel behind it).
+    fn actor_and_courier(dir: &Path) -> (Actor, Courier) {
+        let paths = StatePaths::at(dir);
+        let env = CourierEnv {
+            trace: TraceFile::new(paths.session_trace()),
+            paths,
+            seams: Seams::from_env(&|_: &str| None),
+            relay: RelayClient::new().unwrap(),
+        };
+        let (wake_tx, _wake_rx) = mpsc::channel(1);
+        let (upload_tx, _upload_rx) = mpsc::unbounded_channel();
+        let (view_tx, view) = watch::channel(View::default());
+        let actor = Actor::new(
+            env,
+            Rc::new(Cell::new(ResendBackoff::default())),
+            wake_tx,
+            upload_tx,
+            view_tx,
+        );
+        let (commands, _) = mpsc::unbounded_channel();
+        (actor, Courier { commands, view })
+    }
+
     fn frame_text(session: &str, ts: i64) -> String {
         format!(
             r#"{{"v":1,"sessionId":"{session}","op":"update","prio":0,"pairingId":"0123456789abcdef0123456789abcdef","agent":"claude","event":"PostToolUse","version":"2.5.4","writtenAt":{ts},"body":{{"v":2,"sessionId":"{session}","op":"update","prio":0,"ts":{ts},"blob":"QUJD"}}}}"#
@@ -1632,7 +1682,7 @@ mod tests {
         use crate::outbox::frame::{NewResolveFrame, write_resolve_frame};
         const PAIRING: &str = "0123456789abcdef0123456789abcdef";
         let dir = TestDir::new("courier-resolve-cap");
-        let mut a = actor(dir.path());
+        let (mut a, courier) = actor_and_courier(dir.path());
         let paths = a.env.paths.clone();
         fs::create_dir_all(paths.outbox_dir()).unwrap();
         fs::write(
@@ -1661,11 +1711,43 @@ mod tests {
                 a.scan_once();
                 assert_eq!(a.resolving.len(), RESOLVE_MAX_IN_FLIGHT);
                 assert_eq!(a.resolves_waiting, 2);
+                a.publish();
+                let waiting: Vec<&String> = a.resolves_later.iter().collect();
+                assert_eq!(waiting.len(), 2);
+                // The prune holds off on a card the courier will send once a slot frees.
+                assert_eq!(courier.resolve_state(waiting[0]), ResolveState::Sending);
                 // The two waiting and the other pairing's are still on disk.
                 assert_eq!(fs::read_dir(paths.outbox_dir()).unwrap().count(), 3);
                 assert!(paths.outbox_dir().join(&other).exists());
             })
             .await;
+    }
+
+    /// A resolve frame seen while `config.json` cannot be read is one the courier will send at its next
+    /// look: the prune holds off on its card, but `pending()` does not keep the helper up for it.
+    #[test]
+    fn a_resolve_seen_with_an_unreadable_pairing_is_named_for_the_prune_only() {
+        use crate::outbox::frame::{NewResolveFrame, write_resolve_frame};
+        let dir = TestDir::new("courier-resolve-unknown");
+        let (mut a, courier) = actor_and_courier(dir.path());
+        let paths = a.env.paths.clone();
+        fs::create_dir_all(paths.outbox_dir()).unwrap();
+        fs::write(paths.config(), "{\"url\":").unwrap(); // half-written: Pairing::Unknown
+        a.resolves_waiting = 3; // left from an earlier scan
+        let now = a.now();
+        let frame = NewResolveFrame::new(
+            "R1",
+            "0123456789abcdef0123456789abcdef",
+            "2.5.8",
+            UnixMillis(now),
+        );
+        write_resolve_frame(&paths, &frame).unwrap();
+        a.scan_once();
+        a.publish();
+        assert_eq!(courier.resolve_state("R1"), ResolveState::Sending);
+        assert_eq!(courier.resolve_state("R2"), ResolveState::Idle);
+        assert_eq!(courier.pending(), 0);
+        assert_eq!(fs::read_dir(paths.outbox_dir()).unwrap().count(), 1);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 // and sends the hook's own `POST /v1/cc/decision/resolve`, so the card clears in about a round trip even when
 // Claude Code on Windows kills the hook right after a terminal No. Exactly one resolve goes out.
 import { expect } from "bun:test";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync } from "node:fs";
 import { spec } from "../../harness";
 import type { Sandbox } from "../../harness";
 
@@ -30,7 +30,42 @@ async function terminalNo(sb: Sandbox, session: string) {
   return { hold, posted, requestId: posted.json.requestId as string, localAnswer };
 }
 
-spec("BS-WDB-427", "a terminal No's resolve reaches the worker through the helper's courier well under a second after local-answer, with the hook killed right after it, and only once", { timeoutMs: 30_000 }, async (sb) => {
+spec("BS-WDB-427", "a hook killed after a terminal No but before the courier claimed its resolve frame: the courier sends the one resolve later, and the hold prune clears the dead hook's marker without a second POST", { timeoutMs: 40_000 }, async (sb) => {
+  // NOMO_TEST_COURIER_GATES: `sweep` pauses the helper loop right before its sweep (its own courier scan is
+  // already done), `plan` pauses a doorbell scan before its listing; each writes `<point>.waiting` meanwhile.
+  const gates = sb.path("~/gates");
+  mkdirSync(gates);
+  const gate = (p: string) => `${gates}/${p}`;
+  const waiting = (p: string) => sb.file(gate(`${p}.waiting`)).exists;
+  sb.write(gate("sweep"), "");
+  await sb.helper.start({ env: { ...HELPER_ENV, NOMO_TEST_COURIER_GATES: gates } });
+  await sb.waitFor(() => waiting("sweep"), { what: "the first sweep, paused" });
+  const { hold, requestId, localAnswer } = await terminalNo(sb, "s1");
+  sb.write(gate("plan"), "");
+  await localAnswer();
+  hold.kill("SIGKILL"); // dies inside its wait: the courier has not looked yet
+  await hold.done;
+  await sb.waitFor(() => waiting("plan"), { what: "the courier's scan of the resolve frame, paused" });
+  expect(sb.ls("outbox").filter((n) => n.endsWith(".json"))).toHaveLength(1);
+  expect(sb.file("sessions/s1.hold").exists).toBe(true);
+  expect(sb.relay.find("POST /v1/cc/decision/resolve")).toEqual([]);
+
+  // The courier looks: it claims the frame and sends the resolve.
+  rmSync(gate("plan"));
+  await sb.waitFor(() => sb.trace("outbox-resolve").length > 0, { what: "the courier's resolve" });
+  expect(sb.trace("outbox-resolve")).toEqual([expect.objectContaining({ requestId, status: 200 })]);
+  // The sweep: the dead hook's marker goes without a POST of its own (the worker answered the courier).
+  rmSync(gate("sweep"));
+  await sb.waitFor(() => sb.trace("hold-prune").length > 0, { what: "the prune's trace line" });
+  expect(sb.trace("hold-prune")).toEqual([expect.objectContaining({ removed: 1 })]);
+  expect(sb.trace("hold-resolve")).toEqual([]);
+  expect(sb.file("sessions/s1.hold").exists).toBe(false);
+  expect(sb.relay.find("POST /v1/cc/decision/resolve").map((r) => r.json)).toEqual([{ requestId }]);
+  expect(sb.relay.decisions.get(requestId)?.status).toBe("superseded");
+  expect(sb.ls("outbox").filter((n) => n.endsWith(".json"))).toEqual([]);
+});
+
+spec("BS-WDB-429", "a terminal No's resolve reaches the worker through the helper's courier well under a second after local-answer, with the hook killed right after it, and only once", { timeoutMs: 30_000 }, async (sb) => {
   await sb.helper.start({ env: HELPER_ENV });
   const { hold, posted, requestId, localAnswer } = await terminalNo(sb, "s1");
   const exit = await localAnswer();
@@ -38,7 +73,7 @@ spec("BS-WDB-427", "a terminal No's resolve reaches the worker through the helpe
   await hold.done;
   const resolve = await sb.relay.waitFor("POST /v1/cc/decision/resolve");
   const latencyMs = resolve.at - exit.ts;
-  console.log(`BS-WDB-427: local-answer -> worker resolve in ${latencyMs} ms`);
+  console.log(`BS-WDB-429: local-answer -> worker resolve in ${latencyMs} ms`);
   expect(latencyMs).toBeLessThan(500);
 
   // The hook's own request: endpoint, auth, version and request id.
