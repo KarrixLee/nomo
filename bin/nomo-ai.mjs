@@ -18,7 +18,7 @@
 // and the cache is %LOCALAPPDATA%\nomo-ai: the user's own by its access list, so the owner and mode checks below
 // are Unix-only. `nomo setup` is told both hashes (NOMO_AI_SHA256) and checks its copies in the install folder.
 //
-// MACOS (NOM-341): `nomo setup` installs Nomo Desktop.app from the release's zip, and is told the zip's SHA-256
+// MACOS (NOM-341): `nomo setup` installs Nomo.app from the release's zip, and is told the zip's SHA-256
 // (NOMO_AI_APP_SHA256) from plugin/bin/nomo-desktop-macos.sha256 in this package; empty when the package has none,
 // which refuses the app (the agents are still set up).
 //

@@ -86,7 +86,7 @@ fn waiting_line(holder: Holder) -> String {
     let secs = RESET_LOCK_WAIT.as_secs();
     match holder {
         Holder::Desktop => {
-            format!("Waiting for Nomo Desktop to finish starting the watchdog (up to {secs} s)…")
+            format!("Waiting for the Nomo app to finish starting the watchdog (up to {secs} s)…")
         }
         Holder::Reset => format!("Waiting for another reset to finish (up to {secs} s)…"),
     }
@@ -98,25 +98,25 @@ fn held_up_line(paths: &StatePaths, holder: Holder) -> String {
     let again = terminal_command(paths, "reset");
     if holder == Holder::Reset {
         return format!(
-            "Nothing was reset: another reset is still running (in another window, or from Nomo Desktop's menu). Let it finish, or close the window it runs in, then run {again} again."
+            "Nothing was reset: another reset is still running (in another window, or from the Nomo app's menu). Let it finish, or close the window it runs in, then run {again} again."
         );
     }
     // Only the Mac app has an icon (`src/bin/nomo-desktop`). On Windows the reset run next starts Nomo
     // Desktop again itself (`Comeback::StartDesktop`); elsewhere the user opens it again.
     let quit = if cfg!(target_os = "macos") {
         format!(
-            "Quit it: click its icon in the menu bar and choose Quit Nomo Desktop (if it does not respond, force quit nomo-desktop in Activity Monitor). Then run {again} again, and open Nomo Desktop again from Applications."
+            "Quit it: click its icon in the menu bar and choose Quit Nomo (if it does not respond, force quit nomo-desktop in Activity Monitor). Then run {again} again, and open the Nomo app again from Applications."
         )
     } else if cfg!(windows) {
         format!(
-            "Close it: open Task Manager, find nomo-desktop.exe under Details and choose End task. Then run {again} again (it starts Nomo Desktop again)."
+            "Close it: open Task Manager, find nomo-desktop.exe under Details and choose End task. Then run {again} again (it starts the Nomo app again)."
         )
     } else {
         format!(
-            "Stop it (for example `pkill -x nomo-desktop`), then run {again} again, and start Nomo Desktop again."
+            "Stop it (for example `pkill -x nomo-desktop`), then run {again} again, and start the Nomo app again."
         )
     };
-    format!("Nothing was reset: Nomo Desktop seems stuck and is holding up the reset. {quit}")
+    format!("Nothing was reset: the Nomo app seems stuck and is holding up the reset. {quit}")
 }
 
 /// What stopping the helper found.
@@ -233,7 +233,7 @@ impl Comeback {
     fn stopped_line(&self) -> &'static str {
         match self {
             Comeback::Desktop | Comeback::StartDesktop(_) => {
-                "Stopped the watchdog (Nomo Desktop starts it again when this reset is done)."
+                "Stopped the watchdog (the Nomo app starts it again when this reset is done)."
             }
             // The line at the end says why nothing is started and what to do.
             Comeback::Elevated => "Stopped the watchdog.",
@@ -241,10 +241,10 @@ impl Comeback {
                 "Stopped the watchdog (it restarts automatically on your next session)."
             }
             Comeback::WhenPaired => {
-                "Stopped the watchdog (Nomo Desktop starts it again once this computer is paired)."
+                "Stopped the watchdog (the Nomo app starts it again once this computer is paired)."
             }
             Comeback::NoDesktop => {
-                "Stopped the watchdog (on Windows only Nomo Desktop starts it, and this version's is not installed: run `npx nomo-ai`)."
+                "Stopped the watchdog (on Windows only the Nomo app starts it, and this version's is not installed: run `npx nomo-ai`)."
             }
         }
     }
@@ -289,7 +289,7 @@ fn companion_to_start(seams: &Seams) -> Option<std::path::PathBuf> {
 }
 
 /// The way back's line (Windows, NOM-328): said only once a Nomo Desktop will act on it.
-const STARTUP_AGAIN: &str = "Nomo Desktop adds itself to Startup apps again (it keeps the on/off switch you set in Task Manager).";
+const STARTUP_AGAIN: &str = "The Nomo app adds itself to Startup apps again (it keeps the on/off switch you set in Task Manager).";
 
 /// Windows (NOM-328): the way back to start at sign-in after it was turned off, when Task Manager lists nothing
 /// (Nomo Desktop normally lists a gone item again switched off, `login_item::Action::RestoreOff`; this is for when
@@ -303,7 +303,7 @@ fn way_back(paths: &StatePaths, comeback: &Comeback) -> bool {
         match comeback {
             Comeback::Desktop => print(STARTUP_AGAIN),
             Comeback::WhenPaired => print(
-                "Nomo Desktop adds itself to Startup apps again once this computer is paired (it keeps the on/off switch you set in Task Manager).",
+                "The Nomo app adds itself to Startup apps again once this computer is paired (it keeps the on/off switch you set in Task Manager).",
             ),
             Comeback::StartDesktop(_)
             | Comeback::Elevated
@@ -321,10 +321,10 @@ fn start_desktop(paths: &StatePaths, companion: &std::path::Path) -> bool {
     let started = crate::desktop::install::start_companion_checked(companion, paths);
     print(&match &started {
         Ok(true) => {
-            "Started Nomo Desktop: it starts the watchdog again and keeps it running.".to_owned()
+            "Started the Nomo app: it starts the watchdog again and keeps it running.".to_owned()
         }
-        Ok(false) => "Nomo Desktop was started but is not running after 5 s (an antivirus may still be checking it); status shows whether it runs now.".to_owned(),
-        Err(e) => format!("Nomo Desktop could not be started ({e}): run reset again."),
+        Ok(false) => "The Nomo app was started but is not running after 5 s (an antivirus may still be checking it); status shows whether it runs now.".to_owned(),
+        Err(e) => format!("The Nomo app could not be started ({e}): run reset again."),
     });
     matches!(started, Ok(true))
 }
@@ -550,7 +550,7 @@ mod tests {
             assert_eq!(
                 comeback(false, false, None, false),
                 Comeback::NoDesktop,
-                "unpaired with nothing installed: no Nomo Desktop to wait for a pairing"
+                "unpaired with nothing installed: no Nomo app to wait for a pairing"
             );
             assert_eq!(
                 comeback(false, true, some(), true),
@@ -620,7 +620,7 @@ mod tests {
         assert_eq!(reset(&paths, &scaled("0.1")), 0);
         assert!(!record.exists());
         // What it says names who holds it up and what to do.
-        assert!(held_up_line(&paths, Holder::Desktop).contains("Nomo Desktop seems stuck"));
+        assert!(held_up_line(&paths, Holder::Desktop).contains("the Nomo app seems stuck"));
         assert!(held_up_line(&paths, Holder::Reset).contains("another reset is still running"));
         // A shared holder, with a Nomo Desktop running, is that Nomo Desktop starting the watchdog.
         let open = |path: std::path::PathBuf| {

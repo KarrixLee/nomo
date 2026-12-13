@@ -106,7 +106,7 @@ const FILE_STALL: Duration = Duration::from_secs(60);
 /// The longest `why` kept in `update-state.json` (the trace has the whole text).
 const RESULT_LIMIT: usize = 300;
 
-const USAGE: &str = "usage: nomo update [--check|--off|--on]\n  (none)    check for a newer Nomo Desktop and install it now\n  --check   check only; install nothing\n  --off     stop Nomo Desktop's automatic checks (`nomo update` still works)\n  --on      let Nomo Desktop check again";
+const USAGE: &str = "usage: nomo update [--check|--off|--on]\n  (none)    check for a newer Nomo app and install it now\n  --check   check only; install nothing\n  --off     stop the Nomo app's automatic checks (`nomo update` still works)\n  --on      let the Nomo app check again";
 /// `--verify-file` in a release build.
 const VERIFY_FILE_REFUSED: &str =
     "`nomo update --verify-file` is for developer builds only (tools/sign-update.sh builds one).";
@@ -261,7 +261,7 @@ impl Source {
     reason = "four independent facts of one run, each read in one place; no two make a state machine"
 )]
 pub struct Job<'a> {
-    /// The install folder (`%LOCALAPPDATA%\Programs\Nomo Desktop`), or on the Mac the app bundle
+    /// The install folder (`%LOCALAPPDATA%\Programs\Nomo`), or on the Mac the app bundle
     /// (`mac_app::installed_bundle`).
     pub dir: &'a Path,
     pub paths: &'a StatePaths,
@@ -358,12 +358,12 @@ impl Outcome {
                     .to_owned()
             }
             Outcome::NotInstalled => {
-                "Nomo Desktop is not installed on this computer, so there is nothing to \
-                 update (`nomo update` updates the Nomo Desktop app)."
+                "The Nomo app is not installed on this computer, so there is nothing to \
+                 update (`nomo update` updates the Nomo app)."
                     .to_owned()
             }
             Outcome::NeedsRepair => {
-                "Nomo Desktop's install folder needs repair (an earlier install did not \
+                "The Nomo app's install folder needs repair (an earlier install did not \
                  finish): run `npx nomo-ai` to install it again."
                     .to_owned()
             }
@@ -389,9 +389,9 @@ impl Outcome {
             ),
             Outcome::Updated { version, desktop } => {
                 let then = match desktop {
-                    DesktopStart::Restarted => " Nomo Desktop restarted on it.",
+                    DesktopStart::Restarted => " The Nomo app restarted on it.",
                     DesktopStart::NotRunning => {
-                        " Nomo Desktop was not running; it starts on the new version next time."
+                        " The Nomo app was not running; it starts on the new version next time."
                     }
                     DesktopStart::Skipped => "",
                 };
@@ -683,7 +683,7 @@ fn installed_version(platform: Platform, dir: &Path) -> Result<Option<Version>, 
 /// [`Outcome::ByHand`]'s line.
 fn by_hand_line(version: Version, have: &str) -> String {
     format!(
-        "Nomo {version} is available (you have {have}), but Nomo Desktop is in a folder this account can't \
+        "Nomo {version} is available (you have {have}), but the Nomo app is in a folder this account can't \
          change, so it was not updated (Nomo never asks for an administrator password). Download it from \
          {}.",
         super::mac_bundle::DOWNLOAD_PAGE
@@ -1193,10 +1193,10 @@ fn trace(job: &Job<'_>, to: Option<Version>, outcome: &Outcome, state_error: Opt
     );
 }
 
-/// `%LOCALAPPDATA%\Programs\Nomo Desktop`, the Mac's app bundle (`mac_app::installed_bundle`); none on Linux.
+/// `%LOCALAPPDATA%\Programs\Nomo`, the Mac's app bundle (`mac_app::installed_bundle`); none on Linux.
 #[cfg_attr(
     not(any(windows, target_os = "macos")),
-    expect(unused_variables, reason = "Linux has no Nomo Desktop install")
+    expect(unused_variables, reason = "Linux has no Nomo app install")
 )]
 fn install_dir(env: &impl EnvLookup) -> Option<PathBuf> {
     #[cfg(windows)]
@@ -1254,16 +1254,16 @@ fn switch(paths: &StatePaths, on: bool, env: &impl EnvLookup) -> io::Result<Stri
     let flag = paths.no_auto_update();
     if !on {
         fsx::atomic_write(&flag, b"", Some(fsx::MODE_OWNER_ONLY))?;
-        return Ok("Automatic updates are off: Nomo Desktop will not check for updates. `nomo update` still \
+        return Ok("Automatic updates are off: the Nomo app will not check for updates. `nomo update` still \
                    checks when you run it; `nomo update --on` turns them back on."
             .to_owned());
     }
     fsx::remove_if_present(&flag);
-    let mut line = "Automatic updates are on: Nomo Desktop checks about once a day.".to_owned();
+    let mut line = "Automatic updates are on: the Nomo app checks about once a day.".to_owned();
     if auto_update_off(paths, env) == Some(Off::Env) {
         let _ = write!(
             line,
-            " But {OFF_VAR} is set here: Nomo Desktop reads it when it starts, so while it is set for your \
+            " But {OFF_VAR} is set here: the Nomo app reads it when it starts, so while it is set for your \
              account they stay off, and removing it takes effect from the next sign-in."
         );
     }
@@ -1332,7 +1332,7 @@ fn describe(
         .filter(|v| Version::running().is_none_or(|running| *v > running));
     if let Some(version) = by_hand {
         problems.push(format!(
-            "Nomo {version} is out, but this account can't replace Nomo Desktop where it is: download it from \
+            "Nomo {version} is out, but this account can't replace the Nomo app where it is: download it from \
              {}",
             super::mac_bundle::DOWNLOAD_PAGE
         ));

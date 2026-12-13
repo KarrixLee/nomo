@@ -272,7 +272,7 @@ async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32
             let _ = crate::desktop::install::start_companion(&installed.companion);
         } else {
             print(
-                "Nomo Desktop was not started: the copy on this computer is a different build. Run `nomo setup` to update it.",
+                "The Nomo app was not started: the copy on this computer is a different build. Run `nomo setup` to update it.",
             );
         }
     }

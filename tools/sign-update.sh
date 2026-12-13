@@ -283,7 +283,7 @@ if G cat-file -e "$commit:plugin/bin/nomo-desktop-macos.sha256" 2>/dev/null; the
   listed=$(awk -v f="$mac_engine" '{ n = $2; sub(/^\*/, "", n) } n == f { print $1 }' "$work/SHA256SUMS")
   [[ $listed =~ ^[0-9a-f]{64}$ ]] || die "SHA256SUMS has no single line for $mac_engine"
   [ "$(shasum -a 256 "$work/$mac_engine" | cut -d' ' -f1)" = "$listed" ] || die "$mac_engine at $tag does not match its SHA256SUMS line"
-  unzip -p "$work/$zip_name" "Nomo Desktop.app/Contents/MacOS/nomo" | cmp -s - "$work/$mac_engine" ||
+  unzip -p "$work/$zip_name" "Nomo.app/Contents/MacOS/nomo" | cmp -s - "$work/$mac_engine" ||
     die "the app's Contents/MacOS/nomo is not $tag's $mac_engine"
   LC_ALL=C grep -a -F -q -- "$stamp" "$work/$mac_engine" || die "$mac_engine does not carry the stamp '$stamp'"
   say "7b. the Mac app's zip is $tag's release asset, attested like the Windows files, and its nomo is $tag's $mac_engine"
@@ -456,5 +456,5 @@ macos-universal.signed when step 10 wrote it.
                 https://raw.githubusercontent.com/KarrixLee/nomo/main/update/v1/windows-x86_64.signed; do
          curl -fsS "\$u" | cmp - "$out" && echo "same: \$u"
        done
-     Each must print "same". Then, on a Windows PC with an older Nomo Desktop: nomo update --check offers $ver.
+     Each must print "same". Then, on a Windows PC with an older Nomo app: nomo update --check offers $ver.
 EOF

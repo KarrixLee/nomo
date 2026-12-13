@@ -1,4 +1,4 @@
-//! Nomo Desktop.app replaces itself on the Mac (NOM-341, slice 8): the install step `nomo update` runs once the
+//! Nomo.app replaces itself on the Mac (NOM-341, slice 8): the install step `nomo update` runs once the
 //! signed update file (`update_manifest`, the NOM-368 trust chain) named a newer version and the app's zip
 //! downloaded with exactly the signed size and SHA-256 (`self_update`). No TypeScript original.
 //!
@@ -6,9 +6,9 @@
 //! The bundle rules themselves (unpack, signature, Gatekeeper, whose bundle, where this account may write, how an
 //! app is opened) are `mac_bundle`'s, shared with `nomo setup`'s install (`setup::macos_app`).
 //!
-//! 1. Unpack the zip (`mac_bundle::unpack`) into a work folder BESIDE the app (`<folder>/.Nomo Desktop.app.<pid>.tmp`,
+//! 1. Unpack the zip (`mac_bundle::unpack`) into a work folder BESIDE the app (`<folder>/.Nomo.app.<pid>.tmp`,
 //!    owner-only, the name `nomo setup`'s install uses too), so the swap stays on one volume. It must hold exactly
-//!    one plain `Nomo Desktop.app`.
+//!    one plain `Nomo.app`.
 //! 2. Check what it unpacked to, before anything changes (`mac_bundle::verify`): `codesign --verify --strict
 //!    --deep` against a Developer ID app of team H79Y35YW74 whose identifier is `gg.nomo.desktop`, then
 //!    `spctl --assess --type execute` (Gatekeeper: notarised; assessing only reads and never prompts); its
@@ -86,8 +86,8 @@ impl Checks {
 }
 
 /// The installed app `nomo update` updates: the bundle this engine runs from (`<…>.app/Contents/MacOS/nomo`,
-/// what Nomo Desktop's schedule starts), else `~/Applications/Nomo Desktop.app`, else
-/// `/Applications/Nomo Desktop.app` (`mac_bundle::system_apps`: the seam's in a developer's build). Never one on
+/// what Nomo Desktop's schedule starts), else `~/Applications/Nomo.app`, else
+/// `/Applications/Nomo.app` (`mac_bundle::system_apps`: the seam's in a developer's build). Never one on
 /// a disk image or a translocated copy.
 pub fn installed_bundle(env: &impl EnvLookup) -> Option<PathBuf> {
     let own = std::env::current_exe()
@@ -146,7 +146,7 @@ pub fn apply(
     let install = |why: String| ApplyError::Install(io::Error::other(why));
     if !can_replace(bundle) || !is_ours(bundle) {
         return Err(install(
-            "the installed app is not a Nomo Desktop this account may replace".to_owned(),
+            "the installed app is not a Nomo app this account may replace".to_owned(),
         ));
     }
     let mut work = Work::new(bundle).map_err(|e| install(format!("work folder: {e}")))?;
@@ -228,7 +228,7 @@ pub fn apply(
         work.keep = true;
         Some(format!(
             "the old app could not be set aside, so the new app stays; the previous app is at {} until Nomo next \
-             changes the app. Open Nomo Desktop to start it again.",
+             changes the app. Open the Nomo app to start it again.",
             old.display()
         ))
     };

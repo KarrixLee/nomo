@@ -1,4 +1,4 @@
-//! `nomo setup` on macOS (NOM-341 slice 7): `npx nomo-ai` installs Nomo Desktop.app, the same signed and
+//! `nomo setup` on macOS (NOM-341 slice 7): `npx nomo-ai` installs Nomo.app, the same signed and
 //! notarised app the .dmg carries, so npx users get the one start-at-login path (`SMAppService` inside the
 //! app, which registers its own login item at its first start while paired). `uninstall` takes it out again.
 //!
@@ -11,7 +11,7 @@
 //! 2. The zip comes from the GitHub release of THIS engine's version (`v<version>`, never "latest"), into a
 //!    new owner-only folder beside the install location (same volume, so the last step is a rename), hashed
 //!    while it streams. A hash that is not the release's deletes it before anything unpacks it.
-//! 3. `/usr/bin/ditto -x -k` unpacks it, and exactly `Nomo Desktop.app` must come out. `/usr/bin/codesign
+//! 3. `/usr/bin/ditto -x -k` unpacks it, and exactly `Nomo.app` must come out. `/usr/bin/codesign
 //!    --verify --deep --strict` checks it against a requirement naming Apple's Developer ID chain, the team
 //!    [`TEAM_ID`] and the identifier `gg.nomo.desktop`; `/usr/sbin/spctl --assess --type execute` then asks
 //!    Gatekeeper (notarised). spctl only reads: assessing needs no root and never prompts (`man spctl`: only
@@ -23,7 +23,7 @@
 //!    app launched outside Launch Services may not be registered with it. `-n` starts the new copy even while an
 //!    older one runs, which then hands over (`desktop::claim_companion`: an older build is asked to quit).
 //!
-//! WHERE: `~/Applications/Nomo Desktop.app`, unless `/Applications/Nomo Desktop.app` is already there (a .dmg
+//! WHERE: `~/Applications/Nomo.app`, unless `/Applications/Nomo.app` is already there (a .dmg
 //! install): replaced there when this user may, else left as it is. Never a second copy, never sudo.
 //!
 //! WHAT IS ALREADY THERE is trusted only as far as it proves: a symbolic link is never followed, replaced or
@@ -100,9 +100,9 @@ pub fn checksum(value: Option<&str>) -> Checksum {
 #[derive(Debug, Clone)]
 pub struct Source {
     releases: String,
-    /// `/Applications/Nomo Desktop.app` (or the seam's).
+    /// `/Applications/Nomo.app` (or the seam's).
     pub system_app: PathBuf,
-    /// `~/Applications/Nomo Desktop.app`.
+    /// `~/Applications/Nomo.app`.
     pub user_app: PathBuf,
     /// A local stand-in release host (the seam): plain http to it, redirects only within it.
     stand_in: bool,
@@ -468,10 +468,10 @@ impl Done {
 }
 
 /// Why the app was not installed although asked: the package carries no sums.
-pub const NO_SUMS: &str = "this nomo-ai package carries no checksum for Nomo Desktop";
+pub const NO_SUMS: &str = "this nomo-ai package carries no checksum for the Nomo app";
 
 impl Ctx {
-    /// Nomo Desktop.app for this release, at its location, then started. `want`: the zip's SHA-256.
+    /// Nomo.app for this release, at its location, then started. `want`: the zip's SHA-256.
     ///
     /// # Errors
     ///
@@ -487,7 +487,7 @@ impl Ctx {
             }
             Checksum::Bad => {
                 return Err(format!(
-                    "{HASH_VAR} is not a SHA-256, so Nomo Desktop cannot be checked. Run `{}` again.",
+                    "{HASH_VAR} is not a SHA-256, so the Nomo app cannot be checked. Run `{}` again.",
                     self.runner
                 ));
             }
@@ -508,16 +508,16 @@ impl Ctx {
                 self.say(&format!("  {}", kept_line(&app, &why)));
                 match why {
                     Kept::ThisBuild => Done::AlreadyInstalled,
-                    Kept::Newer(_) => Done::Skipped("a newer Nomo Desktop is installed"),
-                    Kept::Locked => Done::Skipped(
-                        "only an administrator can replace the installed Nomo Desktop",
-                    ),
+                    Kept::Newer(_) => Done::Skipped("a newer Nomo app is installed"),
+                    Kept::Locked => {
+                        Done::Skipped("only an administrator can replace the installed Nomo app")
+                    }
                     // Not Nomo's: never started either.
                     Kept::NotOurs => {
-                        return Ok(Done::Skipped("a different app is named Nomo Desktop"));
+                        return Ok(Done::Skipped("a different app is named Nomo"));
                     }
                     Kept::Link(_) => {
-                        return Ok(Done::Skipped("the Nomo Desktop location is a link"));
+                        return Ok(Done::Skipped("the Nomo app's location is a link"));
                     }
                 }
             }
@@ -530,7 +530,7 @@ impl Ctx {
                         self.dim("would"),
                         app.display()
                     ));
-                    self.say(&format!("  {} start Nomo Desktop", self.dim("would")));
+                    self.say(&format!("  {} start the Nomo app", self.dim("would")));
                     return Ok(Done::WouldInstall);
                 }
                 self.say(&format!("  {} download {url}", self.dim("$")));
@@ -579,14 +579,14 @@ impl Ctx {
         }
         let seams = crate::base::seams::Seams::from_env(&crate::base::paths::process_env);
         if seams.skip_helper {
-            self.say(&self.dim("  not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)"));
+            self.say(&self.dim("  not starting the Nomo app (NOMO_SKIP_WATCHDOG=1)"));
             return Ok(());
         }
         let paths = crate::base::paths::StatePaths::at(self.cc_dir());
         if let Some(Some(running)) = crate::desktop::running(&paths)
             && crate::helper::ownership::keeps_slot(&running, false)
         {
-            self.say("  Nomo Desktop is running (in the menu bar).");
+            self.say("  The Nomo app is running (in the menu bar).");
             return Ok(());
         }
         mac_bundle::open_app(mac_bundle::OPEN, app)
@@ -595,10 +595,10 @@ impl Ctx {
             crate::desktop::companion_alive(&paths)
         }) {
             self.say(
-                "  Nomo Desktop started: it is in the menu bar, and keeps Nomo running while this computer is paired.",
+                "  The Nomo app started: it is in the menu bar, and keeps Nomo running while this computer is paired.",
             );
         } else {
-            self.say("  Nomo Desktop was started but is not running after 5 s; open it from Applications.");
+            self.say("  The Nomo app was started but is not running after 5 s; open it from Applications.");
         }
         Ok(())
     }
@@ -633,7 +633,7 @@ impl Ctx {
                 .map(|f| match f.left() {
                     Some(why) => removal_kept_line(&f.app, &why),
                     None => format!(
-                        "{} stop Nomo Desktop and remove {}",
+                        "{} stop the Nomo app and remove {}",
                         self.dim("would"),
                         f.app.display()
                     ),
@@ -663,7 +663,7 @@ impl Ctx {
             return Err(locked.join("\n  "));
         }
         if !removable.is_empty() && quit_running(&paths)? {
-            done.push("$ quit Nomo Desktop".to_owned());
+            done.push("$ quit the Nomo app".to_owned());
         }
         for found in &removable {
             let mut aside = temp_base(&found.app).into_os_string();
@@ -697,7 +697,7 @@ fn kept_line(app: &Path, why: &Kept) -> String {
     match why {
         Kept::ThisBuild => format!("already installed: {}", app.display()),
         Kept::Newer(v) => format!(
-            "a newer Nomo Desktop ({v}) is installed at {}; left as it is",
+            "a newer Nomo app ({v}) is installed at {}; left as it is",
             app.display()
         ),
         Kept::Locked => format!(
@@ -705,7 +705,7 @@ fn kept_line(app: &Path, why: &Kept) -> String {
             app.display()
         ),
         Kept::NotOurs => format!(
-            "a different app is named Nomo Desktop at {}; left alone",
+            "a different app is named Nomo at {}; left alone",
             app.display()
         ),
         Kept::Link(target) => format!(
@@ -720,7 +720,7 @@ fn kept_line(app: &Path, why: &Kept) -> String {
 /// free. `Ok(true)`: one was running and quit.
 fn quit_running(paths: &crate::base::paths::StatePaths) -> Result<bool, String> {
     const STILL: &str =
-        "Nomo Desktop is still running: quit it from its menu (Quit Nomo Desktop) and try again.";
+        "The Nomo app is still running: quit it from its menu (Quit Nomo) and try again.";
     match crate::desktop::running(paths) {
         None => return Ok(false),
         Some(Some(p)) if crate::desktop::is_live_companion(p.pid) => {
@@ -747,7 +747,7 @@ mod tests {
     /// Nomo's signed copy at the location (`this_build`, `version` as given).
     fn found(exists: bool, writable: bool, this_build: bool, version: Option<&str>) -> Found {
         Found {
-            app: PathBuf::from("/Applications/Nomo Desktop.app"),
+            app: PathBuf::from("/Applications/Nomo.app"),
             exists,
             link: None,
             ours: exists,
@@ -762,7 +762,7 @@ mod tests {
     /// cannot replace is left alone (never sudo, never a second copy); an older or unreadable one is replaced.
     #[test]
     fn the_decision_installs_keeps_or_replaces() {
-        let app = PathBuf::from("/Applications/Nomo Desktop.app");
+        let app = PathBuf::from("/Applications/Nomo.app");
         let install = |replace| Plan::Install {
             app: app.clone(),
             replace,
@@ -801,7 +801,7 @@ mod tests {
     /// is replaced when this user may, and left when not.
     #[test]
     fn links_other_apps_and_unsigned_claims_are_not_trusted() {
-        let app = PathBuf::from("/Applications/Nomo Desktop.app");
+        let app = PathBuf::from("/Applications/Nomo.app");
         let keep = |why| Plan::Keep {
             app: app.clone(),
             why,
@@ -858,10 +858,7 @@ mod tests {
             _ => None,
         };
         let src = Source::read(&env, &format!("{root}/home"), true);
-        assert_eq!(
-            src.user_app,
-            dir.path().join("home/Applications/Nomo Desktop.app")
-        );
+        assert_eq!(src.user_app, dir.path().join("home/Applications/Nomo.app"));
         assert_eq!(location(&src), src.user_app);
         std::fs::create_dir_all(&src.system_app).unwrap();
         assert_eq!(location(&src), src.system_app);
@@ -927,10 +924,7 @@ mod tests {
         assert_eq!(test.requirement(), "identifier \"gg.nomo.desktop\"");
         let release = Source::read(&seams, "/Users/x", false);
         assert_eq!(release.zip_url("2.5.8"), real.zip_url("2.5.8"));
-        assert_eq!(
-            release.system_app,
-            Path::new("/Applications/Nomo Desktop.app")
-        );
+        assert_eq!(release.system_app, Path::new("/Applications/Nomo.app"));
         assert!(!release.adhoc);
         let req = release.requirement();
         for part in [

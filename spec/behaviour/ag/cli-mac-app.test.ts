@@ -1,4 +1,4 @@
-// AG: `nomo setup` on macOS installs Nomo Desktop.app (engine/src/setup/macos_app.rs, NOM-341 slice 7). Through
+// AG: `nomo setup` on macOS installs Nomo.app (engine/src/setup/macos_app.rs, NOM-341 slice 7). Through
 // `npx nomo-ai` the bootstrap passes the zip's SHA-256 from the package's plugin/bin/nomo-desktop-macos.sha256
 // (NOMO_AI_APP_SHA256); setup sets the agents up, then downloads nomo-desktop-macos.zip from the GitHub release of
 // its own version, checks the hash before unpacking, unpacks it with ditto, checks the signature, and renames it
@@ -18,7 +18,7 @@ import { PLUGIN_VERSION, rustBinary, type Sandbox, spec } from "../../harness";
 import { INSTALLER, installer } from "./cli-kit";
 
 const MAC = { ...INSTALLER, platforms: ["darwin" as const] };
-const APP = "Nomo Desktop.app";
+const APP = "Nomo.app";
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 const rows = (out: string) => out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
@@ -38,7 +38,7 @@ function must(cmd: string, args: string[]): void {
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")}: ${r.stderr}`);
 }
 
-/** An app bundle at `<dir>/Nomo Desktop.app` (two tiny Mach-O programs, /usr/bin/true's copies), ad-hoc signed as
+/** An app bundle at `<dir>/Nomo.app` (two tiny Mach-O programs, /usr/bin/true's copies), ad-hoc signed as
  *  `id` when `sign`. */
 function standInApp(dir: string, opts: { id?: string; version?: string; sign?: boolean } = {}): string {
   const app = join(dir, APP);
@@ -94,7 +94,7 @@ const through = (base: string, hash: string) => ({ NOMO_AI_APP_SHA256: hash, NOM
 
 const version = (app: string) => /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]*)</.exec(readFileSync(join(app, "Contents", "Info.plist"), "utf8"))?.[1];
 
-spec("BS-AG-822", "installer on macOS: through npx the agents, then Nomo Desktop.app from the release of the engine's own version (a redirect to storage, as GitHub), checked, into ~/Applications, not started in a test run; run again with this release's app there, nothing is downloaded", MAC, async (sb) => {
+spec("BS-AG-822", "installer on macOS: through npx the agents, then Nomo.app from the release of the engine's own version (a redirect to storage, as GitHub), checked, into ~/Applications, not started in a test run; run again with this release's app there, nothing is downloaded", MAC, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   const zip = standInZip(sb);
@@ -108,8 +108,8 @@ spec("BS-AG-822", "installer on macOS: through npx the agents, then Nomo Desktop
     expect(readdirSync(apps)).toEqual([APP]);
     expect(version(join(apps, APP))).toBe(PLUGIN_VERSION);
     must("codesign", ["--verify", "--deep", "--strict", join(apps, APP)]);
-    expect(r.stderr).toContain(`Nomo Desktop\n  $ download ${gh.base}/v${PLUGIN_VERSION}/nomo-desktop-macos.zip\n`);
-    expect(r.stderr).toContain(`  $ installed ${join(apps, APP)}\n  not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)\n  ok\n`);
+    expect(r.stderr).toContain(`Nomo app\n  $ download ${gh.base}/v${PLUGIN_VERSION}/nomo-desktop-macos.zip\n`);
+    expect(r.stderr).toContain(`  $ installed ${join(apps, APP)}\n  not starting the Nomo app (NOMO_SKIP_WATCHDOG=1)\n  ok\n`);
     expect(existsSync(join(sb.root, "Applications"))).toBe(false);
     // The marker is written before the legs, so the app's first launch does not set the agents up again.
     expect(readFileSync(join(sb.ccDir, "desktop-setup"), "utf8")).toBe(PLUGIN_VERSION);
@@ -150,7 +150,7 @@ spec("BS-AG-823", "installer on macOS: a zip that is not the release's (SHA-256)
     const [claude, nomo] = rows(wrong.stdout);
     expect(claude).toEqual({ agent: "claude", ok: true, action: "installed" });
     expect(nomo).toEqual({ agent: "nomo", ok: false, action: "failed", error: expect.stringContaining(`the downloaded nomo-desktop-macos.zip does not match the release's SHA-256 (expected ${"0".repeat(64)}, got ${sha(zip)}), so it was deleted unopened`) });
-    expect(wrong.stderr).toContain("nomo-ai: Nomo Desktop — FAILED\n");
+    expect(wrong.stderr).toContain("nomo-ai: Nomo app — FAILED\n");
     untouched();
 
     zip = standInZip(sb, { id: "gg.nomo.other" });
@@ -160,7 +160,7 @@ spec("BS-AG-823", "installer on macOS: a zip that is not the release's (SHA-256)
 
     const asked = gh.asked.length;
     const none = await cli.run(["--json", "--claude"], { env: through(gh.base, "") });
-    expect([none.exitCode, rows(none.stdout).at(-1)]).toEqual([0, { agent: "nomo", ok: true, action: "skipped", reason: "this nomo-ai package carries no checksum for Nomo Desktop" }]);
+    expect([none.exitCode, rows(none.stdout).at(-1)]).toEqual([0, { agent: "nomo", ok: true, action: "skipped", reason: "this nomo-ai package carries no checksum for the Nomo app" }]);
     expect(gh.asked.length).toBe(asked);
     untouched();
 
@@ -229,7 +229,7 @@ spec("BS-AG-825", "installer on macOS: the download goes nowhere but the release
     first = () => new Response(null, { status: 302, headers: { location: "/storage/nomo-desktop-macos.zip" } });
     await failed("over 100 bytes", { NOMO_TEST_APP_MAX_ZIP: "100" });
     zip = standInZip(sb, { extra: true });
-    await failed("not just Nomo Desktop.app");
+    await failed("not just Nomo.app");
     zip = standInZip(sb, { escape: true });
     await failed("its signature is not Nomo's");
   } finally {
@@ -253,7 +253,7 @@ spec("BS-AG-826", "installer on macOS: what is already at the location is truste
   };
   try {
     standInApp(apps, { version: "99.0.0" });
-    expect(await kept("a newer Nomo Desktop is installed", `  a newer Nomo Desktop (99.0.0) is installed at ${app}; left as it is\n  not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)\n`)).toBeTruthy();
+    expect(await kept("a newer Nomo app is installed", `  a newer Nomo app (99.0.0) is installed at ${app}; left as it is\n  not starting the Nomo app (NOMO_SKIP_WATCHDOG=1)\n`)).toBeTruthy();
     must("rm", ["-rf", app]);
 
     // Unsigned, it claims nothing; only an administrator may replace it, and it is not started.
@@ -261,7 +261,7 @@ spec("BS-AG-826", "installer on macOS: what is already at the location is truste
     chmodSync(join(system, APP), 0o555);
     chmodSync(system, 0o555);
     try {
-      await kept("only an administrator can replace the installed Nomo Desktop", `  ${join(system, APP)}: not Nomo's signature; left alone and not started\n`);
+      await kept("only an administrator can replace the installed Nomo app", `  ${join(system, APP)}: not Nomo's signature; left alone and not started\n`);
     } finally {
       chmodSync(system, 0o755);
       chmodSync(join(system, APP), 0o755);
@@ -271,21 +271,21 @@ spec("BS-AG-826", "installer on macOS: what is already at the location is truste
     const real = standInApp(join(sb.root, "real"));
     mkdirSync(apps, { recursive: true });
     symlinkSync(real, app);
-    const linked = await kept("the Nomo Desktop location is a link", `  ${app} is a link to ${real}; left as it is\n`);
+    const linked = await kept("the Nomo app's location is a link", `  ${app} is a link to ${real}; left as it is\n`);
     expect(linked).not.toContain("not starting");
     writeFileSync(join(sb.ccDir, "login-item"), "on");
     const unlinked = await cli.run(["uninstall", "--json"]);
-    expect([unlinked.exitCode, rows(unlinked.stdout)]).toEqual([0, [{ agent: "nomo", ok: true, action: "skipped", reason: "no copy of Nomo Desktop to remove" }]]);
+    expect([unlinked.exitCode, rows(unlinked.stdout)]).toEqual([0, [{ agent: "nomo", ok: true, action: "skipped", reason: "no copy of the Nomo app to remove" }]]);
     expect(unlinked.stderr).toContain(`  ${app} is a link to ${real}; left as it is\n  ok\n`);
     expect([existsSync(app), existsSync(real), existsSync(join(sb.ccDir, "login-item"))]).toEqual([true, true, false]);
     must("rm", [app]);
 
     standInApp(apps, { id: "com.example.unrelated", version: "99.0.0" });
-    const other = await kept("a different app is named Nomo Desktop", `  a different app is named Nomo Desktop at ${app}; left alone\n`);
+    const other = await kept("a different app is named Nomo", `  a different app is named Nomo at ${app}; left alone\n`);
     expect(other).not.toContain("not starting");
     const notRemoved = await cli.run(["uninstall", "--json"]);
-    expect([notRemoved.exitCode, rows(notRemoved.stdout)]).toEqual([0, [{ agent: "nomo", ok: true, action: "skipped", reason: "no copy of Nomo Desktop to remove" }]]);
-    expect(notRemoved.stderr).toContain(`  a different app is named Nomo Desktop at ${app}; left alone\n`);
+    expect([notRemoved.exitCode, rows(notRemoved.stdout)]).toEqual([0, [{ agent: "nomo", ok: true, action: "skipped", reason: "no copy of the Nomo app to remove" }]]);
+    expect(notRemoved.stderr).toContain(`  a different app is named Nomo at ${app}; left alone\n`);
     expect(version(app)).toBe("99.0.0");
     expect(gh.asked).toEqual([]);
   } finally {
@@ -293,7 +293,7 @@ spec("BS-AG-826", "installer on macOS: what is already at the location is truste
   }
 });
 
-spec("BS-AG-827", "installer on macOS: a swap a killed run left half done (no app, its only copy parked as `Nomo Desktop.app.<pid>.swap`) is put back before anything else looks or downloads; a download that then fails (another SHA-256, the host gone) leaves the restored app as it was; a dry run changes nothing. In /Applications, a swap BACK cut off half way (the failed new app parked, the old one in the dead work folder as `old.app`) brings back the old app, not the parked one; `uninstall` puts a parked copy back first, then removes every copy", MAC, async (sb) => {
+spec("BS-AG-827", "installer on macOS: a swap a killed run left half done (no app, its only copy parked as `Nomo.app.<pid>.swap`) is put back before anything else looks or downloads; a download that then fails (another SHA-256, the host gone) leaves the restored app as it was; a dry run changes nothing. In /Applications, a swap BACK cut off half way (the failed new app parked, the old one in the dead work folder as `old.app`) brings back the old app, not the parked one; `uninstall` puts a parked copy back first, then removes every copy", MAC, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");
   const apps = join(sb.home, "Applications");

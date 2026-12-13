@@ -117,7 +117,7 @@ fn a_takeover_never_signals_a_process_that_is_not_nomo_desktop() {
 fn a_companion_is_known_by_its_executable_name() {
     let exe = format!("nomo-desktop{}", std::env::consts::EXE_SUFFIX);
     assert!(names_nomo_desktop(&format!(
-        "/Applications/Nomo Desktop.app/Contents/MacOS/{exe}"
+        "/Applications/Nomo.app/Contents/MacOS/{exe}"
     )));
     assert!(names_nomo_desktop(&format!("/tmp/x/{exe}")));
     assert!(!names_nomo_desktop("/usr/bin/vim /src/bin/nomo-desktop.rs"));
@@ -127,11 +127,11 @@ fn a_companion_is_known_by_its_executable_name() {
 
 #[test]
 fn the_engine_is_found_beside_the_companion() {
-    let exe = Path::new("/Applications/Nomo Desktop.app/Contents/MacOS/nomo-desktop");
+    let exe = Path::new("/Applications/Nomo.app/Contents/MacOS/nomo-desktop");
     assert_eq!(
         engine_beside(exe),
         Some(PathBuf::from(format!(
-            "/Applications/Nomo Desktop.app/Contents/MacOS/nomo{}",
+            "/Applications/Nomo.app/Contents/MacOS/nomo{}",
             std::env::consts::EXE_SUFFIX
         )))
     );
@@ -139,7 +139,7 @@ fn the_engine_is_found_beside_the_companion() {
 
 #[test]
 fn the_companion_names() {
-    assert_eq!(ids::APP_NAME, "Nomo Desktop");
+    assert_eq!(ids::APP_NAME, "Nomo");
     assert_eq!(ids::BINARY_NAME, "nomo-desktop");
     assert!(!ids::BINARY_NAME.contains(' '));
     assert_eq!(ids::MACOS_APP_BUNDLE, format!("{}.app", ids::APP_NAME));
@@ -152,9 +152,31 @@ fn the_companion_names() {
     assert_eq!(ids::BUNDLE_ID, "gg.nomo.desktop");
     let signing = include_str!("../../../tools/sign-macos.sh");
     assert!(signing.contains("BUNDLE_ID=\"gg.nomo.engine\""));
-    // The release's Nomo Desktop.app (NOM-341) carries these same names.
+    // The release's Nomo.app (NOM-341) carries these same names.
     assert!(signing.contains(&format!("APP_NAME=\"{}\"", ids::APP_NAME)));
     assert!(signing.contains(&format!("APP_ID=\"{}\"", ids::BUNDLE_ID)));
+    // The dmg (NOM-398): its volume and the icon it places.
+    assert!(
+        include_str!("../../../installer/macos/layout.sh")
+            .contains(&format!(" {} \"$out\"", ids::APP_NAME))
+    );
+    assert!(
+        include_str!("../../../installer/macos/settings.py")
+            .contains(&format!("APP = \"{}\"", ids::MACOS_APP_BUNDLE))
+    );
+    // The Windows installer (NOM-341): the name in Settings > Apps and Start, and the engine's own folder.
+    let iss = include_str!("../../../installer/windows/nomo-desktop.iss");
+    for line in [
+        format!("AppName={}", ids::APP_NAME),
+        format!("UninstallDisplayName={}", ids::APP_NAME),
+        format!(
+            r"DefaultDirName={{localappdata}}\{}",
+            ids::WINDOWS_INSTALL_DIR
+        ),
+        format!(r#"Name: "{{autoprograms}}\{}""#, ids::APP_NAME),
+    ] {
+        assert!(iss.lines().any(|l| l.starts_with(&line)), "{line}");
+    }
     assert!(signing.contains(&format!(
         "<key>CFBundleExecutable</key>\n\t<string>{}</string>",
         ids::BINARY_NAME
@@ -1040,33 +1062,24 @@ fn macos_a_fresh_install_registers_from_not_found() {
 #[test]
 fn macos_registers_only_from_the_installed_bundle() {
     let cases = [
+        ("/Applications/Nomo.app/Contents/MacOS/nomo-desktop", true),
         (
-            "/Applications/Nomo Desktop.app/Contents/MacOS/nomo-desktop",
+            "/Users/k/Applications/Nomo.app/Contents/MacOS/nomo-desktop",
             true,
         ),
+        ("/Volumes/Nomo/Nomo.app/Contents/MacOS/nomo-desktop", false),
         (
-            "/Users/k/Applications/Nomo Desktop.app/Contents/MacOS/nomo-desktop",
-            true,
-        ),
-        (
-            "/Volumes/Nomo Desktop/Nomo Desktop.app/Contents/MacOS/nomo-desktop",
-            false,
-        ),
-        (
-            "/private/var/folders/x1/abc/T/AppTranslocation/0F1E2D3C-4B5A/d/Nomo Desktop.app/Contents/MacOS/nomo-desktop",
+            "/private/var/folders/x1/abc/T/AppTranslocation/0F1E2D3C-4B5A/d/Nomo.app/Contents/MacOS/nomo-desktop",
             false,
         ),
         ("/Users/k/nomo/engine/target/release/nomo-desktop", false),
         (
-            "/Applications/Nomo Desktop.app/Contents/Resources/nomo-desktop",
+            "/Applications/Nomo.app/Contents/Resources/nomo-desktop",
             false,
         ),
-        ("/Applications/Nomo Desktop.app/Contents/MacOS/nomo", false),
-        (
-            "/Applications/Nomo Desktop/Contents/MacOS/nomo-desktop",
-            false,
-        ),
-        ("Nomo Desktop.app/Contents/MacOS/nomo-desktop", false),
+        ("/Applications/Nomo.app/Contents/MacOS/nomo", false),
+        ("/Applications/Nomo/Contents/MacOS/nomo-desktop", false),
+        ("Nomo.app/Contents/MacOS/nomo-desktop", false),
     ];
     for (exe, want) in cases {
         assert_eq!(

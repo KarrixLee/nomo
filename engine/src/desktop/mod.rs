@@ -34,27 +34,30 @@ use crate::base::procs::Pid;
 use crate::base::version::{BUILD_STAMP, PLUGIN_VERSION};
 use crate::helper::ownership::{self, Pidfile};
 
-/// Every name Nomo Desktop is known by, one constant each, here and nowhere else (owner, 2026-12-08). The
+/// Every name the Nomo app is known by, one constant each, here and nowhere else (owner, 2026-12-08). The
 /// installer and signing scripts (NOM-341, NOM-328) take these values; a change here is a change to the
 /// login item, the Windows icon identity and the macOS "Allow in the Menu Bar" choice of every user.
+/// "Nomo", not "Nomo Desktop", since NOM-398 (owner, 2026-12-13), before any release carried the old names.
 pub mod ids {
-    /// What people see: the app, the Login Items list, the Windows Run-key value and Start menu.
-    pub const APP_NAME: &str = "Nomo Desktop";
+    /// What people see: the app, the menu bar menu, the Login Items list, the dmg, the Windows Run-key value,
+    /// Start menu, Settings > Apps entry and tray tooltip.
+    pub const APP_NAME: &str = "Nomo";
     /// The companion's file name (no spaces), `nomo-desktop.exe` on Windows.
     pub const BINARY_NAME: &str = "nomo-desktop";
     /// The macOS app bundle (NOM-341).
-    pub const MACOS_APP_BUNDLE: &str = "Nomo Desktop.app";
+    pub const MACOS_APP_BUNDLE: &str = "Nomo.app";
     /// The bundle id AND the code-signing identifier. Not the iOS app's (`karrix.api-status`) and not the
     /// engine's own signing identifier (`gg.nomo.engine`, tools/sign-macos.sh).
     pub const BUNDLE_ID: &str = "gg.nomo.desktop";
     /// The install folder under `%LOCALAPPDATA%` (NOM-341, NOM-328).
-    pub const WINDOWS_INSTALL_DIR: &str = r"Programs\Nomo Desktop";
+    pub const WINDOWS_INSTALL_DIR: &str = r"Programs\Nomo";
     /// The value name under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (NOM-328).
-    pub const WINDOWS_RUN_VALUE: &str = "Nomo Desktop";
+    pub const WINDOWS_RUN_VALUE: &str = "Nomo";
     /// The tray icon's GUID (NOM-339): Windows remembers the user's "show this icon on the taskbar" by it,
     /// across updates. Windows ties a GUID to the exe's path, so only the companion in the install folder uses
-    /// it (a copy elsewhere would have its icon refused).
-    pub const WINDOWS_TRAY_GUID: u128 = 0x3cf9_3d90_30f1_4db9_911b_6ade_303d_d1d7;
+    /// it (a copy elsewhere would have its icon refused). New with the install folder `Programs\Nomo`
+    /// (NOM-398): the old one stays tied to the old folder on test PCs.
+    pub const WINDOWS_TRAY_GUID: u128 = 0x1954_3416_05b6_4372_a833_3773_c4c6_7593;
     /// The engine the companion starts the helper with, found beside its own executable.
     pub const ENGINE_BINARY: &str = "nomo";
 }
@@ -186,7 +189,7 @@ pub fn claim_companion(paths: &StatePaths) -> Result<CompanionClaim, NoClaim> {
 }
 
 /// Is `pid` a running Nomo Desktop? Its command line is its executable's path alone (the companion takes no
-/// arguments, and the app's path has spaces, `…/Nomo Desktop.app/Contents/MacOS/nomo-desktop`), whose file
+/// arguments, and the app's path can have spaces, `…/Nomo.app/Contents/MacOS/nomo-desktop`), whose file
 /// name must be exactly `nomo-desktop`: never a process that merely mentions the name.
 pub fn is_live_companion(pid: Pid) -> bool {
     crate::base::procs::command_line(pid).is_some_and(|cmd| names_nomo_desktop(&cmd))

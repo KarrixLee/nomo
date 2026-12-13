@@ -174,7 +174,7 @@ const PRODUCTION_BIND_WHEN_KEYED: bool = cfg!(windows);
 pub const LAN_NOT_INSTALLED: &str = "not-installed";
 
 /// Windows: why this helper must never open the LAN socket, or `None`. Only the installed engine
-/// (`%LOCALAPPDATA%\Programs\Nomo Desktop\nomo.exe`) binds: its path never changes, so Windows asks about one
+/// (`%LOCALAPPDATA%\Programs\Nomo\nomo.exe`) binds: its path never changes, so Windows asks about one
 /// program once. A helper started from the plugin's own versioned file (no Nomo Desktop, an older installed
 /// copy, an update marked bad: `helper::ownership::helper_program`) would make Windows ask again in the middle of
 /// a session, after every plugin update; it stays unbound and the phone uses the cloud, until Nomo Desktop replaces
@@ -1034,7 +1034,7 @@ mod production_tests {
     #[test]
     fn only_the_installed_engine_opens_the_socket() {
         let dir = TestDir::new("lan-installed-engine");
-        let installed = dir.path().join("Nomo Desktop").join("nomo.exe");
+        let installed = dir.path().join("Nomo").join("nomo.exe");
         let plugin = dir.path().join("plugin").join("bin").join("nomo-hook.exe");
         for file in [&installed, &plugin] {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1044,7 +1044,7 @@ mod production_tests {
             .path()
             .join("plugin")
             .join("..")
-            .join("Nomo Desktop")
+            .join("Nomo")
             .join("nomo.exe");
         assert!(runs_installed(Some(&installed), Some(&installed)));
         assert!(
@@ -1054,7 +1054,7 @@ mod production_tests {
         assert!(!runs_installed(Some(&plugin), Some(&installed)));
         assert!(
             !runs_installed(Some(&plugin), None),
-            "no Nomo Desktop installed"
+            "no Nomo app installed"
         );
         assert!(!runs_installed(None, Some(&installed)));
         // Nomo Desktop replaces the plugin's helper with the installed engine's (L2), and never the reverse.
@@ -1063,7 +1063,7 @@ mod production_tests {
         assert!(!lan_moves_to(&installed, &plugin, Some(&installed)));
         assert!(
             !lan_moves_to(&plugin, &installed, None),
-            "no Nomo Desktop installed"
+            "no Nomo app installed"
         );
     }
 

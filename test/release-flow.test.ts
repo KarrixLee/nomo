@@ -479,7 +479,7 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     dirs.push(d);
     if (artifact !== "none") {
       await mkdir(join(d, SETUP_DIR), { recursive: true });
-      const exe = `Nomo-Desktop-Setup-${VERSION}.exe`;
+      const exe = `Nomo-Setup-${VERSION}.exe`;
       await writeFile(join(d, SETUP_DIR, exe), "MZ setup");
       const sum = sh(join(d, SETUP_DIR), ["sh", "-c", `shasum -a 256 ${exe} 2>/dev/null || sha256sum ${exe}`]).out.trim();
       await writeFile(join(d, SETUP_DIR, "nomo-desktop-setup-windows-x86_64.sha256"), `${sum}\n`);
@@ -561,7 +561,7 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     expect(good.summary).toContain("Windows installer:");
     const attest = commitSteps().find((s) => s.name === "build provenance attestation (Windows installer)")!;
     expect(attest.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
-    expect(attest.with!["subject-path"]).toBe(`${SETUP_DIR}/Nomo-Desktop-Setup-*.exe`);
+    expect(attest.with!["subject-path"]).toBe(`${SETUP_DIR}/Nomo-Setup-*.exe`);
     // Its `if:` with the check's output and GitHub's hashFiles stood in: attested only when checked and present.
     const runIf = (ok: string, present: boolean) =>
       new Function("steps", "hashFiles", `return (${expr(attest.if)});`)({ installer: { outputs: { ok } } }, () => (present ? "abc" : "")) as boolean;
@@ -627,10 +627,10 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
     }
     for (const leg of appLegs) {
       const a = join(d, "artifacts", `nomo-desktop-macos-signed-on-${leg}`);
-      const macos = join(a, "app", "Nomo Desktop.app", "Contents", "MacOS");
+      const macos = join(a, "app", "Nomo.app", "Contents", "MacOS");
       await mkdir(macos, { recursive: true });
       await writeFile(join(macos, "nomo"), opts.inner ?? engine(VERSION, false, `nomo-darwin ${leg}`, stamp));
-      expect(sh(join(a, "app"), ["zip", "-q", "-r", "../nomo-desktop-macos.zip", "Nomo Desktop.app"]).code).toBe(0);
+      expect(sh(join(a, "app"), ["zip", "-q", "-r", "../nomo-desktop-macos.zip", "Nomo.app"]).code).toBe(0);
       await rm(join(a, "app"), { recursive: true });
       await writeFile(join(a, "nomo-desktop-macos.dmg"), `dmg ${leg}`);
       await writeFile(join(a, APP_SUMS), sum(a, ["nomo-desktop-macos.zip", "nomo-desktop-macos.dmg"]));
@@ -667,7 +667,7 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
     ["verify the build's checksums", ["cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256"]],
     ["lipo, sign, notarise", [...decode, "tools/sign-macos.sh sign unsigned/nomo-darwin-arm64 unsigned/nomo-darwin-x86_64 out/nomo-darwin"]],
     ["delete the keychain and key files", cleanup],
-    ["Nomo Desktop.app and dmg (sign, notarise, staple)", [...decode, "tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip out/nomo-darwin out-app"]],
+    ["Nomo.app and dmg (sign, notarise, staple)", [...decode, "tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip out/nomo-darwin unsigned/nomo-dmg-layout.dmg out-app"]],
     ["delete the keychain and key files (app)", cleanup],
   ];
   const SECRET = /\bsecrets\b/;
@@ -737,7 +737,7 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
   test("the app failed on the committed leg: the engines are still committed, with a warning and no app sums, and the other leg's app is never used", async () => {
     const r = await run(["arm64", "x86_64"], ["x86_64"]);
     expect([r.code, r.out.includes("signed on the arm64 runner"), r.app, r.sums]).toEqual([0, true, false, null]);
-    expect(r.out).toContain("::warning title=No Mac app in this release::No signed Nomo Desktop.app from the arm64 sign leg");
+    expect(r.out).toContain("::warning title=No Mac app in this release::No signed Nomo.app from the arm64 sign leg");
     expect(r.summary).toContain("> [!WARNING]");
     for (const n of NAMES) expect((await readFile(join(r.d, "plugin", "bin", n), "utf8")).length).toBeGreaterThan(0);
   });
@@ -824,6 +824,34 @@ describe("NOM-341: a [spec-gate] run still fails without the Mac app (ci.yml's o
     expect(dl.uses).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/);
     expect(dl.with!.name).toBe("${{ matrix.artifact }}");
     expect(job.steps.some((s) => s["continue-on-error"])).toBe(false);
+  });
+});
+
+describe("NOM-398: the dmg window is laid out in the build job, from pinned and committed inputs", () => {
+  type Step = { name?: string; uses?: string; run?: string; with?: Record<string, string> };
+  type Job = { steps: Step[] };
+  const dir = join(REPO, "installer", "macos");
+  test("dmgbuild and its two libraries: wheels pinned by version and SHA-256, nothing else", () => {
+    const lines = readFileSync(join(dir, "requirements.txt"), "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+    expect(lines.map((l) => l.split("==")[0])).toEqual(["dmgbuild", "ds-store", "mac-alias"]);
+    for (const l of lines) expect(l).toMatch(/^[a-z-]+==[0-9.]+ --hash=sha256:[0-9a-f]{64}$/);
+    expect(readFileSync(join(dir, "layout.sh"), "utf8")).toContain("uv pip install -q --no-config --require-hashes --only-binary :all: --no-deps -r");
+  });
+  test("the background is 600 x 400 pt, at 1x and 2x", () => {
+    // A PNG's IHDR: width and height, big-endian, at bytes 16 and 20.
+    const size = (f: string) => { const b = readFileSync(join(dir, f)); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
+    expect(size("background.png")).toEqual([600, 400]);
+    expect(size("background@2x.png")).toEqual([1200, 800]);
+  });
+  test("the build job makes and hands over the layout; the sign job only fills it; release-guard keeps Python out of secret jobs", () => {
+    const build = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as { jobs: Record<string, Job> };
+    const steps = build.jobs.macos!.steps;
+    expect(steps.find((s) => s.uses?.startsWith("astral-sh/setup-uv@"))!.uses).toMatch(/^astral-sh\/setup-uv@[0-9a-f]{40}$/);
+    expect(steps.find((s) => s.name === "build")!.run).toContain("installer/macos/layout.sh out/nomo-dmg-layout.dmg");
+    expect(steps.find((s) => s.name === "check")!.run).toContain("nomo-desktop-macos-unsigned.zip nomo-dmg-layout.dmg >nomo-darwin-unsigned.sha256");
+    expect(steps.find((s) => s.with?.name === "nomo-darwin-unsigned")!.with!.path).toContain("out/nomo-dmg-layout.dmg");
+    const guard = readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8");
+    expect(guard).toMatch(/cargo\|rustup\|zig\|pip\|bun\|npm\|uv\|python\|dmgbuild\|layout\\\.sh\|/);
   });
 });
 
