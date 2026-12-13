@@ -186,10 +186,10 @@ const LOGIN_TURNED_OFF_TEXT: &str = if cfg!(windows) {
 /// macOS only (Windows never asks).
 /// "Login Items" up to macOS 14, "Login Items & Extensions" from macOS 15: both start with the words named.
 const LOGIN_NEEDS_APPROVAL_TEXT: &str =
-    "Start at login: allow Nomo Desktop in System Settings, under General > Login Items";
+    "Start at login: allow Nomo in System Settings, under General > Login Items";
 
 /// macOS: the app cannot update itself where it is (`Facts::update_by_hand`); the click opens the download page.
-const UPDATE_BY_HAND_TEXT: &str = "Update available: download the new Nomo Desktop…";
+const UPDATE_BY_HAND_TEXT: &str = "Update available: download the new Nomo…";
 
 /// An agent that needs Git (NOM-400): Windows opens Git for Windows' download page ([`GET_GIT_PAGE`]); macOS
 /// asks the system to install Apple's command line tools, which hold Git.
@@ -298,7 +298,7 @@ pub fn entries(view: View) -> Vec<Entry> {
     if reset_failed && idle {
         entries.push(item(
             "reset-failed",
-            "Reset didn't run (held up): try again, or quit and reopen Nomo Desktop",
+            "Reset didn't run (held up): try again, or quit and reopen Nomo",
             false,
         ));
     }
@@ -310,7 +310,7 @@ pub fn entries(view: View) -> Vec<Entry> {
     entries.extend([
         item("help", "Help", true),
         Entry::Separator,
-        item("quit", "Quit Nomo Desktop", true),
+        item("quit", "Quit Nomo", true),
     ]);
     entries
 }

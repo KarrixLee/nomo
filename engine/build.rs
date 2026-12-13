@@ -366,7 +366,7 @@ pub fn windows_res(bin: &str, version: &str, ico: &[u8]) -> Option<Vec<u8>> {
         "Nomo engine"
     } else {
         icon_entries(&mut res, ico)?;
-        "Nomo Desktop"
+        "Nomo"
     };
     let info = version_info(bin, description, version)?;
     res_entry(&mut res, [RT_VERSION, 1], 0x0030, EN_US, &info)?;

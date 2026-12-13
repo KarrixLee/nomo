@@ -51,7 +51,7 @@ pub fn companion_beside(engine: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The install folder (NOM-328's `desktop::install`): `%LOCALAPPDATA%\Programs\Nomo Desktop`, or why there is
+/// The install folder (NOM-328's `desktop::install`): `%LOCALAPPDATA%\Programs\Nomo`, or why there is
 /// none (`then`: what that means for this step). Never asked off Windows, where `windows_flow` does not run.
 fn install_dir(then: &str) -> Result<PathBuf, String> {
     #[cfg(windows)]
@@ -81,7 +81,7 @@ pub const SIGN_IN_LEFT: &str = "sign-in entry left alone: NOMO_SKIP_WATCHDOG=1";
 /// The refusals when a stop did not take. Windows has no tray icon to quit from: Task Manager is the way out.
 #[cfg(any(windows, test))]
 const COMPANION_RUNNING: &str =
-    "Nomo Desktop is still running; end nomo-desktop.exe in Task Manager (Details) and try again.";
+    "The Nomo app is still running; end nomo-desktop.exe in Task Manager (Details) and try again.";
 #[cfg(any(windows, test))]
 const HELPER_RUNNING: &str = "the helper is still running; end it in Task Manager and try again.";
 
@@ -92,15 +92,15 @@ fn started_message(start_at_sign_in: crate::desktop::login_item::Report) -> &'st
     use crate::desktop::login_item::Report;
     match start_at_sign_in {
         Report::TurnedOffInOs => {
-            "  Nomo Desktop started: it keeps Nomo running while this computer is paired. Starting at sign-in is\n  \
-             off. To turn it on, switch Nomo Desktop on in Task Manager > Startup apps."
+            "  The Nomo app started: it keeps Nomo running while this computer is paired. Starting at sign-in is\n  \
+             off. To turn it on, switch Nomo on in Task Manager > Startup apps."
         }
         Report::OptedOut => {
-            "  Nomo Desktop started: it keeps Nomo running while this computer is paired. Starting at sign-in is\n  \
-             off, because you turned it off in Nomo Desktop."
+            "  The Nomo app started: it keeps Nomo running while this computer is paired. Starting at sign-in is\n  \
+             off, because you turned it off in the Nomo app."
         }
         Report::On | Report::NeedsApproval | Report::Unknown => {
-            "  Nomo Desktop started: it keeps Nomo running while this computer is paired, and starts\n  \
+            "  The Nomo app started: it keeps Nomo running while this computer is paired, and starts\n  \
              again when you sign in to Windows."
         }
     }
@@ -119,8 +119,8 @@ pub fn elevated_refusal(runner: &str) -> String {
 /// The Windows installer's refusal when Setup was started with "Run as administrator" (`--desktop-only`): it has no
 /// terminal to send the user back to, and no override. An account that is always elevated is pointed at the docs'
 /// Windows page, never at a command (no commands in UI).
-pub const INSTALLER_ELEVATED: &str = "the installer was started with \"Run as administrator\", so Nomo Desktop would \
-     run as administrator too. Close it and open the Nomo Desktop installer again the normal way (double-click it, \
+pub const INSTALLER_ELEVATED: &str = "the installer was started with \"Run as administrator\", so the Nomo app would \
+     run as administrator too. Close it and open the Nomo installer again the normal way (double-click it, \
      not \"Run as administrator\"). If this account always runs as administrator (the built-in Administrator \
      account, some remote sessions), see docs.nomo.gg/setup/windows.";
 
@@ -201,7 +201,7 @@ impl Ctx {
             .map_err(|e| format!("could not find this program's own file: {e}"))?;
         let companion = companion_beside(&engine).ok_or_else(|| {
             format!(
-                "Nomo Desktop ({COMPANION_PUBLISHED}) is missing beside {}. Run `{}` again.",
+                "The Nomo app ({COMPANION_PUBLISHED}) is missing beside {}. Run `{}` again.",
                 engine.display(),
                 self.runner
             )
@@ -216,7 +216,7 @@ impl Ctx {
         if self.dry {
             self.say(&format!("  {} copy {shown}", self.dim("would")));
             if start {
-                self.say(&format!("  {} start Nomo Desktop", self.dim("would")));
+                self.say(&format!("  {} start the Nomo app", self.dim("would")));
             }
             return Ok(());
         }
@@ -255,10 +255,10 @@ impl Ctx {
     pub fn start_installed_desktop(&self) -> Result<(), String> {
         let engine = std::env::current_exe()
             .map_err(|e| format!("could not find this program's own file: {e}"))?;
-        let dir = install_dir("there is no install folder to start Nomo Desktop from")?;
+        let dir = install_dir("there is no install folder to start the Nomo app from")?;
         let companion = installed_companion(&dir, &engine)?;
         if self.dry {
-            self.say(&format!("  {} start Nomo Desktop", self.dim("would")));
+            self.say(&format!("  {} start the Nomo app", self.dim("would")));
             return Ok(());
         }
         self.start_nomo_desktop(&companion)
@@ -268,7 +268,7 @@ impl Ctx {
     fn start_nomo_desktop(&self, companion: &Path) -> Result<(), String> {
         let seams = crate::base::seams::Seams::from_env(&crate::base::paths::process_env);
         if seams.skip_helper {
-            self.say(&self.dim("  not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)"));
+            self.say(&self.dim("  not starting the Nomo app (NOMO_SKIP_WATCHDOG=1)"));
             return Ok(());
         }
         let paths = crate::base::paths::StatePaths::from_env(&crate::base::paths::process_env);
@@ -279,7 +279,7 @@ impl Ctx {
         if up {
             self.say(started_message(crate::desktop::login_item::report(&paths)));
         } else {
-            self.say("  Nomo Desktop was started but is not running after 5 s (an antivirus may still be");
+            self.say("  The Nomo app was started but is not running after 5 s (an antivirus may still be");
             self.say(&format!(
                 "  checking it). `{} status` shows whether it runs now; `{}` again starts it.",
                 self.runner, self.runner
@@ -336,7 +336,7 @@ impl Ctx {
         let reason = test_run.then_some(SIGN_IN_LEFT);
         if self.dry {
             self.say(&format!(
-                "  {} stop Nomo Desktop and the helper, remove the sign-in entry and Nomo's files in {}",
+                "  {} stop the Nomo app and the helper, remove the sign-in entry and Nomo's files in {}",
                 self.dim("would"),
                 dir.display()
             ));
@@ -374,7 +374,7 @@ fn take_out(
     unregister: impl FnOnce() -> Result<&'static str, String>,
 ) -> Result<Vec<String>, String> {
     let ended = stop()?;
-    let mut done = vec!["stopped Nomo Desktop and the helper".to_owned()];
+    let mut done = vec!["stopped the Nomo app and the helper".to_owned()];
     if ended > 0 {
         done.push(format!(
             "ended {ended} more program(s) running from {} (an OpenCode bridge)",
@@ -510,7 +510,7 @@ fn remove_our_files(dir: &Path) -> std::io::Result<bool> {
 fn installed_companion(dir: &Path, engine: &Path) -> Result<PathBuf, String> {
     if !runs_from(dir, engine) {
         return Err(format!(
-            "--start-only starts the installed Nomo Desktop: run {} from {}, not {}.",
+            "--start-only starts the installed Nomo app: run {} from {}, not {}.",
             ids::ENGINE_BINARY,
             dir.display(),
             engine.display()
@@ -525,7 +525,7 @@ fn installed_companion(dir: &Path, engine: &Path) -> Result<PathBuf, String> {
         Ok(companion)
     } else {
         Err(format!(
-            "Nomo Desktop is missing: {} is not there. Run the installer again.",
+            "The Nomo app is missing: {} is not there. Run the installer again.",
             companion.display()
         ))
     }
@@ -849,17 +849,17 @@ mod tests {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         for key in [&run, &approved] {
             let (k, _) = hkcu.create_subkey(key).unwrap();
-            k.set_value("Nomo Desktop", &"x").unwrap();
+            k.set_value("Nomo", &"x").unwrap();
             k.set_value("Other", &"kept").unwrap();
         }
-        assert!(remove_values(&run, &approved, "Nomo Desktop").is_ok());
+        assert!(remove_values(&run, &approved, "Nomo").is_ok());
         assert!(
-            remove_values(&run, &approved, "Nomo Desktop").is_ok(),
+            remove_values(&run, &approved, "Nomo").is_ok(),
             "already gone"
         );
         for key in [&run, &approved] {
             let k = hkcu.open_subkey(key).unwrap();
-            assert!(k.get_raw_value("Nomo Desktop").is_err());
+            assert!(k.get_raw_value("Nomo").is_err());
             assert_eq!(k.get_value::<String, _>("Other").unwrap(), "kept");
         }
         hkcu.delete_subkey_all(&root).unwrap();
@@ -874,18 +874,18 @@ mod tests {
         use winreg::{RegKey, RegValue};
         let approved = format!(r"Software\NomoTest-switch-{}", std::process::id());
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        assert_eq!(startup_switch(&approved, "Nomo Desktop"), None, "no key");
+        assert_eq!(startup_switch(&approved, "Nomo"), None, "no key");
         let (k, _) = hkcu.create_subkey(&approved).unwrap();
         let off = [3_u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         k.set_raw_value(
-            "Nomo Desktop",
+            "Nomo",
             &RegValue {
                 bytes: off.as_slice().into(),
                 vtype: RegType::REG_BINARY,
             },
         )
         .unwrap();
-        let switch = startup_switch(&approved, "Nomo Desktop");
+        let switch = startup_switch(&approved, "Nomo");
         assert_eq!(switch.as_deref(), Some(off.as_slice()));
         assert!(!crate::desktop::login_item::startup_approved(
             switch.as_deref()
@@ -894,7 +894,7 @@ mod tests {
     }
 
     fn install_folder(tmp: &TestDir) -> PathBuf {
-        let dir = tmp.path().join("Nomo Desktop");
+        let dir = tmp.path().join("Nomo");
         std::fs::create_dir_all(&dir).unwrap();
         let exe = std::env::consts::EXE_SUFFIX;
         for name in [
@@ -1052,7 +1052,7 @@ mod tests {
         );
         assert!(!why.contains("FAILED"));
         let off = started_message(Report::TurnedOffInOs);
-        assert!(off.contains("switch Nomo Desktop on in Task Manager > Startup apps."));
+        assert!(off.contains("switch Nomo on in Task Manager > Startup apps."));
         assert!(
             !off.contains("you turned"),
             "it may not be the user who turned it off"

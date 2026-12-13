@@ -5,7 +5,7 @@ Two parts: the npm package `nomo-ai` (sections 1–5) and, from 2.5.5, the engin
 
 > **Never rename, transfer or make private `KarrixLee/nomo`.** Installed copies download from it by that
 > exact name: `npx nomo-ai` fetches the release binaries from `raw.githubusercontent.com/KarrixLee/nomo`, and
-> Nomo Desktop's self-update (NOM-368) falls back to the same path when nomo.gg cannot serve its update file.
+> The Nomo app's self-update (NOM-368) falls back to the same path when nomo.gg cannot serve its update file.
 > A renamed or private repo breaks both for every installed computer, and old copies cannot be told the new
 > name. The nomo.gg download redirects point into its releases ([Publish the downloads](#publish-the-downloads))
 > and break the same way.
@@ -223,7 +223,7 @@ Antigravity, Devin) clone `main` and run its engine. A publish that goes out ear
 
 1. `release/<version>` merged to `main`, with the release workflow's binaries and SHA256SUMS.
 2. Tag `v<version>` on a commit that has those binaries and that `main` contains, and push the tag.
-3. From 2.5.8, a release that ships Nomo Desktop: its files uploaded and the GitHub release published
+3. From 2.5.8, a release that ships the Nomo app: its files uploaded and the GitHub release published
    ([Publish the downloads](#publish-the-downloads)).
 4. `npm publish` (or `bun publish`), from that commit.
 
@@ -330,7 +330,7 @@ agent, with no error anywhere. CI's `shipped-binaries` job guards it (NOM-249, N
 aarch64 and macOS. It fails unless:
 
 - the five binaries (`nomo-darwin`, `nomo-linux-x86_64`, `nomo-linux-aarch64`, and since 2.5.8
-  `nomo-windows-x86_64.exe`, NOM-320, and Nomo Desktop for Windows, `nomo-desktop-windows-x86_64.exe`,
+  `nomo-windows-x86_64.exe`, NOM-320, and the Nomo app for Windows, `nomo-desktop-windows-x86_64.exe`,
   NOM-331) are committed with mode 755, and `plugin/bin` holds nothing else but
   `SHA256SUMS` and Claude Code's hook launcher pair (NOM-333, since 2.5.8): `nomo-hook`, a byte copy of
   `engine/nomo-hook.sh`, and `nomo-hook.exe`, a byte copy of `nomo-windows-x86_64.exe`, both mode 755, and
@@ -454,10 +454,10 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    outside `engine/` (tests aside), `rust-toolchain.toml` and `plugin/` (`bin/` aside), or an empty commit)
    and the pull request's checks, `shipped-binaries` included, run on the signed files.
 5. Then tag. **Tag after the binaries commit**, so the tag holds the files.
-   Nomo Desktop for macOS (NOM-341, from 2.5.8) is not in git: the run's `nomo-desktop-macos` artifact holds
+   The Nomo app for macOS (NOM-341, from 2.5.8) is not in git: the run's `nomo-desktop-macos` artifact holds
    the signed, notarised `nomo-desktop-macos.dmg` and `nomo-desktop-macos.zip` (kept 90 days). If the run
    warned "No Mac app in this release" (an Apple rejection or an `hdiutil` failure on the leg whose
-   `nomo-darwin` was committed), the engines shipped without it: read that leg's Nomo Desktop.app step, fix,
+   `nomo-darwin` was committed), the engines shipped without it: read that leg's Nomo.app step, fix,
    and run the release workflow again. The same holds for "Mac app not attested" (the app's attestation or its
    Sigstore call failed): the engines are committed and attested, the app's sums are not. Otherwise download it
    (`gh run download <run-id> -n nomo-desktop-macos`), check it against the committed sums (`shasum -a 256 -c plugin/bin/nomo-desktop-macos.sha256`, run beside
@@ -497,10 +497,10 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    If it reached `main` without that run, the merge would delete them from `main`: that is exactly what
    `shipped-binaries` turns red.
 8. Only now publish npm (`npm publish`, from `main` at the tag; [Publish order](#publish-order-enforced)), and,
-   for a release that ships Nomo Desktop, only after [Publish the downloads](#publish-the-downloads) is done.
+   for a release that ships the Nomo app, only after [Publish the downloads](#publish-the-downloads) is done.
    Push the tag first (`git push origin v<version>`) and merge with a merge commit, not a squash, so
    `main` contains the tag: `tools/check-publish.ts` refuses otherwise.
-9. Sign and publish Nomo Desktop's self-update file ([Self-update file](#self-update-file-go-live)). Every
+9. Sign and publish the Nomo app's self-update file ([Self-update file](#self-update-file-go-live)). Every
    release from 2.5.8 carries the owner's self-update key.
 
 The jobs (review F2: building and signing never share a job, NOM-231):
@@ -515,11 +515,16 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
     `engine/build-release.sh` with cargo-zigbuild, the builder-path check, `--version` equals
     `plugin.json`, and `--dev-build` must say "release".
   - **macos:** `tools/sign-macos.sh build` builds both architectures, unsigned, with the same checks on
-    each (the x86_64 file runs under Rosetta). It builds Nomo Desktop too, and `tools/sign-macos.sh assemble`
-    makes the unsigned `Nomo Desktop.app` (NOM-341: `nomo-desktop` and `nomo` universal in `Contents/MacOS`,
+    each (the x86_64 file runs under Rosetta). It builds the Nomo app too, and `tools/sign-macos.sh assemble`
+    makes the unsigned `Nomo.app` (NOM-341: `nomo-desktop` and `nomo` universal in `Contents/MacOS`,
     `LSUIElement`, the plugin's version, the programs' minimum macOS, the icon from `engine/macos`, the plugin
-    without `bin/` in `Contents/Resources/plugin`). On ci.yml's dry run (input `app-dry-run`, off when
-    release.yml calls it) the sign job's app steps then run on it with ad-hoc signatures (`app --unsigned`):
+    without `bin/` in `Contents/Resources/plugin`).
+  - **dmg-layout** (NOM-398, dry run only, needed by no job): `.github/workflows/dmg-layout.yml`, which also
+    runs on every pull request that touches `installer/macos`. It regenerates the dmg window's committed
+    layout and fails if it differs from `installer/macos/dmg-layout/` (see [The dmg window](#the-dmg-window)).
+    A release never runs it, so a PyPI or Astral outage cannot block one.
+  - **macos-app-dry-run:** on ci.yml's dry run (input `app-dry-run`, off when
+    release.yml calls it) the sign job's app steps run on the macos job's files and the committed dmg layout with ad-hoc signatures (`app --unsigned`):
     the seal, the zip and the dmg are proven on every dry run; only the Developer ID, notarisation and
     stapling wait for the real one. The ad-hoc app is uploaded as `nomo-desktop-macos-adhoc` to look at
     (never shipped).
@@ -528,9 +533,9 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
     `vcruntime`/`msvcp` DLL named in the file. **Unsigned** until NOM-324 (Authenticode, OV certificate):
     release.yml marks where that signing job goes (`TODO(NOM-324)`).
     Its `update keys` step fails an exe without the owner's self-update key (NOM-368, see
-    [Self-update keys](#self-update-keys)). Its `desktop links no AWS-LC` step fails a Nomo Desktop that
+    [Self-update keys](#self-update-keys)). Its `desktop links no AWS-LC` step fails a Nomo app that
     carries AWS-LC (NOM-371: only `nomo.exe` verifies and downloads).
-  - **size-budget:** the Windows exe may be at most the Linux x86_64 file plus 1 MB, and Nomo Desktop at most
+  - **size-budget:** the Windows exe may be at most the Linux x86_64 file plus 1 MB, and the Nomo app at most
     1 MiB (NOM-371); the sizes go to the run summary.
   - Each uploads its files with a `.sha256` beside them.
   - ci.yml also calls this workflow on every `[spec-gate]` commit (`release-build-dry-run`), so a release
@@ -540,8 +545,11 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
   `--dev-build` on the signed file, and its upload. Between the signature and that check, in steps that
   cannot fail the leg (`continue-on-error`; the app step is capped at 60 minutes), `tools/sign-macos.sh app`
   (NOM-341) puts that signed `nomo-darwin`, byte for byte, into the app, signs the app (hardened runtime;
-  this signs `nomo-desktop`), notarises and staples it, zips it, builds the dmg with `hdiutil` (one retry),
-  signs, notarises and staples that. Its own check (`codesign --verify --deep --strict`, `stapler
+  this signs `nomo-desktop`), notarises and staples it, zips it, makes the dmg from a folder with
+  `hdiutil create` (the layout's two files from its own checkout, `installer/macos/dmg-layout`, checked: exactly those two, plain files under a size cap,
+  extended attributes stripped; an Applications link it makes itself; the app), checks its own image (exactly
+  those four entries, the app byte for byte), and signs, notarises and staples that. No image a build job made
+  is ever attached next to the secrets, and no Python runs there. Its own check (`codesign --verify --deep --strict`, `stapler
   validate`, the inner `nomo` equal to `nomo-darwin`) gates the separate `nomo-desktop-macos-signed-on-<leg>`
   upload. The order is the F2 rule: every step holding a secret ends before the first step that runs
   anything the build made (the check's `--version`), so build output never runs while a secret exists.
@@ -552,7 +560,7 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
   made with the workflow's token starts no other workflow. Before the commit it makes a build provenance
   attestation for the five binaries (`actions/attest-build-provenance`, NOM-368): Sigstore-signed, it names
   this workflow file, the `release/<version>` ref and the commit built. `tools/sign-update.sh` checks it.
-  Nomo Desktop for macOS (NOM-341) comes only from the same sign leg as `nomo-darwin`, never the other one:
+  The Nomo app for macOS (NOM-341) comes only from the same sign leg as `nomo-darwin`, never the other one:
   the job checks its sums and that the app's `nomo` is the committed `nomo-darwin`, commits only
   `plugin/bin/nomo-desktop-macos.sha256` (the dmg and the zip are about 11 MB each, the zip a second copy of
   `nomo-darwin`: too big for every plugin update), attests both files and uploads them as the
@@ -592,18 +600,18 @@ zig, change the version and both hashes in `release-build.yml` together, from th
 From 2.5.8 (NOM-341), nomo.gg/download and docs.nomo.gg/setup/mac and /setup/windows link to
 `https://nomo.gg/download/mac`, `/download/windows` and their `.sha256`. Those are 302 redirects in nomo-site's
 `website/_redirects`, each pinned to one tag: `https://github.com/KarrixLee/nomo/releases/download/v<version>/<asset>`.
-Bump them only at a release that ships Nomo Desktop, and only after its files are checked and published on the new
+Bump them only at a release that ships the Nomo app, and only after its files are checked and published on the new
 tag (below). A plugin-only release doesn't touch the redirects and needs none of these files.
 
 | Asset | Comes from |
 | --- | --- |
 | `nomo-desktop-macos.dmg`, `nomo-desktop-macos.zip` | the release run's `nomo-desktop-macos` artifact (step 5) |
-| `nomo-desktop-setup-windows-x86_64.exe` | the release run's `nomo-desktop-setup-windows-x86_64` artifact: `Nomo-Desktop-Setup-<version>.exe`, renamed so every release has the same asset names |
+| `nomo-desktop-setup-windows-x86_64.exe` | the release run's `nomo-desktop-setup-windows-x86_64` artifact: `Nomo-Setup-<version>.exe`, renamed so every release has the same asset names |
 | `nomo-desktop-macos.dmg.sha256`, `nomo-desktop-macos.zip.sha256`, `nomo-desktop-setup-windows-x86_64.exe.sha256` | written by the block below, one `<sha256>  <asset>` line each, after the checks |
 
 The artifacts expire after 90 days, so publish within that time of the release run. If an artifact is missing
 (the run warned "No Mac app in this release", "Mac app not attested" or "No Windows installer"), run the release
-workflow again before you publish Nomo Desktop, or ship the release as plugin-only and leave the redirects alone.
+workflow again before you publish the Nomo app, or ship the release as plugin-only and leave the redirects alone.
 
 What the block checks:
 - the Mac files against `plugin/bin/nomo-desktop-macos.sha256`, the sums the binaries commit holds;
@@ -634,7 +642,7 @@ In order:
    (cd mac && shasum -a 256 -c "$repo/plugin/bin/nomo-desktop-macos.sha256")
    (cd win && shasum -a 256 -c nomo-desktop-setup-windows-x86_64.sha256)
    cp mac/nomo-desktop-macos.dmg mac/nomo-desktop-macos.zip .
-   cp win/Nomo-Desktop-Setup-<version>.exe nomo-desktop-setup-windows-x86_64.exe
+   cp win/Nomo-Setup-<version>.exe nomo-desktop-setup-windows-x86_64.exe
    for f in nomo-desktop-macos.dmg nomo-desktop-macos.zip nomo-desktop-setup-windows-x86_64.exe; do
      gh attestation verify "$f" --repo KarrixLee/nomo \
        --cert-identity "https://github.com/KarrixLee/nomo/.github/workflows/release.yml@refs/heads/release/<version>" \
@@ -657,9 +665,39 @@ The docs pages tell users to check a download with `shasum -a 256` / `Get-FileHa
 files, and with `gh attestation verify <file> --repo KarrixLee/nomo --signer-workflow
 KarrixLee/nomo/.github/workflows/release.yml`.
 
+### The dmg window
+
+The Mac dmg opens on the window the owner chose (NOM-398, design v6-a). Its layout is two COMMITTED files in
+`installer/macos/dmg-layout/`: `DS_Store` (window size and position, no toolbar or sidebar, 128 pt icons, the
+two icon positions, the background picture) and `background.tiff` (the 1x and 2x pictures in one TIFF). The
+sign job copies them, checked, into the folder it makes the dmg from; nothing on the release path runs Python
+or downloads a package.
+
+Their source: `installer/macos/background.html` (the picture; `render-background.sh` draws `background.png` and
+`background@2x.png` from it with headless Chrome) and `installer/macos/settings.py` (dmgbuild's layout). After
+changing either:
+
+```sh
+installer/macos/render-background.sh          # only if background.html changed
+installer/macos/layout.sh installer/macos/dmg-layout
+git add installer/macos/background*.png installer/macos/dmg-layout
+```
+
+`layout.sh` needs uv; it installs dmgbuild, ds-store and mac-alias by hash (`requirements.txt`) into a throwaway
+venv and checks what it wrote (`check-layout.py`). `DS_Store` differs from the last commit on every run even
+with no change (the background alias records the layout image's creation dates); commit it only with a real
+change. The `dmg-layout` check (`.github/workflows/dmg-layout.yml`) regenerates both on every pull request that
+touches `installer/macos` and compares: `background.tiff` byte for byte, `DS_Store` byte for byte except the
+alias's four creation-date fields. Whether Finder shows the background is for the device pass.
+
+Every `hdiutil` call in `tools/sign-macos.sh` and `layout.sh` is killed after 300 s, and their cleanup detaches
+anything still attached from their temp folder before deleting it (a stuck `hdiutil create` once hung a local
+test run). The two tests in `test/release-flow.test.ts` that make and attach a real dmg run only with
+`NOMO_TEST_HDIUTIL=1` on a Mac; CI's macOS release-build dry run (`macos-app-dry-run`) makes the real one.
+
 ### Self-update keys
 
-Nomo Desktop on Windows updates itself (`nomo update`, NOM-368) only from a file signed with the owner's key.
+The Nomo app on Windows updates itself (`nomo update`, NOM-368) only from a file signed with the owner's key.
 The public keys are compiled into `engine/src/desktop/update_keys.rs` (`MAIN_KEY`, `BACKUP_KEY`).
 
 - **Main key:** made in the owner's Mac's Secure Enclave with `tools/update-key` on 2026-12-12 (the steps in
@@ -770,8 +808,8 @@ the pin catches a swapped binary, not someone who can rewrite the folder.
    outside `engine/`, so `shipped-binaries` stays green. Merge it, then merge main → dev with the script as
    usual.
 4. **Verify.** Fetch the file from both URLs and compare each with the signed file; the script prints the
-   loop. Both must be the same bytes. Then, on a Windows PC with an older Nomo Desktop, `nomo update --check`
-   offers the new version; on a Mac with an older Nomo Desktop.app, `"/Applications/Nomo Desktop.app/Contents/MacOS/nomo"
+   loop. Both must be the same bytes. Then, on a Windows PC with an older Nomo app, `nomo update --check`
+   offers the new version; on a Mac with an older Nomo.app, `"/Applications/Nomo.app/Contents/MacOS/nomo"
    update --check` does (or the app's path in `~/Applications`).
 
 The file expires after 180 days (clients then show it as stale). Running the script again for the same
@@ -779,14 +817,14 @@ version signs a fresh file with a later `issued`, which clients accept.
 
 ### Windows installer
 
-`Nomo-Desktop-Setup-<version>.exe` (NOM-341, Inno Setup) is built and tested in release-build.yml's windows job
+`Nomo-Setup-<version>.exe` (NOM-341, Inno Setup) is built and tested in release-build.yml's windows job
 from the same two files the release commits (install over the last release's files, reinstall, uninstall, all
 silent). It is never committed: the release run keeps it in its `nomo-desktop-setup-windows-x86_64` artifact, beside
 its `.sha256`, and the commit job attests it. It is optional: it is built after the core files, and a failure
 (build, test, check or attestation) never stops the release; the run then shows a "No Windows installer" warning,
 and running the release workflow again makes it. At go-live, download that artifact, check it, and verify the
 attestation:
-`gh attestation verify Nomo-Desktop-Setup-<version>.exe --repo KarrixLee/nomo --signer-workflow KarrixLee/nomo/.github/workflows/release.yml`.
+`gh attestation verify Nomo-Setup-<version>.exe --repo KarrixLee/nomo --signer-workflow KarrixLee/nomo/.github/workflows/release.yml`.
 Then put it on the download page and on the GitHub release with its SHA-256. It is unsigned until NOM-324
 (SmartScreen shows "More info > Run anyway"; NOM-329's checks apply). Artifacts expire after 90 days: publish the
 installer from the release run before then.

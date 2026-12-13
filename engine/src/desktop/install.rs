@@ -1,4 +1,4 @@
-//! The one install location on Windows (NOM-328): `%LOCALAPPDATA%\Programs\Nomo Desktop` holds `nomo.exe`
+//! The one install location on Windows (NOM-328): `%LOCALAPPDATA%\Programs\Nomo` holds `nomo.exe`
 //! and `nomo-desktop.exe`, and the helper only ever runs from there.
 //!
 //! Why a copy and not the plugin's own file: Windows cannot overwrite or delete a running `.exe`, and the
@@ -20,7 +20,7 @@ use crate::base::fsx::{retry_while_in_use, retry_while_shared};
 /// What is installed, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
-    /// `%LOCALAPPDATA%\Programs\Nomo Desktop`.
+    /// `%LOCALAPPDATA%\Programs\Nomo`.
     pub dir: PathBuf,
     /// `<dir>\nomo.exe`: the engine, which the companion finds beside itself ([`super::engine_beside`]).
     pub engine: PathBuf,
@@ -40,7 +40,7 @@ impl Installed {
     }
 }
 
-/// `%LOCALAPPDATA%\Programs\Nomo Desktop` ([`ids::WINDOWS_INSTALL_DIR`]). `None` when `LOCALAPPDATA` is unset or
+/// `%LOCALAPPDATA%\Programs\Nomo` ([`ids::WINDOWS_INSTALL_DIR`]). `None` when `LOCALAPPDATA` is unset or
 /// not absolute (a relative value would resolve against whatever folder the caller runs in).
 #[cfg(windows)]
 pub fn windows_install_dir(env: &impl crate::base::paths::EnvLookup) -> Option<PathBuf> {
@@ -345,9 +345,9 @@ pub fn start_companion_checked(
 pub const ALLOW_ELEVATED_VAR: &str = "NOMO_ALLOW_ELEVATED";
 
 /// What `reset` and `pair` say when they do not start Nomo Desktop from an elevated terminal.
-pub const NOT_STARTED_ELEVATED: &str = "Nomo Desktop was not started: this terminal runs as Administrator, where \
-     Nomo Desktop and the helper would run elevated. Run reset (or pair) from a normal terminal to start Nomo \
-     Desktop (or, if this account always runs as administrator, set NOMO_ALLOW_ELEVATED=1).";
+pub const NOT_STARTED_ELEVATED: &str = "The Nomo app was not started: this terminal runs as Administrator, where \
+     the Nomo app and the helper would run elevated. Run reset (or pair) from a normal terminal to start the Nomo \
+     app (or, if this account always runs as administrator, set NOMO_ALLOW_ELEVATED=1).";
 
 /// Would this process start Nomo Desktop and the helper elevated, where a normal terminal could have started
 /// them unelevated, with no override? A normal `uninstall` can then neither see nor stop them. `elevated`: our
@@ -606,7 +606,7 @@ mod tests {
         let (engine, companion) = (src.join("e"), src.join("c"));
         write(&engine, "engine v1");
         write(&companion, "companion v1");
-        let dir = tmp.path().join("Programs").join("Nomo Desktop");
+        let dir = tmp.path().join("Programs").join("Nomo");
 
         let got = install(&dir, &engine, &companion).unwrap();
         assert_eq!(got, Installed::at(&dir));
@@ -702,7 +702,7 @@ mod tests {
         write(&companion, "companion v2");
         let hash = |text: &str| crate::crypto::hex(&crate::crypto::kdf::sha256(text.as_bytes()));
         let (e2, c2) = (hash("engine v2"), hash("companion v2"));
-        let dir = tmp.path().join("Nomo Desktop");
+        let dir = tmp.path().join("Nomo");
         let checked = |e: &str, c: &str| {
             install_checked(
                 &dir,
@@ -901,7 +901,7 @@ mod tests {
     #[test]
     fn an_install_error_names_its_step_and_file() {
         let tmp = TestDir::new("install-step");
-        let dir = tmp.path().join("Nomo Desktop");
+        let dir = tmp.path().join("Nomo");
         let missing = tmp.path().join("gone");
         let err = install(&dir, &missing, &missing).unwrap_err();
         let exe = format!("nomo{}", std::env::consts::EXE_SUFFIX);

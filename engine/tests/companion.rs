@@ -331,9 +331,9 @@ fn reset_gives_up_on_a_stuck_holder_of_the_reset_lock() {
     let held = open_lock_file(&rig.paths.reset_lock(), true).unwrap();
     held.lock_shared().unwrap();
     let out = held_up_reset();
-    assert!(out.starts_with("Waiting for Nomo Desktop"), "{out}");
+    assert!(out.starts_with("Waiting for the Nomo app"), "{out}");
     assert!(
-        out.contains("Nothing was reset: Nomo Desktop seems stuck"),
+        out.contains("Nothing was reset: the Nomo app seems stuck"),
         "{out}"
     );
     held.unlock().unwrap();
@@ -406,7 +406,7 @@ fn reset_and_the_companion_take_turns() {
     let out = rig.run(&["reset"]);
     assert!(
         out.starts_with(
-            "Stopped the watchdog (Nomo Desktop starts it again when this reset is done)."
+            "Stopped the watchdog (the Nomo app starts it again when this reset is done)."
         ),
         "{out}"
     );

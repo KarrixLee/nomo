@@ -1,30 +1,31 @@
 #!/usr/bin/env bash
-# Nomo Desktop's Windows installer on a real Windows machine (NOM-341), in release-build.yml's windows job:
+# The Nomo app's Windows installer on a real Windows machine (NOM-341), in release-build.yml's windows job:
 #
-#   tools/test-windows-installer.sh <Nomo-Desktop-Setup-<version>.exe> <the engine it bundles> [<older plugin/bin>]
+#   tools/test-windows-installer.sh <Nomo-Setup-<version>.exe> <the engine it bundles> [<older plugin/bin>]
 #
 # 1. With an older plugin/bin (the last release's files), `npx nomo-ai`'s path installs that build first and starts
-#    its Nomo Desktop, so step 2 is an upgrade in place over running programs.
+#    its Nomo app, so step 2 installs over running programs (an older build may still use the folder
+#    `Programs\Nomo Desktop`, its name before NOM-398; the new one in `Programs\Nomo` then takes over from it).
 # 2. Setup with /DIR= elsewhere is refused (exit 7) and installs nothing; so is an elevated Setup (the runner's
 #    account) without NOMO_ALLOW_ELEVATED, in the installer's words. Then Setup, silent: the programs and the
-#    stamp of THIS build in %LOCALAPPDATA%\Programs\Nomo Desktop, exactly one Nomo Desktop running and it is this
+#    stamp of THIS build in %LOCALAPPDATA%\Programs\Nomo, exactly one Nomo app running and it is this
 #    build (companion.pid), no plugin copy (the engine carries it, NOM-378), the Start-menu shortcut and the
-#    Settings > Apps entry; and Setup's log shows Nomo Desktop started only after the programs were installed.
+#    Settings > Apps entry; and Setup's log shows the Nomo app started only after the programs were installed.
 # 3. Setup again, silent: Inno's own upgrade over its install. The same checks.
-# 4. A Run value as a paired Nomo Desktop writes it, then the uninstaller, silent: no Nomo Desktop running, the
+# 4. A Run value as a paired Nomo app writes it, then the uninstaller, silent: no Nomo app running, the
 #    programs, the folder, the Run value, the shortcut and the entry gone; the state folder stays.
 #
-# Machine-wide: it installs into this account and runs Nomo Desktop. CI runners only, never a developer's PC.
+# Machine-wide: it installs into this account and runs the Nomo app. CI runners only, never a developer's PC.
 set -euo pipefail
 [ $# -ge 2 ] || { echo "usage: $0 <setup.exe> <engine.exe> [<older plugin/bin>]" >&2; exit 2; }
 setup=$(cygpath -u "$1") engine=$2 older=${3:-}
 # Windows programs' /switches go through as they are (Git Bash would rewrite them as paths).
 export MSYS2_ARG_CONV_EXCL='*'
-app_w="$(cygpath -w "$LOCALAPPDATA")\\Programs\\Nomo Desktop"
+app_w="$(cygpath -w "$LOCALAPPDATA")\\Programs\\Nomo"
 app=$(cygpath -u "$app_w")
 entry='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{196F6724-26C9-41A1-B2BF-2D8268353018}_is1'
 run_key='HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
-shortcut="$(cygpath -u "$APPDATA")/Microsoft/Windows/Start Menu/Programs/Nomo Desktop.lnk"
+shortcut="$(cygpath -u "$APPDATA")/Microsoft/Windows/Start Menu/Programs/Nomo.lnk"
 state="$(cygpath -u "$USERPROFILE")/.config/cc-status"
 logs="${RUNNER_TEMP:-$PWD}/nomo-installer-logs"
 mkdir -p "$logs"
@@ -36,23 +37,23 @@ fail() {
   exit 1
 }
 companions() { { tasklist /FI "IMAGENAME eq nomo-desktop.exe" /FO CSV /NH || true; } | grep -ci 'nomo-desktop.exe' || true; }
-# Up to ~20 s for `want` Nomo Desktop processes (an older one gets 5 s to stop before a hard stop).
+# Up to ~20 s for `want` Nomo app processes (an older one gets 5 s to stop before a hard stop).
 settle() {
   local want=$1 n
   for _ in $(seq 40); do n=$(companions); [ "$n" = "$want" ] && return 0; sleep 0.5; done
-  fail "$(companions) Nomo Desktop process(es) running, want $want"
+  fail "$(companions) Nomo app process(es) running, want $want"
 }
 setup_silent() {
   local log=$1
   "$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/LOG=$(cygpath -w "$logs/$log.log")" || fail "Setup ($log) exited with $?"
 }
 # Setup's log, in order: the engine installed the programs without starting anything, Inno wrote its files, and
-# only then did the installed engine start Nomo Desktop.
+# only then did the installed engine start the Nomo app.
 started_after_files() {
   local step=$1 log="$logs/$2.log" installed starting started
   line() { grep -n -- "$1" "$log" | sed -n "${2}p" | cut -d: -f1; }
   installed=$(line '"action":"installed"' 1)
-  starting=$(line 'files in place; starting Nomo Desktop' 1)
+  starting=$(line 'files in place; starting Nomo' 1)
   started=$(line '"action":"started"' 1)
   { [ -n "$installed" ] && [ -n "$starting" ] && [ -n "$started" ] &&
     [ "$installed" -lt "$starting" ] && [ "$starting" -lt "$started" ]; } ||
@@ -75,8 +76,8 @@ installed() {
     [ "$running" = "$build" ] && break
     sleep 0.5
   done
-  [ "$running" = "$build" ] || fail "$step: the running Nomo Desktop is '$running' (companion.pid), want '$build'"
-  echo "$step: ok (1 Nomo Desktop running, $build)"
+  [ "$running" = "$build" ] || fail "$step: the running Nomo app is '$running' (companion.pid), want '$build'"
+  echo "$step: ok (1 Nomo app running, $build)"
 }
 
 label=install
@@ -113,15 +114,15 @@ installed "$label" install
 setup_silent reinstall
 installed reinstall reinstall
 
-reg add "$run_key" /v "Nomo Desktop" /t REG_SZ /d "\"$app_w\\nomo-desktop.exe\"" /f >/dev/null
-reg query "$run_key" /v "Nomo Desktop" >/dev/null || fail "the stand-in Run value was not written"
+reg add "$run_key" /v "Nomo" /t REG_SZ /d "\"$app_w\\nomo-desktop.exe\"" /f >/dev/null
+reg query "$run_key" /v "Nomo" >/dev/null || fail "the stand-in Run value was not written"
 "$app/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/LOG=$(cygpath -w "$logs/uninstall.log")" || fail "the uninstaller exited with $?"
 # The uninstaller hands over to a copy of itself in the temp folder; the folder goes when that copy is done.
 for _ in $(seq 120); do [ -d "$app" ] || break; sleep 0.5; done
 [ -d "$app" ] && fail "$app_w is still there: $(find "$app" -mindepth 1 -maxdepth 1 -printf '%f ')"
 settle 0
-if reg query "$run_key" /v "Nomo Desktop" >/dev/null 2>&1; then fail "the Run value is still there"; fi
+if reg query "$run_key" /v "Nomo" >/dev/null 2>&1; then fail "the Run value is still there"; fi
 if reg query "$entry" >/dev/null 2>&1; then fail "the Settings > Apps entry is still there"; fi
 test -f "$shortcut" && fail "the Start-menu shortcut is still there"
 test -d "$state" || fail "the state folder $state is gone (pairing and state must stay)"
-echo "uninstall: ok (no Nomo Desktop running; folder, Run value, entry and shortcut gone; $state kept)"
+echo "uninstall: ok (no Nomo app running; folder, Run value, entry and shortcut gone; $state kept)"

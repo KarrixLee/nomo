@@ -490,7 +490,7 @@ describe.skipIf(process.platform !== "win32")("nomo-ai bootstrap on Windows", ()
     const r = await run(w.b, ["--yes", "--json"], { env: { ...w.env, NOMO_AI_SHA256: "garbage" } });
     expect(r.code).toBe(0);
     expect(r.out.trim().split("\n").map((l) => JSON.parse(l)).at(-1)).toEqual({ agent: "nomo", ok: true, action: "installed" });
-    expect(await readFile(join(w.local, "Programs", "Nomo Desktop", "nomo-desktop.exe"), "utf8")).toBe(DESKTOP);
+    expect(await readFile(join(w.local, "Programs", "Nomo", "nomo-desktop.exe"), "utf8")).toBe(DESKTOP);
   }, COLD);
 
   test("a Nomo Desktop that does not match SHA256SUMS is refused, and the engine is never run", async () => {

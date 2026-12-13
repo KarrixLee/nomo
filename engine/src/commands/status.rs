@@ -608,7 +608,7 @@ const NEVER_REACHED: &[&str] = if cfg!(windows) {
 };
 
 /// A Windows helper that is not the installed engine never opens the LAN socket (`lan::listener::refuse_bind`).
-const NOT_INSTALLED: &str = "not listening — a direct connection needs Nomo Desktop installed and up to date; your phone uses the cloud";
+const NOT_INSTALLED: &str = "not listening — a direct connection needs the Nomo app installed and up to date; your phone uses the cloud";
 
 /// `renderLanTrace`: the LAN rows; empty when this machine has no LAN history at all (LAN is opt-in on
 /// the phone). `served` is the number this exists for: the phone's own arrival, stamped by us.
@@ -1508,15 +1508,18 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
     };
     let mut parts = vec![match running {
         Some(Some(p)) => format!(
-            "{} running (pid {}) — keeps the helper running while paired",
+            "{} app running (pid {}) — keeps the helper running while paired",
             ids::APP_NAME,
             p.pid.0
         ),
         Some(None) => format!(
-            "{} running — keeps the helper running while paired",
+            "{} app running — keeps the helper running while paired",
             ids::APP_NAME
         ),
-        None => format!("{} not running — the helper stops when idle", ids::APP_NAME),
+        None => format!(
+            "{} app not running — the helper stops when idle",
+            ids::APP_NAME
+        ),
     }];
     // Windows says "sign-in" (Settings > Apps > Startup), macOS "login".
     let at = if cfg!(windows) { "sign-in" } else { "login" };
@@ -1530,7 +1533,7 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
         // Windows: Nomo Desktop lists a gone item again switched off (`login_item::Action::RestoreOff`); when it
         // could not, `reset` adds it back (`login_item::forget_turned_off`).
         Report::TurnedOffInOs if cfg!(windows) => parts.push(format!(
-            "start at {at} turned off — switch it on in Task Manager > Startup apps (Startup on Windows 10), or run {} if Nomo Desktop is not listed",
+            "start at {at} turned off — switch it on in Task Manager > Startup apps (Startup on Windows 10), or run {} if Nomo is not listed",
             terminal_command(paths, "reset")
         )),
         Report::TurnedOffInOs => parts.push(format!("start at {at} turned off in {settings}")),
@@ -1540,7 +1543,7 @@ fn desktop_row(paths: &StatePaths) -> Option<String> {
 }
 
 /// The Delivery row's helper half on Windows when it is not running: Nomo Desktop keeps it running there.
-const HELPER_IDLE_ON_WINDOWS: &str = "helper not running — Nomo Desktop starts it at sign-in";
+const HELPER_IDLE_ON_WINDOWS: &str = "helper not running — the Nomo app starts it at sign-in";
 
 /// The paired-only machine rows: Delivery, Outbox, LAN, Approvals.
 fn push_paired_rows<E: EnvLookup>(

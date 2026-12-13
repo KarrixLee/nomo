@@ -1041,12 +1041,12 @@ mod tests {
         assert_eq!(
             ensure_decision(desktop(Some("2.5.4"), Some("b")), "2.5.4", Some("b"), false),
             evict,
-            "a hook replaces a same-build helper Nomo Desktop started"
+            "a hook replaces a same-build helper the Nomo app started"
         );
         assert_eq!(
             ensure_decision(desktop(Some("2.5.4"), Some("b")), "2.5.4", Some("b"), true),
             confirmed(Some("2.5.4")),
-            "Nomo Desktop keeps its own"
+            "The Nomo app keeps its own"
         );
         assert_eq!(
             ensure_decision(live(Some("2.5.4"), Some("b")), "2.5.4", Some("b"), true),
@@ -1082,17 +1082,17 @@ mod tests {
         assert_eq!(
             ensure_decision(live(Some("2.5.4"), Some("a")), "2.5.4", Some("b"), true),
             confirmed(Some("2.5.4")),
-            "Nomo Desktop never fights a hook's helper of another build"
+            "The Nomo app never fights a hook's helper of another build"
         );
         assert_eq!(
             ensure_decision(desktop(Some("2.5.4"), Some("a")), "2.5.4", Some("b"), false),
             confirmed(Some("2.5.4")),
-            "a hook of another build never fights Nomo Desktop's helper"
+            "a hook of another build never fights the Nomo app's helper"
         );
         assert_eq!(
             ensure_decision(desktop(Some("2.5.4"), Some("a")), "2.5.4", Some("b"), true),
             evict,
-            "Nomo Desktop replaces a helper an older Nomo Desktop build left"
+            "The Nomo app replaces a helper an older Nomo app build left"
         );
         assert_eq!(
             ensure_decision(desktop(Some("2.5.3"), Some("b")), "2.5.4", Some("b"), false),

@@ -107,8 +107,13 @@ jobs:
           persist-credentials: false
       - name: no secrets where release code is built
         run: |
-          if grep -nE 'secrets|environment' .github/workflows/release-build.yml | grep -vE '^[0-9]+:[[:space:]]*#'; then
-            echo "release-build.yml runs cargo: it must never name a secret or an environment" >&2; exit 1
+          # dmg-layout.yml (NOM-398) runs dmgbuild, and release-build.yml calls it: the same rule.
+          if grep -nE 'secrets|environment' .github/workflows/release-build.yml .github/workflows/dmg-layout.yml | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#'; then
+            echo "release-build.yml runs cargo and dmg-layout.yml runs dmgbuild: neither may name a secret or an environment" >&2; exit 1
+          fi
+          # The sign job's script (NOM-398): no Python, uv, dmgbuild, Homebrew or JavaScript runtime next to the signing secrets.
+          if grep -nE '\b(python[0-9.]*|uvx?|pip[0-9x]*|dmgbuild|brew|npx|bunx?|node)\b|layout\.sh|check-layout|render-background' tools/sign-macos.sh | grep -vE '^[0-9]+:[[:space:]]*#'; then
+            echo "tools/sign-macos.sh runs in the sign job: it must never run Python, uv, pip, dmgbuild, brew, node, npx or bun" >&2; exit 1
           fi
           awk '
             function flush() { if (s && b) { print FILENAME ": job " job " builds and can reach secrets" > "/dev/stderr"; bad = 1 } }
@@ -117,7 +122,7 @@ jobs:
             injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { flush(); job = $1; s = 0; b = 0; next }
             injobs && job != "" {
               if ($0 ~ /secrets|environment/) s = 1
-              if ($0 ~ /cargo|rustup|zig|pip|bun|npm|build-release|dev-bin|sign-macos\.sh build|release-build\.yml/) b = 1
+              if ($0 ~ /cargo|rustup|zig|pip|bun|npm|uv|python|dmgbuild|layout\.sh|check-layout|render-background|requirements\.txt|build-release|dev-bin|sign-macos\.sh build|release-build\.yml/) b = 1
             }
             END { flush(); if (!bad) print FILENAME ": no job both builds and names a secret"; exit bad }
           ' .github/workflows/release.yml
@@ -160,6 +165,11 @@ jobs:
         run: cargo test --locked --lib
         env:
           NOMO_DEV_BUILD: "1"
+      # The release flow on macOS too: tools/sign-macos.sh's cleanup against a stand-in hdiutil (NOM-398), which
+      # mounts nothing. The tests that attach a real dmg stay opt-in (NOMO_TEST_HDIUTIL=1).
+      - if: runner.os == 'macOS'
+        run: bun test test/release-flow.test.ts
+        working-directory: .
 
   # The engine on Windows (NOM-320): fmt, clippy (-D warnings) and the unit and integration tests for
   # x86_64-pc-windows-msvc, the runner's own host, on every push (public repository: Windows runners are free).

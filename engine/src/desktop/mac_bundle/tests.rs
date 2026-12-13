@@ -56,8 +56,8 @@ fn the_system_applications_folder_is_a_seam_only_in_a_developers_build() {
         Path::new("/Applications")
     );
     assert_eq!(
-        temp_base(Path::new("/Applications/Nomo Desktop.app")),
-        Path::new("/Applications/.Nomo Desktop.app")
+        temp_base(Path::new("/Applications/Nomo.app")),
+        Path::new("/Applications/.Nomo.app")
     );
 }
 

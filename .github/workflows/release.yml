@@ -3,7 +3,7 @@
 # and commits them (five binaries, SHA256SUMS, BUILD_STAMP, and Claude Code's hook launcher pair, NOM-333) to the
 # same release/<version> branch with `git add -f` (plugin/bin/ is ignored everywhere else). The Windows exe
 # (NOM-320) ships unsigned until NOM-324 (see the TODO(NOM-324) before the commit job).
-# Nomo Desktop for macOS (NOM-341): the sign job also signs, notarises and staples Nomo Desktop.app (with the
+# Nomo Desktop for macOS (NOM-341): the sign job also signs, notarises and staples Nomo.app (with the
 # signed nomo-darwin inside) and a .dmg holding it, and zips the app, in steps that can never stop the engines
 # from shipping. Those two are too big for git (about 11 MB each, the zip carrying nomo-darwin a second time):
 # only their SHA-256s are committed (plugin/bin/nomo-desktop-macos.sha256); the files are attested and kept as
@@ -113,7 +113,7 @@ jobs:
       app-dry-run: false
 
   # lipo, Developer ID signature with hardened runtime, notarisation; then, in steps that cannot fail the leg,
-  # Nomo Desktop.app with stapling, the zip and the dmg (NOM-341). The only job that can read the signing
+  # Nomo.app with stapling, the zip and the dmg (NOM-341). The only job that can read the signing
   # secrets, and it never runs cargo or any build tool.
   # Two legs, one per macOS runner kind, so a capacity shortage on one does not stop a release: on
   # 2 Dec 2026 GitHub twice found no arm64 macOS runner for this job ("capacity constraints"). Both legs
@@ -132,13 +132,15 @@ jobs:
     runs-on: ${{ matrix.runner }}
     environment: release
     steps:
-      # Only tools/ (sign-macos.sh, check-release-binary.sh) and plugin.json: no Cargo files on this runner.
+      # Only tools/ (sign-macos.sh, check-release-binary.sh), plugin.json and the dmg window's two committed layout
+      # files (NOM-398: plain files, checked by sign-macos.sh): no Cargo files on this runner.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
           sparse-checkout: |
             tools
             plugin/.claude-plugin
+            installer/macos/dmg-layout
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: nomo-darwin-unsigned
@@ -170,7 +172,7 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/nomo-sign.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
-      # NOM-341: Nomo Desktop.app and its dmg, never able to fail this leg (continue-on-error on each app step):
+      # NOM-341: Nomo.app and its dmg, never able to fail this leg (continue-on-error on each app step):
       # an Apple rejection of the app or an hdiutil failure must not stop the engines, the plugin and Windows
       # from shipping. The commit job takes the app only from the leg whose nomo-darwin it commits, and says so
       # loudly when that leg has none. Same secret rules as above: the secrets in this one step's env, 0600 key
@@ -181,7 +183,7 @@ jobs:
       # exists, or before one is decoded. The app check below also RUNS build output (`nomo-desktop --dev-build`,
       # NOM-388); that is safe only because it comes after every secret step, so no step that holds a secret may
       # ever be added after it.
-      - name: Nomo Desktop.app and dmg (sign, notarise, staple)
+      - name: Nomo.app and dmg (sign, notarise, staple)
         id: app
         continue-on-error: true
         # A hung `notarytool --wait` must not eat the job's whole timeout.
@@ -201,7 +203,7 @@ jobs:
           printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode >"$MACOS_CERT_P12_PATH"
           printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode >"$NOTARY_KEY_PATH"
           unset MACOS_CERT_P12_BASE64 NOTARY_KEY_P8_BASE64
-          tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip out/nomo-darwin out-app
+          tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip out/nomo-darwin installer/macos/dmg-layout out-app
       - name: delete the keychain and key files (app)
         if: ${{ always() }}
         run: |
@@ -217,7 +219,7 @@ jobs:
         run: |
           (cd out-app && shasum -a 256 -c nomo-desktop-macos.sha256)
           ditto -x -k out-app/nomo-desktop-macos.zip "$RUNNER_TEMP/app"
-          a="$RUNNER_TEMP/app/Nomo Desktop.app"
+          a="$RUNNER_TEMP/app/Nomo.app"
           codesign --verify --deep --strict --verbose=2 "$a"
           cmp "$a/Contents/MacOS/nomo" out/nomo-darwin
           # Nomo Desktop is a release build (NOM-388): exactly 1, as `nomo --dev-build` is checked below.
@@ -301,11 +303,11 @@ jobs:
           # the run, and no sums, not even an earlier release's.
           if [ -d artifacts/nomo-desktop-macos ]; then
             (cd artifacts/nomo-desktop-macos && sha256sum -c nomo-desktop-macos.sha256)
-            unzip -p artifacts/nomo-desktop-macos/nomo-desktop-macos.zip 'Nomo Desktop.app/Contents/MacOS/nomo' | cmp - plugin/bin/nomo-darwin
+            unzip -p artifacts/nomo-desktop-macos/nomo-desktop-macos.zip 'Nomo.app/Contents/MacOS/nomo' | cmp - plugin/bin/nomo-darwin
             cp artifacts/nomo-desktop-macos/nomo-desktop-macos.sha256 plugin/bin/nomo-desktop-macos.sha256
             echo app=true >>"$GITHUB_OUTPUT"
           else
-            msg="No signed Nomo Desktop.app from the $leg sign leg (the one whose nomo-darwin is committed): this release commits the engines without the Mac app. See that leg's Nomo Desktop.app step, then run the release workflow again."
+            msg="No signed Nomo.app from the $leg sign leg (the one whose nomo-darwin is committed): this release commits the engines without the Mac app. See that leg's Nomo.app step, then run the release workflow again."
             echo "::warning title=No Mac app in this release::$msg"
             printf '> [!WARNING]\n> %s\n' "$msg" >>"$GITHUB_STEP_SUMMARY"
             git rm -q --cached --ignore-unmatch plugin/bin/nomo-desktop-macos.sha256
@@ -390,11 +392,11 @@ jobs:
           echo "Windows installer: \`$(cat "$d/nomo-desktop-setup-windows-x86_64.sha256")\`" >>"$GITHUB_STEP_SUMMARY"
           echo ok=true >>"$GITHUB_OUTPUT"
       - name: build provenance attestation (Windows installer)
-        if: ${{ steps.installer.outputs.ok == 'true' && hashFiles('artifacts/nomo-desktop-setup-windows-x86_64/Nomo-Desktop-Setup-*.exe') != '' }}
+        if: ${{ steps.installer.outputs.ok == 'true' && hashFiles('artifacts/nomo-desktop-setup-windows-x86_64/Nomo-Setup-*.exe') != '' }}
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: artifacts/nomo-desktop-setup-windows-x86_64/Nomo-Desktop-Setup-*.exe
+          subject-path: artifacts/nomo-desktop-setup-windows-x86_64/Nomo-Setup-*.exe
       - name: commit
         run: |
           git config user.name "github-actions[bot]"

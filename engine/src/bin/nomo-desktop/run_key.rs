@@ -1,4 +1,4 @@
-//! Start at sign-in on Windows (NOM-328): the `Nomo Desktop` value under
+//! Start at sign-in on Windows (NOM-328): the `Nomo` value under
 //! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, per user, no admin. Its data is the quoted absolute
 //! path of the companion in the install folder (`nomo::desktop::install`) and nothing else: no script, no
 //! shell, no launcher. The rule of when to add or remove it is `login_item`'s; this is only the OS side.
@@ -130,8 +130,8 @@ impl LoginItemOs for RunKey {
         if self.names_this_exe() {
             return Ok(());
         }
-        // Quoted: the folder has a space (`Programs\Nomo Desktop`), and an unquoted path with spaces is the
-        // classic way to start the wrong program.
+        // Quoted: `%LOCALAPPDATA%` can hold a space (an account name), and an unquoted path with spaces is
+        // the classic way to start the wrong program.
         let mut data = OsString::from("\"");
         data.push(&self.exe);
         data.push("\"");
@@ -223,7 +223,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("nomo-desktop.exe");
         std::fs::write(&exe, b"").unwrap();
-        let name = "Nomo Desktop";
+        let name = "Nomo";
         let mut key = RunKey::new(exe.clone(), name, TEST_RUN, TEST_APPROVED);
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let set_switch = |first: Option<u8>| {
@@ -299,7 +299,7 @@ mod tests {
         let state = dir.join("state");
         std::fs::create_dir_all(&state).unwrap();
         let paths = nomo::base::paths::StatePaths::at(&state);
-        let name = "Nomo Desktop";
+        let name = "Nomo";
         let mut key = RunKey::new(exe, name, RESTORE_RUN, RESTORE_APPROVED);
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (approved, _) = hkcu.create_subkey(RESTORE_APPROVED).unwrap();
@@ -412,7 +412,7 @@ mod tests {
         let state = dir.join("state");
         std::fs::create_dir_all(&state).unwrap();
         let paths = nomo::base::paths::StatePaths::at(&state);
-        let name = "Nomo Desktop";
+        let name = "Nomo";
         let mut key = RunKey::new(exe, name, MENU_RUN, MENU_APPROVED);
         let (approved, _) = RegKey::predef(HKEY_CURRENT_USER)
             .create_subkey(MENU_APPROVED)

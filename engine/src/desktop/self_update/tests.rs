@@ -206,7 +206,7 @@ fn computer(tag: &str) -> Computer {
     let tmp = TestDir::new(tag);
     let paths = StatePaths::at(tmp.path().join("state"));
     std::fs::create_dir_all(paths.root()).unwrap();
-    let dir = tmp.path().join("Programs").join("Nomo Desktop");
+    let dir = tmp.path().join("Programs").join("Nomo");
     let src = tmp.path().join("src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(src.join("e"), "engine old").unwrap();

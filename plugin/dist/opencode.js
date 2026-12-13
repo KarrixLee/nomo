@@ -296,7 +296,7 @@ function bridgeArgv() {
 function windowsEngine(bin) {
   const local = process.env.LOCALAPPDATA;
   if (local && isAbsolute(local)) {
-    const dir = join(local, "Programs", "Nomo Desktop");
+    const dir = join(local, "Programs", "Nomo");
     const installed = join(dir, "nomo.exe");
     let stamp;
     try {

@@ -727,12 +727,12 @@ fn native(item: menu::Item) -> Box<dyn IsMenuItem> {
 /// The tooltip: the link state where it can follow it ([`os::TOOLTIP_FOLLOWS_LINK`]), else the name.
 fn tooltip(link: Link) -> &'static str {
     if !os::TOOLTIP_FOLLOWS_LINK {
-        return "Nomo Desktop";
+        return "Nomo";
     }
     match link {
-        Link::Connected => "Nomo Desktop: connected",
-        Link::Reconnecting => "Nomo Desktop: reconnecting",
-        Link::NotPaired => "Nomo Desktop: not paired",
+        Link::Connected => "Nomo: connected",
+        Link::Reconnecting => "Nomo: reconnecting",
+        Link::NotPaired => "Nomo: not paired",
     }
 }
 

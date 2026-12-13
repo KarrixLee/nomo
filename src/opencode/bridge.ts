@@ -148,7 +148,7 @@ function bridgeArgv(): string[] {
   return [join(root, "scripts", "run.sh"), join(dist, "opencode-bridge.mjs")];
 }
 
-/** Windows: the engine Nomo Desktop's install folder holds (`%LOCALAPPDATA%\Programs\Nomo Desktop\nomo.exe`,
+/** Windows: the engine the Nomo app's install folder holds (`%LOCALAPPDATA%\Programs\Nomo\nomo.exe`,
  *  engine/src/desktop/install.rs), as the helper runs (NOM-328), when it is not older than this plugin; else
  *  `bin` (this root's own). Windows cannot replace a running .exe, and a bridge runs as long as OpenCode: running
  *  `~/.nomo`'s file would stand in the way of every update of that checkout (the updaters move it aside, but
@@ -160,7 +160,7 @@ function bridgeArgv(): string[] {
 function windowsEngine(bin: string): string {
   const local = process.env.LOCALAPPDATA;
   if (local && isAbsolute(local)) {
-    const dir = join(local, "Programs", "Nomo Desktop");
+    const dir = join(local, "Programs", "Nomo");
     const installed = join(dir, "nomo.exe");
     let stamp: string | undefined;
     try { stamp = readFileSync(join(dir, "build-stamp"), "utf8"); } catch { /* none: not a finished install */ }

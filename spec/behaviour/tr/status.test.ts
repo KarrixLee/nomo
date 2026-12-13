@@ -18,7 +18,7 @@ const NEVER_REACHED = WINDOWS
      "if Local network is on in the app and both are on the same Wi-Fi, Windows Firewall is probably blocking Nomo engine (nomo.exe): allow it on Private networks"]
   : ["phone has NEVER reached this Mac — LAN has not worked yet on this machine"];
 // Windows: Nomo Desktop starts the helper at sign-in and keeps it running.
-const HELPER_IDLE_WINDOWS = "helper not running — Nomo Desktop starts it at sign-in";
+const HELPER_IDLE_WINDOWS = "helper not running — the Nomo app starts it at sign-in";
 
 // Every case runs `status-cmd` through status() below, outside the case bodies the harness scans: the
 // entries are declared.

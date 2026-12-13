@@ -1,9 +1,10 @@
-; Nomo Desktop's Windows installer (NOM-341), built with Inno Setup 6 (preinstalled on GitHub's Windows runners) by
+; The Nomo app's Windows installer (NOM-341; "Nomo", not "Nomo Desktop", since NOM-398), built with Inno Setup 6
+; (preinstalled on GitHub's Windows runners) by
 ; tools/build-windows-installer.sh in release-build.yml's windows job. A thin wrapper: the engine does the file work.
 ;
 ; - Install: the two programs are unpacked into Setup's own temp folder, never into the install folder, and the
 ;   engine runs from there with a plain argv (`setup --desktop-only --json --sha256 <engine>,<companion>`). It copies
-;   both into %LOCALAPPDATA%\Programs\Nomo Desktop and checks each copy there against the hash baked in below; it
+;   both into %LOCALAPPDATA%\Programs\Nomo and checks each copy there against the hash baked in below; it
 ;   starts nothing. Inno then writes its own files (below), and only then does the installed engine start Nomo
 ;   Desktop (`setup --desktop-only --start-only --json`), which owns the Run value and the first launch. Over a
 ;   running copy (an upgrade) the engine renames the running programs aside, the old Nomo Desktop runs on until the
@@ -46,16 +47,16 @@
 [Setup]
 ; Never change: Windows finds an earlier install (to upgrade or uninstall) by it.
 AppId={{196F6724-26C9-41A1-B2BF-2D8268353018}
-AppName=Nomo Desktop
+AppName=Nomo
 AppVersion={#AppVersion}
-AppVerName=Nomo Desktop {#AppVersion}
+AppVerName=Nomo {#AppVersion}
 AppPublisher=Nomo
 AppPublisherURL=https://nomo.gg
 AppSupportURL=https://docs.nomo.gg
 VersionInfoVersion={#AppVersion}
-VersionInfoDescription=Nomo Desktop Setup
+VersionInfoDescription=Nomo Setup
 ; The engine's own install folder (desktop::ids::WINDOWS_INSTALL_DIR); nobody picks another.
-DefaultDirName={localappdata}\Programs\Nomo Desktop
+DefaultDirName={localappdata}\Programs\Nomo
 UsePreviousAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -70,11 +71,11 @@ CloseApplications=no
 RestartApplications=no
 SetupIconFile=..\..\engine\src\bin\nomo-desktop\glyphs\app-icon.ico
 UninstallDisplayIcon={app}\nomo-desktop.exe
-UninstallDisplayName=Nomo Desktop
+UninstallDisplayName=Nomo
 WizardStyle=modern
 Compression=lzma2/ultra64
 SolidCompression=yes
-OutputBaseFilename=Nomo-Desktop-Setup-{#AppVersion}
+OutputBaseFilename=Nomo-Setup-{#AppVersion}
 
 [Files]
 ; Unpacked only on demand, into Setup's temp folder (PrepareToInstall), for the engine to install.
@@ -90,16 +91,16 @@ Type: filesandordirs; Name: "{app}\plugin"
 Name: "{app}"; Flags: uninsalwaysuninstall
 
 [Icons]
-Name: "{autoprograms}\Nomo Desktop"; Filename: "{app}\nomo-desktop.exe"
+Name: "{autoprograms}\Nomo"; Filename: "{app}\nomo-desktop.exe"
 
 [Messages]
 ; The disclosure (NOM-341 slice 4) before anything is installed: Setup starts Nomo Desktop at the end, and its first
 ; launch sets up the coding agents it finds.
-ReadyLabel1=Setup is ready to install Nomo Desktop on this computer.
-ReadyLabel2a=When it starts, Nomo Desktop sets itself up for the coding agents it finds. Click Install to continue.
-ReadyLabel2b=When it starts, Nomo Desktop sets itself up for the coding agents it finds. Click Install to continue.
-FinishedLabelNoIcons=Nomo Desktop is installed and running. Its icon is in the notification area by the clock (click ^ if you don't see it).
-FinishedLabel=Nomo Desktop is installed and running. Its icon is in the notification area by the clock (click ^ if you don't see it).
+ReadyLabel1=Setup is ready to install Nomo on this computer.
+ReadyLabel2a=When it starts, Nomo sets itself up for the coding agents it finds. Click Install to continue.
+ReadyLabel2b=When it starts, Nomo sets itself up for the coding agents it finds. Click Install to continue.
+FinishedLabelNoIcons=Nomo is installed and running. Its icon is in the notification area by the clock (click ^ if you don't see it).
+FinishedLabel=Nomo is installed and running. Its icon is in the notification area by the clock (click ^ if you don't see it).
 
 [Code]
 var
@@ -155,16 +156,16 @@ begin
   Result := '';
   // The engine installs into this folder whatever Setup was told, so /DIR= elsewhere would split Inno's files
   // (shortcut target, uninstaller) from the programs: refused.
-  Want := ExpandConstant('{localappdata}\Programs\Nomo Desktop');
+  Want := ExpandConstant('{localappdata}\Programs\Nomo');
   if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')), Want) <> 0 then begin
-    Result := 'Nomo Desktop installs only into ' + Want + '. Run the installer again without /DIR.';
+    Result := 'Nomo installs only into ' + Want + '. Run the installer again without /DIR.';
     Exit;
   end;
   ExtractTemporaryFile('{#EngineName}');
   ExtractTemporaryFile('{#DesktopName}');
   if not RunEngine(ExpandConstant('{tmp}\{#EngineName}'),
       'setup --desktop-only --json --sha256 {#EngineSha},{#DesktopSha}', Why) then
-    Result := 'Nomo Desktop could not be installed.' + #13#10#13#10 + Why;
+    Result := 'Nomo could not be installed.' + #13#10#13#10 + Why;
 end;
 
 // After every file is in place: the installed engine starts Nomo Desktop. The install
@@ -175,13 +176,13 @@ var
 begin
   if CurStep <> ssPostInstall then
     Exit;
-  Log('files in place; starting Nomo Desktop');
+  Log('files in place; starting Nomo');
   if RunEngine(ExpandConstant('{app}\nomo.exe'), 'setup --desktop-only --start-only --json', Why) then
     Exit;
-  Log('Nomo Desktop did not start: ' + Why);
+  Log('Nomo did not start: ' + Why);
   StartFailed := True;
   if not WizardSilent then
-    MsgBox('Nomo Desktop is installed but could not be started. Open it from the Start menu.' + #13#10#13#10 + Why,
+    MsgBox('Nomo is installed but could not be started. Open it from the Start menu.' + #13#10#13#10 + Why,
       mbError, MB_OK);
 end;
 
@@ -189,7 +190,7 @@ end;
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID = wpFinished) and StartFailed then
-    WizardForm.FinishedLabel.Caption := 'Nomo Desktop is installed. Open it from the Start menu.';
+    WizardForm.FinishedLabel.Caption := 'Nomo is installed. Open it from the Start menu.';
 end;
 
 // Before Inno removes its own files: the engine takes Nomo out. A failure (Nomo Desktop would not stop) aborts the
@@ -211,6 +212,6 @@ begin
     Exit;
   Log('uninstall stopped: ' + Why);
   if not UninstallSilent then
-    MsgBox('Nomo Desktop could not be removed.' + #13#10#13#10 + Why, mbError, MB_OK);
+    MsgBox('Nomo could not be removed.' + #13#10#13#10 + Why, mbError, MB_OK);
   Abort;
 end;

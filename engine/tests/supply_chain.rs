@@ -619,7 +619,7 @@ fn the_resource_files_list_what_each_binary_carries() {
     );
     assert!(
         !kinds.contains(&24),
-        "Nomo Desktop's manifest is link.exe's"
+        "nomo-desktop's manifest is link.exe's"
     );
     assert_eq!(
         build_script::windows_res("nomo-desktop", "2.5.8", b"not an icon"),
@@ -687,7 +687,7 @@ fn the_windows_exes_carry_their_version_and_manifest() {
     let desktop = std::fs::read(support::nomo_desktop_file()).unwrap();
     assert_eq!(
         pe_resource(&desktop, 16),
-        build_script::version_info("nomo-desktop", "Nomo Desktop", version).as_deref()
+        build_script::version_info("nomo-desktop", "Nomo", version).as_deref()
     );
     assert!(pe_resource(&desktop, 14).is_some(), "the icon");
     let manifest = String::from_utf8_lossy(pe_resource(&desktop, 24).unwrap()).into_owned();
