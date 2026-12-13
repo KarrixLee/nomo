@@ -68,7 +68,7 @@ drop_keychain() {
   if [ "$KEYCHAIN_MADE" = 1 ]; then security delete-keychain "$KEYCHAIN" 2>/dev/null || true; KEYCHAIN_MADE=0; fi
 }
 # Every hdiutil call is bounded (a hung `hdiutil create` once sat for minutes): killed after 300 s.
-hdi() { perl -e 'alarm 300; exec @ARGV' hdiutil "$@"; }
+hdi() { perl -e 'alarm 300; exec @ARGV or exit 127' hdiutil "$@"; }
 # The whole-disk devices of every image attached from $WORK: its image or a mount point under $WORK. A killed
 # `create -srcfolder` leaves its own attachment (the image being written, mounted in /Volumes). Fails when
 # hdiutil cannot say, so the caller treats $WORK as still in use.

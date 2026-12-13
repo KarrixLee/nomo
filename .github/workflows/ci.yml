@@ -165,6 +165,11 @@ jobs:
         run: cargo test --locked --lib
         env:
           NOMO_DEV_BUILD: "1"
+      # The release flow on macOS too: tools/sign-macos.sh's cleanup against a stand-in hdiutil (NOM-398), which
+      # mounts nothing. The tests that attach a real dmg stay opt-in (NOMO_TEST_HDIUTIL=1).
+      - if: runner.os == 'macOS'
+        run: bun test test/release-flow.test.ts
+        working-directory: .
 
   # The engine on Windows (NOM-320): fmt, clippy (-D warnings) and the unit and integration tests for
   # x86_64-pc-windows-msvc, the runner's own host, on every push (public repository: Windows runners are free).

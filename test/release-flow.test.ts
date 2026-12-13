@@ -36,11 +36,11 @@ function attachedUnder(dir: string): string[] {
   return r.stdout.split(/^=+$/m).slice(1).flatMap((block) => {
     const image = /^image-path\s*:\s*(.*)$/m.exec(block)?.[1] ?? "";
     const devs = block.split("\n").filter((l) => l.startsWith("/dev/disk")).map((l) => l.split("\t"));
-    return devs[0] && (image.startsWith(w) || devs.some((f) => (f[2] ?? "").startsWith(w))) ? [devs[0][0]!] : [];
+    return devs[0] && (image.startsWith(w) || devs.some((f) => (f[2] ?? "").startsWith(w))) ? [devs[0][0]!.trim()] : [];
   });
 }
 function detachUnder(dir: string): void {
-  for (const dev of attachedUnder(dir)) if (dev !== "?") spawnSync("hdiutil", ["detach", dev, "-force"], { timeout: 60_000 });
+  for (const dev of attachedUnder(dir)) if (dev !== "?") spawnSync("hdiutil", ["detach", dev.trim(), "-force"], { timeout: 60_000 });
 }
 
 const dirs: string[] = [];
@@ -994,6 +994,8 @@ describe("NOM-398: the dmg window is laid out in its own job, from pinned and co
     ["its image", "image", "", true],
     ["only its mount point", "mount", "", true],
     ["its image, which will not detach", "image", "1", false],
+    // A sibling folder whose name merely starts with $WORK's (…abcx next to …abc) is someone else's.
+    ["nothing (only a sibling folder's image)", "sibling", "", true],
   ])("sign-macos.sh's cleanup detaches what it left attached by %s", async (_what, by, stuck, removed) => {
     const d = await layoutDir();
     await mkdir(join(d, "bin"));
@@ -1004,7 +1006,11 @@ case "$1" in
     printf 'framework       : 1\n================================================\nimage-path      : /elsewhere/other.dmg\n/dev/disk7\tGUID_partition_scheme\t\n/dev/disk7s1\tApple_HFS\t/Volumes/Other\n'
     [ -e "${d}/detached" ] && exit 0
     w="$(cd "$TMPDIR"/sign-macos.* && pwd -P)"
-    if [ "${by}" = image ]; then img="$w/out.dmg" mnt=/Volumes/Nomo; else img=/elsewhere/nomo.dmg mnt="$w/mnt"; fi
+    case "${by}" in
+      image) img="$w/out.dmg" mnt=/Volumes/Nomo ;;
+      mount) img=/elsewhere/nomo.dmg mnt="$w/mnt" ;;
+      sibling) img="\${w}x/out.dmg" mnt="\${w}x/mnt" ;;
+    esac
     printf '================================================\nimage-path      : %s\n/dev/disk42\tGUID_partition_scheme\t\n/dev/disk42s1\tApple_HFS\t%s\n' "$img" "$mnt" ;;
   detach) [ "$2" = /dev/disk42 ] && [ -z "${stuck}" ] && : >"${d}/detached" ;;
 esac
@@ -1014,7 +1020,8 @@ exit 0
     expect(r.code).toBe(1);
     expect(r.out).toContain("not exactly the layout");
     const log = readFileSync(join(d, "log"), "utf8");
-    expect(log).toContain("detach /dev/disk42 -force");
+    if (by === "sibling") expect(log).not.toContain("detach");
+    else expect(log).toContain("detach /dev/disk42 -force");
     expect(log).not.toContain("detach /dev/disk7");
     expect(readdirSync(join(d, "tmp")).length).toBe(removed ? 0 : 1);
     if (!removed) expect(r.out).toContain("may still be attached (/dev/disk42)");

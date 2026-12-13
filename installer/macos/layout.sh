@@ -21,7 +21,7 @@ out="$1"
 WORK="$(cd "$(mktemp -d)" && pwd -P)"
 mnt="$WORK/mnt"
 # Each hdiutil call is bounded: killed after 300 s.
-hdi() { perl -e 'alarm 300; exec @ARGV' hdiutil "$@"; }
+hdi() { perl -e 'alarm 300; exec @ARGV or exit 127' hdiutil "$@"; }
 # The whole-disk devices of every image attached from $WORK (its image or a mount point under it), as in
 # tools/sign-macos.sh; fails when hdiutil cannot say.
 attached_in_work() {
