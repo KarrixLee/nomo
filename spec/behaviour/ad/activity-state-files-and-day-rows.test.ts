@@ -40,9 +40,10 @@ spec("BS-AD-34", "reset uploads the activity summary: dedup by message id + requ
 
 spec("BS-AD-36", "days and 5-minute slots are local to the zone pinned in the state, which travelling does not move", { env: { TZ: "Asia/Tokyo" } }, async (sb) => {
   // Relative dates keep the rows hot (a fixed 2026-01-01 would freeze after 40 days and expire after 400).
-  const d0 = new Date(Date.now() - 3 * DAY).toISOString().slice(0, 10);
-  const d1 = new Date(Date.now() - 2 * DAY).toISOString().slice(0, 10);
-  const d2 = new Date(Date.now() - DAY).toISOString().slice(0, 10);
+  const now = Date.now(); // read once: three reads across UTC midnight would skip or repeat a day
+  const d0 = new Date(now - 3 * DAY).toISOString().slice(0, 10);
+  const d1 = new Date(now - 2 * DAY).toISOString().slice(0, 10);
+  const d2 = new Date(now - DAY).toISOString().slice(0, 10);
   // 14:59Z is 23:59 in Tokyo (slot 287 of d0); 15:01Z is 00:01 the next Tokyo day (slot 0 of d1).
   sb.write("~/.claude/projects/p/s.jsonl", [prompt("u1", `${d0}T14:59:00.000Z`), prompt("u2", `${d0}T15:01:00.000Z`)].map((l) => JSON.stringify(l)).join("\n") + "\n");
   await sb.run("reset");
