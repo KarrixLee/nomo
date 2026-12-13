@@ -682,19 +682,25 @@ mod tests {
         };
         let tmp = dir.path().join("tmp");
         let mut read = Box::pin(run_sandboxed(&spec, &tmp, &env, &no_note));
+        // `echo $$ > pid` creates the file empty and writes after, so only a whole line is the pid.
+        let written_pid = || {
+            std::fs::read_to_string(&pidfile)
+                .ok()?
+                .strip_suffix('\n')?
+                .parse::<i32>()
+                .ok()
+        };
         let until = std::time::Instant::now() + Duration::from_secs(10);
-        while !pidfile.exists() && std::time::Instant::now() < until {
+        let mut pid = written_pid();
+        while pid.is_none() && std::time::Instant::now() < until {
             tokio::select! {
                 _ = &mut read => panic!("the read ended on its own"),
                 () = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
+            pid = written_pid();
         }
         drop(read);
-        let pid: i32 = std::fs::read_to_string(&pidfile)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let pid = pid.expect("the tool never wrote its pid");
         let until = std::time::Instant::now() + Duration::from_secs(5);
         while alive(pid) && std::time::Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(20)).await;
