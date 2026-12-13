@@ -25,7 +25,7 @@ pub(crate) fn engine_script(version: &str) -> String {
     format!("#!/bin/sh\necho {version}\n")
 }
 
-/// A stand-in `Nomo Desktop.app` in `dir`: `nomo-desktop` a copy of `/usr/bin/true` (any Mach-O), `nomo` the
+/// A stand-in `Nomo.app` in `dir`: `nomo-desktop` a copy of `/usr/bin/true` (any Mach-O), `nomo` the
 /// script, an XML `Info.plist` with `version`, ad-hoc signed inside out with `identifier`.
 pub(crate) fn stand_in_app(dir: &Path, version: &str, identifier: &str) -> PathBuf {
     stand_in_app_running(dir, version, identifier, None)
@@ -484,7 +484,7 @@ fn a_zip_must_hold_exactly_one_plain_app() {
     for zip in [zip_dir(&two, "two.zip"), zip_dir(&linked, "linked.zip")] {
         let why = mac.apply(&zip, &m, &test_checks()).unwrap_err().to_string();
         assert!(
-            why.contains("not just Nomo Desktop.app") || why.contains("is not a folder"),
+            why.contains("not just Nomo.app") || why.contains("is not a folder"),
             "{zip:?}: {why}"
         );
         mac.assert_untouched();
@@ -501,7 +501,7 @@ fn a_bundle_that_is_not_nomo_desktop_is_never_replaced() {
     assert!(!is_ours(&mac.bundle));
     let (zip, m) = mac.zip("gg.nomo.desktop", |_| {});
     let why = mac.apply(&zip, &m, &test_checks()).unwrap_err().to_string();
-    assert!(why.contains("not a Nomo Desktop"), "{why}");
+    assert!(why.contains("not a Nomo app"), "{why}");
     assert_eq!(mac.installed(), (Version::parse("2.5.9"), Vec::new()));
 }
 
@@ -705,24 +705,58 @@ fn the_bundle_version_comes_from_its_info_plist() {
     assert_eq!(bundle_version(&mac.tmp.path().join("Gone.app")), None);
 }
 
+/// `nomo update`'s app (this test runs from no bundle, so the two folders decide): `~/Applications` first, then
+/// `/Applications`, and only a copy of Nomo's. Another app at `/Applications/Nomo.app` (the iPhone app on an
+/// Apple silicon Mac) is not the installed app.
+#[test]
+fn the_installed_bundle_is_only_ever_nomos() {
+    let dir = TestDir::new("macapp-installed-bundle");
+    let home = dir.path().join("home");
+    let system = dir.path().join("sys");
+    let env = |k: &str| match k {
+        "HOME" => Some(home.to_string_lossy().into_owned()),
+        "NOMO_TEST_SYSTEM_APPS" => Some(system.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    assert_eq!(installed_bundle(&env), None);
+    let other = stand_in_app(&system, "2.5.6", "gg.nomo.ios");
+    assert_eq!(
+        installed_bundle(&env),
+        None,
+        "another app is not installed Nomo"
+    );
+    std::fs::remove_dir_all(&other).unwrap();
+    let ours = stand_in_app(&system, "2.5.8", ids::BUNDLE_ID);
+    assert_eq!(installed_bundle(&env), Some(ours));
+    let user = stand_in_app(&home.join("Applications"), "2.5.8", ids::BUNDLE_ID);
+    assert_eq!(installed_bundle(&env), Some(user.clone()));
+    // Another app in ~/Applications does not hide Nomo's in /Applications.
+    std::fs::remove_dir_all(&user).unwrap();
+    stand_in_app(&home.join("Applications"), "1.0", "com.example.other");
+    assert_eq!(
+        installed_bundle(&env),
+        Some(system.join(ids::MACOS_APP_BUNDLE))
+    );
+}
+
 #[test]
 fn only_an_installed_bundles_own_engine_names_its_bundle() {
     let named = |p: &str| bundle_of(Path::new(p));
     assert_eq!(
-        named("/Applications/Nomo Desktop.app/Contents/MacOS/nomo"),
-        Some(PathBuf::from("/Applications/Nomo Desktop.app"))
+        named("/Applications/Nomo.app/Contents/MacOS/nomo"),
+        Some(PathBuf::from("/Applications/Nomo.app"))
     );
     assert_eq!(
         named("/Users/me/Applications/Renamed.app/Contents/MacOS/nomo"),
         Some(PathBuf::from("/Users/me/Applications/Renamed.app"))
     );
     for not in [
-        "/Volumes/Nomo Desktop/Nomo Desktop.app/Contents/MacOS/nomo",
-        "/private/var/folders/x/AppTranslocation/y/d/Nomo Desktop.app/Contents/MacOS/nomo",
+        "/Volumes/Nomo/Nomo.app/Contents/MacOS/nomo",
+        "/private/var/folders/x/AppTranslocation/y/d/Nomo.app/Contents/MacOS/nomo",
         "/Users/me/.nomo/plugin/bin/nomo-darwin",
-        "/Applications/Nomo Desktop.app/Contents/MacOS/nomo-desktop",
-        "/Applications/Nomo Desktop.app/Contents/Resources/nomo",
-        "/Applications/Nomo Desktop/Contents/MacOS/nomo",
+        "/Applications/Nomo.app/Contents/MacOS/nomo-desktop",
+        "/Applications/Nomo.app/Contents/Resources/nomo",
+        "/Applications/Nomo/Contents/MacOS/nomo",
     ] {
         assert_eq!(named(not), None, "{not}");
     }
@@ -738,7 +772,7 @@ fn a_failed_swap_back_keeps_the_old_app() {
     let _old = OldCompanion::start(&mac);
     let (checks, _log) = stand_in_open(
         &mac,
-        "chmod 555 \"$(dirname \"$app\")\"/'.Nomo Desktop.app.'*'.tmp'; exit 1",
+        "chmod 555 \"$(dirname \"$app\")\"/'.Nomo.app.'*'.tmp'; exit 1",
     );
     let ran = mac.apply_starting(&zip, &m, &checks, false);
     let parent = mac.bundle.parent().unwrap().to_owned();

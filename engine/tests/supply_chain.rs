@@ -109,7 +109,7 @@ fn no_http2_in_the_dependency_tree() {
     );
 }
 
-/// The engine's only `unsafe` lives in three audited places, each with its lint opt-ins counted here:
+/// The engine's only `unsafe` lives in four audited places, each with its lint opt-ins counted here:
 /// - `base/procs/macos_argv.rs` (owner decision, NOM-227): one opt-in, one block (`sysctl(KERN_PROCARGS2)`).
 /// - `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101): one opt-in, one block
 ///   (`SetHandleInformation`).
@@ -133,6 +133,8 @@ fn no_http2_in_the_dependency_tree() {
 ///   - `adapter_networks`: 1 block (`GetAdaptersAddresses`);
 ///   - the test `hook_lookups_timing_iphlpapi_load`: 3 blocks (`GetModuleHandleW`, `LoadLibraryExW`,
 ///     `FreeLibrary`).
+/// - `bin/nomo-desktop/tray/windows_balloon.rs` (NOM-398): one opt-in, one block (`Shell_NotifyIconW`, the
+///   first-launch balloon).
 ///
 /// A new block or opt-in anywhere fails here.
 #[test]
@@ -182,6 +184,7 @@ fn unsafe_lives_only_in_the_audited_places() {
             "src/base/procs/windows_direct.rs:",
             13 + 7 + 1 + 1 + 4 + 3 + 1 + 3 + 1 + 6 + 2 + 3 + 1 + 3 + 1,
         ),
+        ("src/bin/nomo-desktop/tray/windows_balloon.rs:", 1 + 1),
     ];
     for (place, lines) in audited {
         assert_eq!(
@@ -616,7 +619,7 @@ fn the_resource_files_list_what_each_binary_carries() {
     );
     assert!(
         !kinds.contains(&24),
-        "Nomo Desktop's manifest is link.exe's"
+        "nomo-desktop's manifest is link.exe's"
     );
     assert_eq!(
         build_script::windows_res("nomo-desktop", "2.5.8", b"not an icon"),
@@ -684,7 +687,7 @@ fn the_windows_exes_carry_their_version_and_manifest() {
     let desktop = std::fs::read(support::nomo_desktop_file()).unwrap();
     assert_eq!(
         pe_resource(&desktop, 16),
-        build_script::version_info("nomo-desktop", "Nomo Desktop", version).as_deref()
+        build_script::version_info("nomo-desktop", "Nomo", version).as_deref()
     );
     assert!(pe_resource(&desktop, 14).is_some(), "the icon");
     let manifest = String::from_utf8_lossy(pe_resource(&desktop, 24).unwrap()).into_owned();

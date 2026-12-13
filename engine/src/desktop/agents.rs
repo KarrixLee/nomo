@@ -313,7 +313,7 @@ const fn flag(agent: AgentId) -> &'static str {
     }
 }
 
-/// macOS: the app's own plugin copy, beside the engine it runs (`engine`): `Nomo Desktop.app/Contents/Resources/plugin`
+/// macOS: the app's own plugin copy, beside the engine it runs (`engine`): `Nomo.app/Contents/Resources/plugin`
 /// (engine in `Contents/MacOS`); only a whole one (its `.claude-plugin/plugin.json` there). `None` outside an app
 /// (a developer build): setup then fetches the plugin as `npx nomo-ai` does. Windows has no folder: the engine
 /// carries the copy ([`setup_args`]).
@@ -596,15 +596,11 @@ mod tests {
         let mac = cfg!(target_os = "macos");
         let (exe_dir, copy) = if mac {
             (
-                dir.path().join("Nomo Desktop.app/Contents/MacOS"),
-                dir.path()
-                    .join("Nomo Desktop.app/Contents/Resources/plugin"),
+                dir.path().join("Nomo.app/Contents/MacOS"),
+                dir.path().join("Nomo.app/Contents/Resources/plugin"),
             )
         } else {
-            (
-                dir.path().join("Nomo Desktop"),
-                dir.path().join("Nomo Desktop/plugin"),
-            )
+            (dir.path().join("Nomo"), dir.path().join("Nomo/plugin"))
         };
         let engine = exe_dir.join("nomo");
         assert_eq!(plugin_copy(&engine), None, "a developer build has none");

@@ -7,8 +7,8 @@
 //            that arrives by merge): dev's plugin-bin-guard fails and tools/dev-bin.sh dirties the tree.
 //            tools/merge-main-into-dev.sh is the merge that leaves them out.
 
-import { chmod, copyFile, link, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { chmod, copyFile, link, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -24,9 +24,31 @@ const sum256 = (b: Buffer) => new Bun.CryptoHasher("sha256").update(b).digest("h
 const appSums = (dmg = "a".repeat(64), zip = "b".repeat(64)) => `${dmg}  nomo-desktop-macos.dmg\n${zip}  nomo-desktop-macos.zip\n`;
 const VERSION = (JSON.parse(await readFile(join(REPO, "plugin", ".claude-plugin", "plugin.json"), "utf8")) as { version: string }).version;
 
+/** The darwin dmg tests attach real disk images: only with NOMO_TEST_HDIUTIL=1 (nothing is mounted on a
+ *  developer's Mac by default; the macOS release-build dry run makes the real dmg). */
+const HDIUTIL = process.platform === "darwin" && process.env.NOMO_TEST_HDIUTIL === "1";
+/** The whole-disk devices hdiutil has attached from under `dir` (its image or a mount point there), as
+ *  tools/sign-macos.sh's cleanup finds them; ["?"] when hdiutil cannot say. */
+function attachedUnder(dir: string): string[] {
+  const w = `${realpathSync(dir)}/`;
+  const r = spawnSync("hdiutil", ["info"], { encoding: "utf8", timeout: 60_000 });
+  if (r.status !== 0) return ["?"];
+  return r.stdout.split(/^=+$/m).slice(1).flatMap((block) => {
+    const image = /^image-path\s*:\s*(.*)$/m.exec(block)?.[1] ?? "";
+    const devs = block.split("\n").filter((l) => l.startsWith("/dev/disk")).map((l) => l.split("\t"));
+    return devs[0] && (image.startsWith(w) || devs.some((f) => (f[2] ?? "").startsWith(w))) ? [devs[0][0]!.trim()] : [];
+  });
+}
+function detachUnder(dir: string): void {
+  for (const dev of attachedUnder(dir)) if (dev !== "?") spawnSync("hdiutil", ["detach", dev.trim(), "-force"], { timeout: 60_000 });
+}
+
 const dirs: string[] = [];
 afterEach(async () => {
-  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  // Never delete a folder an attached image still refers to (a hung hdiutil once left one).
+  const kept = HDIUTIL ? dirs.filter((d) => existsSync(d) && attachedUnder(d).length > 0) : [];
+  for (const d of kept) console.error(`${d} is left in place: a disk image from it is still attached`);
+  await Promise.all(dirs.splice(0).filter((d) => !kept.includes(d)).map((d) => rm(d, { recursive: true, force: true })));
 });
 
 /** macOS vets every new executable file on its first exec: 0.3-1.2 s each on a loaded Mac, which put these
@@ -55,9 +77,9 @@ async function executable(path: string, bytes: string | Buffer, mode = 0o755): P
 }
 
 /** Run in `cwd` with no user or system git config (no hooks, signing or aliases of the machine's). */
-function sh(cwd: string, cmd: string[], env: Record<string, string> = {}): { code: number; out: string } {
+function sh(cwd: string, cmd: string[], env: Record<string, string> = {}, timeout?: number): { code: number; out: string } {
   const r = spawnSync(cmd[0]!, cmd.slice(1), {
-    cwd, encoding: "utf8",
+    cwd, encoding: "utf8", timeout,
     env: {
       PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
       GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
@@ -479,7 +501,7 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     dirs.push(d);
     if (artifact !== "none") {
       await mkdir(join(d, SETUP_DIR), { recursive: true });
-      const exe = `Nomo-Desktop-Setup-${VERSION}.exe`;
+      const exe = `Nomo-Setup-${VERSION}.exe`;
       await writeFile(join(d, SETUP_DIR, exe), "MZ setup");
       const sum = sh(join(d, SETUP_DIR), ["sh", "-c", `shasum -a 256 ${exe} 2>/dev/null || sha256sum ${exe}`]).out.trim();
       await writeFile(join(d, SETUP_DIR, "nomo-desktop-setup-windows-x86_64.sha256"), `${sum}\n`);
@@ -561,7 +583,7 @@ describe("release.yml starts only on purpose: a manual run, or a push whose head
     expect(good.summary).toContain("Windows installer:");
     const attest = commitSteps().find((s) => s.name === "build provenance attestation (Windows installer)")!;
     expect(attest.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
-    expect(attest.with!["subject-path"]).toBe(`${SETUP_DIR}/Nomo-Desktop-Setup-*.exe`);
+    expect(attest.with!["subject-path"]).toBe(`${SETUP_DIR}/Nomo-Setup-*.exe`);
     // Its `if:` with the check's output and GitHub's hashFiles stood in: attested only when checked and present.
     const runIf = (ok: string, present: boolean) =>
       new Function("steps", "hashFiles", `return (${expr(attest.if)});`)({ installer: { outputs: { ok } } }, () => (present ? "abc" : "")) as boolean;
@@ -627,10 +649,10 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
     }
     for (const leg of appLegs) {
       const a = join(d, "artifacts", `nomo-desktop-macos-signed-on-${leg}`);
-      const macos = join(a, "app", "Nomo Desktop.app", "Contents", "MacOS");
+      const macos = join(a, "app", "Nomo.app", "Contents", "MacOS");
       await mkdir(macos, { recursive: true });
       await writeFile(join(macos, "nomo"), opts.inner ?? engine(VERSION, false, `nomo-darwin ${leg}`, stamp));
-      expect(sh(join(a, "app"), ["zip", "-q", "-r", "../nomo-desktop-macos.zip", "Nomo Desktop.app"]).code).toBe(0);
+      expect(sh(join(a, "app"), ["zip", "-q", "-r", "../nomo-desktop-macos.zip", "Nomo.app"]).code).toBe(0);
       await rm(join(a, "app"), { recursive: true });
       await writeFile(join(a, "nomo-desktop-macos.dmg"), `dmg ${leg}`);
       await writeFile(join(a, APP_SUMS), sum(a, ["nomo-desktop-macos.zip", "nomo-desktop-macos.dmg"]));
@@ -667,7 +689,7 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
     ["verify the build's checksums", ["cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256"]],
     ["lipo, sign, notarise", [...decode, "tools/sign-macos.sh sign unsigned/nomo-darwin-arm64 unsigned/nomo-darwin-x86_64 out/nomo-darwin"]],
     ["delete the keychain and key files", cleanup],
-    ["Nomo Desktop.app and dmg (sign, notarise, staple)", [...decode, "tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip out/nomo-darwin out-app"]],
+    ["Nomo.app and dmg (sign, notarise, staple)", [...decode, "tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip out/nomo-darwin installer/macos/dmg-layout out-app"]],
     ["delete the keychain and key files (app)", cleanup],
   ];
   const SECRET = /\bsecrets\b/;
@@ -737,7 +759,7 @@ describe("NOM-341: release.yml's commit job takes the Mac app only from the leg 
   test("the app failed on the committed leg: the engines are still committed, with a warning and no app sums, and the other leg's app is never used", async () => {
     const r = await run(["arm64", "x86_64"], ["x86_64"]);
     expect([r.code, r.out.includes("signed on the arm64 runner"), r.app, r.sums]).toEqual([0, true, false, null]);
-    expect(r.out).toContain("::warning title=No Mac app in this release::No signed Nomo Desktop.app from the arm64 sign leg");
+    expect(r.out).toContain("::warning title=No Mac app in this release::No signed Nomo.app from the arm64 sign leg");
     expect(r.summary).toContain("> [!WARNING]");
     for (const n of NAMES) expect((await readFile(join(r.d, "plugin", "bin", n), "utf8")).length).toBeGreaterThan(0);
   });
@@ -819,12 +841,228 @@ describe("NOM-341: a [spec-gate] run still fails without the Mac app (ci.yml's o
     const job = ci.jobs["optional-artifacts"]!;
     expect(job.needs).toBe("release-build-dry-run");
     expect(job.strategy!.matrix!.artifact).toContain("nomo-desktop-macos-adhoc");
-    expect(build.jobs.macos!.steps.some((s) => s.with?.name === "nomo-desktop-macos-adhoc")).toBe(true);
+    expect(build.jobs["macos-app-dry-run"]!.steps.some((s) => s.with?.name === "nomo-desktop-macos-adhoc")).toBe(true);
     const dl = job.steps.find((s) => s.uses?.startsWith("actions/download-artifact@"))!;
     expect(dl.uses).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/);
     expect(dl.with!.name).toBe("${{ matrix.artifact }}");
     expect(job.steps.some((s) => s["continue-on-error"])).toBe(false);
   });
+});
+
+describe("NOM-398: the dmg window is laid out in its own job, from pinned and committed inputs, and the sign job takes only two plain files", () => {
+  type Step = { name?: string; uses?: string; run?: string; with?: Record<string, string> };
+  type Job = { steps: Step[] };
+  const dir = join(REPO, "installer", "macos");
+  test("dmgbuild and its two libraries: wheels pinned by version and SHA-256, nothing else", () => {
+    const lines = readFileSync(join(dir, "requirements.txt"), "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+    expect(lines.map((l) => l.split("==")[0])).toEqual(["dmgbuild", "ds-store", "mac-alias"]);
+    for (const l of lines) expect(l).toMatch(/^[a-z-]+==[0-9.]+ --hash=sha256:[0-9a-f]{64}$/);
+    expect(readFileSync(join(dir, "layout.sh"), "utf8")).toContain("uv pip install -q --no-config --require-hashes --only-binary :all: --no-deps -r");
+  });
+  test("the background is 600 x 400 pt, at 1x and 2x", () => {
+    // A PNG's IHDR: width and height, big-endian, at bytes 16 and 20.
+    const size = (f: string) => { const b = readFileSync(join(dir, f)); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
+    expect(size("background.png")).toEqual([600, 400]);
+    expect(size("background@2x.png")).toEqual([1200, 800]);
+  });
+  test("the layout is committed: two plain files the sign job takes from its own checkout", () => {
+    const committed = join(dir, "dmg-layout");
+    expect(readdirSync(committed).sort()).toEqual(["DS_Store", "background.tiff"]);
+    const ds = readFileSync(join(committed, "DS_Store"));
+    const tiff = readFileSync(join(committed, "background.tiff"));
+    expect(ds.subarray(0, 8)).toEqual(Buffer.from("\0\0\0\x01Bud1", "binary"));
+    expect(["MM\0*", "II*\0"]).toContain(tiff.subarray(0, 4).toString("binary"));
+    // Under sign-macos.sh's caps.
+    expect([ds.length <= 65536, tiff.length <= 4194304]).toEqual([true, true]);
+    const release = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release.yml"), "utf8")) as { jobs: Record<string, Job> };
+    const sign = release.jobs.sign!.steps;
+    expect(sign[0]!.with!["sparse-checkout"]!.trim().split("\n")).toEqual(["tools", "plugin/.claude-plugin", "installer/macos/dmg-layout"]);
+    expect(JSON.stringify(sign)).not.toMatch(/nomo-dmg-layout|setup-uv|dmgbuild|python|\buv\b/);
+  });
+  test("dmgbuild runs only in the dmg-layout check, which no release job needs; release-guard keeps Python out of secret jobs", () => {
+    const check = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "dmg-layout.yml"), "utf8")) as { on: Record<string, { paths?: string[] }>; jobs: Record<string, Job> };
+    expect(check.on.pull_request!.paths).toContain("installer/macos/**");
+    expect(Object.keys(check.on).sort()).toEqual(["pull_request", "workflow_call"]);
+    const steps = check.jobs.check!.steps;
+    // hdiutil can hang: both macOS jobs that make an image are capped.
+    expect((check.jobs.check as Job & { "timeout-minutes"?: number })["timeout-minutes"]).toBe(20);
+    expect(steps.map((s) => s.name ?? s.uses!.split("@")[0])).toEqual(["actions/checkout", "astral-sh/setup-uv", "regenerate and compare"]);
+    expect(steps[1]!.uses).toMatch(/^astral-sh\/setup-uv@[0-9a-f]{40}$/);
+    expect(steps[2]!.run!.trim()).toBe('installer/macos/layout.sh "$RUNNER_TEMP/dmg-layout" installer/macos/dmg-layout');
+    type Called = Partial<Job> & { uses?: string; if?: string; needs?: string | string[] };
+    const build = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "release-build.yml"), "utf8")) as { jobs: Record<string, Called> };
+    // In the dry run only (release.yml passes app-dry-run false), and needed by nothing.
+    expect(build.jobs["dmg-layout"]).toEqual({ if: "${{ inputs.app-dry-run }}", uses: "./.github/workflows/dmg-layout.yml" });
+    for (const job of Object.values(build.jobs)) expect([job.needs ?? []].flat()).not.toContain("dmg-layout");
+    expect((build.jobs["macos-app-dry-run"] as Called & { "timeout-minutes"?: number })["timeout-minutes"]).toBe(20);
+    for (const name of ["macos", "macos-app-dry-run"]) expect(JSON.stringify(build.jobs[name])).not.toMatch(/setup-uv|layout\.sh|dmgbuild|python|\buv\b/);
+    const guard = readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8");
+    expect(guard).toContain("|uv|python|dmgbuild|layout\\.sh|check-layout|render-background|requirements\\.txt|");
+    // The CI check also proves its comparison refuses a DS_Store that only decodes the same (an extra alias tag,
+    // bytes in unused space): check-layout-test.py, run by layout.sh when it compares.
+    expect(readFileSync(join(dir, "layout.sh"), "utf8")).toContain(`"$WORK/venv/bin/python" -I "$HERE/check-layout-test.py" "$2"`);
+  });
+
+  // ci.yml's release-guard step, run on copies of the files it reads: it passes on this tree, and fails when a
+  // secret reaches dmg-layout.yml, Python reaches the sign job's script, or a layout tool reaches a secret job.
+  test.each([
+    ["this tree", async () => {}, 0],
+    ["dmg-layout.yml naming a secret", async (d: string) => {
+      const f = join(d, ".github", "workflows", "dmg-layout.yml");
+      await writeFile(f, (await readFile(f, "utf8")).replace("enable-cache: \"false\"", "enable-cache: \"false\"\n          token: ${{ secrets.X }}"));
+    }, 1],
+    ["sign-macos.sh running python", async (d: string) => {
+      const f = join(d, "tools", "sign-macos.sh");
+      await writeFile(f, (await readFile(f, "utf8")).replace("make_dmg() {\n", "make_dmg() {\n  python3 -c 1\n"));
+    }, 1],
+    ["sign-macos.sh running uv", async (d: string) => {
+      const f = join(d, "tools", "sign-macos.sh");
+      await writeFile(f, (await readFile(f, "utf8")).replace("make_dmg() {\n", "make_dmg() {\n  uv run x\n"));
+    }, 1],
+    ["sign-macos.sh running node", async (d: string) => {
+      const f = join(d, "tools", "sign-macos.sh");
+      await writeFile(f, (await readFile(f, "utf8")).replace("make_dmg() {\n", "make_dmg() {\n  node -e 1\n"));
+    }, 1],
+    ["sign-macos.sh running brew", async (d: string) => {
+      const f = join(d, "tools", "sign-macos.sh");
+      await writeFile(f, (await readFile(f, "utf8")).replace("make_dmg() {\n", "make_dmg() {\n  brew install x\n"));
+    }, 1],
+    ["the sign job running render-background.sh", async (d: string) => {
+      const f = join(d, ".github", "workflows", "release.yml");
+      await writeFile(f, (await readFile(f, "utf8")).replace("cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256", "cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256 && installer/macos/render-background.sh"));
+    }, 1],
+  ])("release-guard: %s", async (_what, mutate, code) => {
+    const ci = Bun.YAML.parse(readFileSync(join(REPO, ".github", "workflows", "ci.yml"), "utf8")) as { jobs: Record<string, Job> };
+    const run = ci.jobs["release-guard"]!.steps.find((s) => s.name === "no secrets where release code is built")!.run!;
+    const d = await mkdtemp(join(tmpdir(), "nomo-release-guard-"));
+    dirs.push(d);
+    await mkdir(join(d, ".github", "workflows"), { recursive: true });
+    await mkdir(join(d, "tools"));
+    for (const f of ["release-build.yml", "dmg-layout.yml", "release.yml"]) await copyFile(join(REPO, ".github", "workflows", f), join(d, ".github", "workflows", f));
+    await copyFile(join(REPO, "tools", "sign-macos.sh"), join(d, "tools", "sign-macos.sh"));
+    await mutate(d);
+    const r = sh(d, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run]);
+    if (r.code !== code) throw new Error(r.out);
+  });
+
+  // The sign job takes exactly two plain files from the build, never an image (review of NOM-398). The bad inputs
+  // are refused before the app is even unpacked, on any system; the good case makes a dmg (macOS: hdiutil).
+  async function layoutDir(mutate: (dir: string) => Promise<void> = async () => {}) {
+    const d = await mkdtemp(join(tmpdir(), "nomo-dmg-layout-"));
+    dirs.push(d);
+    await mkdir(join(d, "layout"));
+    // The magic hdiutil looks for: it leaves out a .DS_Store without it (make_dmg's own check then refuses).
+    await writeFile(join(d, "layout", "DS_Store"), "\0\0\0\x01Bud1 a stand-in .DS_Store");
+    await writeFile(join(d, "layout", "background.tiff"), "MM\0* a stand-in picture");
+    await mutate(join(d, "layout"));
+    return d;
+  }
+  const signApp = (d: string, layout = join(d, "layout")) =>
+    sh(d, ["bash", join(REPO, "tools", "sign-macos.sh"), "app", join(d, "none.zip"), "-", layout, join(d, "out"), "--unsigned"]);
+  test.each([
+    ["an extra file", async (l: string) => { await writeFile(join(l, "extra"), "x"); }, "want exactly DS_Store and background.tiff"],
+    ["a symlinked DS_Store", async (l: string) => { await rm(join(l, "DS_Store")); await symlink("/etc/hosts", join(l, "DS_Store")); }, "DS_Store is not a plain file"],
+    ["a folder named background.tiff", async (l: string) => { await rm(join(l, "background.tiff")); await mkdir(join(l, "background.tiff")); }, "background.tiff is not a plain file"],
+    ["an oversized background.tiff", async (l: string) => { await writeFile(join(l, "background.tiff"), Buffer.alloc(4 * 1024 * 1024 + 1)); }, "background.tiff is over 4194304 bytes"],
+    ["an oversized DS_Store", async (l: string) => { await writeFile(join(l, "DS_Store"), Buffer.alloc(65537)); }, "DS_Store is over 65536 bytes"],
+  ])("sign-macos.sh app refuses a layout with %s", async (_what, mutate, says) => {
+    const d = await layoutDir(mutate);
+    const r = signApp(d);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(says);
+    expect(existsSync(join(d, "out"))).toBe(false);
+  });
+  test("sign-macos.sh app refuses a layout folder that is a link", async () => {
+    const d = await layoutDir();
+    await symlink(join(d, "layout"), join(d, "linked"));
+    const r = signApp(d, join(d, "linked"));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("is not a folder");
+  });
+  // sign-macos.sh's own temp folder goes under the test's, so a test's cleanup finds whatever it left attached.
+  const makeDmg = async (d: string, path = process.env.PATH!) => {
+    await mkdir(join(d, "Nomo.app", "Contents"), { recursive: true });
+    await mkdir(join(d, "tmp"), { recursive: true });
+    await writeFile(join(d, "Nomo.app", "Contents", "Info.plist"), "a stand-in app");
+    return sh(d, ["bash", join(REPO, "tools", "sign-macos.sh"), "dmg", join(d, "Nomo.app"), join(d, "layout"), join(d, "out.dmg")], { TMPDIR: join(d, "tmp"), PATH: path }, 100_000);
+  };
+  // A stand-in hdiutil (no image is made or attached): create and attach "work" but mount nothing, so make_dmg's
+  // check refuses, and info lists an image attached from sign-macos.sh's temp folder (by its image, or only by its
+  // mount point) next to someone else's. cleanup must detach that one alone, and delete its folder only once
+  // it is gone.
+  test.if(process.platform === "darwin").each([
+    ["its image", "image", "", true],
+    ["only its mount point", "mount", "", true],
+    ["its image, which will not detach", "image", "1", false],
+    // A sibling folder whose name merely starts with $WORK's (…abcx next to …abc) is someone else's.
+    ["nothing (only a sibling folder's image)", "sibling", "", true],
+  ])("sign-macos.sh's cleanup detaches what it left attached by %s", async (_what, by, stuck, removed) => {
+    const d = await layoutDir();
+    await mkdir(join(d, "bin"));
+    await executable(join(d, "bin", "hdiutil"), `#!/bin/sh
+echo "$*" >>"${d}/log"
+case "$1" in
+  info)
+    printf 'framework       : 1\n================================================\nimage-path      : /elsewhere/other.dmg\n/dev/disk7\tGUID_partition_scheme\t\n/dev/disk7s1\tApple_HFS\t/Volumes/Other\n'
+    [ -e "${d}/detached" ] && exit 0
+    w="$(cd "$TMPDIR"/sign-macos.* && pwd -P)"
+    case "${by}" in
+      image) img="$w/out.dmg" mnt=/Volumes/Nomo ;;
+      mount) img=/elsewhere/nomo.dmg mnt="$w/mnt" ;;
+      sibling) img="\${w}x/out.dmg" mnt="\${w}x/mnt" ;;
+    esac
+    printf '================================================\nimage-path      : %s\n/dev/disk42\tGUID_partition_scheme\t\n/dev/disk42s1\tApple_HFS\t%s\n' "$img" "$mnt" ;;
+  detach) [ "$2" = /dev/disk42 ] && [ -z "${stuck}" ] && : >"${d}/detached" ;;
+esac
+exit 0
+`);
+    const r = await makeDmg(d, `${join(d, "bin")}:${process.env.PATH}`);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("not exactly the layout");
+    const log = readFileSync(join(d, "log"), "utf8");
+    if (by === "sibling") expect(log).not.toContain("detach");
+    else expect(log).toContain("detach /dev/disk42 -force");
+    expect(log).not.toContain("detach /dev/disk7");
+    expect(readdirSync(join(d, "tmp")).length).toBe(removed ? 0 : 1);
+    if (!removed) expect(r.out).toContain("may still be attached (/dev/disk42)");
+  });
+  test.if(HDIUTIL)("sign-macos.sh dmg makes the dmg from a folder: the layout, the Applications link and the app", async () => {
+    const d = await layoutDir();
+    try {
+      // An extended attribute (and a resource fork, which is one too) on the input must not reach the dmg.
+      expect(sh(d, ["xattr", "-w", "com.example.nomo-test", "from the build", join(d, "layout", "DS_Store")]).code).toBe(0);
+      expect(sh(d, ["xattr", "-w", "com.apple.ResourceFork", "fork", join(d, "layout", "background.tiff")]).code).toBe(0);
+      const r = await makeDmg(d);
+      if (r.code !== 0) throw new Error(r.out);
+      expect(readdirSync(join(d, "tmp"))).toEqual([]);
+      expect(sh(d, ["hdiutil", "imageinfo", join(d, "out.dmg")], {}, 60_000).out).toMatch(/^Format: ULFO$/m);
+      expect(attachedUnder(d)).toEqual([]);
+      const mnt = join(d, "mnt");
+      await mkdir(mnt);
+      expect(sh(d, ["hdiutil", "attach", join(d, "out.dmg"), "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mnt], {}, 60_000).code).toBe(0);
+      expect(readdirSync(mnt).sort()).toEqual([".DS_Store", ".background.tiff", "Applications", "Nomo.app"]);
+      // Only the attribute macOS itself puts on every file a process writes (com.apple.provenance, if any).
+      for (const f of [".DS_Store", ".background.tiff"]) {
+        const names = sh(d, ["xattr", join(mnt, f)]).out.split("\n").filter(Boolean);
+        expect(names.filter((n) => n !== "com.apple.provenance")).toEqual([]);
+      }
+    } finally {
+      detachUnder(d);
+    }
+    expect(attachedUnder(d)).toEqual([]);
+  }, 120_000);
+  test.if(HDIUTIL)("sign-macos.sh dmg refuses a dmg that lost the .DS_Store (one hdiutil would not copy)", async () => {
+    const d = await layoutDir(async (l) => { await writeFile(join(l, "DS_Store"), "not a .DS_Store"); });
+    try {
+      const r = await makeDmg(d);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("the dmg holds .background.tiff Applications Nomo.app , not exactly");
+      expect(readdirSync(join(d, "tmp"))).toEqual([]);
+      expect(attachedUnder(d)).toEqual([]);
+    } finally {
+      detachUnder(d);
+    }
+  }, 120_000);
 });
 
 describe("NOM-368: release-build.yml's `update keys` step passes only the owner's key, with NOMO_UPDATE_KEYS `required`", () => {

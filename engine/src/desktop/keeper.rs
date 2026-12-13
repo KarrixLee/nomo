@@ -523,7 +523,7 @@ mod tests {
     -> std::io::Result<()> {
         use crate::base::version::{BUILD_STAMP, PLUGIN_VERSION};
         let dir = crate::base::fsx::testdir::TestDir::new("keeper-hand-off");
-        let installed = dir.path().join("Nomo Desktop").join("nomo.exe");
+        let installed = dir.path().join("Nomo").join("nomo.exe");
         let plugin = dir.path().join("plugin").join("bin").join("nomo-hook.exe");
         for file in [&installed, &plugin] {
             if let Some(parent) = file.parent() {

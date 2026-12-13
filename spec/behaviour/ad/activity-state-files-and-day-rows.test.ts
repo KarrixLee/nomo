@@ -2,7 +2,7 @@
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyFileSync, rmSync, symlinkSync } from "node:fs";
-import { PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
+import { anHourAgo, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const DAY = 86_400_000;
 /** YYYY-MM-DD of `ts` in `tz`. */
@@ -18,7 +18,8 @@ async function uploaded(sb: Sandbox) {
 }
 
 spec("BS-AD-34", "reset uploads the activity summary: dedup by message id + requestId, reasoning split out", { env: { TZ: "Asia/Tokyo" } }, async (sb) => {
-  const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
+  const t0 = anHourAgo();
+  const at = (s: number) => new Date(t0 + s * 1000).toISOString();
   const usage = (output: number) => ({ input_tokens: 3, output_tokens: output, cache_creation_input_tokens: 7, cache_read_input_tokens: 11, output_tokens_details: { thinking_tokens: 5 } });
   sb.write("~/.claude/projects/p/s.jsonl", [
     { type: "user", userType: "external", sessionId: "s", uuid: "u1", timestamp: at(0), message: { role: "user", content: "Fix it" } },
@@ -39,9 +40,10 @@ spec("BS-AD-34", "reset uploads the activity summary: dedup by message id + requ
 
 spec("BS-AD-36", "days and 5-minute slots are local to the zone pinned in the state, which travelling does not move", { env: { TZ: "Asia/Tokyo" } }, async (sb) => {
   // Relative dates keep the rows hot (a fixed 2026-01-01 would freeze after 40 days and expire after 400).
-  const d0 = new Date(Date.now() - 3 * DAY).toISOString().slice(0, 10);
-  const d1 = new Date(Date.now() - 2 * DAY).toISOString().slice(0, 10);
-  const d2 = new Date(Date.now() - DAY).toISOString().slice(0, 10);
+  const now = Date.now(); // read once: three reads across UTC midnight would skip or repeat a day
+  const d0 = new Date(now - 3 * DAY).toISOString().slice(0, 10);
+  const d1 = new Date(now - 2 * DAY).toISOString().slice(0, 10);
+  const d2 = new Date(now - DAY).toISOString().slice(0, 10);
   // 14:59Z is 23:59 in Tokyo (slot 287 of d0); 15:01Z is 00:01 the next Tokyo day (slot 0 of d1).
   sb.write("~/.claude/projects/p/s.jsonl", [prompt("u1", `${d0}T14:59:00.000Z`), prompt("u2", `${d0}T15:01:00.000Z`)].map((l) => JSON.stringify(l)).join("\n") + "\n");
   await sb.run("reset");
@@ -65,7 +67,8 @@ spec("BS-AD-36", "days and 5-minute slots are local to the zone pinned in the st
 
 spec("BS-AD-37", "an old state file adopts the current zone, freezes rows past 40 days, drops rows past 400, extends a bare-number baseline", { env: { TZ: "Europe/Paris" } }, async (sb) => {
   const tz = "Europe/Paris";
-  const ts = Date.now() - 3_600_000;
+  const now = Date.now(); // read once: the assert after the reset must name the same days as the fixture
+  const ts = now - 3_600_000;
   const today = dayOf(ts, tz);
   const id = h12("cc:m1:r1");
   const zero = Buffer.alloc(36).toString("base64");
@@ -75,8 +78,8 @@ spec("BS-AD-37", "an old state file adopts the current zone, freezes rows past 4
     v: 1, lastUpload: 0, lastHash: "",
     days: [
       { d: today, a: "claude", s: 1, t: 0, b: zero, u, k: [id], ss: [h12("s")], ko: { [id]: 12 } },
-      { d: dayOf(Date.now() - 50 * DAY, tz), a: "claude", s: 1, t: 1, b: zero, u: {}, k: ["x"], ss: ["y"], ko: {} },
-      { d: dayOf(Date.now() - 500 * DAY, tz), a: "claude", s: 1, t: 1, b: zero, u: {} },
+      { d: dayOf(now - 50 * DAY, tz), a: "claude", s: 1, t: 1, b: zero, u: {}, k: ["x"], ss: ["y"], ko: {} },
+      { d: dayOf(now - 500 * DAY, tz), a: "claude", s: 1, t: 1, b: zero, u: {} },
     ],
   });
   // The same message re-read: output 20 of which 5 thinking → o 15, r 5.
@@ -94,7 +97,7 @@ spec("BS-AD-37", "an old state file adopts the current zone, freezes rows past 4
   // The bare 12 is the output baseline and this line's reasoning the reasoning one: only +3 output is new.
   expect(hot.u).toEqual({ "claude-test-1": { i: 3, o: 15, cw: 0, cr: 0 } });
   expect(hot.ko).toEqual({ [id]: [15, 5] });
-  expect(frozen.d).toBe(dayOf(Date.now() - 50 * DAY, tz));
+  expect(frozen.d).toBe(dayOf(now - 50 * DAY, tz));
   expect(Object.keys(frozen)).not.toContain("k");
   expect(Object.keys(frozen)).not.toContain("ss");
   expect(Object.keys(frozen)).not.toContain("ko");
@@ -104,7 +107,8 @@ spec("BS-AD-45", "a summary over 900 000 characters drops the oldest days first 
   const zero = Buffer.alloc(36).toString("base64");
   // ~3 000 characters a day: 390 days are well over the limit.
   const u = Object.fromEntries(Array.from({ length: 40 }, (_, n) => [`model-${String(n).padStart(2, "0")}-abcdefgh`, { i: 123456, o: 123456, cw: 123456, cr: 123456 }]));
-  const days = Array.from({ length: 390 }, (_, n) => ({ d: dayOf(Date.now() - (390 - n) * DAY, "UTC"), a: "claude", s: 1, t: 1, b: zero, u }));
+  const now = Date.now(); // read once: 390 reads across midnight would skip or repeat a day
+  const days = Array.from({ length: 390 }, (_, n) => ({ d: dayOf(now - (390 - n) * DAY, "UTC"), a: "claude", s: 1, t: 1, b: zero, u }));
   sb.write("activity-days.json", { v: 1, lastUpload: 0, lastHash: "", lastPairing: "", lastVersion: "", tz: "UTC", days });
   await sb.run("reset");
 

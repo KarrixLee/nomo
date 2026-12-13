@@ -543,7 +543,7 @@ fn the_desktop_row() {
     let (off, at) = if cfg!(windows) {
         (
             format!(
-                "turned off — switch it on in Task Manager > Startup apps (Startup on Windows 10), or run {} if Nomo Desktop is not listed",
+                "turned off — switch it on in Task Manager > Startup apps (Startup on Windows 10), or run {} if Nomo is not listed",
                 terminal_command(&paths, "reset")
             ),
             "sign-in",
@@ -554,7 +554,7 @@ fn the_desktop_row() {
     assert_eq!(
         desktop_row(&paths).as_deref(),
         Some(
-            format!("Nomo Desktop not running — the helper stops when idle · start at {at} {off}")
+            format!("Nomo app not running — the helper stops when idle · start at {at} {off}")
                 .as_str()
         )
     );
@@ -564,7 +564,7 @@ fn the_desktop_row() {
     assert_eq!(
         desktop_row(&paths),
         Some(format!(
-            "Nomo Desktop running (pid {}) — keeps the helper running while paired · start at {at} off",
+            "Nomo app running (pid {}) — keeps the helper running while paired · start at {at} off",
             std::process::id()
         ))
     );

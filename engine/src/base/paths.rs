@@ -413,6 +413,10 @@ impl StatePaths {
     pub fn desktop_setup(&self) -> PathBuf {
         self.file("desktop-setup")
     }
+    /// The first-launch bubble by the icon was shown (NOM-398; the version that showed it): never again.
+    pub fn icon_bubble(&self) -> PathBuf {
+        self.file("icon-bubble")
+    }
     /// The agents whose last setup from Nomo Desktop failed (one id per line, NOM-341), until a later run sets
     /// them up: only for the menu's "couldn't set up". The reasons are in the session trace.
     pub fn agents_failed(&self) -> PathBuf {

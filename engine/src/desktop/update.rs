@@ -1138,7 +1138,7 @@ mod tests {
     fn installed_old(tmp: &TestDir) -> (StatePaths, std::path::PathBuf) {
         let paths = StatePaths::at(tmp.path().join("state"));
         std::fs::create_dir_all(paths.root()).unwrap();
-        let dir = tmp.path().join("Programs").join("Nomo Desktop");
+        let dir = tmp.path().join("Programs").join("Nomo");
         let engine = plugin(tmp, "engine old", Some("desktop old"), true);
         install::install(
             &dir,
@@ -1318,7 +1318,7 @@ mod tests {
         }
         let engine = plugin(&tmp, "engine mine", None, true);
         let Outcome::Failed(_) = run_settled(&dir, &engine, NEW, &paths) else {
-            panic!("an install without Nomo Desktop beside the engine");
+            panic!("an install without the Nomo app beside the engine");
         };
         assert_eq!(attempts(&dir, NEW), MAX_ATTEMPTS);
         assert_eq!(

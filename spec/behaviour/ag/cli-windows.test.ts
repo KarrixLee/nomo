@@ -39,7 +39,7 @@ function profile(sb: Sandbox, opts: { companion?: boolean; cache?: string } = {}
   if (opts.companion !== false) writeFileSync(join(cache, "nomo-desktop-windows-x86_64.exe"), DESKTOP);
   const env = { USERPROFILE: home, LOCALAPPDATA: local, NOMO_CC_DIR: join(home, ".config", "cc-status"), NO_COLOR: "1" };
   // NOM-328's install folder (desktop/install.rs): nomo.exe and nomo-desktop.exe in it.
-  const installed = join(local, "Programs", "Nomo Desktop");
+  const installed = join(local, "Programs", "Nomo");
   return { home, local, cache, engine, env, installed };
 }
 
@@ -69,7 +69,7 @@ spec("BS-AG-807", "installer on Windows: Claude Code's leg and one plain line fo
   expect(r.stdout).not.toContain("Warning:");
   expect(r.stdout).toContain("Restart Claude Code so Nomo's hooks load.");
   expect(r.stdout).toContain("Antigravity: usage limits only (through agy); its sessions are not on Windows yet\n");
-  expect(r.stdout).toContain("not starting Nomo Desktop (NOMO_SKIP_WATCHDOG=1)\n");
+  expect(r.stdout).toContain("not starting the Nomo app (NOMO_SKIP_WATCHDOG=1)\n");
   expect(r.stdout).toContain("  ok\n");
   expect(r.stdout).toContain("Pair your phone: run `npx nomo-ai pair` from any folder");
   expect(readFileSync(join(p.installed, "nomo.exe")).equals(readFileSync(p.engine))).toBe(true);
@@ -101,7 +101,7 @@ spec("BS-AG-821", "installer on Windows: --agents-only (Nomo Desktop's own runs)
     { agent: "antigravity", ok: false, action: "unsupported", error: expect.any(String) },
   ]);
   expect(existsSync(p.installed)).toBe(false);
-  expect(r.stderr).not.toContain("not starting Nomo Desktop");
+  expect(r.stderr).not.toContain("not starting the Nomo app");
   expect(readFileSync(join(p.env.NOMO_CC_DIR, "desktop-setup"), "utf8")).toBe(PLUGIN_VERSION); // agents set up by this version
 });
 
@@ -109,7 +109,7 @@ spec("BS-AG-808", "installer on Windows: --json gives one `unsupported` result p
   const p = profile(sb);
   const dry = await sb.exec([p.engine, "setup", "--yes", "--dry-run"], { env: p.env });
   expect(dry.exitCode).toBe(0);
-  expect(dry.stdout).toContain("  would start Nomo Desktop\n");
+  expect(dry.stdout).toContain("  would start the Nomo app\n");
   expect(existsSync(p.installed)).toBe(false);
 
   const json = await sb.exec([p.engine, "setup", "--json", "--claude", "--antigravity", "--codex"], { env: p.env });
@@ -128,7 +128,7 @@ spec("BS-AG-808", "installer on Windows: --json gives one `unsupported` result p
   const bare = profile(sb, { companion: false, cache: "bare 빈" });
   const missing = await sb.exec([bare.engine, "setup", "--yes"], { env: bare.env });
   expect(missing.exitCode).toBe(1);
-  expect(missing.stderr).toContain("nomo-ai: Nomo — FAILED\n  Nomo Desktop (nomo-desktop-windows-x86_64.exe) is missing beside ");
+  expect(missing.stderr).toContain("nomo-ai: Nomo — FAILED\n  The Nomo app (nomo-desktop-windows-x86_64.exe) is missing beside ");
 });
 
 spec("BS-AG-809", "installer on Windows: each copy is checked in the install folder against the bootstrap's NOMO_AI_SHA256; a second setup with a new Nomo Desktop replaces it; a swapped file is refused and the old pair kept; `uninstall --<agent>` never removes Nomo itself; a bare uninstall stops Nomo, removes its files and the install folder (a test run never touches the real sign-in entry), and a second one finds nothing to remove", WINDOWS, async (sb) => {
@@ -177,7 +177,7 @@ spec("BS-AG-809", "installer on Windows: each copy is checked in the install fol
 
   const dry = await sb.exec([p.engine, "setup", "uninstall", "--dry-run"], { env: p.env });
   expect(dry.exitCode).toBe(0);
-  expect(dry.stdout).toContain("would stop Nomo Desktop and the helper, remove the sign-in entry and Nomo's files in ");
+  expect(dry.stdout).toContain("would stop the Nomo app and the helper, remove the sign-in entry and Nomo's files in ");
   const dryJson = await sb.exec([p.engine, "setup", "uninstall", "--dry-run", "--json"], { env: p.env });
   expect(rows(dryJson.stdout)).toEqual([{ agent: "nomo", ok: true, action: "would-remove", reason: "sign-in entry left alone: NOMO_SKIP_WATCHDOG=1" }]);
   expect(existsSync(p.installed)).toBe(true);

@@ -78,7 +78,7 @@ const POLL_3: &str = r#"
 const PAIRED_NOTE: &str = if cfg!(windows) {
     r#"'<p class="sub">You can close this window.</p>' +
         '<p class="sub">Windows may ask whether to allow Nomo engine (nomo.exe) on your networks. Tick Private networks only, then choose Allow access, so your phone can connect directly on your home Wi-Fi. Cancel is fine too: your phone then connects through the cloud.</p>' +
-        '<p class="sub">Can’t see Nomo Desktop’s icon by the clock? Click ^ (Show hidden icons), or turn it on in Settings › Personalization › Taskbar › Other system tray icons.</p>';"#
+        '<p class="sub">Can’t see Nomo’s icon by the clock? Click ^ (Show hidden icons), or turn it on in Settings › Personalization › Taskbar › Other system tray icons.</p>';"#
 } else {
     r#"'<p class="sub">You can close this window.</p>';"#
 };

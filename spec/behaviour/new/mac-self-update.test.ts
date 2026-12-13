@@ -42,10 +42,10 @@ function host(body: string): { url: string; asked: string[]; stop(): void } {
   return { url: `http://127.0.0.1:${server.port}${MANIFEST_PATH}`, asked, stop: () => server.stop(true) };
 }
 
-/** `~/Applications/Nomo Desktop.app` with an Info.plist naming `version`. */
+/** `~/Applications/Nomo.app` with an Info.plist naming `version`. */
 function installApp(home: string, version: string): string {
   const apps = join(home, "Applications");
-  const contents = join(apps, "Nomo Desktop.app", "Contents");
+  const contents = join(apps, "Nomo.app", "Contents");
   mkdirSync(join(contents, "MacOS"), { recursive: true });
   writeFileSync(join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>gg.nomo.desktop</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>${version}</string>\n</dict>\n</plist>\n`);
   return apps;
@@ -94,14 +94,14 @@ spec("BS-NEW-3812", "Mac: an app in a folder this account can't write is never d
   expect(sb.ls("update")).toEqual([]);
 });
 
-spec("BS-NEW-3813", "Mac: with no Nomo Desktop.app installed (not in ~/Applications, not in the stand-in /Applications), `nomo update` says there is nothing to update and asks no server [darwin only]", {
+spec("BS-NEW-3813", "Mac: with no Nomo.app installed (not in ~/Applications, not in the stand-in /Applications), `nomo update` says there is nothing to update and asks no server [darwin only]", {
   platforms: ["darwin"],
 }, async (sb) => {
   rmSync(join(sb.home, "Applications"), { recursive: true, force: true });
   const server = host(await envelope("nomo-desktop-macos", "99.0.0"));
   try {
     const r = await sb.exec([rustBinary(), "update", "--check"], { env: { NOMO_TEST_SYSTEM_APPS: join(sb.root, "Applications"), NOMO_UPDATE_MANIFEST_URL: server.url } });
-    expect([r.exitCode, r.stdout]).toEqual([0, expect.stringContaining("Nomo Desktop is not installed on this computer")]);
+    expect([r.exitCode, r.stdout]).toEqual([0, expect.stringContaining("The Nomo app is not installed on this computer")]);
     expect(server.asked).toEqual([]);
   } finally {
     server.stop();

@@ -1,8 +1,8 @@
-//! `Nomo Desktop.app` on the Mac: the ONE copy of its rules, for both changers of the bundle. `nomo setup`
+//! `Nomo.app` on the Mac: the ONE copy of its rules, for both changers of the bundle. `nomo setup`
 //! installs it from the release (`setup::macos_app`, NOM-341 slice 7); the app replaces itself from a signed
 //! update (`desktop::mac_app`, slice 8). Both:
 //! - download the release's zip only from GitHub ([`may_follow`], exact hosts, HTTPS, no port, no userinfo);
-//! - unpack it with `/usr/bin/ditto` to exactly one plain `Nomo Desktop.app` ([`unpack`]);
+//! - unpack it with `/usr/bin/ditto` to exactly one plain `Nomo.app` ([`unpack`]);
 //! - require Apple's Developer ID chain, the team [`TEAM_ID`] and the identifier `gg.nomo.desktop`
 //!   ([`requirement`], [`verify`]), then Gatekeeper (`spctl --assess`: it only reads, never prompts);
 //! - replace or remove only a copy whose identifier is Nomo Desktop's ([`is_ours`]), and only where this
@@ -17,7 +17,7 @@ use super::ids;
 use crate::base::fsx;
 use crate::base::paths::EnvLookup;
 
-/// The release asset (`tools/sign-macos.sh`: `ditto -c -k --keepParent "Nomo Desktop.app"`).
+/// The release asset (`tools/sign-macos.sh`: `ditto -c -k --keepParent "Nomo.app"`).
 pub const ZIP: &str = "nomo-desktop-macos.zip";
 /// Nomo's Apple Developer team: the only signer whose Nomo Desktop is installed or started.
 pub const TEAM_ID: &str = "H79Y35YW74";
@@ -118,7 +118,7 @@ pub fn can_replace(app: &Path) -> bool {
     owned_dir(app) && writable(app) && app.parent().is_some_and(writable)
 }
 
-/// The temp folders' common name beside `app` (`.Nomo Desktop.app`): each is `<this>.<pid>.tmp`, the
+/// The temp folders' common name beside `app` (`.Nomo.app`): each is `<this>.<pid>.tmp`, the
 /// `<name>.<pid>.<what>` pattern of every leftover (`setup::leftovers`), hidden in Finder.
 pub fn temp_base(app: &Path) -> PathBuf {
     let name = app
@@ -244,7 +244,7 @@ pub fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
     ))
 }
 
-/// Unpack `zip` into `dir` (new) and return the app in it: exactly `Nomo Desktop.app`, a plain folder, nothing
+/// Unpack `zip` into `dir` (new) and return the app in it: exactly `Nomo.app`, a plain folder, nothing
 /// beside it.
 ///
 /// # Errors

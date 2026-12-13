@@ -1,5 +1,5 @@
 //! Start at login on macOS (NOM-341): `SMAppService.mainApp`, so System Settings > General > Login Items lists
-//! the app by its own name ("Nomo Desktop", not the Developer ID's) and no `LaunchAgent` plist exists anywhere.
+//! the app by its own name ("Nomo", not the Developer ID's) and no `LaunchAgent` plist exists anywhere.
 //! The rule of when to add or remove it is `login_item`'s; this is only the OS side.
 //!
 //! Through smappservice-rs, whose `unsafe` calls into objc2-service-management stay inside the crate (owner
