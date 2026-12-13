@@ -6,12 +6,13 @@ import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, copyFileSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { crypto, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
+import { anHourAgo, crypto, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const DAY = 86_400_000;
 const SENT = "Sent your activity summary (heatmap and streak) to your phone.";
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
+const T0 = anHourAgo();
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10); // the sandbox runs in UTC
 
 /** The summary of the last /v1/cc/full, opened. */

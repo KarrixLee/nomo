@@ -2,7 +2,7 @@
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyFileSync, rmSync, symlinkSync } from "node:fs";
-import { PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
+import { anHourAgo, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const DAY = 86_400_000;
 /** YYYY-MM-DD of `ts` in `tz`. */
@@ -18,7 +18,8 @@ async function uploaded(sb: Sandbox) {
 }
 
 spec("BS-AD-34", "reset uploads the activity summary: dedup by message id + requestId, reasoning split out", { env: { TZ: "Asia/Tokyo" } }, async (sb) => {
-  const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
+  const t0 = anHourAgo();
+  const at = (s: number) => new Date(t0 + s * 1000).toISOString();
   const usage = (output: number) => ({ input_tokens: 3, output_tokens: output, cache_creation_input_tokens: 7, cache_read_input_tokens: 11, output_tokens_details: { thinking_tokens: 5 } });
   sb.write("~/.claude/projects/p/s.jsonl", [
     { type: "user", userType: "external", sessionId: "s", uuid: "u1", timestamp: at(0), message: { role: "user", content: "Fix it" } },
