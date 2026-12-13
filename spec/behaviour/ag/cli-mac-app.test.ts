@@ -293,6 +293,30 @@ spec("BS-AG-826", "installer on macOS: what is already at the location is truste
   }
 });
 
+spec("BS-AG-832", "installer on macOS: another app at /Applications/Nomo.app (the Nomo iPhone app on an Apple silicon Mac) does not stop setup: the Nomo app goes in ~/Applications, one line says why, and uninstall removes that copy and leaves the other app", MAC, async (sb) => {
+  const cli = installer(sb);
+  sb.fakeBin("claude");
+  const zip = standInZip(sb);
+  const gh = releases(() => zip);
+  const apps = join(sb.home, "Applications");
+  const system = join(sb.root, "Applications");
+  try {
+    const other = standInApp(system, { id: "gg.nomo.ios", version: "2.5.6" });
+    const r = await cli.run(["--json", "--claude"], { env: through(gh.base, sha(zip)) });
+    expect([r.exitCode, rows(r.stdout).at(-1)]).toEqual([0, { agent: "nomo", ok: true, action: "installed" }]);
+    expect(r.stderr).toContain(`Nomo app\n  ${other} is a different app, so the Nomo app goes in ${join(apps, APP)}\n  $ download `);
+    expect(r.stderr).toContain(`  $ installed ${join(apps, APP)}\n`);
+    expect([version(join(apps, APP)), version(other)]).toEqual([PLUGIN_VERSION, "2.5.6"]);
+    const removed = await cli.run(["uninstall", "--json"]);
+    expect([removed.exitCode, rows(removed.stdout)]).toEqual([0, [{ agent: "nomo", ok: true, action: "removed" }]]);
+    expect(removed.stderr).toContain(`  a different app is named Nomo at ${other}; left alone\n`);
+    expect(removed.stderr).toContain(`  $ removed ${join(apps, APP)}\n`);
+    expect([existsSync(join(apps, APP)), version(other)]).toEqual([false, "2.5.6"]);
+  } finally {
+    gh.stop();
+  }
+});
+
 spec("BS-AG-827", "installer on macOS: a swap a killed run left half done (no app, its only copy parked as `Nomo.app.<pid>.swap`) is put back before anything else looks or downloads; a download that then fails (another SHA-256, the host gone) leaves the restored app as it was; a dry run changes nothing. In /Applications, a swap BACK cut off half way (the failed new app parked, the old one in the dead work folder as `old.app`) brings back the old app, not the parked one; `uninstall` puts a parked copy back first, then removes every copy", MAC, async (sb) => {
   const cli = installer(sb);
   sb.fakeBin("claude");

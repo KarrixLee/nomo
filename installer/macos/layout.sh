@@ -1,31 +1,43 @@
 #!/bin/bash
-# layout.sh <out.dmg>: the dmg window's layout (NOM-398), built in release-build.yml's macos job, which has no
-# secret. dmgbuild (pinned by hash in requirements.txt) writes an HFS+ image named "Nomo" holding an EMPTY
-# stand-in folder Nomo.app, the Applications link, the background picture and the .DS_Store (window, icon
-# positions, background). tools/sign-macos.sh app, in the sign job, only fills the signed app in with
-# hdiutil and ditto: no Python, no package manager next to the signing secrets (review F2, NOM-231).
-# Then check-layout.py reads the .DS_Store back from the image, attached read-only and out of Finder's sight.
-# Needs uv (release-build.yml installs it, pinned) and macOS's hdiutil.
+# layout.sh <outdir>: the dmg window's layout (NOM-398), made by release-build.yml's dmg-layout job, which has
+# no secret and builds nothing else (no engine, no app). dmgbuild (pinned by hash in requirements.txt) writes
+# an HFS+ image named "Nomo" with an empty stand-in Nomo.app, the Applications link and the background, and
+# lays its window out in the .DS_Store (window, icon positions, background picture). Only two plain files
+# leave this job: <outdir>/DS_Store and <outdir>/background.tiff (the 1x and 2x pictures in one TIFF).
+# tools/sign-macos.sh checks them and makes the real dmg from a folder with hdiutil, in the sign job: no
+# Python and no image from a build job ever meet the signing secrets (review F2, NOM-231).
+# check-layout.py then reads the two files back. Needs uv (release-build.yml installs it, pinned) and hdiutil.
 set -euo pipefail
-[ "$#" = 1 ] || { echo "usage: $0 <out.dmg>" >&2; exit 2; }
+[ "$#" = 1 ] || { echo "usage: $0 <outdir>" >&2; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 out="$1"
-WORK="$(mktemp -d)"
+# Physical path: `mount` lists the mountpoint with symlinks resolved (/var -> /private/var).
+WORK="$(cd "$(mktemp -d)" && pwd -P)"
 mnt="$WORK/mnt"
-trap 'hdiutil detach "$mnt" -quiet 2>/dev/null || true; rm -rf "$WORK"' EXIT
+# Never delete through an image that is still attached.
+cleanup() {
+  if mount | grep -qF " on $mnt ("; then
+    hdiutil detach "$mnt" -force -quiet 2>/dev/null || true
+    if mount | grep -qF " on $mnt ("; then echo "layout.sh: $mnt is still attached; $WORK is left in place" >&2; return; fi
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 # The system Python 3 (never a download), no uv config file, wheels only, each one by its hash.
 uv venv -q --no-config --no-python-downloads --python 3 "$WORK/venv"
 VIRTUAL_ENV="$WORK/venv" uv pip install -q --no-config --require-hashes --only-binary :all: --no-deps -r "$HERE/requirements.txt"
 mkdir "$WORK/Nomo.app"
-mkdir -p "$(dirname "$out")"
-rm -f "$out"
-"$WORK/venv/bin/python" -I -m dmgbuild -s "$HERE/settings.py" -D app="$WORK/Nomo.app" -D background="$HERE/background.png" Nomo "$out"
+"$WORK/venv/bin/python" -I -m dmgbuild -s "$HERE/settings.py" -D app="$WORK/Nomo.app" -D background="$HERE/background.png" Nomo "$WORK/layout.dmg"
 
 mkdir "$mnt"
-hdiutil attach "$out" -readonly -nobrowse -noautoopen -mountpoint "$mnt" >/dev/null
-"$WORK/venv/bin/python" -I "$HERE/check-layout.py" "$mnt"
+hdiutil attach "$WORK/layout.dmg" -readonly -nobrowse -noautoopen -mountpoint "$mnt" >/dev/null
 [ "$(diskutil info "$mnt" | sed -n 's/^ *Volume Name: *//p')" = Nomo ] || { echo "the volume is not named Nomo" >&2; exit 1; }
 ls -lA "$mnt"
+rm -rf "$out"
+mkdir -p "$out"
+cp -X "$mnt/.DS_Store" "$out/DS_Store"
+cp -X "$mnt/.background.tiff" "$out/background.tiff"
 hdiutil detach "$mnt" >/dev/null
-shasum -a 256 "$out"
+"$WORK/venv/bin/python" -I "$HERE/check-layout.py" "$out"
+(cd "$out" && shasum -a 256 DS_Store background.tiff)

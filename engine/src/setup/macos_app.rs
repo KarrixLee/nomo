@@ -24,7 +24,9 @@
 //!    older one runs, which then hands over (`desktop::claim_companion`: an older build is asked to quit).
 //!
 //! WHERE: `~/Applications/Nomo.app`, unless `/Applications/Nomo.app` is already there (a .dmg
-//! install): replaced there when this user may, else left as it is. Never a second copy, never sudo.
+//! install): replaced there when this user may, else left as it is. Never a second copy, never sudo. Another
+//! app at `/Applications/Nomo.app` (the Nomo iPhone app on an Apple silicon Mac) is left alone, and this one
+//! goes in `~/Applications` ([`location`]).
 //!
 //! WHAT IS ALREADY THERE is trusted only as far as it proves: a symbolic link is never followed, replaced or
 //! removed; a bundle whose `CFBundleIdentifier` is not Nomo Desktop's is another app and is never replaced,
@@ -209,7 +211,7 @@ pub enum Kept {
     Newer(String),
     /// In `/Applications`, and only an administrator may replace it.
     Locked,
-    /// Another app named Nomo Desktop (its identifier is not ours).
+    /// Another app named Nomo (its identifier is not ours).
     NotOurs,
     /// The location is a symbolic link (to this).
     Link(PathBuf),
@@ -229,13 +231,23 @@ pub enum Plan {
     },
 }
 
-/// The location: the system Applications folder's copy when there is one, else the user's own folder.
-pub fn location(src: &Source) -> PathBuf {
-    if std::fs::symlink_metadata(&src.system_app).is_ok() {
-        src.system_app.clone()
-    } else {
-        src.user_app.clone()
+/// The location: the system Applications folder's copy when there is one (a .dmg install), else the user's
+/// own folder. Another app at `/Applications/Nomo.app` (not a link, not Nomo's identifier: the Nomo iPhone app
+/// on an Apple silicon Mac is installed there) is left alone, and this one goes in `~/Applications`; the line
+/// says so.
+pub fn location(src: &Source) -> (PathBuf, Option<String>) {
+    let Ok(meta) = std::fs::symlink_metadata(&src.system_app) else {
+        return (src.user_app.clone(), None);
+    };
+    if fsx::is_link(&meta) || is_ours(&src.system_app) {
+        return (src.system_app.clone(), None);
     }
+    let line = format!(
+        "{} is a different app, so the Nomo app goes in {}",
+        src.system_app.display(),
+        src.user_app.display()
+    );
+    (src.user_app.clone(), Some(line))
 }
 
 /// THE DECISION. Nothing there: install. A link or another app: left alone. Nomo's signed copy of this release:
@@ -502,7 +514,11 @@ impl Ctx {
         if !self.dry {
             src.recover();
         }
-        let found = look(&location(&src), Some(&src));
+        let (at, beside) = location(&src);
+        if let Some(line) = beside {
+            self.say(&format!("  {line}"));
+        }
+        let found = look(&at, Some(&src));
         let done = match decide(&found, self.version) {
             Plan::Keep { app, why } => {
                 self.say(&format!("  {}", kept_line(&app, &why)));
@@ -848,7 +864,9 @@ mod tests {
     }
 
     /// The system Applications folder's copy wins when there is one (a .dmg install): never a second copy in
-    /// `~/Applications`. Without one, the user's own folder.
+    /// `~/Applications`. Without one, the user's own folder; also when `/Applications/Nomo.app` is another app
+    /// (the Nomo iPhone app on an Apple silicon Mac), which is left alone, and the line says so. A link there is
+    /// still the location (decide leaves it).
     #[test]
     fn the_location_is_the_existing_system_copy_else_the_users_folder() {
         let dir = TestDir::new("macos-app-location");
@@ -859,13 +877,42 @@ mod tests {
         };
         let src = Source::read(&env, &format!("{root}/home"), true);
         assert_eq!(src.user_app, dir.path().join("home/Applications/Nomo.app"));
-        assert_eq!(location(&src), src.user_app);
+        assert_eq!(location(&src), (src.user_app.clone(), None));
+        // Another app (here: no Info.plist at all, as the iPhone app's wrapper has none).
         std::fs::create_dir_all(&src.system_app).unwrap();
-        assert_eq!(location(&src), src.system_app);
+        let other = look(&src.system_app, None);
+        assert!(other.exists && other.writable && !other.this_build && !other.ours);
+        let (at, line) = location(&src);
+        assert_eq!(at, src.user_app);
+        assert_eq!(
+            line.as_deref(),
+            Some(
+                format!(
+                    "{} is a different app, so the Nomo app goes in {}",
+                    src.system_app.display(),
+                    src.user_app.display()
+                )
+                .as_str()
+            )
+        );
+        std::fs::create_dir_all(src.system_app.join("Contents")).unwrap();
+        std::fs::write(
+            src.system_app.join("Contents/Info.plist"),
+            format!(
+                "<plist><dict><key>CFBundleIdentifier</key><string>{}</string></dict></plist>",
+                ids::BUNDLE_ID
+            ),
+        )
+        .unwrap();
+        assert_eq!(location(&src), (src.system_app.clone(), None));
+        std::fs::remove_dir_all(&src.system_app).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path(), &src.system_app).unwrap();
+            assert_eq!(location(&src), (src.system_app.clone(), None));
+        }
         let missing = look(&src.user_app, Some(&src));
         assert!(!missing.exists && !missing.writable && !missing.this_build);
-        let there = look(&src.system_app, None);
-        assert!(there.exists && there.writable && !there.this_build && !there.ours);
     }
 
     /// The release asset of THIS version, never "latest"; the bootstrap's checksum is one SHA-256, empty

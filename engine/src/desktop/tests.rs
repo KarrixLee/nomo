@@ -155,10 +155,16 @@ fn the_companion_names() {
     // The release's Nomo.app (NOM-341) carries these same names.
     assert!(signing.contains(&format!("APP_NAME=\"{}\"", ids::APP_NAME)));
     assert!(signing.contains(&format!("APP_ID=\"{}\"", ids::BUNDLE_ID)));
-    // The dmg (NOM-398): its volume and the icon it places.
+    // The dmg (NOM-398): its volume (sign-macos.sh's `-volname "$APP_NAME"`, and the layout's, which the
+    // background alias names) and the icon it places.
+    assert!(signing.contains("-volname \"$APP_NAME\""));
     assert!(
         include_str!("../../../installer/macos/layout.sh")
-            .contains(&format!(" {} \"$out\"", ids::APP_NAME))
+            .contains(&format!(" {} \"$WORK/layout.dmg\"", ids::APP_NAME))
+    );
+    assert!(
+        include_str!("../../../installer/macos/check-layout.py")
+            .contains(&format!("alias.volume.name, \"{}\"", ids::APP_NAME))
     );
     assert!(
         include_str!("../../../installer/macos/settings.py")

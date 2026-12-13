@@ -16,16 +16,20 @@
 #       programs universal in Contents/MacOS (nomo beside nomo-desktop), Info.plist, the icon (engine/macos),
 #       and the plugin as git has it at HEAD, without bin/, in Contents/Resources/plugin (for `nomo setup
 #       --from`). Runs lipo, plutil, git archive and ditto; never cargo, never a secret. (CI: the build job.)
-#   tools/sign-macos.sh app <unsigned.zip> <nomo|-> <layout.dmg> <outdir> [--no-notarize | --unsigned]
+#   tools/sign-macos.sh app <unsigned.zip> <nomo|-> <layout-dir> <outdir> [--no-notarize | --unsigned]
 #       Signs the app `assemble` made, inside out. 1: its inner nomo becomes <nomo>, the file `sign` signed,
 #       kept byte for byte (so the app's nomo and the plugin's are one build and one build stamp); `-` keeps
 #       the app's own. 2: the app, which signs nomo-desktop, its main program. Then it notarises and staples
-#       the app, zips it (<outdir>/nomo-desktop-macos.zip, for npx and the updater), fills it into the dmg
-#       window <layout.dmg> that installer/macos/layout.sh made in the build job (NOM-398), giving
+#       the app, zips it (<outdir>/nomo-desktop-macos.zip, for npx and the updater), makes the dmg from a
+#       folder with hdiutil, its window from <layout-dir> (DS_Store and background.tiff, which
+#       installer/macos/layout.sh made in the dmg-layout job, NOM-398), giving
 #       <outdir>/nomo-desktop-macos.dmg, signs, notarises and staples that, and writes both SHA-256s to
 #       <outdir>/nomo-desktop-macos.sha256. Never invokes cargo. (CI: the `release` environment job; the
 #       build job runs it with --unsigned as the dry run.)
 #       --unsigned  ad-hoc signatures (`codesign -s -`), no identity, no notarisation; every other step runs
+#   tools/sign-macos.sh dmg <app> <layout-dir> <out.dmg>
+#       Only the dmg step of `app`, for a folder <app> as is (no signature): a local look at the window, and the
+#       layout checks' test (test/release-flow.test.ts).
 #   tools/sign-macos.sh [--no-notarize | --unsigned]
 #       Local: build, then sign, into plugin/bin/nomo-darwin.
 #       --no-notarize  sign only (a local check of the identity)
@@ -52,22 +56,33 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE_ID="gg.nomo.engine"
 # The Nomo app, as engine/src/desktop/mod.rs `ids` names it (APP_NAME, MACOS_APP_BUNDLE, BUNDLE_ID). The
-# name is also the dmg's volume (installer/macos/layout.sh).
+# name is also the dmg's volume (make_dmg), which the layout's background alias names.
 APP_NAME="Nomo"
 APP_ID="gg.nomo.desktop"
-WORK="$(mktemp -d)"
+# Physical path: `mount` lists mountpoints with symlinks resolved (/var -> /private/var).
+WORK="$(cd "$(mktemp -d)" && pwd -P)"
 KEYCHAIN="${NOMO_KEYCHAIN:-$WORK/sign.keychain-db}"
 KEYCHAIN_MADE=0
 drop_keychain() {
   if [ "$KEYCHAIN_MADE" = 1 ]; then security delete-keychain "$KEYCHAIN" 2>/dev/null || true; KEYCHAIN_MADE=0; fi
 }
-# A dmg fill_dmg left attached (a failed step) is detached first, never deleted through.
-trap 'drop_keychain; if [ -d "$WORK/mnt" ]; then hdiutil detach "$WORK/mnt" -force >/dev/null 2>&1 || true; fi; rm -rf "$WORK"' EXIT
+# A dmg make_dmg left attached (a failed step) is detached first; if it cannot be, $WORK is left in place, never
+# deleted through the mount.
+cleanup() {
+  drop_keychain
+  if mount | grep -qF " on $WORK/mnt ("; then
+    hdiutil detach "$WORK/mnt" -force >/dev/null 2>&1 || true
+    if mount | grep -qF " on $WORK/mnt ("; then echo "sign-macos.sh: $WORK/mnt is still attached; $WORK is left in place" >&2; return; fi
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 usage() {
   echo "usage: $0 build <outdir>" >&2
   echo "       $0 assemble <dir> <out.zip>" >&2
-  echo "       $0 app <unsigned.zip> <nomo|-> <layout.dmg> <outdir> [--no-notarize|--unsigned]" >&2
+  echo "       $0 app <unsigned.zip> <nomo|-> <layout-dir> <outdir> [--no-notarize|--unsigned]" >&2
+  echo "       $0 dmg <app> <layout-dir> <out.dmg>" >&2
   echo "       $0 sign <arm64-file> <x86_64-file> <out> [--no-notarize|--unsigned]" >&2
   echo "       $0 [--no-notarize|--unsigned]" >&2
   exit 2
@@ -301,44 +316,55 @@ hdiutil_twice() {
   hdiutil "$@" || { echo "hdiutil $1 failed (exit $?); retrying once in 15 s" >&2; sleep 15; hdiutil "$@"; }
 }
 
-# The dmg (NOM-398): <layout> is the window installer/macos/layout.sh built in the build job (no secret there):
-# the .DS_Store (window, background, icon positions), .background.tiff, the Applications link and an EMPTY
-# stand-in folder $APP_NAME.app. Here only hdiutil and ditto run, no Python and no package manager (review
-# F2): a private writable copy, grown to fit, checked to hold exactly that and nothing to be steered through,
-# the stand-in swapped for <app> byte for byte, then compressed. The .DS_Store is never rewritten, so Finder
-# shows the layout as built; the finished image is checked for both.
-fill_dmg() {
-  local layout="$1" app="$2" dmg="$3" rw="$WORK/rw.dmg" mnt="$WORK/mnt" mb
-  hdiutil convert "$layout" -format UDRW -o "$rw" -quiet
-  # dmgbuild shrank the layout to its content. The free space left is zeros, which ULFO compresses away.
-  mb=$(( $(du -sk "$app" | cut -f1) / 1024 + 20 ))
-  hdiutil resize -size "${mb}m" "$rw"
-  mkdir -p "$mnt"
-  hdiutil_twice attach "$rw" -nobrowse -noautoopen -noverify -mountpoint "$mnt" >/dev/null
-  if [ "$(LC_ALL=C ls -A "$mnt" | tr '\n' ' ')" != ".DS_Store .background.tiff Applications $APP_NAME.app " ] ||
-    [ ! -L "$mnt/Applications" ] || [ "$(readlink "$mnt/Applications")" != /Applications ] ||
-    [ -n "$(find "$mnt" -mindepth 1 -type l ! -path "$mnt/Applications")" ] ||
-    [ ! -f "$mnt/.DS_Store" ] || [ -L "$mnt/.DS_Store" ] || [ ! -f "$mnt/.background.tiff" ] ||
-    [ -L "$mnt/$APP_NAME.app" ] || [ ! -d "$mnt/$APP_NAME.app" ] || [ -n "$(ls -A "$mnt/$APP_NAME.app")" ]; then
-    echo "$layout is not a dmg layout: it holds $(LC_ALL=C ls -A "$mnt" | tr '\n' ' '), want .DS_Store and .background.tiff as plain files, one Applications link to /Applications and an empty $APP_NAME.app" >&2
-    exit 1
-  fi
-  cp "$mnt/.DS_Store" "$WORK/layout.DS_Store"
-  rmdir "$mnt/$APP_NAME.app"
-  ditto "$app" "$mnt/$APP_NAME.app"
-  hdiutil_twice detach "$mnt" >/dev/null
-  hdiutil convert "$rw" -format ULFO -o "$dmg" -ov -quiet
+# The dmg window (NOM-398) from release-build.yml's dmg-layout job (installer/macos/layout.sh): exactly two
+# plain files, DS_Store (the window, icon positions and background) and background.tiff, and nothing else.
+# Checked here and copied into $WORK/layout without extended attributes or resource forks. No disk image a
+# build job made is ever attached here: the dmg is made from a folder below (review of NOM-398, F2).
+take_layout() {
+  local dir="$1" f max
+  if [ ! -d "$dir" ] || [ -L "$dir" ]; then echo "$dir is not a folder" >&2; exit 1; fi
+  [ "$(LC_ALL=C ls -A "$dir" | tr '\n' ' ')" = "DS_Store background.tiff " ] ||
+    { echo "$dir holds $(LC_ALL=C ls -A "$dir" | tr '\n' ' '), want exactly DS_Store and background.tiff" >&2; exit 1; }
+  # Caps well above today's sizes (16 KB, 520 KB).
+  for f in DS_Store:65536 background.tiff:4194304; do
+    max="${f#*:}" f="${f%%:*}"
+    if [ ! -f "$dir/$f" ] || [ -L "$dir/$f" ]; then echo "$dir/$f is not a plain file" >&2; exit 1; fi
+    [ "$(($(wc -c <"$dir/$f")))" -le "$max" ] || { echo "$dir/$f is over $max bytes" >&2; exit 1; }
+  done
+  mkdir "$WORK/layout"
+  cp -X "$dir/DS_Store" "$dir/background.tiff" "$WORK/layout/"
+}
+
+# <dmg> from a folder this script fills itself: the layout's two files (attributes stripped), an Applications
+# link it makes, and <app> byte for byte. hdiutil makes the volume ("Nomo", the name the layout's background
+# alias names). Then the image, this script's own, is checked read-only: those four entries and nothing else.
+make_dmg() {
+  local app="$1" dmg="$2" stage="$WORK/dmg" mnt="$WORK/mnt"
+  mkdir "$stage"
+  cp -X "$WORK/layout/DS_Store" "$stage/.DS_Store"
+  cp -X "$WORK/layout/background.tiff" "$stage/.background.tiff"
+  chmod 644 "$stage/.DS_Store" "$stage/.background.tiff"
+  xattr -c "$stage/.DS_Store" "$stage/.background.tiff"
+  ln -s /Applications "$stage/Applications"
+  ditto "$app" "$stage/$APP_NAME.app"
+  hdiutil_twice create -volname "$APP_NAME" -fs HFS+ -format ULFO -srcfolder "$stage" -ov -quiet "$dmg"
+  mkdir "$mnt"
   hdiutil_twice attach "$dmg" -readonly -nobrowse -noautoopen -mountpoint "$mnt" >/dev/null
-  if ! cmp "$mnt/.DS_Store" "$WORK/layout.DS_Store" || ! diff -r "$app" "$mnt/$APP_NAME.app"; then
-    echo "the dmg lost its layout or does not hold the signed app byte for byte" >&2
+  if [ "$(LC_ALL=C ls -A "$mnt" | tr '\n' ' ')" != ".DS_Store .background.tiff Applications $APP_NAME.app " ] ||
+    [ "$(readlink "$mnt/Applications")" != /Applications ] ||
+    ! cmp -s "$mnt/.DS_Store" "$stage/.DS_Store" || ! cmp -s "$mnt/.background.tiff" "$stage/.background.tiff" ||
+    ! diff -r "$app" "$mnt/$APP_NAME.app"; then
+    echo "the dmg holds $(LC_ALL=C ls -A "$mnt" | tr '\n' ' '), not exactly the layout, the Applications link and the app byte for byte" >&2
     exit 1
   fi
   hdiutil_twice detach "$mnt" >/dev/null
+  rmdir "$mnt"
 }
 
 app() {
   local zip="$1" nomo="$2" layout="$3" out="$4" app="$WORK/app/$APP_NAME.app" dmg="$WORK/nomo-desktop-macos.dmg" info team
   need_keys
+  take_layout "$layout"
   mkdir -p "$WORK/app"
   ditto -x -k "$zip" "$WORK/app"
   # Exactly the app, and no symlink anywhere in it: nothing the copies below could be steered through.
@@ -383,10 +409,9 @@ app() {
   rm -f "$out/nomo-desktop-macos.zip" "$out/nomo-desktop-macos.dmg"
   ditto -c -k --keepParent "$app" "$out/nomo-desktop-macos.zip"
 
-  # 5. The dmg: the window the build job laid out, with the app filled in (fill_dmg). Signed (no hardened
-  #    runtime: not code), notarised and stapled, so a browser download opens offline with only the usual
-  #    question.
-  fill_dmg "$layout" "$app" "$dmg"
+  # 5. The dmg: the app with the window the dmg-layout job laid out (make_dmg). Signed (no hardened runtime:
+  #    not code), notarised and stapled, so a browser download opens offline with only the usual question.
+  make_dmg "$app" "$dmg"
   codesign_one "$dmg"
   codesign --verify --strict --verbose=2 "$dmg"
   if [ "$NOTARIZE" = 1 ]; then
@@ -407,6 +432,10 @@ case "${1:-}" in
   assemble)
     [ "$#" = 3 ] || usage
     assemble "$2" "$3" ;;
+  dmg)
+    [ "$#" = 4 ] || usage
+    take_layout "$3"
+    make_dmg "$2" "$4" ;;
   app)
     [ "$#" = 5 ] || [ "$#" = 6 ] || usage
     options "${6:-}"

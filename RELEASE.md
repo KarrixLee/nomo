@@ -518,13 +518,16 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
     each (the x86_64 file runs under Rosetta). It builds the Nomo app too, and `tools/sign-macos.sh assemble`
     makes the unsigned `Nomo.app` (NOM-341: `nomo-desktop` and `nomo` universal in `Contents/MacOS`,
     `LSUIElement`, the plugin's version, the programs' minimum macOS, the icon from `engine/macos`, the plugin
-    without `bin/` in `Contents/Resources/plugin`). `installer/macos/layout.sh` (NOM-398) then lays out the
-    dmg's window with dmgbuild (pinned by hash in `installer/macos/requirements.txt`, uv from
-    `astral-sh/setup-uv` pinned by commit): the background (`installer/macos/background.png` and `@2x`, drawn
-    from `background.html` by `render-background.sh`), the window size, the icon positions, an empty
-    stand-in `Nomo.app` and the Applications link, and checks the `.DS_Store` it wrote (`check-layout.py`).
-    That `nomo-dmg-layout.dmg` goes to the sign job with the rest, so no Python runs there. On ci.yml's dry run (input `app-dry-run`, off when
-    release.yml calls it) the sign job's app steps then run on it with ad-hoc signatures (`app --unsigned`):
+    without `bin/` in `Contents/Resources/plugin`).
+  - **dmg-layout** (NOM-398): the only job that runs third-party Python, so it builds nothing else.
+    `installer/macos/layout.sh` lays out the dmg's window with dmgbuild (pinned by hash in
+    `installer/macos/requirements.txt`, uv from `astral-sh/setup-uv` pinned by commit): the background
+    (`installer/macos/background.png` and `@2x`, drawn from `background.html` by `render-background.sh`), the
+    window size and the icon positions. It hands on two plain files, `DS_Store` and `background.tiff`, checked
+    by `check-layout.py`, with their SHA-256 (artifact `nomo-dmg-layout`). Never an image: the sign job makes
+    the dmg itself.
+  - **macos-app-dry-run:** on ci.yml's dry run (input `app-dry-run`, off when
+    release.yml calls it) the sign job's app steps run on the two jobs' files with ad-hoc signatures (`app --unsigned`):
     the seal, the zip and the dmg are proven on every dry run; only the Developer ID, notarisation and
     stapling wait for the real one. The ad-hoc app is uploaded as `nomo-desktop-macos-adhoc` to look at
     (never shipped).
@@ -545,10 +548,11 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
   `--dev-build` on the signed file, and its upload. Between the signature and that check, in steps that
   cannot fail the leg (`continue-on-error`; the app step is capped at 60 minutes), `tools/sign-macos.sh app`
   (NOM-341) puts that signed `nomo-darwin`, byte for byte, into the app, signs the app (hardened runtime;
-  this signs `nomo-desktop`), notarises and staples it, zips it, fills the build job's dmg layout with it
-  (`hdiutil` and `ditto` only: the layout must hold exactly its four entries, the stand-in is swapped for the
-  app, and the finished dmg must keep the layout's `.DS_Store` and hold the app byte for byte), and signs,
-  notarises and staples that. Its own check (`codesign --verify --deep --strict`, `stapler
+  this signs `nomo-desktop`), notarises and staples it, zips it, makes the dmg from a folder with
+  `hdiutil create` (the layout's two files, checked: exactly those two, plain files under a size cap,
+  extended attributes stripped; an Applications link it makes itself; the app), checks its own image (exactly
+  those four entries, the app byte for byte), and signs, notarises and staples that. No image a build job made
+  is ever attached next to the secrets, and no Python runs there. Its own check (`codesign --verify --deep --strict`, `stapler
   validate`, the inner `nomo` equal to `nomo-darwin`) gates the separate `nomo-desktop-macos-signed-on-<leg>`
   upload. The order is the F2 rule: every step holding a secret ends before the first step that runs
   anything the build made (the check's `--version`), so build output never runs while a secret exists.

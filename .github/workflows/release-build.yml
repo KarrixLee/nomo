@@ -304,10 +304,8 @@ jobs:
           exit "$status"
 
   # Both macOS architectures, unsigned, on one runner (tools/sign-macos.sh build). lipo and the signature
-  # happen in release.yml's sign job. Nomo.app (NOM-341) too: assembled here, unsigned, for the sign job, and
-  # run through the sign job's own steps with ad-hoc signatures (no identity, no notarisation), so a dry run
-  # already proves the app's layout, its seal, the zip and the dmg. The dmg's window (NOM-398) is laid out
-  # here too, by dmgbuild (installer/macos/layout.sh), so no Python runs next to the signing secrets.
+  # happen in release.yml's sign job. Nomo.app (NOM-341) too: assembled here, unsigned, for the sign job;
+  # macos-app-dry-run below runs it through the sign job's own steps.
   macos:
     # Intel: on 2 Dec 2026 GitHub twice found no arm64 macOS runner for this job in 15 minutes ("capacity
     # constraints"); Intel runners were free. Both targets cross-compile on either host. The macOS 12 floor
@@ -319,18 +317,10 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
-      # uv for the dmg layout's pinned dmgbuild (NOM-398): this exact version, checked against the checksum
-      # this commit of the action carries; no cache.
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.12"
-          require-checksums: "true"
-          enable-cache: "false"
       - name: build
         run: |
           env -u NOMO_DEV_BUILD tools/sign-macos.sh build out
           tools/sign-macos.sh assemble out out/nomo-desktop-macos-unsigned.zip
-          installer/macos/layout.sh out/nomo-dmg-layout.dmg
       - name: check
         # Bounds the nomo-desktop --dev-build call below: a desktop without the flag starts its event loop and
         # never exits, so the timeout is what fails it (NOM-388). The rest of the step takes seconds.
@@ -364,18 +354,8 @@ jobs:
           for f in out/nomo-darwin-arm64 out/nomo-darwin-x86_64; do
             if otool -L "$f" | tail -n +2 | grep '\.framework/'; then echo "$f links a framework" >&2; exit 1; fi
           done
-          (cd out && shasum -a 256 nomo-darwin-arm64 nomo-darwin-x86_64 nomo-desktop-macos-unsigned.zip nomo-dmg-layout.dmg >nomo-darwin-unsigned.sha256 && cat nomo-darwin-unsigned.sha256)
-      # The sign job's app steps with ad-hoc signatures (NOM-341): the inner nomo, then the app (strict, deep
-      # verify), the zip, the dmg (the layout filled in with hdiutil) and its signature. Only the Developer ID,
-      # notarisation and stapling are left for the real run. Sizes go to the run summary.
-      - name: Nomo.app, ad-hoc
-        if: ${{ inputs.app-dry-run }}
-        run: |
-          tools/sign-macos.sh app out/nomo-desktop-macos-unsigned.zip - out/nomo-dmg-layout.dmg out-adhoc --unsigned
-          for f in out/nomo-desktop-macos-unsigned.zip out-adhoc/nomo-desktop-macos.zip out-adhoc/nomo-desktop-macos.dmg; do
-            echo "${f#*/} $(stat -f %z "$f") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
-      # The sign job's input: the two thin engines, the unsigned app and the dmg layout, as the .sha256 lists them.
+          (cd out && shasum -a 256 nomo-darwin-arm64 nomo-darwin-x86_64 nomo-desktop-macos-unsigned.zip >nomo-darwin-unsigned.sha256 && cat nomo-darwin-unsigned.sha256)
+      # The sign job's input: the two thin engines and the unsigned app, as the .sha256 lists them.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nomo-darwin-unsigned
@@ -383,12 +363,71 @@ jobs:
             out/nomo-darwin-arm64
             out/nomo-darwin-x86_64
             out/nomo-desktop-macos-unsigned.zip
-            out/nomo-dmg-layout.dmg
             out/nomo-darwin-unsigned.sha256
           if-no-files-found: error
+
+  # The dmg window (NOM-398): the one job of a release that runs third-party Python (dmgbuild, pinned by hash in
+  # installer/macos/requirements.txt), so it builds nothing else and sees no engine or app. Its only output is
+  # two plain files, DS_Store and background.tiff (installer/macos/layout.sh, which also checks them), with
+  # their SHA-256 and the check's output. The sign job never attaches an image this job made: it checks the
+  # two files and makes the dmg from a folder itself (tools/sign-macos.sh).
+  dmg-layout:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # uv for dmgbuild: this exact version, checked against the checksum this commit of the action carries; no
+      # cache. macOS runner images ship no uv.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: "true"
+          enable-cache: "false"
+      - name: lay out
+        run: |
+          mkdir -p out
+          installer/macos/layout.sh out/dmg-layout 2>&1 | tee out/dmg-layout-check.txt
+          (cd out && shasum -a 256 dmg-layout/DS_Store dmg-layout/background.tiff >dmg-layout.sha256 && cat dmg-layout.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-dmg-layout
+          path: |
+            out/dmg-layout/DS_Store
+            out/dmg-layout/background.tiff
+            out/dmg-layout.sha256
+            out/dmg-layout-check.txt
+          if-no-files-found: error
+
+  # The sign job's app steps with ad-hoc signatures (NOM-341), on the macos and dmg-layout jobs' files: the inner
+  # nomo, then the app (strict, deep verify), the zip, the dmg (made from a folder) and its signature. Only the
+  # Developer ID, notarisation and stapling are left for the real run. Sizes go to the run summary.
+  macos-app-dry-run:
+    needs: [macos, dmg-layout]
+    if: ${{ inputs.app-dry-run }}
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nomo-darwin-unsigned
+          path: unsigned
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nomo-dmg-layout
+          path: layout
+      - name: Nomo.app, ad-hoc
+        run: |
+          (cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256)
+          (cd layout && shasum -a 256 -c dmg-layout.sha256)
+          tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip - layout/dmg-layout out-adhoc --unsigned
+          for f in unsigned/nomo-desktop-macos-unsigned.zip out-adhoc/nomo-desktop-macos.zip out-adhoc/nomo-desktop-macos.dmg; do
+            echo "${f#*/} $(stat -f %z "$f") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       # To look at, never shipped: the dry run's ad-hoc app (open the zip's app, or the dmg) and its sums.
-      - if: ${{ inputs.app-dry-run }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nomo-desktop-macos-adhoc
           path: out-adhoc/
