@@ -25,20 +25,23 @@ async function openHint(sb: Sandbox, post: RelayRequest): Promise<Record<string,
   return hint;
 }
 
-/** The hint POSTs after `last` (a delivered one), in order: each carries another host list than the one before
+/** Same addresses, order aside: an order that flips between listings is an engine bug, never a change. */
+const sameHosts = (a: string[], b: string[]) => Bun.deepEquals(new Set(a), new Set(b));
+
+/** The hint POSTs after `last` (a delivered one), in order: each carries other addresses than the one before
  *  it (a change, published at once), never a resend of the same state inside the refresh window. Returns the
  *  last delivered one. On a machine whose addresses held still, `posts` must be empty. */
 async function onlyChanges(sb: Sandbox, last: { post: RelayRequest; hint: Record<string, any> }, posts: RelayRequest[]) {
   for (const post of posts) {
     const hint = await openHint(sb, post);
-    expect(hint.hosts).not.toEqual(last.hint.hosts);
+    expect(sameHosts(hint.hosts, last.hint.hosts)).toBe(false);
     expect((await sb.relay.answered(post)).status).toBe(200);
     last = { post, hint };
   }
   return last;
 }
 
-spec("BS-TR-44", "the hint rides the first watchdog POST after bind, not the next ones; a failed POST's hint is re-attached", async (sb) => {
+spec("BS-TR-44", "the hint rides the first watchdog POST after bind, not the next ones; a failed POST's hint is re-attached", { timeoutMs: 60_000 }, async (sb) => {
   const before = localHosts();
   expect(before.length).toBeGreaterThan(0); // the case needs one advertisable interface on this machine
   sb.record("q", { blob: await sb.phone.seal({ status: "working" }) }); // a quiet session: its greet beat carries the hint
@@ -76,16 +79,20 @@ spec("BS-TR-44", "the hint rides the first watchdog POST after bind, not the nex
   sb.record("d1", { pid: await sb.deadPid() });
   sb.record("d2", { pid: await sb.deadPid() });
   await sb.waitFor(() => ["d1", "d2"].every((id) => sb.relay.events().some((e) => e.sessionId === id && e.op === "end")), { what: "end POSTs for d1 and d2" });
-  let last = await onlyChanges(sb, { post: again, hint }, withHint(sb).slice(2));
+  const early = withHint(sb).slice(2);
+  let last = await onlyChanges(sb, { post: again, hint }, early);
+  let checked = 2 + early.length; // hint POSTs judged so far
 
   // After 5 minutes (scaled) the unchanged hint rides the next POST again, byte-identical. A change meanwhile
-  // is published instead and restarts the clock: wait out its window too.
+  // is published instead and restarts the clock: wait out its window too. Every hint is judged in order,
+  // including one that landed during the sleep (a same-state one must then pass the refresh checks below).
   for (let n = 3; ; n++) {
+    if (n > 7) throw new Error("this machine's addresses kept changing: no refresh window (6 s scaled) held still for the unchanged hint");
     await Bun.sleep(Math.max(0, last.post.at + 300_000 * scale + 300 - Date.now()));
-    const seen = withHint(sb).length;
-    sb.record(`d${n}`, { pid: await sb.deadPid() });
-    const refresh = await sb.waitFor(() => withHint(sb)[seen], { what: "the refreshed hint" });
-    if (!Bun.deepEquals((await openHint(sb, refresh)).hosts, last.hint.hosts)) {
+    if (withHint(sb).length === checked) sb.record(`d${n}`, { pid: await sb.deadPid() }); // a POST for it to ride
+    const refresh = await sb.waitFor(() => withHint(sb)[checked], { what: "the refreshed hint" });
+    checked++;
+    if (!sameHosts((await openHint(sb, refresh)).hosts, last.hint.hosts)) {
       last = await onlyChanges(sb, last, [refresh]);
       continue;
     }
