@@ -148,6 +148,7 @@ export function expectRecentMs(ts: unknown, from: number): void {
 
 /** "An hour ago" for activity fixtures, epoch ms: half past the previous UTC hour (30–90 min ago). The engine
  * buckets events by day and hour, and `Date.now() - 1 h` plus a few seconds of offsets split one fixture
- * across midnight when the case ran at 00:59:59 UTC (BS-AD-44 on CI). Half past an hour leaves ±29 min of room,
- * also in the whole-hour zones the cases set (UTC, Asia/Tokyo, Europe/Paris). Take it once per fixture. */
+ * across midnight when the case ran at 00:59:59 UTC (BS-AD-44 on CI). Half past an hour leaves ±29 min of room in UTC
+ * and the whole-hour zones the cases set (Asia/Tokyo, Europe/Paris); a :30 or :45 zone would put its midnight
+ * on the half hour. Take it once per fixture. */
 export const anHourAgo = (): number => Math.floor(Date.now() / 3_600_000) * 3_600_000 - 1_800_000;

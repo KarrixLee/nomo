@@ -67,7 +67,8 @@ spec("BS-AD-36", "days and 5-minute slots are local to the zone pinned in the st
 
 spec("BS-AD-37", "an old state file adopts the current zone, freezes rows past 40 days, drops rows past 400, extends a bare-number baseline", { env: { TZ: "Europe/Paris" } }, async (sb) => {
   const tz = "Europe/Paris";
-  const ts = Date.now() - 3_600_000;
+  const now = Date.now(); // read once: the assert after the reset must name the same days as the fixture
+  const ts = now - 3_600_000;
   const today = dayOf(ts, tz);
   const id = h12("cc:m1:r1");
   const zero = Buffer.alloc(36).toString("base64");
@@ -77,8 +78,8 @@ spec("BS-AD-37", "an old state file adopts the current zone, freezes rows past 4
     v: 1, lastUpload: 0, lastHash: "",
     days: [
       { d: today, a: "claude", s: 1, t: 0, b: zero, u, k: [id], ss: [h12("s")], ko: { [id]: 12 } },
-      { d: dayOf(Date.now() - 50 * DAY, tz), a: "claude", s: 1, t: 1, b: zero, u: {}, k: ["x"], ss: ["y"], ko: {} },
-      { d: dayOf(Date.now() - 500 * DAY, tz), a: "claude", s: 1, t: 1, b: zero, u: {} },
+      { d: dayOf(now - 50 * DAY, tz), a: "claude", s: 1, t: 1, b: zero, u: {}, k: ["x"], ss: ["y"], ko: {} },
+      { d: dayOf(now - 500 * DAY, tz), a: "claude", s: 1, t: 1, b: zero, u: {} },
     ],
   });
   // The same message re-read: output 20 of which 5 thinking → o 15, r 5.
@@ -96,7 +97,7 @@ spec("BS-AD-37", "an old state file adopts the current zone, freezes rows past 4
   // The bare 12 is the output baseline and this line's reasoning the reasoning one: only +3 output is new.
   expect(hot.u).toEqual({ "claude-test-1": { i: 3, o: 15, cw: 0, cr: 0 } });
   expect(hot.ko).toEqual({ [id]: [15, 5] });
-  expect(frozen.d).toBe(dayOf(Date.now() - 50 * DAY, tz));
+  expect(frozen.d).toBe(dayOf(now - 50 * DAY, tz));
   expect(Object.keys(frozen)).not.toContain("k");
   expect(Object.keys(frozen)).not.toContain("ss");
   expect(Object.keys(frozen)).not.toContain("ko");
@@ -106,7 +107,8 @@ spec("BS-AD-45", "a summary over 900 000 characters drops the oldest days first 
   const zero = Buffer.alloc(36).toString("base64");
   // ~3 000 characters a day: 390 days are well over the limit.
   const u = Object.fromEntries(Array.from({ length: 40 }, (_, n) => [`model-${String(n).padStart(2, "0")}-abcdefgh`, { i: 123456, o: 123456, cw: 123456, cr: 123456 }]));
-  const days = Array.from({ length: 390 }, (_, n) => ({ d: dayOf(Date.now() - (390 - n) * DAY, "UTC"), a: "claude", s: 1, t: 1, b: zero, u }));
+  const now = Date.now(); // read once: 390 reads across midnight would skip or repeat a day
+  const days = Array.from({ length: 390 }, (_, n) => ({ d: dayOf(now - (390 - n) * DAY, "UTC"), a: "claude", s: 1, t: 1, b: zero, u }));
   sb.write("activity-days.json", { v: 1, lastUpload: 0, lastHash: "", lastPairing: "", lastVersion: "", tz: "UTC", days });
   await sb.run("reset");
 

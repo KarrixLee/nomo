@@ -229,8 +229,9 @@ function agyDb(sb: Sandbox, app: string, uuid: string, steps: [number, number, U
     if (traj) db.run("insert into trajectory_metadata_blob (data) values (?)", [traj]);
   });
 }
+const NOW = Date.now(); // read once: a reset across midnight must not move the days a case asserts on
 /** 01:00Z `daysAgo` days back (+ `s` seconds): recent enough to stay hot, on a known UTC day. */
-const dayAt = (daysAgo: number, s = 0) => Date.parse(`${ymd(Date.now() - daysAgo * DAY)}T01:00:00Z`) + s * 1000;
+const dayAt = (daysAgo: number, s = 0) => Date.parse(`${ymd(NOW - daysAgo * DAY)}T01:00:00Z`) + s * 1000;
 
 spec("BS-AD-74", "Antigravity usage: field 10 is the output, the retry mirror and model-only rows are ignored; time is created_at, else the earliest joined step, else the trajectory, else skipped", { entries: ["reset"] }, async (sb) => {
   const U1 = "11111111-1111-4111-8111-111111111111", U2 = "22222222-2222-4222-8222-222222222222", U3 = "33333333-3333-4333-8333-333333333333";
