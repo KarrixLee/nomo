@@ -1209,7 +1209,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id();
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        until_helper_command(pid);
         let pidfile = file(pid);
         let live = holder(&pidfile, me);
         let as_other_user = holder(&pidfile, me + 1);
@@ -1236,12 +1236,30 @@ mod tests {
         );
     }
 
+    /// Wait until the kernel shows the child `pid` running its own program, a helper's command line. Right
+    /// after `spawn` returns, Linux can still show the PARENT's argv for the child: `posix_spawn`'s vfork parent
+    /// is woken (`exec_mm_release`) before the child's exec switches to its new memory, so for a moment
+    /// `/proc/<pid>/cmdline` reads this test binary's command line, and the stand-in reads as a recycled pid
+    /// (`Holder::Absent`): the takeover tests then claimed at once. A real helper names itself in the pidfile
+    /// only once it runs, so the stand-ins wait for that too.
+    fn until_helper_command(pid: u32) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !procs::command_line(Pid(pid)).is_some_and(|cmd| is_helper_command(&cmd)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stand-in never showed its command line"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// A live helper-named process (argv[0] ends in `cc-watchdog`) holding `watchdog.pid` with no version
     /// (older than any build), for the takeover tests.
     fn outranked_incumbent(dir: &Path) -> (std::process::Child, std::path::PathBuf) {
         let link = dir.join("cc-watchdog");
         std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
         let child = std::process::Command::new(&link).arg("30").spawn().unwrap();
+        until_helper_command(child.id());
         let pidfile = dir.join("watchdog.pid");
         std::fs::write(&pidfile, child.id().to_string()).unwrap();
         (child, pidfile)
@@ -1428,7 +1446,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id();
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        until_helper_command(pid);
         let live = holds(pid);
         let _ = child.kill();
         let _ = child.wait();
