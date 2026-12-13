@@ -687,8 +687,13 @@ git add installer/macos/background*.png installer/macos/dmg-layout
 venv and checks what it wrote (`check-layout.py`). `DS_Store` differs from the last commit on every run even
 with no change (the background alias records the layout image's creation dates); commit it only with a real
 change. The `dmg-layout` check (`.github/workflows/dmg-layout.yml`) regenerates both on every pull request that
-touches `installer/macos` and compares: `background.tiff` byte for byte, `DS_Store` record by record with those
-two dates left out. Whether Finder shows the background is for the device pass.
+touches `installer/macos` and compares: `background.tiff` byte for byte, `DS_Store` byte for byte except the
+alias's four creation-date fields. Whether Finder shows the background is for the device pass.
+
+Every `hdiutil` call in `tools/sign-macos.sh` and `layout.sh` is killed after 300 s, and their cleanup detaches
+anything still attached from their temp folder before deleting it (a stuck `hdiutil create` once hung a local
+test run). The two tests in `test/release-flow.test.ts` that make and attach a real dmg run only with
+`NOMO_TEST_HDIUTIL=1` on a Mac; CI's macOS release-build dry run (`macos-app-dry-run`) makes the real one.
 
 ### Self-update keys
 

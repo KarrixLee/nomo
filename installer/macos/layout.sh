@@ -20,13 +20,27 @@ out="$1"
 # Physical path: `mount` lists the mountpoint with symlinks resolved (/var -> /private/var).
 WORK="$(cd "$(mktemp -d)" && pwd -P)"
 mnt="$WORK/mnt"
-# Never delete through an image that is still attached.
+# Each hdiutil call is bounded: killed after 300 s.
+hdi() { perl -e 'alarm 300; exec @ARGV' hdiutil "$@"; }
+# The whole-disk devices of every image attached from $WORK (its image or a mount point under it), as in
+# tools/sign-macos.sh; fails when hdiutil cannot say.
+attached_in_work() {
+  local info
+  info="$(hdi info)" || return 1
+  awk -v w="$WORK/" '
+    /^=+$/ { if (hit && dev != "") print dev; hit = 0; dev = ""; next }
+    /^image-path[ \t]*:/ { p = $0; sub(/^image-path[ \t]*:[ \t]*/, "", p); if (index(p, w) == 1) hit = 1; next }
+    /^\/dev\/disk/ { split($0, f, "\t"); if (dev == "") dev = f[1]; if (index(f[3], w) == 1) hit = 1 }
+    END { if (hit && dev != "") print dev }' <<<"$info"
+}
+# Whatever is still attached from $WORK is detached first; $WORK is deleted only once nothing refers to it.
 cleanup() {
-  if mount | grep -qF " on $mnt ("; then
-    hdiutil detach "$mnt" -force -quiet 2>/dev/null || true
-    if mount | grep -qF " on $mnt ("; then echo "layout.sh: $mnt is still attached; $WORK is left in place" >&2; return; fi
+  local devs dev
+  if devs="$(attached_in_work)"; then
+    for dev in $devs; do hdi detach "$dev" -force >/dev/null 2>&1 || true; done
+    if devs="$(attached_in_work)" && [ -z "$devs" ]; then rm -rf "$WORK"; return; fi
   fi
-  rm -rf "$WORK"
+  echo "layout.sh: an image from $WORK may still be attached ($devs); $WORK is left in place" >&2
 }
 trap cleanup EXIT
 
@@ -37,14 +51,14 @@ mkdir "$WORK/Nomo.app"
 "$WORK/venv/bin/python" -I -m dmgbuild -s "$HERE/settings.py" -D app="$WORK/Nomo.app" -D background="$HERE/background.png" Nomo "$WORK/layout.dmg"
 
 mkdir "$mnt"
-hdiutil attach "$WORK/layout.dmg" -readonly -nobrowse -noautoopen -mountpoint "$mnt" >/dev/null
+hdi attach "$WORK/layout.dmg" -readonly -nobrowse -noautoopen -mountpoint "$mnt" >/dev/null
 [ "$(diskutil info "$mnt" | sed -n 's/^ *Volume Name: *//p')" = Nomo ] || { echo "the volume is not named Nomo" >&2; exit 1; }
 ls -lA "$mnt"
 rm -rf "$out"
 mkdir -p "$out"
 cp -X "$mnt/.DS_Store" "$out/DS_Store"
 cp -X "$mnt/.background.tiff" "$out/background.tiff"
-hdiutil detach "$mnt" >/dev/null
+hdi detach "$mnt" >/dev/null
 "$WORK/venv/bin/python" -I "$HERE/check-layout.py" "$out" ${2:+"$2"}
 # The comparison's own test: it must refuse a DS_Store that only decodes the same.
 if [ -n "${2:-}" ]; then "$WORK/venv/bin/python" -I "$HERE/check-layout-test.py" "$2"; fi

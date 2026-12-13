@@ -1,8 +1,7 @@
 # The dmg window's committed layout (NOM-398): installer/macos/dmg-layout/DS_Store and background.tiff are
 # regenerated here from their source (background.html's PNGs, settings.py) with dmgbuild, pinned by hash in
 # installer/macos/requirements.txt, checked (installer/macos/check-layout.py) and compared with the committed
-# files (background.tiff byte for byte; DS_Store record by record, the alias's two per-run creation dates
-# aside). A CHECK ONLY: the release's sign job takes the committed files from its own checkout and never needs
+# files byte for byte (in DS_Store, only the background alias's per-run creation dates may differ). A CHECK ONLY: the release's sign job takes the committed files from its own checkout and never needs
 # this, so a PyPI or Astral outage can never block a release. Runs on pull requests that touch installer/macos
 # and in ci.yml's release-build dry run (release-build.yml, `app-dry-run`).
 name: dmg-layout
@@ -17,6 +16,8 @@ permissions:
 jobs:
   check:
     runs-on: macos-15-intel
+    # hdiutil can hang; the scripts bound each call, this bounds the rest.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:

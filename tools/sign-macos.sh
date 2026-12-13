@@ -59,22 +59,39 @@ BUNDLE_ID="gg.nomo.engine"
 # name is also the dmg's volume (make_dmg), which the layout's background alias names.
 APP_NAME="Nomo"
 APP_ID="gg.nomo.desktop"
-# Physical path: `mount` lists mountpoints with symlinks resolved (/var -> /private/var).
-WORK="$(cd "$(mktemp -d)" && pwd -P)"
+# Physical path, as `hdiutil info` and `mount` list it (/var -> /private/var). In $TMPDIR, which macOS's bare
+# `mktemp -d` ignores, so a test can find (and detach) what a killed run left behind.
+WORK="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/sign-macos.XXXXXX")" && pwd -P)"
 KEYCHAIN="${NOMO_KEYCHAIN:-$WORK/sign.keychain-db}"
 KEYCHAIN_MADE=0
 drop_keychain() {
   if [ "$KEYCHAIN_MADE" = 1 ]; then security delete-keychain "$KEYCHAIN" 2>/dev/null || true; KEYCHAIN_MADE=0; fi
 }
-# A dmg make_dmg left attached (a failed step) is detached first; if it cannot be, $WORK is left in place, never
-# deleted through the mount.
+# Every hdiutil call is bounded (a hung `hdiutil create` once sat for minutes): killed after 300 s.
+hdi() { perl -e 'alarm 300; exec @ARGV' hdiutil "$@"; }
+# The whole-disk devices of every image attached from $WORK: its image or a mount point under $WORK. A killed
+# `create -srcfolder` leaves its own attachment (the image being written, mounted in /Volumes). Fails when
+# hdiutil cannot say, so the caller treats $WORK as still in use.
+attached_in_work() {
+  local info
+  command -v hdiutil >/dev/null || return 0
+  info="$(hdi info)" || return 1
+  awk -v w="$WORK/" '
+    /^=+$/ { if (hit && dev != "") print dev; hit = 0; dev = ""; next }
+    /^image-path[ \t]*:/ { p = $0; sub(/^image-path[ \t]*:[ \t]*/, "", p); if (index(p, w) == 1) hit = 1; next }
+    /^\/dev\/disk/ { split($0, f, "\t"); if (dev == "") dev = f[1]; if (index(f[3], w) == 1) hit = 1 }
+    END { if (hit && dev != "") print dev }' <<<"$info"
+}
+# Whatever a failed or killed step left attached is detached first. $WORK is deleted only once nothing attached
+# refers to it: never through a mount, never under an image still being served.
 cleanup() {
+  local devs dev
   drop_keychain
-  if mount | grep -qF " on $WORK/mnt ("; then
-    hdiutil detach "$WORK/mnt" -force >/dev/null 2>&1 || true
-    if mount | grep -qF " on $WORK/mnt ("; then echo "sign-macos.sh: $WORK/mnt is still attached; $WORK is left in place" >&2; return; fi
+  if devs="$(attached_in_work)"; then
+    for dev in $devs; do hdi detach "$dev" -force >/dev/null 2>&1 || true; done
+    if devs="$(attached_in_work)" && [ -z "$devs" ]; then rm -rf "$WORK"; return; fi
   fi
-  rm -rf "$WORK"
+  echo "sign-macos.sh: an image from $WORK may still be attached ($devs); $WORK is left in place" >&2
 }
 trap cleanup EXIT
 
@@ -311,9 +328,10 @@ codesign_one() {
   drop_keychain
 }
 
-# One retry: hdiutil fails now and then on hosted runners ("Resource busy"), a flake, not our input.
+# One retry: hdiutil fails now and then on hosted runners ("Resource busy"), a flake, not our input. Each try is
+# bounded (hdi); a timed-out create leaves an attachment, which the retry's -ov and cleanup take care of.
 hdiutil_twice() {
-  hdiutil "$@" || { echo "hdiutil $1 failed (exit $?); retrying once in 15 s" >&2; sleep 15; hdiutil "$@"; }
+  hdi "$@" || { echo "hdiutil $1 failed (exit $?); retrying once in 15 s" >&2; sleep 15; hdi "$@"; }
 }
 
 # The dmg window (NOM-398), committed in installer/macos/dmg-layout (installer/macos/layout.sh made it; the
@@ -410,7 +428,7 @@ app() {
   rm -f "$out/nomo-desktop-macos.zip" "$out/nomo-desktop-macos.dmg"
   ditto -c -k --keepParent "$app" "$out/nomo-desktop-macos.zip"
 
-  # 5. The dmg: the app with the window the dmg-layout job laid out (make_dmg). Signed (no hardened runtime:
+  # 5. The dmg: the app with the committed window (make_dmg). Signed (no hardened runtime:
   #    not code), notarised and stapled, so a browser download opens offline with only the usual question.
   make_dmg "$app" "$dmg"
   codesign_one "$dmg"
@@ -436,7 +454,9 @@ case "${1:-}" in
   dmg)
     [ "$#" = 4 ] || usage
     take_layout "$3"
-    make_dmg "$2" "$4" ;;
+    # Made inside $WORK, so cleanup finds anything it leaves attached.
+    make_dmg "$2" "$WORK/out.dmg"
+    cp "$WORK/out.dmg" "$4" ;;
   app)
     [ "$#" = 5 ] || [ "$#" = 6 ] || usage
     options "${6:-}"

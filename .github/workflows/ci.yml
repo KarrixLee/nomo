@@ -111,9 +111,9 @@ jobs:
           if grep -nE 'secrets|environment' .github/workflows/release-build.yml .github/workflows/dmg-layout.yml | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#'; then
             echo "release-build.yml runs cargo and dmg-layout.yml runs dmgbuild: neither may name a secret or an environment" >&2; exit 1
           fi
-          # The sign job's script (NOM-398): no Python, uv or dmgbuild next to the signing secrets.
-          if grep -nE '\b(python[0-9.]*|uvx?|pip[0-9]*|dmgbuild)\b|layout\.sh|check-layout|render-background' tools/sign-macos.sh | grep -vE '^[0-9]+:[[:space:]]*#'; then
-            echo "tools/sign-macos.sh runs in the sign job: it must never run Python, uv, pip or dmgbuild" >&2; exit 1
+          # The sign job's script (NOM-398): no Python, uv, dmgbuild, Homebrew or JavaScript runtime next to the signing secrets.
+          if grep -nE '\b(python[0-9.]*|uvx?|pip[0-9x]*|dmgbuild|brew|npx|bunx?|node)\b|layout\.sh|check-layout|render-background' tools/sign-macos.sh | grep -vE '^[0-9]+:[[:space:]]*#'; then
+            echo "tools/sign-macos.sh runs in the sign job: it must never run Python, uv, pip, dmgbuild, brew, node, npx or bun" >&2; exit 1
           fi
           awk '
             function flush() { if (s && b) { print FILENAME ": job " job " builds and can reach secrets" > "/dev/stderr"; bad = 1 } }
