@@ -705,6 +705,40 @@ fn the_bundle_version_comes_from_its_info_plist() {
     assert_eq!(bundle_version(&mac.tmp.path().join("Gone.app")), None);
 }
 
+/// `nomo update`'s app (this test runs from no bundle, so the two folders decide): `~/Applications` first, then
+/// `/Applications`, and only a copy of Nomo's. Another app at `/Applications/Nomo.app` (the iPhone app on an
+/// Apple silicon Mac) is not the installed app.
+#[test]
+fn the_installed_bundle_is_only_ever_nomos() {
+    let dir = TestDir::new("macapp-installed-bundle");
+    let home = dir.path().join("home");
+    let system = dir.path().join("sys");
+    let env = |k: &str| match k {
+        "HOME" => Some(home.to_string_lossy().into_owned()),
+        "NOMO_TEST_SYSTEM_APPS" => Some(system.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    assert_eq!(installed_bundle(&env), None);
+    let other = stand_in_app(&system, "2.5.6", "gg.nomo.ios");
+    assert_eq!(
+        installed_bundle(&env),
+        None,
+        "another app is not installed Nomo"
+    );
+    std::fs::remove_dir_all(&other).unwrap();
+    let ours = stand_in_app(&system, "2.5.8", ids::BUNDLE_ID);
+    assert_eq!(installed_bundle(&env), Some(ours));
+    let user = stand_in_app(&home.join("Applications"), "2.5.8", ids::BUNDLE_ID);
+    assert_eq!(installed_bundle(&env), Some(user.clone()));
+    // Another app in ~/Applications does not hide Nomo's in /Applications.
+    std::fs::remove_dir_all(&user).unwrap();
+    stand_in_app(&home.join("Applications"), "1.0", "com.example.other");
+    assert_eq!(
+        installed_bundle(&env),
+        Some(system.join(ids::MACOS_APP_BUNDLE))
+    );
+}
+
 #[test]
 fn only_an_installed_bundles_own_engine_names_its_bundle() {
     let named = |p: &str| bundle_of(Path::new(p));

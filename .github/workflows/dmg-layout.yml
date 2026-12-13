@@ -1,0 +1,32 @@
+# The dmg window's committed layout (NOM-398): installer/macos/dmg-layout/DS_Store and background.tiff are
+# regenerated here from their source (background.html's PNGs, settings.py) with dmgbuild, pinned by hash in
+# installer/macos/requirements.txt, checked (installer/macos/check-layout.py) and compared with the committed
+# files (background.tiff byte for byte; DS_Store record by record, the alias's two per-run creation dates
+# aside). A CHECK ONLY: the release's sign job takes the committed files from its own checkout and never needs
+# this, so a PyPI or Astral outage can never block a release. Runs on pull requests that touch installer/macos
+# and in ci.yml's release-build dry run (release-build.yml, `app-dry-run`).
+name: dmg-layout
+on:
+  pull_request:
+    paths:
+      - "installer/macos/**"
+      - ".github/workflows/dmg-layout.yml"
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # uv for dmgbuild: this exact version, checked against the checksum this commit of the action carries; no
+      # cache. macOS runner images ship no uv.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: "true"
+          enable-cache: "false"
+      - name: regenerate and compare
+        run: installer/macos/layout.sh "$RUNNER_TEMP/dmg-layout" installer/macos/dmg-layout

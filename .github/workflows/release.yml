@@ -132,27 +132,21 @@ jobs:
     runs-on: ${{ matrix.runner }}
     environment: release
     steps:
-      # Only tools/ (sign-macos.sh, check-release-binary.sh) and plugin.json: no Cargo files on this runner.
+      # Only tools/ (sign-macos.sh, check-release-binary.sh), plugin.json and the dmg window's two committed layout
+      # files (NOM-398: plain files, checked by sign-macos.sh): no Cargo files on this runner.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
           sparse-checkout: |
             tools
             plugin/.claude-plugin
+            installer/macos/dmg-layout
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: nomo-darwin-unsigned
           path: unsigned
-      # NOM-398: the dmg window, two plain files from release-build.yml's dmg-layout job. Never an image:
-      # tools/sign-macos.sh checks the two files and makes the dmg from a folder itself.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: nomo-dmg-layout
-          path: layout
       - name: verify the build's checksums
-        run: |
-          (cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256)
-          (cd layout && shasum -a 256 -c dmg-layout.sha256)
+        run: cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256
       # The secrets live in this step's env only. The two key files are 0600 and removed on exit (and
       # again by the cleanup step); sign-macos.sh feeds every password to `security` on stdin, never as an
       # argument, and deletes its keychain right after codesign.
@@ -209,7 +203,7 @@ jobs:
           printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode >"$MACOS_CERT_P12_PATH"
           printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode >"$NOTARY_KEY_PATH"
           unset MACOS_CERT_P12_BASE64 NOTARY_KEY_P8_BASE64
-          tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip out/nomo-darwin layout/dmg-layout out-app
+          tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip out/nomo-darwin installer/macos/dmg-layout out-app
       - name: delete the keychain and key files (app)
         if: ${{ always() }}
         run: |

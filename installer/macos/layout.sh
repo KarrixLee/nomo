@@ -1,14 +1,19 @@
 #!/bin/bash
-# layout.sh <outdir>: the dmg window's layout (NOM-398), made by release-build.yml's dmg-layout job, which has
-# no secret and builds nothing else (no engine, no app). dmgbuild (pinned by hash in requirements.txt) writes
-# an HFS+ image named "Nomo" with an empty stand-in Nomo.app, the Applications link and the background, and
-# lays its window out in the .DS_Store (window, icon positions, background picture). Only two plain files
-# leave this job: <outdir>/DS_Store and <outdir>/background.tiff (the 1x and 2x pictures in one TIFF).
-# tools/sign-macos.sh checks them and makes the real dmg from a folder with hdiutil, in the sign job: no
-# Python and no image from a build job ever meet the signing secrets (review F2, NOM-231).
-# check-layout.py then reads the two files back. Needs uv (release-build.yml installs it, pinned) and hdiutil.
+# layout.sh <outdir> [<committed-dir>]: the dmg window's layout (NOM-398). dmgbuild (pinned by hash in
+# requirements.txt) writes an HFS+ image named "Nomo" with an empty stand-in Nomo.app, the Applications link
+# and the background, and lays its window out in the .DS_Store (window, icon positions, background picture).
+# Two plain files come out: <outdir>/DS_Store and <outdir>/background.tiff (the 1x and 2x pictures in one
+# TIFF), and check-layout.py checks them.
+#
+# They are COMMITTED, in installer/macos/dmg-layout/: the release's sign job takes them from its own checkout
+# and makes the dmg from a folder with hdiutil (tools/sign-macos.sh), so no Python, no package download and
+# no image from another job is on the release path. After a design change (background.html, settings.py),
+# regenerate them with `installer/macos/layout.sh installer/macos/dmg-layout` and commit both.
+# With <committed-dir>, the dmg-layout CI check (.github/workflows/dmg-layout.yml): <outdir> is also compared
+# with the committed files (check-layout.py says how), so they can never drift from their source.
+# Needs uv (the CI check installs it, pinned) and hdiutil.
 set -euo pipefail
-[ "$#" = 1 ] || { echo "usage: $0 <outdir>" >&2; exit 2; }
+[ "$#" = 1 ] || [ "$#" = 2 ] || { echo "usage: $0 <outdir> [<committed-dir>]" >&2; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 out="$1"
 # Physical path: `mount` lists the mountpoint with symlinks resolved (/var -> /private/var).
@@ -39,5 +44,5 @@ mkdir -p "$out"
 cp -X "$mnt/.DS_Store" "$out/DS_Store"
 cp -X "$mnt/.background.tiff" "$out/background.tiff"
 hdiutil detach "$mnt" >/dev/null
-"$WORK/venv/bin/python" -I "$HERE/check-layout.py" "$out"
+"$WORK/venv/bin/python" -I "$HERE/check-layout.py" "$out" ${2:+"$2"}
 (cd "$out" && shasum -a 256 DS_Store background.tiff)

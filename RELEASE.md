@@ -519,15 +519,12 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
     makes the unsigned `Nomo.app` (NOM-341: `nomo-desktop` and `nomo` universal in `Contents/MacOS`,
     `LSUIElement`, the plugin's version, the programs' minimum macOS, the icon from `engine/macos`, the plugin
     without `bin/` in `Contents/Resources/plugin`).
-  - **dmg-layout** (NOM-398): the only job that runs third-party Python, so it builds nothing else.
-    `installer/macos/layout.sh` lays out the dmg's window with dmgbuild (pinned by hash in
-    `installer/macos/requirements.txt`, uv from `astral-sh/setup-uv` pinned by commit): the background
-    (`installer/macos/background.png` and `@2x`, drawn from `background.html` by `render-background.sh`), the
-    window size and the icon positions. It hands on two plain files, `DS_Store` and `background.tiff`, checked
-    by `check-layout.py`, with their SHA-256 (artifact `nomo-dmg-layout`). Never an image: the sign job makes
-    the dmg itself.
+  - **dmg-layout** (NOM-398, dry run only, needed by no job): `.github/workflows/dmg-layout.yml`, which also
+    runs on every pull request that touches `installer/macos`. It regenerates the dmg window's committed
+    layout and fails if it differs from `installer/macos/dmg-layout/` (see [The dmg window](#the-dmg-window)).
+    A release never runs it, so a PyPI or Astral outage cannot block one.
   - **macos-app-dry-run:** on ci.yml's dry run (input `app-dry-run`, off when
-    release.yml calls it) the sign job's app steps run on the two jobs' files with ad-hoc signatures (`app --unsigned`):
+    release.yml calls it) the sign job's app steps run on the macos job's files and the committed dmg layout with ad-hoc signatures (`app --unsigned`):
     the seal, the zip and the dmg are proven on every dry run; only the Developer ID, notarisation and
     stapling wait for the real one. The ad-hoc app is uploaded as `nomo-desktop-macos-adhoc` to look at
     (never shipped).
@@ -549,7 +546,7 @@ gate ──> build (release-build.yml: linux x86_64, linux aarch64, macos, windo
   cannot fail the leg (`continue-on-error`; the app step is capped at 60 minutes), `tools/sign-macos.sh app`
   (NOM-341) puts that signed `nomo-darwin`, byte for byte, into the app, signs the app (hardened runtime;
   this signs `nomo-desktop`), notarises and staples it, zips it, makes the dmg from a folder with
-  `hdiutil create` (the layout's two files, checked: exactly those two, plain files under a size cap,
+  `hdiutil create` (the layout's two files from its own checkout, `installer/macos/dmg-layout`, checked: exactly those two, plain files under a size cap,
   extended attributes stripped; an Applications link it makes itself; the app), checks its own image (exactly
   those four entries, the app byte for byte), and signs, notarises and staples that. No image a build job made
   is ever attached next to the secrets, and no Python runs there. Its own check (`codesign --verify --deep --strict`, `stapler
@@ -667,6 +664,31 @@ In order:
 The docs pages tell users to check a download with `shasum -a 256` / `Get-FileHash` against these `.sha256`
 files, and with `gh attestation verify <file> --repo KarrixLee/nomo --signer-workflow
 KarrixLee/nomo/.github/workflows/release.yml`.
+
+### The dmg window
+
+The Mac dmg opens on the window the owner chose (NOM-398, design v6-a). Its layout is two COMMITTED files in
+`installer/macos/dmg-layout/`: `DS_Store` (window size and position, no toolbar or sidebar, 128 pt icons, the
+two icon positions, the background picture) and `background.tiff` (the 1x and 2x pictures in one TIFF). The
+sign job copies them, checked, into the folder it makes the dmg from; nothing on the release path runs Python
+or downloads a package.
+
+Their source: `installer/macos/background.html` (the picture; `render-background.sh` draws `background.png` and
+`background@2x.png` from it with headless Chrome) and `installer/macos/settings.py` (dmgbuild's layout). After
+changing either:
+
+```sh
+installer/macos/render-background.sh          # only if background.html changed
+installer/macos/layout.sh installer/macos/dmg-layout
+git add installer/macos/background*.png installer/macos/dmg-layout
+```
+
+`layout.sh` needs uv; it installs dmgbuild, ds-store and mac-alias by hash (`requirements.txt`) into a throwaway
+venv and checks what it wrote (`check-layout.py`). `DS_Store` differs from the last commit on every run even
+with no change (the background alias records the layout image's creation dates); commit it only with a real
+change. The `dmg-layout` check (`.github/workflows/dmg-layout.yml`) regenerates both on every pull request that
+touches `installer/macos` and compares: `background.tiff` byte for byte, `DS_Store` record by record with those
+two dates left out. Whether Finder shows the background is for the device pass.
 
 ### Self-update keys
 

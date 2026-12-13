@@ -88,7 +88,9 @@ impl Checks {
 /// The installed app `nomo update` updates: the bundle this engine runs from (`<…>.app/Contents/MacOS/nomo`,
 /// what Nomo Desktop's schedule starts), else `~/Applications/Nomo.app`, else
 /// `/Applications/Nomo.app` (`mac_bundle::system_apps`: the seam's in a developer's build). Never one on
-/// a disk image or a translocated copy.
+/// a disk image or a translocated copy, and never another app by that name (the Nomo iPhone app on an Apple
+/// silicon Mac sits at `/Applications/Nomo.app`): a copy counts when it is Nomo's (`mac_bundle::is_ours`), so
+/// with only another app there `nomo update` says the app is not installed rather than that it cannot replace it.
 pub fn installed_bundle(env: &impl EnvLookup) -> Option<PathBuf> {
     let own = std::env::current_exe()
         .and_then(std::fs::canonicalize)
@@ -103,7 +105,7 @@ pub fn installed_bundle(env: &impl EnvLookup) -> Option<PathBuf> {
             .map(|apps| apps.join(ids::MACOS_APP_BUNDLE))
             // A copy the two-rename swap left parked (no app at the path) is still this install: the run's
             // `mac_bundle::recover` brings it back.
-            .find(|p| p.is_dir() || mac_bundle::stranded(p))
+            .find(|p| mac_bundle::is_ours(p) || mac_bundle::stranded(p))
     })
 }
 

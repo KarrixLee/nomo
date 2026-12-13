@@ -117,7 +117,7 @@ jobs:
             injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { flush(); job = $1; s = 0; b = 0; next }
             injobs && job != "" {
               if ($0 ~ /secrets|environment/) s = 1
-              if ($0 ~ /cargo|rustup|zig|pip|bun|npm|uv|python|dmgbuild|installer\/macos|build-release|dev-bin|sign-macos\.sh build|release-build\.yml/) b = 1
+              if ($0 ~ /cargo|rustup|zig|pip|bun|npm|uv|python|dmgbuild|layout\.sh|check-layout|requirements\.txt|build-release|dev-bin|sign-macos\.sh build|release-build\.yml/) b = 1
             }
             END { flush(); if (!bad) print FILENAME ": no job both builds and names a secret"; exit bad }
           ' .github/workflows/release.yml

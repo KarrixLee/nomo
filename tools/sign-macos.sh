@@ -21,8 +21,8 @@
 #       kept byte for byte (so the app's nomo and the plugin's are one build and one build stamp); `-` keeps
 #       the app's own. 2: the app, which signs nomo-desktop, its main program. Then it notarises and staples
 #       the app, zips it (<outdir>/nomo-desktop-macos.zip, for npx and the updater), makes the dmg from a
-#       folder with hdiutil, its window from <layout-dir> (DS_Store and background.tiff, which
-#       installer/macos/layout.sh made in the dmg-layout job, NOM-398), giving
+#       folder with hdiutil, its window from <layout-dir> (DS_Store and background.tiff, committed in
+#       installer/macos/dmg-layout, NOM-398), giving
 #       <outdir>/nomo-desktop-macos.dmg, signs, notarises and staples that, and writes both SHA-256s to
 #       <outdir>/nomo-desktop-macos.sha256. Never invokes cargo. (CI: the `release` environment job; the
 #       build job runs it with --unsigned as the dry run.)
@@ -316,10 +316,11 @@ hdiutil_twice() {
   hdiutil "$@" || { echo "hdiutil $1 failed (exit $?); retrying once in 15 s" >&2; sleep 15; hdiutil "$@"; }
 }
 
-# The dmg window (NOM-398) from release-build.yml's dmg-layout job (installer/macos/layout.sh): exactly two
-# plain files, DS_Store (the window, icon positions and background) and background.tiff, and nothing else.
-# Checked here and copied into $WORK/layout without extended attributes or resource forks. No disk image a
-# build job made is ever attached here: the dmg is made from a folder below (review of NOM-398, F2).
+# The dmg window (NOM-398), committed in installer/macos/dmg-layout (installer/macos/layout.sh made it; the
+# dmg-layout CI check keeps it equal to its source): exactly two plain files, DS_Store (the window, icon
+# positions and background) and background.tiff, and nothing else. Checked here and copied into $WORK/layout
+# without extended attributes or resource forks. No disk image is ever attached here but the one make_dmg
+# makes from a folder (review of NOM-398, F2).
 take_layout() {
   local dir="$1" f max
   if [ ! -d "$dir" ] || [ -L "$dir" ]; then echo "$dir is not a folder" >&2; exit 1; fi
