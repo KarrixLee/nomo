@@ -104,7 +104,7 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 [nomo.gg/download](https://nomo.gg/download), no terminal. It lives in the menu bar on a Mac and in the
 system tray on Windows, and sets Nomo up for the coding agents it finds. Steps:
 [Mac](https://docs.nomo.gg/setup/mac), [Windows](https://docs.nomo.gg/setup/windows). Linux has no app: use
-the command below. The command works on a Mac and on Windows too.
+the command below. The command works on a Mac and on Windows too (`npx nomo-ai` there, in PowerShell).
 
 **Works on** macOS 12 or newer (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
 arm64 (static builds, no glibc version to match). On Windows 10 and 11 (x86_64), `npx nomo-ai` (PowerShell
@@ -1241,7 +1241,8 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   Code's own `claude plugin uninstall nomo-cc@nomo` when Claude Code lists Nomo, stops the Nomo app and the
   helper, removes the sign-in entry (in-process, no `reg.exe`) and the install folder; the pairing stays
   (`unpair` ends it). **The Windows installer** (`Nomo-Setup-<version>.exe`, NOM-341; unsigned for now;
-  `nomo-desktop-setup-windows-x86_64.exe` on the GitHub release and nomo.gg/download) is the same install without a terminal: per user, no administrator prompt, `/VERYSILENT` for a silent run. It
+  `nomo-desktop-setup-windows-x86_64.exe` on the GitHub release and nomo.gg/download) is the same install
+  without a terminal: per user, no administrator prompt, `/VERYSILENT` for a silent run. It
   unpacks the two programs into its own temp folder and runs that engine's `setup --desktop-only --json`, which
   installs them into the folder above (each copy checked against the SHA-256 built into the installer); once
   Setup's own files are in place, the installed engine starts the Nomo app (`setup --desktop-only --start-only`).
