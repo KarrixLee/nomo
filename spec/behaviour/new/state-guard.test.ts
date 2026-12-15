@@ -5,7 +5,7 @@ import { expect } from "bun:test";
 import { chmodSync, cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as zlib from "node:zlib";
-import { PLUGIN, type Proc, type Sandbox, spec } from "../../harness";
+import { anHourAgo, PLUGIN, type Proc, type Sandbox, spec } from "../../harness";
 
 const prompt = (sid: string) => ({ session_id: sid, hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" });
 const bashInput = (sb: Sandbox) => ({
@@ -82,8 +82,12 @@ spec("BS-NEW-128", "D93: a running helper whose state folder is swapped under it
   const helper = await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence", NOMO_POLL_MS: "100" } });
   const cc = sb.path("");
   const copy = join(sb.root, "copy-cc");
-  cpSync(cc, copy, { recursive: true }); // watchdog.pid included: the copy still names this helper
+  // watchdog.pid included: the copy still names this helper. A write's `.tmp` is skipped, as every reader
+  // skips it: the running helper can rename it away mid-copy.
+  cpSync(cc, copy, { recursive: true, filter: (src) => !src.endsWith(".tmp") });
   renameSync(cc, join(sb.root, "started-in"));
+  // The helper's next write (its first usage save) used to make the folder again in this gap, so this rename
+  // failed with ENOTEMPTY: a folder removed under a running entry is never made again (D88, fsx::keep_state_root).
   renameSync(copy, cc);
   // 100 ms sweeps: 5 s is fifty of them. A helper that adopted the copy would linger for its idle grace.
   const exited = await Promise.race([helper.done.then(() => true), Bun.sleep(5000).then(() => false)]);
@@ -103,7 +107,8 @@ spec("BS-NEW-125", "D94: a group- or world-accessible state folder (umask 002) i
   expect(sb.file("sessions/s1.json").mode).toBe("0600");
 });
 
-const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
+const T0 = anHourAgo();
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
 const reply = (id: string, output: number) => JSON.stringify({
   type: "assistant", sessionId: "s", requestId: `r-${id}`, timestamp: at(0),
   message: { id, model: "claude-test-1", usage: { input_tokens: 2, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
@@ -116,7 +121,7 @@ spec("BS-NEW-126", "D95: the activity scan never walks into a link inside an age
   symlinkSync(sb.path("~/.claude/projects"), sb.path("~/.claude/projects/p/loop"));
   // A Codex rollout whose first frame holds a whole counted turn, followed by 300 frames of 1 MiB of
   // newlines each: a few KB on disk, 300 MiB decoded.
-  const created = Math.floor(Date.now() / 1000) - 3600;
+  const created = anHourAgo() / 1000;
   const t = (s: number) => new Date(created * 1000 + s * 1000).toISOString();
   const turn = [
     { timestamp: t(0), type: "session_meta", payload: {} },

@@ -2,7 +2,7 @@
 // the Rust-engine build, and back, in a sandbox. Development only, never shipped.
 //
 //   bun tools/upgrade-test/upgrade-test.ts                 build the engine as 2.5.5 and run every scenario
-//   bun tools/upgrade-test/upgrade-test.ts --bin <nomo>    use a binary you built or downloaded (the final build)
+//   bun tools/upgrade-test/upgrade-test.ts --bin <nomo>    use a developer's build you made (tools/dev-bin.sh)
 //     --new-version 2.5.5   the version a fresh build reports (default 2.5.5; ignored with --bin)
 //     --out <dir>           where report.json and report.md go (default: a new $TMPDIR/nomo-upgrade-* dir)
 //     --keep                keep every sandbox (/tmp/nomo-spec-*) to poke at afterwards
@@ -119,6 +119,10 @@ function prepare(): Trees {
     }
     bin = join(REPO, "engine", "target", "upgrade-test", "release", "nomo");
   }
+  // The sandbox steers the engine with test seams (the fake relay, no browser), which a release build ignores:
+  // it would pair with api.nomo.gg (NOM-389).
+  const dev = spawnSync(bin, ["--dev-build"]);
+  if (dev.status !== 0) throw new Error(`${bin} is not a developer's build (--dev-build exited ${dev.status ?? dev.signal}): use tools/dev-bin.sh's recipe, or leave out --bin`);
   const version = spawnSync(bin, ["--version"], { encoding: "utf8" }).stdout.trim();
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${bin} --version said "${version}"`);
 
@@ -132,6 +136,9 @@ function prepare(): Trees {
   mkdirSync(join(neu, "plugin", "bin"));
   cpSync(bin, join(neu, "plugin", "bin", BIN_NAME));
   chmodSync(join(neu, "plugin", "bin", BIN_NAME), 0o755);
+  // Claude Code's hook launcher (NOM-333), as the release workflow ships it.
+  cpSync(join(REPO, "engine", "nomo-hook.sh"), join(neu, "plugin", "bin", "nomo-hook"));
+  chmodSync(join(neu, "plugin", "bin", "nomo-hook"), 0o755);
   for (const m of [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "antigravity-plugin/plugin.json"]) {
     const p = join(neu, "plugin", m);
     writeFileSync(p, readFileSync(p, "utf8").replace(/"version": "[0-9.]+"/, `"version": "${version}"`));
@@ -142,9 +149,10 @@ function prepare(): Trees {
 
 // ── the sandbox machine ──────────────────────────────────────────────────────────────────────────
 /** A user's machine: hooks may spawn the helper, no pre-installed shim (2.5.4's run.sh installs its own), and the shim upkeep of a developer's
- *  engine build switched on (a release build does it unasked). */
+ *  engine build switched on (a release build does it unasked). The usage collector is off: a release build ignores the sandbox's
+ *  NOMO_AGY_BIN (NOM-359), so its helper would otherwise look for the real agy. */
 async function machine(opts: { paired?: boolean; env?: Record<string, string | undefined> } = {}): Promise<Sandbox> {
-  return Sandbox.create({ paired: opts.paired ?? true, helper: true, installShim: false, env: { NOMO_DEV_UPKEEP: "1", ...opts.env } });
+  return Sandbox.create({ paired: opts.paired ?? true, helper: true, installShim: false, env: { NOMO_DEV_UPKEEP: "1", NOMO_NO_SERVICES: "usage", ...opts.env } });
 }
 
 class Machine {
@@ -171,10 +179,13 @@ class Machine {
     if (what.includes("codex")) rmSync(this.codexRoot(v), { recursive: true, force: true });
   }
 
-  /** A hook line from a version's manifest (read from the tree, so it outlives a deleted root). */
+  /** A hook line from a version's manifest (read from the tree, so it outlives a deleted root). An exec-form
+   *  hook (Claude Code since NOM-333: the command plus `args`, no shell) comes back as the shell line that
+   *  execs the same argv, so every caller can keep running it through /bin/sh. */
   line(v: string, host: "claude" | "codex", event: string): string {
     const m = JSON.parse(readFileSync(join(this.tree(v), "plugin", "hooks", host === "claude" ? "hooks.json" : "codex-hooks.json"), "utf8"));
-    return m.hooks[event][0].hooks[0].command;
+    const { command, args } = m.hooks[event][0].hooks[0] as { command: string; args?: string[] };
+    return args ? `exec "${command}"${args.map((a) => ` '${a}'`).join("")}` : command;
   }
   /** A slash command's n-th code block (the command the agent runs), from a version's commands/*.md. */
   slashCmd(v: string, name: string, n = 0): string {
@@ -195,11 +206,16 @@ class Machine {
 
   // Installer-written lines (Cursor, Devin, Antigravity), read back from the agents' own config files.
   installers(): { cursor: number | null; devin: number | null; agy: number | null; out: string } {
-    const run = (s: string) => spawnSync("node", [join(this.cloneRoot, "scripts", s)], { env: this.envFor(), encoding: "utf8", timeout: 60_000 });
-    const c = run("cursor-install.mjs"), d = run("devin-install.mjs"), a = run("antigravity-install.mjs");
+    // 2.5.4's tree has the JavaScript installers; since NOM-340 (2.5.8) they are the engine's `nomo setup <leg>`.
+    const run = (leg: string) => {
+      const script = join(this.cloneRoot, "scripts", `${leg}.mjs`);
+      const [cmd, ...args] = existsSync(script) ? ["node", script] : [join(this.cloneRoot, "bin", BIN_NAME), "setup", leg];
+      return spawnSync(cmd!, args, { env: this.envFor(), encoding: "utf8", timeout: 60_000 });
+    };
+    const c = run("cursor-install"), d = run("devin-install"), a = run("antigravity-install");
     return { cursor: c.status, devin: d.status, agy: a.status, out: [c, d, a].map((r) => `${r.stdout}${r.stderr}`.trim()).join("\n---\n") };
   }
-  /** The sandbox env for a process run outside the spawner (the installers: plain node, no hooks). */
+  /** The sandbox env for a process run outside the spawner (the installers: no hooks). */
   envFor(): Record<string, string> {
     return { PATH: `${this.sb.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: this.sb.home, NOMO_CC_DIR: this.sb.ccDir, CODEX_HOME: this.sb.codexHome, TZ: "UTC", LANG: "en_US.UTF-8", NOMO_NO_OPEN: "1" };
   }
@@ -457,7 +473,7 @@ async function mainFlow(t: Trees) {
     //   2. install 2.5.4 (its installers then add one line each).
     // Re-running 2.5.4's installers without step 1 doubles the lines: the raw path (rawDowngradeFlow). ──
     const rustHelper = m.pidfile();
-    const un = spawnSync("node", [join(REPO, "bin", "nomo-ai.mjs"), "uninstall", "--cursor", "--devin"], { env: m.envFor(), encoding: "utf8", timeout: 60_000 });
+    const un = spawnSync(t.bin, ["setup", "uninstall", "--cursor", "--devin"], { env: m.envFor(), encoding: "utf8", timeout: 60_000 }); // `nomo setup` (NOM-340), what `nomo-ai uninstall` runs since 2.5.8
     const left = { cursor: Object.values(sb.file("~/.cursor/hooks.json").json().hooks ?? {}).flat().length, devin: m.devinLines("PermissionRequest").length + m.devinLines("UserPromptSubmit").length };
     check("8", "rollback step 1: 2.5.5's `nomo-ai uninstall --cursor --devin` leaves no Nomo line in either config", un.status === 0 && left.cursor === 0 && left.devin === 0,
       { exit: un.status, nomoLinesLeft: left, out: `${un.stdout}${un.stderr}`.split("\n").filter((l) => /removed|nothing|FAILED|no Nomo/i.test(l)).slice(0, 6) });
@@ -547,12 +563,18 @@ async function oldFilesAreRead(m: Machine, copy: string) {
   const gone = new Set([
     // NOM-289: Cursor phone approvals, so the "Cursor sessions are read-only" hint is gone.
     "              → run /nomo-cc:approvals on (in Claude Code — Cursor sessions are read-only)",
+    // NOM-347 (2.5.8): a hold's loopback answer-poll is this computer asking itself, never the phone.
+    "              phone last reached this Mac N ago (answer-poll)",
   ]);
   const added = new Set([
     // NOM-292: the Cursor Questions row (the sandbox has no Cursor app data).
     "  Questions   unavailable (Cursor's app data not found)",
+    // NOM-347 (2.5.8): with the answer-polls no longer counted, this sandbox's phone never came over LAN.
+    "              phone has NEVER reached this Mac — LAN has not worked yet on this machine",
   ]);
-  const a = norm(oldOut).filter((l) => !gone.has(l)), b = norm(newOut).filter((l) => !/^Engine\s/.test(l) && !added.has(l));
+  // NOM-307 (2.5.8): the Usage row (the sandbox has no agy, so it says "not read yet").
+  const newRow = /^(Engine|Usage)\s/;
+  const a = norm(oldOut).filter((l) => !gone.has(l)), b = norm(newOut).filter((l) => !newRow.test(l) && !added.has(l));
   const onlyOld = a.filter((l) => !b.includes(l)), onlyNew = b.filter((l) => !a.includes(l));
   const engineRows = norm(newOut).filter((l) => /^Engine\s/.test(l));
   check("6", "status-cmd prints the same lines apart from the new Engine row", onlyOld.length === 0 && onlyNew.length === 0 && engineRows.length > 0,
@@ -666,14 +688,22 @@ async function activityFlow(t: Trees) {
   try {
     m.install(OLD, ["claude"]);
     const now = Date.now();
+    // A row that a check names by its Tokyo date gets turns at a fixed Tokyo time on that date, never at
+    // "now − N h": run between 00:00 and ~00:30 JST, s2's now−2d−1h and now−2d−30min fell on the day before d2
+    // and the check found no row (48578217771). Tokyo has no DST, so +09:00 is exact; 12:00 on a day ≥ 1 back is
+    // always past, and in UTC it is the same calendar date (03:00), so rollout folders match too.
+    const tokyoDay = (ago: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo" }).format(now - ago * DAY);
+    const onDay = (ago: number, hhmm: string) => Date.parse(`${tokyoDay(ago)}T${hhmm}:00+09:00`);
     const usage = (o: number) => ({ input_tokens: 3, output_tokens: o, cache_creation_input_tokens: 7, cache_read_input_tokens: 11 });
     const turn = (s: string, ts: number, n: number) => [
       { type: "user", userType: "external", sessionId: s, uuid: `${s}-u${n}`, timestamp: new Date(ts).toISOString(), message: { role: "user", content: "Fix it" } },
       { type: "assistant", sessionId: s, requestId: `${s}-r${n}`, timestamp: new Date(ts + 1000).toISOString(), message: { id: `${s}-m${n}`, model: "claude-test-1", usage: usage(10 + n) } },
     ];
     // Hot days (today, 2 and 9 days ago) and days that freeze (60 and 100 days ago), all read on the first scan.
+    // Today's turns stay relative (no fixed hour today is always past); no check names today's row.
     for (const [s, ago] of [["s0", 0], ["s2", 2], ["s9", 9], ["s60", 60], ["s100", 100]] as const) {
-      sb.write(`~/.claude/projects/p/${s}.jsonl`, [...turn(s, now - ago * DAY - 3_600_000, 1), ...turn(s, now - ago * DAY - 1_800_000, 2)].map((l) => JSON.stringify(l)).join("\n") + "\n");
+      const [t1, t2] = ago === 0 ? [now - 3_600_000, now - 1_800_000] : [onDay(ago, "12:00"), onDay(ago, "12:30")];
+      sb.write(`~/.claude/projects/p/${s}.jsonl`, [...turn(s, t1, 1), ...turn(s, t2, 2)].map((l) => JSON.stringify(l)).join("\n") + "\n");
     }
     const codexThread = (created: number, id: string, turnId: string, total: number) => [
       { timestamp: new Date(created).toISOString(), type: "session_meta", payload: { id } },
@@ -682,7 +712,7 @@ async function activityFlow(t: Trees) {
       { timestamp: new Date(created + 2000).toISOString(), type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: total }, last_token_usage: { input_tokens: total, cached_input_tokens: 0, output_tokens: 0 } } } },
     ];
     mkdirSync(sb.codexHome, { recursive: true });
-    sb.codexRollout("019abcde-0000-7000-8000-00000000c0de", codexThread(now - DAY, "019abcde-0000-7000-8000-00000000c0de", "turn-plain", 70), new Date(now - DAY));
+    sb.codexRollout("019abcde-0000-7000-8000-00000000c0de", codexThread(onDay(1, "12:00"), "019abcde-0000-7000-8000-00000000c0de", "turn-plain", 70), new Date(onDay(1, "12:00")));
 
     const r1 = await m.slash(OLD, m.claudeRoot(OLD), "reset");
     const days0 = sb.file("activity-days.json");
@@ -692,11 +722,12 @@ async function activityFlow(t: Trees) {
     // the way such a 2.5.4 wrote it; the rollout now sits on disk, readable by the new engine.
     const st = days0.json();
     const thId = "019abcde-0000-7000-8000-000000000400";
-    const thDay = new Intl.DateTimeFormat("en-CA", { timeZone: st.tz }).format(now - 3 * DAY);
+    const thAt = onDay(3, "12:00");
+    const thDay = new Intl.DateTimeFormat("en-CA", { timeZone: st.tz }).format(thAt);
     st.days.push({ d: thDay, a: "codex", s: 1, t: 1, b: Buffer.alloc(36).toString("base64"), u: { "gpt-5": { i: 500, o: 0, cw: 0, cr: 0 } }, k: [h12(`cx:th:${thId}`), h12("cx:t:turn-th")], ss: [h12(thId)], ko: {} });
     sb.write("activity-days.json", JSON.stringify(st));
-    const zst = (zlib as unknown as { zstdCompressSync: (b: Buffer) => Buffer }).zstdCompressSync(Buffer.from(codexThread(now - 3 * DAY, thId, "turn-th", 500).map((l) => JSON.stringify(l)).join("\n") + "\n"));
-    const d3 = new Date(now - 3 * DAY).toISOString();
+    const zst = (zlib as unknown as { zstdCompressSync: (b: Buffer) => Buffer }).zstdCompressSync(Buffer.from(codexThread(thAt, thId, "turn-th", 500).map((l) => JSON.stringify(l)).join("\n") + "\n"));
+    const d3 = new Date(thAt).toISOString();
     sb.write(`${sb.codexHome}/sessions/${d3.slice(0, 4)}/${d3.slice(5, 7)}/${d3.slice(8, 10)}/rollout-${d3.slice(0, 19).replace(/:/g, "-")}-${thId}.jsonl.zst`, zst);
 
     const beforeText = sb.file("activity-days.json").text;
@@ -724,7 +755,11 @@ async function activityFlow(t: Trees) {
     const thRow = after.days.find((r: any) => r.d === thDay && r.a === "codex");
     check("4", "D4: the cx:th row is kept and its rollout adds no tokens", thRow?.u?.["gpt-5"]?.i === 500 && thRow?.k?.includes(h12(`cx:th:${thId}`)), thRow ? { u: thRow.u, k: thRow.k?.length } : "row missing");
     const cursorAfter = sb.file("activity-cursor.json").json();
-    const keptCursor = Object.entries(cursorBefore).every(([p, v]) => JSON.stringify(cursorAfter[p]) === JSON.stringify(v));
+    // Kept field for field; the new engine may add `inoExact` (NOM-353), and then it is that file's exact id.
+    const keptCursor = Object.entries(cursorBefore).every(([p, v]) => {
+      const { inoExact, ...rest } = cursorAfter[p] ?? {};
+      return JSON.stringify(rest) === JSON.stringify(v) && (inoExact === undefined || inoExact === statSync(p, { bigint: true }).ino.toString());
+    });
     check("4", "2.5.4's cursor entries are kept as they were", keptCursor, { before: Object.keys(cursorBefore).length, after: Object.keys(cursorAfter).length });
     const full = sb.relay.find("POST /v1/cc/full").at(-1);
     const summary = full ? await sb.phone.open(full.json.blob) : null;
@@ -732,10 +767,10 @@ async function activityFlow(t: Trees) {
       summary ? { tz: summary.tz, days: summary.days.length, v: full!.headers["x-cc-version"] } : "no upload");
     // New work after the update counts exactly once: one more turn on a hot day (2 days ago).
     const s2 = sb.path("~/.claude/projects/p/s2.jsonl");
-    writeFileSync(s2, readFileSync(s2, "utf8") + turn("s2", now - 2 * DAY - 600_000, 3).map((l) => JSON.stringify(l)).join("\n") + "\n");
+    writeFileSync(s2, readFileSync(s2, "utf8") + turn("s2", onDay(2, "12:45"), 3).map((l) => JSON.stringify(l)).join("\n") + "\n");
     const r3 = await m.slash(V, m.claudeRoot(V), "reset");
     const again = JSON.parse(sb.file("activity-days.json").text);
-    const d2 = new Intl.DateTimeFormat("en-CA", { timeZone: before.tz }).format(now - 2 * DAY);
+    const d2 = new Intl.DateTimeFormat("en-CA", { timeZone: before.tz }).format(onDay(2, "12:00"));
     const changedRows = again.days.filter((r: any) => sum(r) !== sum(amap.get(key(r)) ?? {})).map((r: any) => ({ row: key(r), t: `${(amap.get(key(r)) as any)?.t}→${r.t}`, u: r.u }));
     const row2 = again.days.find((r: any) => r.d === d2 && r.a === "claude");
     const was2 = amap.get(`${d2}|claude`) as any;

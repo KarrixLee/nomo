@@ -7,10 +7,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { basename } from "node:path";
-import { PLUGIN, rustBinary, type Sandbox } from "../../harness";
+import { PLUGIN, REPO, rustBinary, type Sandbox } from "../../harness";
 
 export const RUN_SH = join(PLUGIN, "scripts", "run.sh");
 export const HOOK_SHIM = join(PLUGIN, "scripts", "hook-shim.sh");
+/** Claude Code's hook launcher on macOS and Linux (NOM-333), shipped as bin/nomo-hook. */
+export const LAUNCHER = join(REPO, "engine", "nomo-hook.sh");
 /** NOMO_SHIM_REV from run.sh (the stamp's first field). */
 export const SHIM_REV = /^NOMO_SHIM_REV=(\d+)$/m.exec(readFileSync(RUN_SH, "utf8"))![1]!;
 
@@ -63,4 +65,14 @@ export function recorder(sb: Sandbox, dir: string, name: string, body = "exit 0"
 /** Run a host manifest/command string the way the host does (`/bin/sh -c`). */
 export function shell(sb: Sandbox, command: string, opts: Parameters<Sandbox["exec"]>[1] = {}) {
   return sb.exec(["/bin/sh", "-c", command], opts);
+}
+
+/** A plugin root at `dir` (absolute or `~/…`) that holds only Claude Code's launcher, bin/nomo-hook: its engine
+ *  and run.sh are gone. Since NOM-333 that is how a stale root reaches our code at all: Claude Code spawns the
+ *  launcher itself (exec form), so a root deleted whole fails to start in Claude Code and runs nothing of ours.
+ *  Returns the absolute root. */
+export function launcherOnly(sb: Sandbox, dir: string): string {
+  const root = sb.path(dir);
+  sb.write(join(root, "bin", "nomo-hook"), readFileSync(LAUNCHER), { mode: 0o755 });
+  return root;
 }

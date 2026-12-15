@@ -19,7 +19,7 @@ function commandLines(): [string, string][] {
 
 spec("BS-AG-33", "every command and skill block reaches the right entry and argv through the shim, and fails loudly without one", async (sb) => {
   const gone = join(sb.root, "deleted", "nomo", "2.5.2");
-  const live = standinRoot(sb, "~/.claude/plugins/cache/nomo/nomo-cc/2.5.4", ["cc-permission", "codex-permission", "status-cmd", "pair", "reset", "unpair"]);
+  const live = standinRoot(sb, "~/.claude/plugins/cache/nomo/nomo-cc/2.5.4", ["cc-permission", "codex-permission", "status-cmd", "pair", "reset", "unpair", "usage"]);
   sb.write("hook-shim.stamp", `${SHIM_REV} ${live}\n`);
   const lines = commandLines();
   const concrete = (line: string) => line.replaceAll("<on|off|status>", "off").replaceAll("<ROOT>", gone);
@@ -42,6 +42,7 @@ spec("BS-AG-33", "every command and skill block reaches the right entry and argv
     ["commands/reset.md", "reset", []],
     ["commands/status.md", "status-cmd", ["claude"]],
     ["commands/unpair.md", "unpair", []],
+    ["commands/usage.md", "usage", ["off"]],
     ["codex-skills/nomo-approvals/SKILL.md", "codex-permission", ["off"]],
     ["codex-skills/nomo-pair/SKILL.md", "pair", []],
     ["codex-skills/nomo-pair/SKILL.md", "pair", ["--show-code"]],
@@ -50,6 +51,7 @@ spec("BS-AG-33", "every command and skill block reaches the right entry and argv
     ["codex-skills/nomo-reset/SKILL.md", "reset", []],
     ["codex-skills/nomo-status/SKILL.md", "status-cmd", ["codex"]],
     ["codex-skills/nomo-unpair/SKILL.md", "unpair", []],
+    ["codex-skills/nomo-usage/SKILL.md", "usage", ["off"]],
   ]);
 
   rmSync(sb.path("hook-shim.sh"));

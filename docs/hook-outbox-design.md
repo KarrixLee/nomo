@@ -405,6 +405,28 @@ The courier also:
 | Codex `notify` backstop | unchanged: Codex does not wait for it | n/a |
 | Plan full-text upload (`postFullText`) | unchanged in v1: rare (a cut Codex plan); still awaited by the hook | yes, only on that event |
 | Pairing flush, `reset`, `unpair` | unchanged: user commands, not hooks | n/a |
+| A hold's withdraw after a terminal answer (`local-answer`, 2.5.8) | a resolve frame first, then the hook waits up to 300 ms for the courier to claim it (see below) | no |
+
+**Resolve frames (2.5.8, `engine/src/outbox/resolve.rs`).** Claude Code on Windows kills the permission hook right
+after a terminal No, before its own `POST /v1/cc/decision/resolve` lands. So the first thing a hold does on a
+terminal answer is write `{"v":2,"kind":"resolve","requestId","pairingId","version","writtenAt"}` into `outbox/`
+(same name, mode and atomic write as a frame). The courier claims it by deleting it and sends the hook's own
+resolve (its version, the pairing's auth) on the warm connection, tracing `outbox-resolve`; `outbox-stats` counts
+them as `resolves`. The hook gives a live, resolve-capable helper up to 300 ms, looking every 15 ms, then takes the
+file back (deletes it) if it is still there and resolves directly; a file already gone is the courier's (`withdraw` `skipped:
+"courier"`). Deleting is the claim on both sides, so one resolve goes out in the normal case: two at once could both find
+the worker's record pending and push the phone twice. `v` 2 keeps a courier that predates it from touching the
+file. With no helper the hook takes the frame back at once (a `no-helper` fallback line). A failed courier
+resolve is not retried: a killed hook's `.hold` marker sends the helper's hold prune after it, and the worker's
+30 s poll-liveness expiry is the last net. A resolve frame older than 30 s goes unsent (`expired`). A frame the
+courier will not send (unpaired, another pairing) is never deleted while its hook may still take it back (10 s,
+past the longest grace), so to the hook "gone" always means "sent"; the teardown's drop-all skips them too. At
+most 8 resolves are on their way at once. The hold prune asks the courier first: it leaves the marker of a card
+the courier is resolving for the next sweep, and clears the marker of one the worker answered for the courier
+in the last minute without a second POST. "One resolve" holds in the normal case: on a file system without
+POSIX delete (a Windows scanner holding the file), the hook cannot tell a claim from a lock and resolves too,
+which the worker absorbs. **Any change to a resolve frame's fields needs a new `v` or `kind`**: a courier
+leaves a format it does not know alone, which is what lets the hook read "gone" as "sent".
 
 Side effect: Cursor, Devin and Antigravity gain the `updatePending` debt and gone-strike handling they lack today, because they now go through `deliverHookFrame`.
 

@@ -15,6 +15,9 @@ async function startLan(sb: Sandbox, keyed = true): Promise<number> {
 }
 
 const nonce = () => crypto.b64url(crypto.randomBytes(16));
+// Windows opens the LAN socket only once the pairing is keyed (NOM-347): binding it is what shows the firewall
+// dialog, which must come with the pairing, never for a free or unfinished one.
+const WINDOWS = process.platform === "win32";
 /** The traced reject reasons, from the listener's first served request on (startLan's readiness pings
  *  may be refused as `unpaired` before the first sweep keys the listener). */
 function lanRejects(sb: Sandbox): string[] {
@@ -142,11 +145,19 @@ spec("BS-TR-32", "freshness (−120 s / +30 s) and the outer-nonce replay set; a
 spec("BS-TR-33", "with any free-mode marker (even an expired one), or no completed pairing, every LAN request is 400", { entries: ["cc-watchdog"] }, async (sb) => {
   // Paired, but a free-mode marker long past its 15 min send TTL still keeps the listener keyed off.
   sb.write("free-mode", String(Date.now() - 3_600_000));
-  await startLan(sb, false);
-  for (const op of ["ping", "frames", "bogus"]) expect((await sb.phone.lan(op, { sinceSeq: 0, waitMs: 0 })).status).toBe(400);
-  expect(lanRejects(sb)).toEqual(["unpaired", "unpaired", "unpaired"]);
+  if (WINDOWS) {
+    // Windows: no socket at all for a free pairing, so no firewall dialog for a feature it cannot use.
+    await sb.helper.start({ env: lanOnly });
+    await Bun.sleep(1500); // ~15 sweeps at NOMO_POLL_MS=100
+    expect(sb.file("lan.json").exists).toBe(false);
+    expect(sb.trace("lan")).toEqual([]);
+  } else {
+    await startLan(sb, false);
+    for (const op of ["ping", "frames", "bogus"]) expect((await sb.phone.lan(op, { sinceSeq: 0, waitMs: 0 })).status).toBe(400);
+    expect(lanRejects(sb)).toEqual(["unpaired", "unpaired", "unpaired"]);
+  }
   unlinkSync(sb.path("free-mode"));
-  await sb.waitFor(async () => (await sb.phone.lan("ping")).status === 200, { what: "the listener to key on once free-mode is gone" });
+  await sb.lanReady(); // Windows: the socket opens now, in the sweep that first sees a key
 
   // Mid-pairing (a pending config.json): the helper keeps running for the claim, with no key.
   sb.write("config.json", {

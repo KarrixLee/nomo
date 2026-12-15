@@ -16,12 +16,13 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
 
 use super::js::js_eq;
-use super::scan::{Cursor, CursorEntry, Scan};
+use super::scan::{Cursor, CursorEntry, Ino, Scan};
 use super::sqlite::{ScanDb, SqlValue};
 use super::{Agent, Event, Kind, Tokens};
+use crate::base::fsx;
 use crate::base::json::js_number_text;
 use crate::base::jsstr::{is_js_whitespace, js_trim};
 
@@ -380,7 +381,7 @@ pub fn generation<'u, S: std::hash::BuildHasher>(
 pub const AG_APPS: [&str; 3] = ["antigravity", "antigravity-cli", "antigravity-ide"];
 
 /// `^<lowercase uuid>\.db$` → the uuid.
-fn conversation_uuid(name: &str) -> Option<&str> {
+pub(crate) fn conversation_uuid(name: &str) -> Option<&str> {
     let id = name.strip_suffix(".db")?;
     let shape = id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| match i {
@@ -394,11 +395,27 @@ fn conversation_uuid(name: &str) -> Option<&str> {
     clippy::cast_precision_loss,
     reason = "deliberate: Node's stat numbers are doubles (`mtimeMs = sec * 1e3 + nsec / 1e6`)"
 )]
+#[cfg(unix)]
 fn stat_numbers(m: &std::fs::Metadata) -> (f64, f64) {
+    use std::os::unix::fs::MetadataExt as _;
     (
         m.len() as f64,
         m.mtime() as f64 * 1000.0 + m.mtime_nsec() as f64 / 1e6,
     )
+}
+
+#[cfg(windows)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "deliberate: Node's stat numbers are doubles"
+)]
+fn stat_numbers(m: &std::fs::Metadata) -> (f64, f64) {
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+    (m.len() as f64, mtime)
 }
 
 /// `readAntigravity`: every conversation db of every surface under `gemini` (`~/.gemini`). An unchanged
@@ -427,7 +444,7 @@ pub fn read_antigravity(gemini: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) 
 }
 
 fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
-    let Ok(st) = std::fs::metadata(path) else {
+    let Ok((st, ino)) = fsx::metadata_and_inode(Path::new(path)) else {
         return;
     };
     let (size, mtime) = stat_numbers(&st);
@@ -447,15 +464,10 @@ fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
         return;
     };
     if read_db(&db, uuid, scan).is_ok() {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "deliberate: the cursor's ino is a JavaScript number"
-        )]
-        let ino = st.ino() as f64;
         cursor.insert(
             path.to_owned(),
             CursorEntry {
-                ino,
+                ino: Ino::Exact(ino),
                 offset: 0.0,
                 cx: None,
                 fp: Some(fp),

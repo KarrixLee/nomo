@@ -16,15 +16,25 @@ mod linux;
 mod macos;
 #[cfg(target_os = "macos")]
 pub mod macos_argv;
+#[cfg(windows)]
+mod windows;
+#[cfg(any(windows, test))]
+mod windows_cmdline;
+#[cfg(windows)]
+pub(crate) mod windows_direct;
+#[cfg(windows)]
+pub(crate) use windows_direct::own_token_elevated;
 
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
+#[cfg(windows)]
+use windows as platform;
 
 use std::path::PathBuf;
 
-use super::clock::UnixSeconds;
+use super::clock::{Clock, UnixMillis, UnixSeconds};
 use super::jsstr::js_trim;
 
 /// A process id. Distinct from every other integer in the engine.
@@ -61,26 +71,49 @@ pub struct TtyDev(pub i64);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {
     pub pid: Pid,
-    /// The parent; `Pid(0)` when there is none (launchd/init), as `ps -o ppid=` prints it.
+    /// The parent; `Pid(0)` when there is none (launchd/init), as `ps -o ppid=` prints it. Windows: the pid
+    /// the kernel names, which a dead parent leaves behind and Windows reuses; [`ancestors`] and
+    /// [`ParentAtStart`] check it against start times.
     pub ppid: Pid,
     /// The controlling terminal, `None` when there is none (`ps` prints `??` on macOS, `?` on Linux).
     pub tty: Option<TtyDev>,
     /// Start time, whole seconds since the epoch (replaces parsing `ps -o lstart=` text; plan 3.8).
     pub started_at: Option<UnixSeconds>,
-    /// The real user id (`ps -o ruid=`).
+    /// The real user id (`ps -o ruid=`). Windows has no numeric uid: [`THIS_USER`] or another value.
     pub uid: u32,
-    /// The effective user id: what decides whether the kernel shows us its argv.
+    /// The effective user id: what decides whether the kernel shows us its argv. Windows: as `uid`.
     pub euid: u32,
     /// A zombie: exited, not yet reaped. Still "alive" to `kill(pid, 0)`, but it has no command line.
     pub zombie: bool,
 }
+
+/// [`Proc::uid`] and [`Proc::euid`] on Windows for a process whose owner (its token's SID) is this process's
+/// owner; any other value is another user, or an owner that could not be read. Windows names users by SID,
+/// so "the same user as us?" is the one question the number answers there.
+#[cfg(windows)]
+pub const THIS_USER: u32 = 0;
 
 /// The facts for `pid`, or `None` when no such process exists (or it vanished while being read).
 pub fn process(pid: Pid) -> Option<Proc> {
     platform::process(pid)
 }
 
-/// Every process the kernel lists, read one by one; a process that exits mid-scan is simply absent.
+/// How long ago this process started, in ms: the kernel's start time against the real clock (never the
+/// `NOMO_TEST_NOW_MS` seam, the kernel's clock is real). For start-up traces only (one read per call). The
+/// start time is whole seconds, so this reads up to 1 s high. `None` when the start time cannot be read.
+pub fn this_process_age_ms() -> Option<u64> {
+    let started = process(Pid::current())?.started_at?;
+    Some(age_ms(started, Clock::real().now()))
+}
+
+/// `now - started` in ms, 0 when the clock reads before the start (a clock step back).
+fn age_ms(started: UnixSeconds, now: UnixMillis) -> u64 {
+    u64::try_from(now.0.saturating_sub(started.0.saturating_mul(1000))).unwrap_or(0)
+}
+
+/// Every process the kernel lists, read one by one; a process that exits mid-scan is simply absent. Unix only:
+/// nothing in the engine asks it, and on Windows it would open every process (AV audit item 1).
+#[cfg(unix)]
 pub fn all_processes() -> Vec<Proc> {
     platform::all_processes()
 }
@@ -88,6 +121,7 @@ pub fn all_processes() -> Vec<Proc> {
 /// `kill(pid, 0)`: the process exists, whoever owns it (EPERM counts as alive) and even as a zombie. The
 /// signal-0 probe itself, not a facts read: the sweep asks this for every record every cycle, and a
 /// `KERN_PROC_PID` read costs ~12 µs on macOS where the probe is a bare syscall (NOM-246).
+#[cfg(unix)]
 pub fn alive(pid: Pid) -> bool {
     let Some(target) = i32::try_from(pid.0)
         .ok()
@@ -101,19 +135,134 @@ pub fn alive(pid: Pid) -> bool {
     }
 }
 
+/// [`alive`] on Windows: the pid is in the kernel's process table, whoever owns it. "Unknown" (the table
+/// could not be read) reads as alive, so nothing is reaped, taken over or replaced on a guess (a live
+/// session's record, a held lock, a running helper).
+#[cfg(windows)]
+pub fn alive(pid: Pid) -> bool {
+    platform::alive(pid)
+}
+
+/// This process's parent, as `process.ppid` (Unix: `getppid(2)`).
+#[cfg(unix)]
+pub fn parent_of_this_process() -> Pid {
+    Pid(std::os::unix::process::parent_id())
+}
+
+/// [`parent_of_this_process`] on Windows: the parent pid the kernel names, read directly. Unchecked against start
+/// times (that costs a second read on every hook): a hook's parent is the agent waiting
+/// for it to exit, so it is alive and its pid not reused. A check that outlives that moment pins the
+/// parent with [`ParentAtStart`].
+#[cfg(windows)]
+pub fn parent_of_this_process() -> Pid {
+    platform::parent_pid(Pid::current()).unwrap_or(Pid(0))
+}
+
+/// This process's parent as it was first read, for "has the process that started us gone away?" (an
+/// approval hold whose agent gives up by killing our parent, or by ending the hook it `exec`ed).
+///
+/// Unix: an orphan is re-parented (to init or a subreaper), so the parent pid changes. Windows leaves the
+/// dead parent's pid on the child and hands that pid to the next process, so the parent is pinned by its
+/// pid AND its start time: gone once that pid no longer runs a process that started then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentAtStart {
+    pid: Pid,
+    /// Windows: the parent's start time; `None` when there was no parent that could be pinned (gone
+    /// before we read it, or its start time unreadable), which never reads as gone, as an orphan's
+    /// re-parented pid never changes again on Unix.
+    #[cfg(windows)]
+    started_at: Option<UnixSeconds>,
+}
+
+impl ParentAtStart {
+    /// Read the parent now.
+    #[cfg(unix)]
+    pub fn read() -> Self {
+        Self {
+            pid: parent_of_this_process(),
+        }
+    }
+
+    /// Read the parent now: the snapshot's parent pid, kept only when it started no later than we did.
+    #[cfg(windows)]
+    pub fn read() -> Self {
+        let parent = platform::verified_parent(Pid::current());
+        Self {
+            pid: parent.map_or(Pid(0), |(pid, _)| pid),
+            started_at: parent.map(|(_, started)| started),
+        }
+    }
+
+    /// The parent has gone away since [`ParentAtStart::read`].
+    #[cfg(unix)]
+    pub fn gone(&self) -> bool {
+        parent_of_this_process() != self.pid
+    }
+
+    /// The parent has gone away since [`ParentAtStart::read`]: its pid no longer runs a process that
+    /// started when it did. A pid that refuses to be read has no start time to match, so it is gone: a SYSTEM
+    /// process that took a dead parent's pid never keeps a hold open.
+    #[cfg(windows)]
+    pub fn gone(&self) -> bool {
+        self.started_at
+            .is_some_and(|started| !platform::still_running(self.pid, started))
+    }
+}
+
 /// The command line exactly as `ps -o args= -p <pid>` prints it, trimmed (`pidCommand`): argv joined by
 /// single spaces, control characters escaped the way `ps` escapes them. `None` when the process is gone
 /// or its arguments are unreadable.
 pub fn command_line(pid: Pid) -> Option<String> {
-    platform::command_line(pid)
-        .map(|s| js_trim(&s).to_owned())
+    trimmed(platform::command_line(pid))
+}
+
+/// A command line as [`command_line`] hands it out: trimmed, `None` when nothing is left.
+fn trimmed(line: Option<String>) -> Option<String> {
+    line.map(|s| js_trim(&s).to_owned())
         .filter(|s| !s.is_empty())
+}
+
+/// [`process`], then [`command_line`] when `read_command` accepts the facts (`None` when it does not). The
+/// helper check every hook makes (`helper::ownership::holder`). Two plain calls on Unix; Windows reads both
+/// from ONE open of the process (NOM-349, NOM-374).
+pub fn process_and_command_line(
+    pid: Pid,
+    read_command: impl FnOnce(&Proc) -> bool,
+) -> Option<(Proc, Option<String>)> {
+    #[cfg(unix)]
+    {
+        let facts = process(pid)?;
+        let command = read_command(&facts).then(|| command_line(pid)).flatten();
+        Some((facts, command))
+    }
+    #[cfg(windows)]
+    {
+        let (facts, command) = platform::process_and_command_line(pid)?;
+        let command = read_command(&facts).then(|| trimmed(command)).flatten();
+        Some((facts, command))
+    }
 }
 
 /// The command line of every process (`ps -axo pid=,args=` in one pass), for whole-table matchers such
 /// as the Codex locate. Untrimmed, as the table prints it.
 pub fn all_command_lines() -> Vec<(Pid, String)> {
     platform::all_command_lines()
+}
+
+/// The start time and program file of each of this user's processes whose program's file name `named` accepts
+/// (the start for [`terminate_started`]), from one pass
+/// over the process list that opens only the processes so named. Windows only: setup's uninstall stops what runs
+/// from the install folder before it deletes the files.
+#[cfg(windows)]
+pub fn exe_paths(named: impl Fn(&str) -> bool) -> Vec<(Pid, Option<UnixSeconds>, PathBuf)> {
+    platform::exe_paths(named)
+}
+
+/// The program file of one of this user's processes, read from that process alone. Windows only: Nomo Desktop
+/// asks it of the helper (`desktop::keeper`).
+#[cfg(windows)]
+pub fn exe_path(pid: Pid) -> Option<PathBuf> {
+    platform::exe_path(pid)
 }
 
 /// [`all_command_lines`] restricted to the processes with a controlling terminal ([`Proc::tty`] set), for
@@ -124,7 +273,8 @@ pub fn terminal_command_lines() -> Vec<(Pid, String)> {
     platform::terminal_command_lines()
 }
 
-/// The working directory, `None` when unreadable (another user's process, or gone).
+/// The working directory, `None` when unreadable (another user's process, or gone). Always `None` on Windows,
+/// where it lives only in the other process's memory, which Nomo never reads.
 pub fn cwd(pid: Pid) -> Option<PathBuf> {
     platform::cwd(pid)
 }
@@ -142,6 +292,7 @@ pub fn tty_name(dev: TtyDev) -> Option<String> {
 
 /// Send SIGTERM to `pid` (`kill(2)`); true when it was delivered. Used on the eviction of an outranked
 /// helper. Never pid 0 or 1 (a process group, init).
+#[cfg(unix)]
 pub fn terminate(pid: Pid) -> bool {
     let Some(target) = i32::try_from(pid.0)
         .ok()
@@ -151,6 +302,30 @@ pub fn terminate(pid: Pid) -> bool {
         return false;
     };
     rustix::process::kill_process(target, rustix::process::Signal::TERM).is_ok()
+}
+
+/// [`terminate`] on Windows: a HARD stop (`TerminateProcess`, in-process), true when it was carried out. Windows has no
+/// SIGTERM, so the process gets no shutdown of its own: a caller that can ask it to stop first does, and
+/// calls this only as the fallback after a grace period (NOM-328 builds the asking for the helper). Never
+/// the idle or System process.
+#[cfg(windows)]
+pub fn terminate(pid: Pid) -> bool {
+    platform::terminate(pid)
+}
+
+/// [`terminate`], only while `pid` still runs the process that started at `started` (never one that got the
+/// pid since). Windows checks the start on the very handle the stop goes through, so nothing can take the pid
+/// in between; Unix checks it right before `kill(2)`.
+// ponytail: Unix keeps a check-then-signal gap of microseconds; a pidfd (Linux only) would close it.
+pub fn terminate_started(pid: Pid, started: UnixSeconds) -> bool {
+    #[cfg(windows)]
+    {
+        platform::terminate_started(pid, started)
+    }
+    #[cfg(unix)]
+    {
+        process(pid).and_then(|p| p.started_at) == Some(started) && terminate(pid)
+    }
 }
 
 /// The redaction mark a redacted command-line token becomes (`REDACTED`).
@@ -261,7 +436,16 @@ pub fn redact_command_line(command: &str) -> String {
 pub const ANCESTOR_DEPTH: usize = 12;
 
 /// The ancestor chain of `pid` (parent, grandparent, …), at most `max_depth` hops, stopping at pid ≤ 1,
+/// at a cycle or at a process that cannot be read (`pidAncestors`). Windows also stops at a parent that
+/// started after its child: a dead parent's pid that Windows gave to another process.
+#[cfg(windows)]
+pub fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
+    platform::ancestors(pid, max_depth)
+}
+
+/// The ancestor chain of `pid` (parent, grandparent, …), at most `max_depth` hops, stopping at pid ≤ 1,
 /// at a cycle or at a process that cannot be read (`pidAncestors`).
+#[cfg(unix)]
 pub fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
     let mut chain = Vec::new();
     let mut cur = pid;
@@ -275,6 +459,31 @@ pub fn ancestors(pid: Pid, max_depth: usize) -> Vec<Pid> {
         cur = parent;
     }
     chain
+}
+
+/// [`ancestors`] of `pid`, each with its [`command_line`] (`pidAncestors` + `pidCommand`): who invoked a
+/// hook. One call so Windows reads each hop once, its command line with its facts.
+#[cfg(windows)]
+pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
+    platform::ancestor_commands(pid, max_depth)
+        .into_iter()
+        .map(|(p, line)| {
+            let line = line
+                .map(|s| js_trim(&s).to_owned())
+                .filter(|s| !s.is_empty());
+            (p, line)
+        })
+        .collect()
+}
+
+/// [`ancestors`] of `pid`, each with its [`command_line`] (`pidAncestors` + `pidCommand`): who invoked a
+/// hook. One call so Windows reads each hop once, its command line with its facts.
+#[cfg(unix)]
+pub fn ancestor_commands(pid: Pid, max_depth: usize) -> Vec<(Pid, Option<String>)> {
+    ancestors(pid, max_depth)
+        .into_iter()
+        .map(|p| (p, command_line(p)))
+        .collect()
 }
 
 /// A REAL controlling terminal name: non-empty and not one of the "no tty" spellings `ps` uses
@@ -379,6 +588,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn process_age_is_now_minus_the_start_never_negative() {
+        let started = UnixSeconds(1_800_000_000);
+        assert_eq!(age_ms(started, UnixMillis(1_800_000_028_250)), 28_250);
+        assert_eq!(age_ms(started, UnixMillis(1_800_000_000_000)), 0);
+        assert_eq!(age_ms(started, UnixMillis(1_799_999_999_000)), 0);
+        // This test process started moments ago (well under an hour, whatever the runner).
+        assert!(this_process_age_ms().is_some_and(|ms| ms < 3_600_000));
+    }
+
+    #[cfg(unix)] // Windows: procs/windows.rs `this_process_and_its_parent`
+    #[test]
     fn this_process_and_its_parent() {
         let me = process(Pid::current()).expect("own process readable");
         assert_eq!(me.pid, Pid::current());
@@ -398,6 +618,7 @@ mod tests {
         assert!(!alive(Pid(0)));
     }
 
+    #[cfg(unix)] // Windows: procs/windows.rs `a_parent_chain_then_a_dead_parent` (no open files there)
     #[test]
     fn cwd_and_open_files_from_the_kernel() {
         let dir = crate::base::fsx::testdir::TestDir::new("procs");

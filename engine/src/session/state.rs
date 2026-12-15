@@ -890,6 +890,7 @@ pub fn compute_session_state<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::base::fsx::testdir::TestDir;
     use crate::base::json::{parse_object, to_js_json};
     use crate::crypto::vectors::{rows, str_at};
@@ -1018,6 +1019,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // Windows: the vectors are written with Unix paths, not built yet
     #[test]
     fn plaintext_vectors() {
         for r in rows("ledger-session-state-plaintext.json") {

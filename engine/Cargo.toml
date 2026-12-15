@@ -1,6 +1,6 @@
 [package]
 name = "nomo"
-version = "2.5.6"
+version = "2.5.8"
 edition = "2024"
 publish = false
 description = "The Nomo plugin engine: every hook, the helper and the commands, in one binary."
@@ -11,6 +11,17 @@ build = "build.rs"
 [[bin]]
 name = "nomo"
 path = "src/main.rs"
+# main.rs is the dispatch alone and holds no tests (they live in the library). Without its empty test exe, the
+# Windows linker no longer warns LNK4199 there: build.rs's `/DELAYLOAD` args reach that exe too, and it
+# imports neither DLL. The integration tests still build and run the binary itself.
+test = false
+
+# Nomo Desktop, the companion program (NOM-338): keeps the helper running while paired, and carries the menu
+# bar / tray icon (NOM-337). Its own binary so that `nomo`, which every hook starts, never links a UI
+# framework (tests/startup_libraries.rs); fat LTO keeps only what each binary calls.
+[[bin]]
+name = "nomo-desktop"
+path = "src/bin/nomo-desktop/main.rs"
 
 # Every dependency is justified here (RUST-STYLE.md section 6, plan section 3.4). Default features are
 # off wherever a crate has them, so nothing is compiled in that the engine does not call. A new crate
@@ -110,22 +121,9 @@ tokio = { version = "1", default-features = false, features = ["rt", "time", "si
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server", "http1"] }
 http-body-util = { version = "0.1", default-features = false }
-# The LAN host hint lists this computer's interface addresses (`os.networkInterfaces()` today):
-# `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. nix-rust's
-# safe wrapper, because it is the one that hands back each entry's `ifa_flags`: libuv (and Bun's node:os)
-# list only interfaces that are UP and RUNNING and call an entry `internal` by IFF_LOOPBACK, and the hint
-# must advertise exactly that set (D90; `if-addrs` exposes no flags and listed the runner's down docker0).
-# `net` only (it pulls `memoffset`; bitflags, cfg-if, libc and cfg_aliases are already in the tree).
-nix = { version = "=0.32.0", default-features = false, features = ["net"] }
 # WHATWG URL parsing for one card field (M4): a WebFetch summary is `new URL(url).host`, which lowercases,
 # punycodes and drops a default port. Already in the tree under reqwest; named directly, it adds no crate.
 url = { version = "2", default-features = false, features = ["std"] }
-# The approval hold's signal FLAG (rust/hold-signal-gap): `signal_hook::flag::register` sets an AtomicBool
-# inside the signal handler itself, with no `unsafe` in our code. Tokio's signal stream only reports a
-# signal once its driver runs, and the stretch between the hold's stdin read and its first card POST is
-# synchronous: a SIGTERM landing there was missed and the card went up anyway. signal-hook is the vetted
-# crate whose registry tokio already links (same author, same `signal-hook-registry`); no features.
-signal-hook = { version = "0.4", default-features = false }
 
 # Constants for opening state files safely (`O_NOFOLLOW`, `O_NONBLOCK`; base/fsx.rs) on every target, and on
 # macOS the one FFI call `sysctl(KERN_PROCARGS2)` in base/procs/macos_argv.rs: the engine's only `unsafe`
@@ -137,14 +135,6 @@ libc = { version = "0.2", default-features = false }
 # outside base/procs/macos_argv.rs; this 100-line crate (djc, MIT) wraps exactly that call, and its only
 # dependencies, `libc` and `cfg-if`, are already in the tree. A fork of `hostname` would cost ~1 ms a hook.
 hostname = { version = "=0.4.2", default-features = false }
-# The process calls the hook and helper make, without `unsafe` (RUST-STYLE section 4: the engine's only
-# `unsafe` is base/procs/macos_argv.rs): `kill(2)` to SIGTERM an outranked helper (instead of forking
-# `/bin/kill`), `setsid(2)` so the helper runs in its own session like Node's `detached: true`, and
-# `getuid`/`geteuid` for the state-dir and helper-identity checks. bytecodealliance's vetted syscall
-# layer; only `process`, no `std` default. Its libc backend on macOS reuses `libc`/`errno`/`bitflags`.
-# `fs` (M9, no extra crate): `access(2)` with `X_OK` for `pair wire-notify`'s shim check, exactly as
-# TypeScript's `fs.access(program, X_OK)` (the uid-aware answer, not a guess from the mode bits).
-rustix = { version = "=1.1.6", default-features = false, features = ["process", "fs"] }
 # The one SQLite (plan 3.4, D2): the agent databases the hooks read titles from (Cursor's state.vscdb,
 # Antigravity's conversation_summaries.db, Devin's sessions.db) and the activity scanner's readers.
 # `bundled` compiles SQLite in, so no system library (Linux) and no `PATH` lookup of a `sqlite3` binary.
@@ -165,7 +155,42 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash
 # Day buckets in the IANA zone pinned in activity-days.json (plan 3.4): reads the OS tz database
 # (`/usr/share/zoneinfo`, `TZ`, `/etc/localtime`), so no zone table in the binary; `tz-system` names the
 # computer's own zone like `Intl` does. Its one dependency is `jiff-core`.
-jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# `tzdb-bundle-platform` (NOM-319): Windows has no `/usr/share/zoneinfo`, so there (and only there) jiff
+# links its bundled copy of the tz database (`jiff-tzdb`, via `jiff-tzdb-platform`, both BurntSushi, MIT or
+# Unlicense). Its target gate is jiff's own (`cfg(any(windows, wasm))`), so macOS and Linux link nothing new.
+# On Windows `tz-system` reads the computer's zone through `windows-link` (Microsoft's raw-dylib linker shim,
+# MIT or Apache-2.0, no code of its own), with jiff's own mapping from Windows zone names to IANA names.
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+
+# Unix-only system calls (NOM-319): none of these has a Windows build, and every caller sits behind
+# `#[cfg(unix)]` (Windows paths that are not built yet say "not on Windows yet"; see base/fsx.rs, base/procs.rs).
+[target.'cfg(unix)'.dependencies]
+# The process calls the hook and helper make, without `unsafe` (RUST-STYLE section 4: the engine's only
+# `unsafe` is base/procs/macos_argv.rs): `kill(2)` to SIGTERM an outranked helper (instead of forking
+# `/bin/kill`), `setsid(2)` so the helper runs in its own session like Node's `detached: true`, and
+# `getuid`/`geteuid` for the state-dir and helper-identity checks. bytecodealliance's vetted syscall
+# layer; only `process`, no `std` default. Its libc backend on macOS reuses `libc`/`errno`/`bitflags`.
+# `fs` (M9, no extra crate): `access(2)` with `X_OK` for `pair wire-notify`'s shim check, exactly as
+# TypeScript's `fs.access(program, X_OK)` (the uid-aware answer, not a guess from the mode bits).
+# `termios` + `event` + `system` (NOM-340, no extra crate): `nomo setup`'s arrow-key picker puts the terminal in raw
+# mode and reads the window width (`tcgetattr`/`tcsetattr`/`tcgetwinsize`, what Node's `setRawMode` and
+# `stdout.columns` did), waits at most 50 ms for the rest of an escape sequence (`poll`), and names the system
+# (`uname`, what `os.type()`/`os.machine()` printed) when a copy has no engine for it. `std` (no extra crate) makes
+# rustix's fd types std's own, so `std::io::stdin()` is passed as is (no `unsafe` BorrowedFd).
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "process", "fs", "termios", "event", "system"] }
+# The LAN host hint lists this computer's interface addresses (`os.networkInterfaces()` today):
+# `getifaddrs(3)` needs `unsafe`, which the engine allows nowhere but base/procs/macos_argv.rs. nix-rust's
+# safe wrapper, because it is the one that hands back each entry's `ifa_flags`: libuv (and Bun's node:os)
+# list only interfaces that are UP and RUNNING and call an entry `internal` by IFF_LOOPBACK, and the hint
+# must advertise exactly that set (D90; `if-addrs` exposes no flags and listed the runner's down docker0).
+# `net` only (it pulls `memoffset`; bitflags, cfg-if, libc and cfg_aliases are already in the tree).
+nix = { version = "=0.32.0", default-features = false, features = ["net"] }
+# The approval hold's signal FLAG (rust/hold-signal-gap): `signal_hook::flag::register` sets an AtomicBool
+# inside the signal handler itself, with no `unsafe` in our code. Tokio's signal stream only reports a
+# signal once its driver runs, and the stretch between the hold's stdin read and its first card POST is
+# synchronous: a SIGTERM landing there was missed and the card went up anyway. signal-hook is the vetted
+# crate whose registry tokio already links (same author, same `signal-hook-registry`); no features.
+signal-hook = { version = "0.4", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Kernel process facts on macOS without `ps`/`lsof` (plan 3.8): the process list, `sysctl(KERN_PROC_PID)`
@@ -185,12 +210,122 @@ libproc = { version = "0.15", default-features = false }
 # included: +1.25 ms per hook (+3.3 ms in Low Power Mode) for a watcher only the helper runs.
 # Its one dependency, `kqueue-sys`, is the FFI declarations; `libc` and `bitflags` are already in the tree.
 kqueue = { version = "=1.2.1", default-features = false }
+# The two AppKit calls tray-icon leaves to its host: the accessory activation policy (no Dock icon) and the
+# app's run loop on the main thread (`NSApplication::run`). Both are safe in objc2-app-kit; tray-icon already
+# depends on both crates, so this adds features, not crates.
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+# NOM-398: the first-launch bubble under the status item, an `NSPopover` holding one label (`NSTextField` in an
+# `NSView`, through an `NSViewController`), shown only while the item's `NSWindow` is on screen; all safe calls
+# here too. `objc2-foundation` for its text and geometry.
+# tray-icon already links both crates and these features' foundation parts: features, not crates.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSPopover", "NSViewController", "NSTextField", "NSControl", "NSView", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation"] }
+# The doorbell thread's hop back to the main thread (the menu and icon live there): libdispatch's main queue,
+# part of libSystem (no framework). Safe `exec_async`; no blocks or Objective-C features.
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+# The menu bar glyphs are the approved template PNGs in src/bin/nomo-desktop/glyphs (include_bytes!), and
+# tray-icon wants raw RGBA. tray-icon already links this exact crate on macOS (it re-encodes the RGBA as a
+# PNG for NSImage), so naming it adds no crate and no feature; the PNG stays the one reviewable source.
+png = { version = "0.18", default-features = false }
+# Nomo Desktop's start at login (NOM-341, bin/nomo-desktop/app_service.rs): `SMAppService.mainApp`'s
+# register, unregister and status, so Login Items lists the app by its own name and no LaunchAgent plist exists
+# anywhere. Every SMAppService method is an `unsafe fn` in objc2-service-management; this crate (MIT, ~550
+# lines, reviewed in full for NOM-341, published from gethopp/smappservice-rs at the tagged commit) keeps
+# those calls inside itself, so ours stays `deny(unsafe_code)` (owner decision 2026-12-11: no third
+# exception to RUST-STYLE 4). No build script. objc2, objc2-foundation and thiserror are already in the tree;
+# new on macOS: objc2-service-management (madsmtm's generated bindings, Zlib OR Apache-2.0 OR MIT), which
+# links ServiceManagement.framework. Only the companion calls it; `nomo` never names it, so it is never linked
+# there (tests/startup_libraries.rs). Pinned EXACTLY: it holds the FFI.
+smappservice-rs = { version = "=0.1.3", default-features = false }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+# Nomo Desktop's menu bar / tray icon and menu (NOM-337 macOS, NOM-339 Windows), ONLY in the `nomo-desktop`
+# binary: `nomo` never names them, so they are never linked into it and no hook pays AppKit's start-up
+# (tests/startup_libraries.rs, the release workflow's otool check) or user32/shell32's on Windows
+# (tools/check-windows-imports.sh keeps those off nomo.exe). tray-icon + muda (re-exported as
+# `tray_icon::menu`) are the Tauri project's native status item / notification icon and NSMenu / HMENU
+# wrappers (MIT/Apache-2.0); no tao/winit, no webview. Their unsafe Objective-C and Win32 stays inside them. On
+# Windows they need no feature: they link the windows-sys 0.61 already in the tree, and tray-icon re-adds the
+# icon itself when Explorer restarts (`TaskbarCreated`). The prior-art measurement (NOM-337): +207 KB and
+# ~12 MB idle footprint with 0 CPU on macOS, for the companion only.
+tray-icon = { version = "0.28", default-features = false }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-# The folder doorbell everywhere but macOS (base/watch.rs): inotify, which is safe to use and reports file
-# writes inside a watched folder (no feature: always on there). notify, notify-types and walkdir/same-file;
+# The folder doorbell everywhere but macOS (base/watch.rs): inotify on Linux, which is safe to use and reports
+# file writes inside a watched folder (no feature: always on there). notify, notify-types and walkdir/same-file;
 # log is already in the tree. Never built for macOS, so it cannot bring CoreFoundation back there.
-notify = { version = "=8.2.2", default-features = false }
+# On Windows (NOM-343) its `ReadDirectoryChangesW` backend, whose overlapped-I/O FFI stays inside the crate
+# (ours stays `deny(unsafe_code)`); it links only the windows-sys 0.61 tokio/mio already link there, so the
+# Windows build gains notify, notify-types and walkdir/same-file (same-file and winapi-util are already in).
+# 9.0, not 8.x (NOM-348): 8.2.2's Windows thread waited with a 100 ms timeout forever (11.6 context
+# switches/s at idle against 1.8 without the watch); 9.0 waits INFINITE and is woken by its own actions and
+# completion routines (notify#1056/#1077). The bump adds one crate, xxhash-rust (BSL-1.0, no dependencies),
+# which only notify's poll backend uses; our code does not touch it.
+notify = { version = "=9.0.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Windows-only file facts (NOM-326), without `unsafe` in our code: the volume serial number and file index of
+# an open file or folder (`GetFileInformationByHandle`), the Windows counterpart of (st_dev, st_ino) for
+# `fsx::dir_id`, `fsx::FileIdentity` and the profile check of the state folder. std has them only behind the
+# unstable `windows_by_handle` feature, and `same-file` compares two files without handing the numbers out.
+# BurntSushi's crate (MIT or Unlicense), already in Cargo.lock under same-file/walkdir; its one dependency is
+# the windows-sys 0.61 that tokio/mio already link on Windows, so the Windows build gains this one small crate
+# and macOS and Linux link nothing new.
+winapi-util = { version = "0.1.11", default-features = false }
+
+# Nomo Desktop's start at sign-in (NOM-328, bin/nomo-desktop/run_key.rs): the `Run` value under HKCU, written
+# in-process. Not `reg.exe`: a console child that writes a Run key is exactly what behaviour engines score as
+# persistence (Bitdefender's Advanced Threat Defense blocked a shell -> cmd -> nomo.exe chain on the owner's PC),
+# and the registry calls are `unsafe` FFI that winreg keeps inside the crate, so ours stays `deny(unsafe_code)`.
+# winreg (MIT, one maintainer since 2015, the registry crate most of crates.io uses) accepts windows-sys
+# 0.59-0.61 and resolves to the 0.61 tokio/mio already link: the one new crate on Windows. Only the companion
+# calls it; `nomo` links none of it (LTO). macOS and Linux link nothing new.
+winreg = { version = "=0.56.0", default-features = false }
+# NOM-328: one call, `SetHandleInformation`, in the audited `base/no_inherit.rs` (RUST-STYLE section 4): a
+# child std starts gets every inheritable handle of ours, so a helper would keep a caller's output pipe open
+# and the caller would hang. The windows-sys 0.61 that tokio/mio/winreg already link: no new crate, one
+# feature they enable already. Goes with `Command::inherit_handles(false)` at the Rust 1.101 bump.
+# NOM-374: the one-pid process read in the audited `base/procs/windows_direct.rs` (`OpenProcess`,
+# `NtQueryInformationProcess`, `GetProcessTimes`, `OpenProcessToken`, `GetTokenInformation`): the declarations
+# behind four more features of the same crate. Their DLLs (kernel32, ntdll, advapi32) are already static imports.
+# AV audit item 1: the process list (`CreateToolhelp32Snapshot`, `Process32FirstW`/`NextW`), the program file
+# (`QueryFullProcessImageNameW`) and the hard stop (`TerminateProcess`) in the same module, replacing sysinfo,
+# which opened every process (lsass.exe included) with PROCESS_VM_READ: one more feature (ToolHelp), kernel32 only.
+# AV audit item 4: the usage collector's child born inside its kill-on-close job (`spawn_in_job` in the same
+# audited module), so everything it ever starts is in the job and dies with it: `CreateProcessW` with
+# `PROC_THREAD_ATTRIBUTE_JOB_LIST`, `CreateJobObjectW`/`SetInformationJobObject` (one more feature,
+# `Win32_System_JobObjects`; kernel32 again). It replaces process-wrap, which started the child suspended and
+# resumed it after a snapshot of every thread on the computer (the start of process hollowing, to a behaviour
+# engine); process-wrap and the futures crates it named leave the Windows build.
+# NOM-347 (LAN on Windows): the adapters' IPv4 addresses and prefixes for the LAN host hint and the listener's
+# attached-subnet check, from `GetAdaptersAddresses` in the same audited module. Type declarations only
+# (`Win32_NetworkManagement_IpHelper`, `_Ndis`, `Win32_Networking_WinSock`) plus `LoadLibraryExW`/`GetProcAddress`
+# (`Win32_System_LibraryLoader`, kernel32): iphlpapi.dll is loaded in the helper only, from System32, so it is
+# no static import and no hook start maps it.
+# NOM-398: Nomo Desktop's first-launch balloon, `Shell_NotifyIconW` in the audited
+# `bin/nomo-desktop/tray/windows_balloon.rs` (`Win32_UI_Shell`, whose `NOTIFYICONDATAW` needs
+# `Win32_UI_WindowsAndMessaging`): both features tray-icon enables already, and shell32 is already its import.
+windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Wdk_System_Threading"] }
+# The usage collector reads its child's output pipes as tokio reads a child's pipes on Windows (a blocking-pool
+# read): `tokio::fs::File` over the pipe handle. A feature of the tokio already in the tree, Windows only.
+tokio = { version = "1", default-features = false, features = ["fs"] }
+# Nomo Desktop's Win32 message loop (NOM-339), on the thread that owns the tray icon: tray-icon and muda leave
+# the loop to their host, and `GetMessage`/`DispatchMessage` are `unsafe` FFI in windows-sys (and in winsafe,
+# whose `DispatchMessage` is `unsafe fn`). This crate runs that loop inside itself behind a safe `block_on`,
+# and wakes it from other threads (the state folder's doorbell, a finished `nomo pair`) with a posted message:
+# no timer, no polling, and ours stays `deny(unsafe_code)`. Not tao/winit (a whole windowing stack for one
+# loop). MIT OR Apache-2.0; ~600 lines over the windows-sys 0.61 already in the tree, plus async-task (smol-rs,
+# MIT OR Apache-2.0, no dependencies). Only the companion calls it. Pinned EXACTLY: it holds the FFI.
+winmsg-executor = { version = "=0.3.2", default-features = false }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The reference the Windows process tests compare our own reads against (base/procs/windows.rs tests): the start
+# time a record written by an older build carries, the owner, and shell32's command-line split. Tests only since
+# AV audit item 1: as a dependency it opened every process, lsass.exe included, with PROCESS_VM_READ, which a
+# behaviour engine reads as credential theft. deny.toml allows sysinfo only as our direct dependency and
+# tests/supply_chain.rs only here, on Windows, as a dev-dependency (NOM-359): on macOS and Linux its argv parser
+# reads environment strings as arguments (NOM-227). `system` only. Pinned EXACTLY: it holds the FFI.
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 # Tests only: paused time (`start_paused`) pins the Codex bridge's 2 s and 15 s deadlines exactly without
@@ -198,13 +333,24 @@ notify = { version = "=8.2.2", default-features = false }
 # sees it (dev-dependency features stay out of `cargo build`).
 tokio = { version = "1", default-features = false, features = ["test-util"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Tests only: tests/tty_name_churn.rs opens pseudo-terminals without unsafe code. A feature of the rustix
+# already in the tree (same exact pin), kept out of `cargo build` like tokio's test-util above.
+rustix = { version = "=1.1.6", default-features = false, features = ["pty"] }
+
 [lints.rust]
-# No unsafe in our code, with ONE audited exception: the `sysctl(KERN_PROCARGS2)` call in
-# base/procs/macos_argv.rs (owner decision, NOM-227; RUST-STYLE section 4). `deny`, not `forbid`, only so
-# that one private function can carry `#[allow(unsafe_code)]`; tests/supply_chain.rs fails on any other.
+# No unsafe in our code, with FOUR audited exceptions: the `sysctl(KERN_PROCARGS2)` call in
+# base/procs/macos_argv.rs (owner decision, NOM-227), the Windows `SetHandleInformation` call in
+# base/no_inherit.rs (NOM-328, until Rust 1.101's `Command::inherit_handles`), the Windows process
+# FFI in base/procs/windows_direct.rs (owner decision 2026-12-11, NOM-374; its process list and hard stop, AV audit
+# item 1; its own-token elevation read; its job spawn, AV audit item 4) and Nomo Desktop's first-launch balloon,
+# `Shell_NotifyIconW` in bin/nomo-desktop/tray/windows_balloon.rs (NOM-398); RUST-STYLE section 4. `deny`, not
+# `forbid`, only so those functions can opt in; tests/supply_chain.rs fails on any other.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
+# `cargo fuzz` builds with `--cfg fuzzing`; only update_manifest's fuzz-only entry point uses it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [lints.clippy]
 # Error handling: a hook must never crash or fail loudly, so errors are values, handled on purpose.

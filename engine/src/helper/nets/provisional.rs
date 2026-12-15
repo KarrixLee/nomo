@@ -13,13 +13,13 @@
 use std::path::Path;
 
 use crate::agents::codex::turn;
-use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::base::paths::{codex_home, process_env};
 use crate::base::procs::Pid;
 use crate::session::SessionId;
 use crate::session::record::{FieldValue, Record};
 
 use super::Fix;
+use super::snapshot::{record_unmoved_at as unmoved, write_record_at};
 use crate::helper::envelope;
 use crate::helper::post::{self, PostOutcome};
 use crate::helper::run::Cycle;
@@ -43,8 +43,9 @@ pub fn should_idle_provisional_check(record: &Record) -> bool {
 /// `correctIdleProvisional`: a turn genuinely in flight leaves the working row alone; an idle TUI gets a
 /// corrective `op:done` rebuilt from the record's cached title/machine/label (the interrupt net's
 /// envelope), its `at` the OBSERVED now. On a 2xx the record is pinned done (`lastEvent`/`op` done +
-/// `sentDone`); a failed POST leaves the file untouched for the next sweep. Like TypeScript, the pin is the
-/// sweep SNAPSHOT spread, with no re-read.
+/// `sentDone`); a failed POST leaves the file untouched for the next sweep. The pin is the sweep SNAPSHOT
+/// spread, written only while the record on disk is still that snapshot (a hook that landed during the
+/// POST wins, NOM-383).
 pub async fn correct_idle_provisional(
     cx: &mut Cycle<'_>,
     path: &Path,
@@ -87,6 +88,7 @@ pub async fn correct_idle_provisional(
     {
         PostOutcome::Revoked => Fix::Revoked,
         PostOutcome::Failed => Fix::Uncorrected,
+        PostOutcome::Delivered if !unmoved(path, record) => Fix::Corrected,
         PostOutcome::Delivered => {
             // Pin it done so the gate closes and the heartbeat can never re-arm "working".
             // `{...record, …}`: a new record from the snapshot, which the sweep still holds.
@@ -97,9 +99,7 @@ pub async fn correct_idle_provisional(
                 ("op", FieldValue::Text("done")),
             ]);
             // A failed rewrite: worst case the net re-POSTs a done next sweep, which the worker drops.
-            if let Ok(text) = next.to_json() {
-                let _ = fsx::atomic_write(path, text.as_bytes(), Some(MODE_OWNER_ONLY));
-            }
+            let _ = write_record_at(path, &next);
             Fix::Corrected
         }
     }

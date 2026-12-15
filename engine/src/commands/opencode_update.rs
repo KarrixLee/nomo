@@ -41,6 +41,23 @@ const READ_LIMIT: usize = 1024 * 1024;
 
 const USAGE: &str = "usage: opencode-update [--dry-run] [--global] [--check]  — pull the checkout OpenCode loads Nomo from, then re-run its installer (--dry-run reports the verdict and changes nothing)";
 
+/// The engine file a plugin folder ships for this computer, `<plugin>/bin/<this>` (the name run.sh and
+/// tools/dev-bin.sh pick). The installer is `<that binary> setup opencode-install` (NOM-340).
+const ENGINE_FILE: &str = if cfg!(windows) {
+    "nomo-windows-x86_64.exe"
+} else if cfg!(target_os = "macos") {
+    "nomo-darwin"
+} else if cfg!(target_arch = "aarch64") {
+    "nomo-linux-aarch64"
+} else {
+    "nomo-linux-x86_64"
+};
+
+/// The installer command line for the plugin folder `plugin`.
+fn installer(plugin: &str) -> String {
+    format!("{plugin}/bin/{ENGINE_FILE} setup opencode-install")
+}
+
 const RESTART: &str = "Restart OpenCode — plugins are imported once at server start, so this one is still running the old copy.";
 
 /// One `git -C <dir> …` run: exit status (127 when git could not be started, 1 when killed by a signal)
@@ -89,8 +106,8 @@ pub struct UpdateEnv<'a> {
     /// Global scope only: never read `<cwd>/.opencode` (`bin/nomo-ai.mjs` passes `--global`, so the folder
     /// somebody ran `bunx nomo-ai` from cannot name the checkout that gets pulled and whose installer runs).
     pub global: bool,
-    /// The plugin root this binary runs from: its `scripts/opencode-install.sh` is the installer to name
-    /// when no checkout resolves (TypeScript: the bundle's `<root>/dist`, whose sibling `scripts/`).
+    /// The plugin root this binary runs from: its `bin/<engine> setup opencode-install` is the installer to
+    /// name when no checkout resolves.
     pub plugin_root: &'a str,
 }
 
@@ -143,7 +160,7 @@ pub fn manifest_version(text: &str) -> Option<String> {
 /// The stub's target, accepted only when it is what the installer writes: an ABSOLUTE
 /// `<checkout>/plugin/dist/opencode.js` (its root comes from `pwd -P`). A relative path would resolve
 /// against whatever cwd this runs in; a file elsewhere is not a stub we wrote.
-pub fn accepted_target(stub_text: &str) -> Option<&str> {
+pub fn accepted_target(stub_text: &str) -> Option<std::borrow::Cow<'_, str>> {
     opencode_stub_target(stub_text)
         .filter(|t| node::is_absolute(t) && t.ends_with("/plugin/dist/opencode.js"))
 }
@@ -164,7 +181,7 @@ fn find_stub(env: &UpdateEnv<'_>) -> Option<(String, Option<String>, bool)> {
     };
     candidates.into_iter().find_map(|(path, is_project)| {
         let target = match fsx::read_limited_following(Path::new(path), READ_LIMIT) {
-            Ok(text) => accepted_target(&text).map(str::to_owned),
+            Ok(text) => accepted_target(&text).map(std::borrow::Cow::into_owned),
             Err(ReadError::TooLarge { .. }) => None,
             Err(ReadError::Io(_)) => return None,
         };
@@ -184,7 +201,7 @@ fn git_why(stderr: &str) -> String {
 fn resolve_checkout(env: &UpdateEnv<'_>, git: &Git<'_>) -> Result<(String, bool), Check> {
     // Which checkout? Global first (what the installer writes by default), then project scope: re-running
     // the installer in the wrong scope would leave the real install untouched and create a second one.
-    let installer = node::join(env.plugin_root, "scripts/opencode-install.sh");
+    let install = installer(env.plugin_root);
     let Some((stub, target, project)) = find_stub(env) else {
         let line = if env.global {
             // --global never looks at the cwd, so "nothing here" would mislead a --project user.
@@ -192,12 +209,12 @@ fn resolve_checkout(env: &UpdateEnv<'_>, git: &Git<'_>) -> Result<(String, bool)
         } else {
             "OpenCode has no Nomo plugin stub — nothing here is installed, so there is nothing to update."
         };
-        return Err(blocked(line.to_owned(), format!("install it: {installer}")));
+        return Err(blocked(line.to_owned(), format!("install it: {install}")));
     };
     let Some(target) = target else {
         return Err(blocked(
             format!("{stub} exists but is not a Nomo stub — something else wrote that file."),
-            format!("move it aside, then: {installer}"),
+            format!("move it aside, then: {install}"),
         ));
     };
     if !Path::new(&target).exists() {
@@ -207,26 +224,40 @@ fn resolve_checkout(env: &UpdateEnv<'_>, git: &Git<'_>) -> Result<(String, bool)
             format!(
                 "{stub} points at {target}, which is gone — the checkout was moved or deleted."
             ),
-            "re-run the installer from wherever your nomo checkout is now:\n  <checkout>/plugin/scripts/opencode-install.sh".to_owned(),
+            format!(
+                "re-run the installer from wherever your nomo checkout is now:\n  {}",
+                installer("<checkout>/plugin")
+            ),
         ));
     }
 
     // <plugin-root>/dist/opencode.js → <plugin-root> → the repository it lives in, asked of git (a checkout
     // is not obliged to keep the plugin folder one level down).
     let plugin_root = node::dirname(&node::dirname(&target));
+    // The Nomo app's copy (`nomo setup --from`, marked beside `plugin/`) is the app's to update.
+    let app_mark = node::join(&node::dirname(&plugin_root), crate::setup::ctx::APP_MARK);
+    if std::path::Path::new(&app_mark).exists() {
+        return Err(blocked(
+            format!("{plugin_root} is kept by the Nomo app."),
+            "the Nomo app updates it: update the app, then restart OpenCode.".to_owned(),
+        ));
+    }
     let top = git(&plugin_root, &["rev-parse", "--show-toplevel"]);
     if top.status != 0 || top.stdout.is_empty() {
         return Err(blocked(
             format!(
                 "{plugin_root} is not a git checkout — this copy of Nomo cannot be updated in place."
             ),
-            "clone it and re-install:\n  git clone https://github.com/KarrixLee/nomo.git ~/.nomo\n  ~/.nomo/plugin/scripts/opencode-install.sh".to_owned(),
+            format!(
+                "clone it and re-install:\n  git clone https://github.com/KarrixLee/nomo.git ~/.nomo\n  {}",
+                installer("~/.nomo/plugin")
+            ),
         ));
     }
     let root = top.stdout;
 
     // ONLY NOMO'S OWN CHECKOUT. Everything after this runs git in `root` and, on a real update, executes
-    // `<root>/plugin/scripts/opencode-install.sh`, so a stub naming another repository stops here, before
+    // `<root>/plugin/bin/<engine>`, so a stub naming another repository stops here, before
     // `status` in particular (which can run configured hooks).
     let origin = git(&root, &["remote", "get-url", "origin"]);
     let origin_url = js_trim(&origin.stdout);
@@ -369,6 +400,212 @@ fn print_hint(hint: &str) {
     }
 }
 
+/// Why [`move_changed_exes_aside`] stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AsideError {
+    /// A program holds an engine (in use, a sharing violation): quitting it (OpenCode) helps.
+    InUse(String),
+    /// Anything else: no git folder, no upstream to compare with, a copy that failed.
+    Other(String),
+}
+
+impl std::fmt::Display for AsideError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InUse(why) | Self::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+/// A path git names (always `/`-separated) that is one of the engines: `plugin/bin/<name>.exe`, nothing deeper.
+/// A backslash is refused too: a tree made on Unix can name `plugin/bin/..\..\x.exe`, one file there, which
+/// Windows reads as a path out of the folder.
+fn is_engine(name: &str) -> bool {
+    name.strip_prefix("plugin/bin/").is_some_and(|base| {
+        !base.contains(['/', '\\'])
+            && Path::new(base)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    })
+}
+
+/// What a failed move aside of `name` means: `None` to go on without it when the rename cannot cross drives
+/// (`ERROR_NOT_SAME_DEVICE`: the git folder, a `.git` file pointing elsewhere or a worktree, is on another one).
+/// Git then replaces the file itself, which fails only if something really runs it, as every update did
+/// before the move aside existed.
+fn aside_failure(name: &str, e: &std::io::Error) -> Option<AsideError> {
+    if e.kind() == std::io::ErrorKind::CrossesDevices {
+        None
+    } else if cfg!(windows) && fsx::is_in_use(e) {
+        Some(AsideError::InUse(format!(
+            "{name} is in use and could not be moved aside ({e})"
+        )))
+    } else {
+        Some(AsideError::Other(format!(
+            "{name} could not be moved aside ({e})"
+        )))
+    }
+}
+
+/// Where [`move_changed_exes_aside`] puts the files it moves: inside the git folder, so they are never
+/// untracked files of the checkout (whose next update would refuse it as dirty).
+const ASIDE_DIR: &str = "nomo-old";
+
+/// Windows cannot overwrite or delete a running `.exe`, and the checkout's engine runs while it is updated:
+/// it IS the updater `nomo setup` starts, and an OpenCode bridge started before Nomo Desktop was installed
+/// runs it too. A fast-forward over it fails part way (git asks "Unlink of file failed. Should I try
+/// again?"). Windows CAN rename a running file (desktop/install.rs), so each `plugin/bin/*.exe` the move to
+/// `target` changes is renamed into `<git dir>/nomo-old/` and a fresh copy of the same bytes put back in its
+/// place: the working tree is unchanged, and git then replaces a file nothing runs. Whatever runs keeps its old
+/// image. Moved files from earlier updates are deleted first, those still running left for the next one. Only
+/// the engines' folder: nothing else of ours is a program that runs.
+///
+/// # Errors
+///
+/// What could not be moved, by name ([`AsideError`]). Nothing is half done: a file whose copy could not go
+/// back in is renamed back from aside. A file that cannot be moved to another drive is left to git
+/// ([`aside_failure`]).
+fn move_changed_exes_aside(root: &str, target: &str, git: &Git<'_>) -> Result<(), AsideError> {
+    let git_dir = git(root, &["rev-parse", "--absolute-git-dir"]);
+    if git_dir.status != 0 || git_dir.stdout.is_empty() {
+        return Err(AsideError::Other(format!(
+            "could not find its git folder{}",
+            git_why(&git_dir.stderr)
+        )));
+    }
+    let aside_dir = Path::new(&git_dir.stdout).join(ASIDE_DIR);
+    if let Ok(entries) = std::fs::read_dir(&aside_dir) {
+        for entry in entries.flatten() {
+            // One still running stays until a later update finds it free.
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    // --no-renames: a renamed `.exe` is a deleted one too, which a running image blocks as well. -z: names as
+    // they are (no quoting of non-ASCII letters), NUL after each.
+    let changed = git(
+        root,
+        &["diff", "--name-only", "--no-renames", "-z", "HEAD", target],
+    );
+    if changed.status != 0 {
+        return Err(AsideError::Other(format!(
+            "could not list what changes{}",
+            git_why(&changed.stderr)
+        )));
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let rename = |from: &Path, to: &Path| fsx::retry_while_in_use(|| std::fs::rename(from, to));
+    let engines = changed.stdout.split('\0').filter(|n| is_engine(n));
+    for (n, name) in engines.enumerate() {
+        let file = Path::new(root).join(name);
+        let Some(base) = file.file_name().map(|b| b.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        if !file.is_file() {
+            continue;
+        }
+        std::fs::create_dir_all(&aside_dir)
+            .map_err(|e| AsideError::Other(format!("{}: {e}", aside_dir.display())))?;
+        let aside = aside_dir.join(format!("{base}.old-{}-{nanos}-{n}", std::process::id()));
+        let mut fresh = file.as_os_str().to_owned();
+        fresh.push(".nomo-new");
+        let fresh = std::path::PathBuf::from(fresh);
+        if let Err(e) = std::fs::copy(&file, &fresh) {
+            let _ = std::fs::remove_file(&fresh);
+            return Err(AsideError::Other(format!("{name}: {e}")));
+        }
+        if let Err(e) = rename(&file, &aside) {
+            let _ = std::fs::remove_file(&fresh);
+            match aside_failure(name, &e) {
+                Some(stop) => return Err(stop),
+                None => continue,
+            }
+        }
+        if let Err(e) = rename(&fresh, &file) {
+            let back = rename(&aside, &file);
+            let _ = std::fs::remove_file(&fresh);
+            return Err(AsideError::Other(match back {
+                Ok(()) => format!("{name}: {e}"),
+                Err(again) => format!(
+                    "{name} is MISSING ({e}; {again}), restore it: git -C {root} checkout -- {name}"
+                ),
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// [`move_changed_exes_aside`] with the real git, for setup's own pull of `~/.nomo` (`setup/checkout.rs`), which
+/// can meet a running checkout engine too (an OpenCode bridge when Nomo Desktop is not installed).
+///
+/// # Errors
+///
+/// As [`move_changed_exes_aside`].
+pub fn move_running_exes_aside(root: &str, target: &str) -> Result<(), AsideError> {
+    move_changed_exes_aside(root, target, &real_git)
+}
+
+/// The pulled checkout's engine is the file its `SHA256SUMS` lists (the check `desktop-update` makes before it
+/// copies one). This is integrity, not authenticity: `SHA256SUMS` comes from the same commit as the engine, so it
+/// catches a pull whose files disagree (a half-built or damaged release), not a hostile remote (which
+/// `remote_is_ours` and git's transport answer for).
+///
+/// No engine passes only for a real checkout from before the Rust engine (2.5.5), whose installer is a script:
+/// no `SHA256SUMS`, or one that does not list this engine. An engine the sums list but that is missing or a
+/// dangling link fails, so it can never fall through to the unchecked script.
+///
+/// # Errors
+///
+/// Why it is not: no readable `SHA256SUMS`, a name it does not list, another hash, a listed engine missing, or
+/// (with no engine) a `SHA256SUMS` that exists but cannot be read.
+fn shipped_engine(engine: &Path) -> Result<(), String> {
+    use crate::desktop::update::{listed, shipped, sums_beside, sums_beside_if_any};
+    if !engine.exists() {
+        // Fail closed: only no SHA256SUMS at all, or one that does not list the engine, passes; one that cannot
+        // be read (a link, too large, an I/O error) is refused like a mismatch.
+        return match sums_beside_if_any(engine)? {
+            Some(sums) if listed(&sums, ENGINE_FILE).is_some() => {
+                Err(format!("{ENGINE_FILE} is missing, but SHA256SUMS lists it"))
+            }
+            _ => Ok(()),
+        };
+    }
+    let sums = sums_beside(engine)?;
+    shipped(&sums, engine).map(drop)
+}
+
+/// The pulled engine failed [`shipped_engine`]: nothing of it runs, and the fast-forward is undone back to
+/// `head`, the commit the checkout was on before it, so OpenCode keeps loading the version that worked and never
+/// starts the unchecked engine either. Says so plainly, with the exact by-hand step when the undo fails.
+fn refuse_unshipped(
+    root: &str,
+    head: &str,
+    (to, from): (Option<&str>, &str),
+    why: &str,
+    git: &Git<'_>,
+) {
+    print(&format!(
+        "Nomo pulled {} but did not run its installer: {why}.",
+        to.unwrap_or("the update")
+    ));
+    let back = git(root, &["reset", "--keep", head]);
+    if back.status == 0 {
+        print(&format!("{root} is back on {from}, as before the update."));
+        print(
+            "→ try /nomo-update again later; if this repeats, re-install: bunx nomo-ai --opencode",
+        );
+    } else {
+        print(&format!(
+            "Nomo could not put {root} back{}",
+            git_why(&back.stderr)
+        ));
+        print(&format!(
+            "→ put it back by hand: git -C {root} reset --keep {head}"
+        ));
+    }
+}
+
 /// `opencodeUpdate`: check, then (only when behind) fast-forward and re-run the installer. 0 for both
 /// "updated" and "already current", 1 for anything refused.
 fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
@@ -395,6 +632,29 @@ fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
     };
     print(&format!("OpenCode plugin: {root}"));
     print(&line);
+    // Where the checkout is now, by commit: what a refused engine puts it back to ([`refuse_unshipped`]).
+    let head = git(&root, &["rev-parse", "HEAD"]).stdout;
+    if head.is_empty() || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        print(&format!(
+            "Nomo could not read which commit {root} is on, so it changed nothing."
+        ));
+        print(&format!("→ check it: git -C {root} status"));
+        return 1;
+    }
+    if cfg!(windows)
+        && let Err(e) = move_changed_exes_aside(&root, &upstream, git)
+    {
+        print(&format!("Nomo could not update {root} — {e}"));
+        let first = if matches!(e, AsideError::InUse(_)) {
+            "quit OpenCode, then "
+        } else {
+            ""
+        };
+        print(&format!(
+            "→ {first}run it by hand: git -C {root} merge --ff-only {upstream}"
+        ));
+        return 1;
+    }
     // `merge --ff-only`, not `pull --ff-only`: the check already fetched.
     let merged = git(&root, &["merge", "--ff-only", &upstream]);
     if merged.status != 0 {
@@ -409,9 +669,26 @@ fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
     }
 
     // Re-run the installer ALWAYS: it refreshes the stub and installs any new /nomo-* command the pulled
-    // version added, and it is idempotent. Inherited stdio, so its lines land between ours.
-    let installer = node::join(&root, "plugin/scripts/opencode-install.sh");
-    let mut command = Command::new(&installer);
+    // version added, and it is idempotent. The PULLED checkout's own engine runs it (binaries are committed
+    // on the branches a checkout follows), so the files match the version just pulled: the engine already
+    // running here may predate what the pulled files need. Inherited stdio, so its lines land between ours.
+    let plugin = node::join(&root, "plugin");
+    let engine = node::join(&plugin, &format!("bin/{ENGINE_FILE}"));
+    // Never run a pulled engine the release did not ship: it is checked against the pulled SHA256SUMS first
+    // (desktop-update's check), before even `--entries` runs it.
+    if let Err(why) = shipped_engine(Path::new(&engine)) {
+        refuse_unshipped(&root, &head, (to.as_deref(), &from), &why, git);
+        return 1;
+    }
+    // A checkout pulled to a version before 2.5.8 has no `nomo setup` (and an unknown entry exits 0 in
+    // silence): its own opencode-install.sh is then the installer that matches it.
+    let mut command = if crate::setup::engine_has_setup(std::path::Path::new(&engine)) {
+        let mut c = Command::new(&engine);
+        c.args(["setup", "opencode-install"]);
+        c
+    } else {
+        Command::new(node::join(&plugin, "scripts/opencode-install.sh"))
+    };
     command.current_dir(if project { env.cwd } else { root.as_str() });
     if project {
         command.arg("--project");
@@ -422,7 +699,7 @@ fn opencode_update(env: &UpdateEnv<'_>, git: &Git<'_>) -> i32 {
             to.as_deref().unwrap_or("the update")
         ));
         let flag = if project { " --project" } else { "" };
-        print(&format!("→ run it by hand: {installer}{flag}"));
+        print(&format!("→ run it by hand: {}{flag}", installer(&plugin)));
         return 1;
     }
 
@@ -475,6 +752,39 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn only_a_top_level_engine_is_moved_aside() {
+        assert!(is_engine("plugin/bin/nomo-windows-x86_64.exe"));
+        assert!(is_engine("plugin/bin/Engine.EXE"));
+        assert!(!is_engine("plugin/bin/nomo-darwin"));
+        assert!(!is_engine("plugin/tools/other.exe"));
+        assert!(!is_engine("plugin/bin/sub/x.exe"));
+        assert!(!is_engine("plugin/bin/..\\..\\x.exe"));
+        assert!(!is_engine("plugin/bin/"));
+    }
+
+    #[test]
+    fn a_move_to_another_drive_is_left_to_git_and_only_a_held_file_says_in_use() {
+        let cross = std::io::Error::from(std::io::ErrorKind::CrossesDevices);
+        assert_eq!(aside_failure("plugin/bin/a.exe", &cross), None);
+        let other = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(matches!(
+            aside_failure("plugin/bin/a.exe", &other),
+            Some(AsideError::Other(_))
+        ));
+        #[cfg(windows)]
+        {
+            // What Windows itself says: ERROR_NOT_SAME_DEVICE, ERROR_SHARING_VIOLATION.
+            assert_eq!(
+                aside_failure("a.exe", &std::io::Error::from_raw_os_error(17)),
+                None
+            );
+            assert!(matches!(
+                aside_failure("a.exe", &std::io::Error::from_raw_os_error(32)),
+                Some(AsideError::InUse(_))
+            ));
+        }
+    }
+    #[test]
     fn manifest_version_reads_like_json_parse() {
         assert_eq!(
             manifest_version(r#"{"name":"nomo","version":"2.1.22"}"#).as_deref(),
@@ -501,7 +811,7 @@ mod tests {
         let stub =
             |t: &str| format!("// nomo-opencode-install\nexport {{ default }} from \"{t}\";\n");
         assert_eq!(
-            accepted_target(&stub("/a/plugin/dist/opencode.js")),
+            accepted_target(&stub("/a/plugin/dist/opencode.js")).as_deref(),
             Some("/a/plugin/dist/opencode.js")
         );
         assert_eq!(accepted_target(&stub("./a/plugin/dist/opencode.js")), None);
@@ -528,6 +838,96 @@ mod tests {
         }
     }
 
+    /// The Windows step's file moves (BS-AG-814 runs them on Windows with the engine running): each changed
+    /// `.exe` keeps its bytes in place, its old file goes into the git folder, nothing else is touched, and
+    /// the next run deletes what the last one moved.
+    #[test]
+    fn changed_exes_are_moved_into_the_git_folder_and_their_bytes_put_back() {
+        let dir = TestDir::new("ocaside");
+        let root = dir.path().join("nomo");
+        let bin = root.join("plugin/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(bin.join("nomo-windows-x86_64.exe"), "engine v1").unwrap();
+        std::fs::write(bin.join("nomo-darwin"), "mac engine").unwrap();
+        let git_dir = root.join(".git").to_string_lossy().into_owned();
+        // NUL-separated (-z), a name with non-ASCII letters as git writes it there, and an .exe outside
+        // plugin/bin that is never moved.
+        let changed = "plugin/bin/nomo-windows-x86_64.exe\0plugin/bin/nomo-darwin\0plugin/bin/gone.EXE\0\
+                       plugin/bin/엔진 helper.exe\0plugin/tools/other.exe\0";
+        std::fs::write(bin.join("엔진 helper.exe"), "helper v1").unwrap();
+        std::fs::create_dir_all(root.join("plugin/tools")).unwrap();
+        std::fs::write(root.join("plugin/tools/other.exe"), "not an engine").unwrap();
+        let answers = [
+            ("rev-parse --absolute-git-dir", 0, git_dir.as_str()),
+            (
+                "diff --name-only --no-renames -z HEAD origin/main",
+                0,
+                changed,
+            ),
+        ];
+        let git = scripted(&answers);
+        let root_text = root.to_string_lossy().into_owned();
+        let aside = root.join(".git").join(ASIDE_DIR);
+        let listing = || {
+            let mut names: Vec<String> = std::fs::read_dir(&aside)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+
+        assert_eq!(
+            move_changed_exes_aside(&root_text, "origin/main", &git),
+            Ok(())
+        );
+        let first = listing();
+        assert_eq!(first.len(), 2, "{first:?}");
+        assert!(
+            first[0].starts_with("nomo-windows-x86_64.exe.old-"),
+            "{first:?}"
+        );
+        assert!(first[1].starts_with("엔진 helper.exe.old-"), "{first:?}");
+        assert_eq!(
+            std::fs::read_to_string(aside.join(&first[0])).unwrap(),
+            "engine v1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(bin.join("nomo-windows-x86_64.exe")).unwrap(),
+            "engine v1"
+        );
+        let mut in_bin: Vec<String> = std::fs::read_dir(&bin)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        in_bin.sort();
+        assert_eq!(
+            in_bin,
+            ["nomo-darwin", "nomo-windows-x86_64.exe", "엔진 helper.exe"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("plugin/tools/other.exe")).unwrap(),
+            "not an engine"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert_eq!(
+            move_changed_exes_aside(&root_text, "origin/main", &git),
+            Ok(())
+        );
+        let second = listing();
+        assert_eq!(second.len(), 2, "{second:?}");
+        assert!(
+            second.iter().all(|n| !first.contains(n)),
+            "the first run's files are pruned"
+        );
+
+        let no_git = scripted(&[]);
+        assert!(move_changed_exes_aside(&root_text, "origin/main", &no_git).is_err());
+    }
+
+    #[cfg(unix)] // POSIX paths throughout; on Windows the real updater runs in BS-AG-814 and BS-AG-816
     #[test]
     fn a_checkout_one_commit_behind_reports_the_remote_version() {
         let dir = TestDir::new("ocupdate");
@@ -591,8 +991,195 @@ mod tests {
             check_update(&none, &scripted(&[])),
             Check::Blocked {
                 line: "OpenCode has no global Nomo plugin stub, so there is nothing to update globally. If you installed Nomo into a project, run /nomo-update inside OpenCode there.".to_owned(),
-                hint: "install it: /p/scripts/opencode-install.sh".to_owned(),
+                hint: format!("install it: /p/bin/{ENGINE_FILE} setup opencode-install"),
             }
+        );
+    }
+
+    /// The pulled engine is checked against the pulled `SHA256SUMS`: listed with its hash passes, anything else
+    /// says why; no engine at all (a checkout from before the Rust engine) passes.
+    #[test]
+    fn a_pulled_engine_must_be_the_file_sha256sums_lists() {
+        let dir = TestDir::new("ocshipped");
+        let engine = dir.path().join(ENGINE_FILE);
+        assert_eq!(shipped_engine(&engine), Ok(()));
+        std::fs::write(&engine, "engine").unwrap();
+        assert_eq!(
+            shipped_engine(&engine),
+            Err("no readable SHA256SUMS".to_owned())
+        );
+        let sums = dir.path().join("SHA256SUMS");
+        std::fs::write(&sums, format!("{}  other\n", "0".repeat(64))).unwrap();
+        assert_eq!(
+            shipped_engine(&engine),
+            Err(format!("SHA256SUMS does not list {ENGINE_FILE}"))
+        );
+        std::fs::write(&sums, format!("{}  {ENGINE_FILE}\n", "0".repeat(64))).unwrap();
+        assert_eq!(
+            shipped_engine(&engine),
+            Err(format!("{ENGINE_FILE} is not the file SHA256SUMS lists"))
+        );
+        let hash = crate::crypto::hex(&crate::crypto::kdf::sha256(
+            &std::fs::read(&engine).unwrap(),
+        ));
+        std::fs::write(&sums, format!("{hash}  {ENGINE_FILE}\n")).unwrap();
+        assert_eq!(shipped_engine(&engine), Ok(()));
+    }
+
+    /// No engine passes only for a real pre-Rust checkout (no SHA256SUMS, or one not listing the engine): an
+    /// engine the sums list but that is gone (or a dangling link) never falls through to the unchecked script.
+    #[test]
+    fn a_missing_engine_passes_only_when_sha256sums_does_not_list_it() {
+        let dir = TestDir::new("ocmissing");
+        let engine = dir.path().join(ENGINE_FILE);
+        let sums = dir.path().join("SHA256SUMS");
+        assert_eq!(shipped_engine(&engine), Ok(()), "no engine, no sums");
+        std::fs::write(&sums, format!("{}  other\n", "0".repeat(64))).unwrap();
+        assert_eq!(shipped_engine(&engine), Ok(()), "sums without this engine");
+        std::fs::write(&sums, format!("{}  {ENGINE_FILE}\n", "0".repeat(64))).unwrap();
+        let missing = Err(format!("{ENGINE_FILE} is missing, but SHA256SUMS lists it"));
+        assert_eq!(shipped_engine(&engine), missing);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("gone"), &engine).unwrap();
+            assert_eq!(shipped_engine(&engine), missing, "a dangling link");
+            std::fs::remove_file(&engine).unwrap();
+        }
+        // Fail closed: a SHA256SUMS that exists but cannot be read is not "none".
+        let unreadable = Err("no readable SHA256SUMS".to_owned());
+        std::fs::write(&sums, vec![b'0'; 8192]).unwrap();
+        assert_eq!(shipped_engine(&engine), unreadable, "too large");
+        std::fs::remove_file(&sums).unwrap();
+        std::fs::create_dir(&sums).unwrap();
+        assert_eq!(
+            shipped_engine(&engine),
+            unreadable,
+            "a folder (an I/O error)"
+        );
+    }
+
+    /// The git a real update of `root` (one commit behind `origin/main`, at commit `0123abcd`) asks, answered.
+    #[cfg(unix)]
+    fn behind_script(root: &str) -> [(&str, i32, &str); 11] {
+        [
+            ("rev-parse --show-toplevel", 0, root),
+            (
+                "remote get-url origin",
+                0,
+                "https://github.com/KarrixLee/nomo.git",
+            ),
+            ("symbolic-ref --short -q HEAD", 0, "main"),
+            ("status --porcelain", 0, ""),
+            (
+                "rev-parse --abbrev-ref --symbolic-full-name @{u}",
+                0,
+                "origin/main",
+            ),
+            ("fetch --quiet", 0, ""),
+            ("merge-base --is-ancestor HEAD origin/main", 0, ""),
+            (
+                "show origin/main:plugin/.claude-plugin/plugin.json",
+                0,
+                r#"{"version":"2.1.23"}"#,
+            ),
+            ("rev-parse HEAD", 0, "0123abcd"),
+            ("merge --ff-only origin/main", 0, ""),
+            ("reset --keep 0123abcd", 0, ""),
+        ]
+    }
+
+    /// An update whose pulled engine is not what its `SHA256SUMS` lists never runs it (not even `--entries`),
+    /// undoes the fast-forward and fails.
+    #[cfg(unix)] // a shell-script engine; the check itself is the platform-neutral case above
+    #[test]
+    fn a_pulled_engine_that_fails_its_checksum_is_never_run() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TestDir::new("ocmismatch");
+        let root = dir.path().join("nomo").to_string_lossy().into_owned();
+        let target = format!("{root}/plugin/dist/opencode.js");
+        std::fs::create_dir_all(format!("{root}/plugin/dist")).unwrap();
+        std::fs::create_dir_all(format!("{root}/plugin/.claude-plugin")).unwrap();
+        std::fs::create_dir_all(format!("{root}/plugin/bin")).unwrap();
+        std::fs::write(&target, "").unwrap();
+        std::fs::write(
+            format!("{root}/{VERSION_MANIFEST}"),
+            r#"{"version":"2.1.22"}"#,
+        )
+        .unwrap();
+        let ran = dir.path().join("ran");
+        let engine = format!("{root}/plugin/bin/{ENGINE_FILE}");
+        std::fs::write(
+            &engine,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            format!("{root}/plugin/bin/SHA256SUMS"),
+            format!("{}  {ENGINE_FILE}\n", "0".repeat(64)),
+        )
+        .unwrap();
+        let stub = dir.path().join("nomo.js").to_string_lossy().into_owned();
+        std::fs::write(&stub, format!("export {{ default }} from \"{target}\";\n")).unwrap();
+        let stubs = [stub];
+        let env = UpdateEnv {
+            stub_paths: &stubs,
+            cwd: "/nonexistent",
+            global: true,
+            plugin_root: "/p",
+        };
+        let script = behind_script(&root);
+        let answers = scripted(&script);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let git = |dir: &str, args: &[&str]| {
+            calls.borrow_mut().push(args.join(" "));
+            answers(dir, args)
+        };
+        assert_eq!(opencode_update(&env, &git), 1);
+        assert!(!ran.exists(), "the unchecked engine ran");
+        {
+            let calls = calls.borrow();
+            assert_eq!(
+                calls
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["reset --keep 0123abcd", "merge --ff-only origin/main"],
+                "the fast-forward is undone: {calls:?}"
+            );
+        }
+
+        // The same checkout with the right hash: the installer runs (proof the stand-in would have shown it).
+        let hash = crate::crypto::hex(&crate::crypto::kdf::sha256(
+            &std::fs::read(&engine).unwrap(),
+        ));
+        std::fs::write(
+            format!("{root}/plugin/bin/SHA256SUMS"),
+            format!("{hash}  {ENGINE_FILE}\n"),
+        )
+        .unwrap();
+        opencode_update(&env, &git);
+        assert!(ran.exists(), "the checked engine never ran");
+
+        // A listed engine that is missing never falls through to the unchecked script installer.
+        std::fs::remove_file(&ran).unwrap();
+        std::fs::remove_file(&engine).unwrap();
+        std::fs::create_dir_all(format!("{root}/plugin/scripts")).unwrap();
+        let script = format!("{root}/plugin/scripts/opencode-install.sh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho sh >> '{}'\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        calls.borrow_mut().clear();
+        assert_eq!(opencode_update(&env, &git), 1);
+        assert!(!ran.exists(), "the unchecked script ran");
+        assert_eq!(
+            calls.borrow().last().map(String::as_str),
+            Some("reset --keep 0123abcd")
         );
     }
 }

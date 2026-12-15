@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="70 70 954 954"><defs><radialGradient id="g" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+ gradientTransform="matrix(-605.5 -585.5 596.44 -597.635 945 951)">
+<stop stop-color="#3941FF"/><stop offset=".245" stop-color="#7A9DFF"/>
+<stop offset=".332" stop-color="#B1A7FF"/><stop offset="1" stop-color="#ED7C5A"/></radialGradient>
+<linearGradient id="sheen" x1="0" y1="0" x2=".75" y2=".9">
+<stop stop-color="#fff" stop-opacity=".3"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+<stop stop-color="#fff" stop-opacity=".9"/><stop offset=".35" stop-color="#fff" stop-opacity=".05"/>
+<stop offset=".7" stop-color="#fff" stop-opacity=".03"/><stop offset="1" stop-color="#fff" stop-opacity=".6"/></linearGradient>
+<linearGradient id="milk" x1="0" y1="0" x2="0" y2="1">
+<stop stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<radialGradient id="blobsheen" cx=".3" cy=".26" r=".6">
+<stop stop-color="#fff" stop-opacity=".14"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="eye" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#21276B"/><stop offset="1" stop-color="#363E99"/></linearGradient>
+<linearGradient id="eyeU" x1="0" y1="740" x2="0" y2="930" gradientUnits="userSpaceOnUse"><stop stop-color="#21276B"/><stop offset="1" stop-color="#363E99"/></linearGradient>
+<filter id="grey"><feColorMatrix type="saturate" values="0"/></filter>
+<filter id="shadow" x="-10%" y="-10%" width="130%" height="130%">
+<feGaussianBlur in="SourceAlpha" stdDeviation="14"/><feOffset dy="12"/>
+<feComponentTransfer><feFuncA type="linear" slope=".28"/></feComponentTransfer>
+<feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<clipPath id="edge"><rect x="0" y="0" width="1024" height="1024" rx="230"/></clipPath></defs><g clip-path="url(#edge)"><g filter="url(#grey)" opacity=".85"><g filter="url(#shadow)"><path d="M578.8 513.8 L696.2 488.8 L603.8 631.2 L721.2 606.2 M250.5 224.1 L455.9 180.5 L294.1 429.5 L499.5 385.9" stroke="url(#g)" stroke-width="66" stroke-linejoin="round" stroke-linecap="round" fill="none"/><path d="M578.8 513.8 L696.2 488.8 L603.8 631.2 L721.2 606.2 M250.5 224.1 L455.9 180.5 L294.1 429.5 L499.5 385.9" stroke="#fff" stroke-opacity=".22" stroke-width="66" stroke-linejoin="round" stroke-linecap="round" fill="none"/><circle cx="868.5" cy="864.5" r="237" fill="url(#g)"/><circle cx="868.5" cy="864.5" r="237" fill="url(#blobsheen)"/><circle cx="868.5" cy="864.5" r="234.0" fill="none" stroke="url(#rim)" stroke-width="6"/><rect x="-38" y="-15.5" width="76" height="31" rx="15.5" fill="url(#eyeU)" transform="translate(734.8 863.7) rotate(-23)"/><rect x="-38" y="-15.5" width="76" height="31" rx="15.5" fill="url(#eyeU)" transform="translate(845.8 794.7) rotate(-23)"/></g></g></g></svg>

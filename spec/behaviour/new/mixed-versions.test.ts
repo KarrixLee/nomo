@@ -3,6 +3,7 @@
 // `pair` is the Rust engine, so these are the cross-engine cases.
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { statSync } from "node:fs";
 import { crypto, expectJson, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
@@ -50,6 +51,23 @@ spec("BS-NEW-03", "a current hook retires a live 2.5.3 helper and starts its own
   expect(alive(now.pid)).toBe(true);
   expect(argsOf(now.pid)).toContain("cc-watchdog");
   expect(sb.helperProcesses().map((p) => p.pid)).toEqual([now.pid]);
+});
+
+spec("BS-NEW-3530", "2.5.3 reads a cursor the current engine wrote as the same files: `ino` stays the number it compares, `inoExact` rides along", async (sb) => {
+  const reply = JSON.stringify({
+    type: "assistant", sessionId: "s", requestId: "r-m1", timestamp: new Date(Date.now() - 3_600_000).toISOString(),
+    message: { id: "m1", model: "claude-test-1", usage: { input_tokens: 2, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+  }) + "\n";
+  const path = sb.write("~/.claude/projects/p/s.jsonl", reply);
+  const entry = () => Object.entries(sb.file("activity-cursor.json").json<Record<string, object>>()).find(([p]) => p.endsWith("/p/s.jsonl"))![1];
+  const exact = { inoExact: statSync(path, { bigint: true }).ino.toString(), offset: statSync(path).size };
+
+  expect((await sb.run("reset")).exitCode).toBe(0);
+  expect(entry()).toMatchObject(exact);
+  expect((await sb.legacy("2.5.3").run("reset")).exitCode).toBe(0);
+  // 2.5.3 keeps the entry it read when `prev.ino === st.ino` (inoExact and all); a file it took for new would
+  // be written back as a fresh {ino, offset}, read again from 0 (NOM-353: a rollback must not re-count).
+  expect(entry()).toMatchObject(exact);
 });
 
 spec("BS-NEW-09", "a pairing started by one version is completed by the other's helper, both ways", { paired: false }, async (sb) => {

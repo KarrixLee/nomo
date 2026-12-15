@@ -2,6 +2,8 @@
 # spec-pick → Run workflow, or `gh workflow run spec-pick.yml --ref <branch> -f files=... -f repeat=30`).
 # Made for proving a flake fix: one suspect case 30 times on Linux says more than three full suites and
 # takes minutes, not 45. The merge gate stays ci.yml's spec-gate (the whole suite, three runs per platform).
+# windows-latest runs the suite's Windows subset as ci.yml's spec-windows does (Git Bash, spec/windows-skip.txt):
+# the cheap way to check a Windows-only change before the marked run that starts spec-windows.
 # No secrets and a read-only token; the inputs reach the shell only through env and are checked first.
 name: spec-pick
 on:
@@ -22,7 +24,7 @@ on:
         description: Where to run
         type: choice
         default: all
-        options: [all, macos-15, macos-15-intel, ubuntu-24.04]
+        options: [all, macos-15, macos-15-intel, ubuntu-24.04, windows-latest]
 permissions:
   contents: read
 
@@ -31,10 +33,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.platform == 'all' && '["macos-15","macos-15-intel","ubuntu-24.04"]' || format('["{0}"]', inputs.platform)) }}
+        os: ${{ fromJSON(inputs.platform == 'all' && '["macos-15","macos-15-intel","ubuntu-24.04","windows-latest"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
+    # Git Bash on Windows, as ci.yml's spec-windows: the suite's Windows subset (spec/windows-skip.txt).
+    defaults:
+      run:
+        shell: bash
     steps:
+      # Byte-exact fixtures: no CRLF conversion in a Windows checkout (as spec-windows).
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
@@ -51,6 +60,9 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q expect
       - run: bun install --frozen-lockfile

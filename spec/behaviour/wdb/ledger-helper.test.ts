@@ -4,53 +4,97 @@
 // the Antigravity reap/settle guards. Age gates never scale, so records are back-dated instead.
 import { expect } from "bun:test";
 import { chmodSync, rmSync } from "node:fs";
-import { crypto, expectJson, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
+import { crypto, expectJson, expectPacedByRetryAt, PLUGIN_VERSION, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const MIN = 60_000;
 const strike = (n: number, pairingId: string = TEST_PAIRING.pairingId) => JSON.stringify({ pairingId, n });
 const debt = (ts: number) => ({ lastEvent: "done", op: "done", sentDone: true, donePending: true, ts, title: "T" });
 const postsFor = (sb: Sandbox, id: string) => sb.relay.find("POST /v1/cc/event").filter((r) => r.json?.sessionId === id);
+
 const at = () => new Date().toISOString();
 const ev = (type: string, extra: object = {}) => ({ timestamp: at(), type: "event_msg", payload: { type, ...extra } });
 const sealed = (sb: Sandbox, status = "working") =>
   sb.phone.seal({ status, title: "T", machine: "Test Mac", label: "proj", pluginVersion: PLUGIN_VERSION });
 
-spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, done debt (woken, still done, failed) and update debt", async (sb) => {
+spec("BS-WDB-45", "a hook write that lands during any net's POST wins: reap, done debt (woken, still done, failed, failed while still done, ended, ended and failed), update debt, interrupt (delivered, failed), pending approval and idle provisional", async (sb) => {
   const now = Date.now();
   sb.record("r1", { ts: now - 31 * MIN }); // idle reap; its done fails
   sb.record("d1", debt(now - 10_000)); // done debt; the hook wakes it to working
   sb.record("d2", debt(now - 10_000)); // done debt; the hook's own done lands (still owing)
   sb.record("d3", debt(now - 10_000)); // done debt; the hook wakes it and the re-post fails
+  sb.record("d4", debt(now - 10_000)); // done debt; the hook's own done lands (still owing) and the re-post fails (NOM-384)
+  sb.record("d5", debt(now - 10_000)); // done debt; a SessionEnd deletes the record and the re-post lands (NOM-384)
+  sb.record("d6", debt(now - 10_000)); // done debt; a SessionEnd deletes the record and the re-post fails: an orphan counter
   sb.record("u1", { lastEvent: "working", op: "update", prio: 0, ts: now - 2_000, blob: await sealed(sb), updatePending: true });
+  const interrupted = sb.claudeTranscript([
+    { type: "user", message: { role: "user", content: "fix it" } },
+    { type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } },
+  ]);
+  const aborted = { lastEvent: "needsAttention", op: "update", prio: 1, ts: now - 30_000, title: "T", transcript: interrupted };
+  sb.record("i1", aborted); // interrupt; its done lands while the user's next prompt arrives
+  sb.record("i2", aborted); // interrupt; its done fails while the user's next prompt arrives
+  const approval = sb.codexRollout("a1", [
+    ev("task_started"),
+    { timestamp: at(), type: "response_item", payload: { type: "function_call", name: "shell", arguments: "{\"command\":[\"rm\",\"x\"]}", call_id: "c1" } },
+    ev("exec_approval_request", { call_id: "c1", command: ["rm", "x"] }),
+  ]);
+  sb.record("a1", { agent: "codex", title: "T", lastEvent: "working", op: "update", prio: 0, transcript: approval }); // pending approval; the user answers at the TUI
+  const pvPid = sb.liveProcess().pid; // its own TUI: a row sharing the sleeper pid with real rows is ended, not corrected
+  const pv = `codex-pid-${pvPid}`;
+  sb.record(pv, { agent: "codex", pid: pvPid, provisional: true, op: "start", lastEvent: "sessionStart", title: "T" }); // idle provisional; its hook arrives
+  sb.relay.sessions.set(pv, { lastTs: 1, ended: false }); // a row the relay holds (D78)
   const newer = await sealed(sb, "needsAttention");
   const hookWrites: Record<string, Record<string, unknown>> = {
     r1: { lastEvent: "working", op: "update" },
     d1: { lastEvent: "working", op: "update", sentDone: false },
     d2: { ...debt(0), title: "T2" },
     d3: { lastEvent: "working", op: "update", sentDone: false },
+    d4: { ...debt(0), title: "T2" },
     u1: { lastEvent: "needsAttention", op: "update", prio: 1, blob: newer, updatePending: true },
+    i1: { lastEvent: "working", op: "update", prio: 0 },
+    i2: { lastEvent: "working", op: "update", prio: 0 },
+    a1: { agent: "codex", lastEvent: "working", op: "update", prio: 0 },
+    [pv]: { agent: "codex", pid: pvPid, lastEvent: "working", op: "update", prio: 0 },
   };
-  const failing = new Set(["r1", "d3"]);
+  const failing = new Set(["r1", "d3", "d4", "i2"]);
   const hook: Record<string, string> = {};
   sb.relay.on("POST /v1/cc/event", (req) => {
     const id = req.json.sessionId as string;
+    if ((id === "d5" || id === "d6") && !(id in hook)) {
+      hook[id] = "";
+      rmSync(sb.path(`sessions/${id}.json`)); // the session ends mid-POST
+      return id === "d6" ? { status: 503, delayMs: 300 } : { delayMs: 300 };
+    }
     if (!(id in hookWrites) || id in hook) return undefined;
     hook[id] = sb.file(sb.record(id, { ...hookWrites[id], ts: Date.now() })).text; // the user's prompt arrives mid-POST
     return failing.has(id) ? { status: 503, delayMs: 300 } : { delayMs: 300 };
   });
   await sb.helper.sweepOnce({ env: quiet });
 
-  expect(Object.keys(hook).sort()).toEqual(["d1", "d2", "d3", "r1", "u1"]);
-  expect(postsFor(sb, "r1").map((r) => `${r.json.op}:${r.status}`)).toEqual(["done:503"]);
-  expect(postsFor(sb, "d3").map((r) => `${r.json.op}:${r.status}`)).toEqual(["done:503"]);
-  for (const id of ["r1", "d1", "d3", "u1"]) expect(sb.file(`sessions/${id}.json`).text).toBe(hook[id]!); // untouched: no done stamp, no counter, the hook's own debt kept
+  expect(Object.keys(hook).sort()).toEqual([pv, "a1", "d1", "d2", "d3", "d4", "d5", "d6", "i1", "i2", "r1", "u1"].sort());
+  // Every row is checked before asserting, so one broken net never hides the others.
+  const sent = (id: string) => postsFor(sb, id).map((r) => `${r.json.op}:${r.json.prio}:${r.status}`);
+  expect({ r1: sent("r1"), d3: sent("d3"), d4: sent("d4"), i1: sent("i1"), i2: sent("i2"), a1: sent("a1"), pv: sent(pv) }).toEqual({
+    r1: ["done:0:503"], d3: ["done:0:503"], d4: ["done:0:503"], i1: ["done:0:200"], i2: ["done:0:503"], a1: ["update:1:200"], pv: ["done:0:200"],
+  });
+  // d4: a failed re-post never rewrites the record the hook owns, not even to count the try (NOM-384).
+  const clobbered = ["r1", "d1", "d3", "d4", "u1", "i1", "i2", "a1", pv]
+    .map((id) => ({ id, hook: hook[id], disk: sb.file(`sessions/${id}.json`).text }))
+    .filter((row) => row.disk !== row.hook);
+  expect(clobbered).toEqual([]); // untouched: no done stamp, no counter, the hook's own debt kept
   const { donePending: _, ...settled } = JSON.parse(hook.d2!);
   expectJson(sb.file("sessions/d2.json").json(), settled); // the hook's fresh fields, only the debt dropped
+  // d5: a delivered done never brings back a record the hook deleted meanwhile (NOM-384).
+  expect({ d5: sent("d5"), recreated: sb.file("sessions/d5.json").exists }).toEqual({ d5: ["done:0:200"], recreated: false });
+  // d6: the failed try counts in its own file, now an orphan (its record is gone); the next sweep removes it.
+  expect({ d6: sent("d6"), recreated: sb.file("sessions/d6.json").exists, counter: sb.file("sessions/d6.done-attempts").exists })
+    .toEqual({ d6: ["done:0:503"], recreated: false, counter: true });
 
-  // The woken debts are no longer debts: nothing more is posted for them.
+  // The woken debts are no longer debts: nothing more is posted for them, and the orphan counter is pruned.
   await sb.helper.sweepOnce({ env: quiet });
-  for (const id of ["r1", "d1", "d3"]) expect(postsFor(sb, id)).toHaveLength(1);
+  const resent = ["r1", "d1", "d3", "d6", "i1", "i2", "a1", pv].filter((id) => postsFor(sb, id).length !== 1);
+  expect({ resent, orphanCounter: sb.file("sessions/d6.done-attempts").exists }).toEqual({ resent: [], orphanCounter: false });
 });
 
 spec("BS-WDB-46", "a Codex row is idle-reaped only with a live owned TUI and an idle exact rollout, never on the 20 s clock", async (sb) => {
@@ -202,7 +246,7 @@ spec("BS-WDB-53", "with a read-only sessions dir the idle reap still stops at 5 
   expect(tries.slice(0, 5).map((t) => t.attempts)).toEqual([0, 1, 2, 3, 4]); // the count held in memory
   const slow = tries.slice(5, 11);
   expect(slow.map((t) => t.backoffMs)).toEqual([1, 2, 4, 8, 12, 12].map((k) => k * POLL));
-  for (let i = 1; i < slow.length; i++) expect(slow[i]!.ts - slow[i - 1]!.ts).toBeGreaterThanOrEqual(slow[i - 1]!.backoffMs - 20);
+  expectPacedByRetryAt(slow, tries[4]);
   expect(postsFor(sb, "d1").every((r) => r.json.op === "done" && r.headers["x-cc-role"] === "watchdog")).toBe(true);
   expect([reap, owed].map((p) => sb.file(p).text)).toEqual(before);
 });

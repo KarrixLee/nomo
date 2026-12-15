@@ -77,6 +77,35 @@ fn on_attached_subnet(ip: Ipv4Addr, attached: &[(Ipv4Addr, Ipv4Addr)]) -> bool {
 
 /// This computer's IPv4 interfaces as `(address, netmask)`. Called only for a peer outside every fixed
 /// local range, so the common case never lists interfaces.
+#[cfg(windows)]
+pub fn attached_subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    // The adapters the host hint lists (lan/hint.rs), each IPv4 address with its prefix as a netmask.
+    // Shared with the hint and listed at most once per 5 s, since this runs for every connection from a
+    // non-private peer, on the helper's one runtime thread.
+    crate::lan::hint::with_interface_networks(|networks| {
+        networks
+            .iter()
+            .filter_map(|&(ip, prefix)| match ip {
+                IpAddr::V4(v4) => Some((v4, netmask(prefix))),
+                IpAddr::V6(_) => None,
+            })
+            .collect()
+    })
+}
+
+/// An IPv4 prefix length as a netmask (`24` → 255.255.255.0); past 32 reads as 32.
+#[cfg(any(windows, test))]
+fn netmask(prefix: u8) -> Ipv4Addr {
+    Ipv4Addr::from(
+        u32::MAX
+            .checked_shl(32 - u32::from(prefix.min(32)))
+            .unwrap_or(0),
+    )
+}
+
+/// This computer's IPv4 interfaces as `(address, netmask)`. Called only for a peer outside every fixed
+/// local range, so the common case never lists interfaces.
+#[cfg(unix)]
 pub fn attached_subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
     // `getifaddrs(3)` through nix, as the host hint lists interfaces (lan/hint.rs, D90).
     let Ok(entries) = nix::ifaddrs::getifaddrs() else {
@@ -587,6 +616,36 @@ mod tests {
         assert!(!asked);
     }
 
+    #[test]
+    fn a_prefix_length_is_a_netmask() {
+        for (prefix, mask) in [
+            (0, "0.0.0.0"),
+            (8, "255.0.0.0"),
+            (20, "255.255.240.0"),
+            (24, "255.255.255.0"),
+            (32, "255.255.255.255"),
+            (99, "255.255.255.255"),
+        ] {
+            assert_eq!(netmask(prefix).to_string(), mask, "/{prefix}");
+        }
+    }
+
+    /// Windows: the adapters the audited list gives (no loopback pseudo-interface there), each with a real netmask; a CI
+    /// runner and a PC both have at least one connected adapter.
+    #[cfg(windows)]
+    #[test]
+    fn the_real_interface_list_has_netmasks() {
+        let attached = attached_subnets();
+        assert!(!attached.is_empty(), "no IPv4 adapter listed");
+        for (ip, mask) in attached {
+            assert!(
+                !ip.is_loopback() && mask != Ipv4Addr::UNSPECIFIED,
+                "{ip}/{mask}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_real_interface_list_has_netmasks() {
         // Every machine has an IPv4 loopback interface with a /8 mask.

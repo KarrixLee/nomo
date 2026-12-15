@@ -41,6 +41,8 @@ use crate::base::version::PluginVersion;
 use crate::crypto::{SymmetricKey, blob, random_bytes};
 use crate::hook::HookInput;
 use crate::hook::plan::{HookEvent, OpPlan, compose_frame};
+use crate::outbox::frame::NewResolveFrame;
+use crate::outbox::resolve::{Claim, QueuedResolve, RESOLVE_CLAIM_POLL, Refused, queue_resolve};
 use crate::session::SessionId;
 use crate::session::marker::{DecisionHold, clear_decision_hold, write_decision_hold};
 use crate::session::record::{
@@ -60,7 +62,7 @@ use super::emit::{
     stop_deny_line,
 };
 use super::grant::claude_grant_text;
-use super::local_answer::LocalAnswerProbe;
+use super::local_answer::{LocalAnswerProbe, ToolResultProbe};
 use super::loopback::LoopbackPoller;
 use super::poll::{
     FRESH_SESSION_MS, HoldWaits, MAX_CONSECUTIVE_MISSES, MAX_DEFINITIVE_POLL_FAILURES,
@@ -70,6 +72,7 @@ use super::poll::{
 use super::{Either, Exit, Trace, Tracer, Withdraw, race};
 
 /// A signalled process exits by this deadline even if the hold's withdraw never finishes.
+#[cfg(unix)]
 const SIGNAL_EXIT_GRACE: Duration = Duration::from_secs(10);
 /// How long an exit waits for the signal task to trace a signal the handler already caught.
 const SIGNAL_TRACE_WAIT: Duration = Duration::from_millis(500);
@@ -223,13 +226,36 @@ struct Signals {
     /// The handler flags this hold registered, given back when it ends. A hook runs one hold and exits,
     /// but the OpenCode bridge runs every hold of its server in one long-lived process: kept, each hold
     /// left three registrations (and a clone of its flag) in the process-wide registry (NOM-264).
+    #[cfg(unix)]
     registered: Vec<signal_hook::SigId>,
 }
 
 impl Signals {
     fn install(paths: &StatePaths, clock: Clock, trace_agent: Option<&'static str>) -> Self {
-        use tokio::signal::unix::{SignalKind, signal};
         let state = Arc::new(SignalState::default());
+        // Windows: no console-signal path yet (Ctrl+C, Ctrl+Break, a closed window: NOM-328), so a hold there
+        // ends only by its answer or its deadline.
+        #[cfg(windows)]
+        let _ = (paths, clock, trace_agent);
+        #[cfg(unix)]
+        let registered = Self::install_unix(&state, paths, clock, trace_agent);
+        Self {
+            state,
+            #[cfg(unix)]
+            registered,
+        }
+    }
+
+    /// The Unix half of [`Signals::install`]: the handler flags (returned, to be given back on drop) and the
+    /// task that traces a signal, wakes every wait and arms the exit grace.
+    #[cfg(unix)]
+    fn install_unix(
+        state: &Arc<SignalState>,
+        paths: &StatePaths,
+        clock: Clock,
+        trace_agent: Option<&'static str>,
+    ) -> Vec<signal_hook::SigId> {
+        use tokio::signal::unix::{SignalKind, signal};
         // Registered beside tokio's own handler (the registry runs both). Failing to register only costs
         // the synchronous flag; the stream below still catches the signal at the next turn.
         let registered = [
@@ -249,7 +275,7 @@ impl Signals {
             .into_iter()
             .filter_map(|(kind, name)| signal(kind).ok().map(|s| (s, name)))
             .collect();
-        let task_state = Arc::clone(&state);
+        let task_state = Arc::clone(state);
         let trace_path = paths.permission_trace();
         let exit_paths = paths.clone();
         tokio::spawn(async move {
@@ -282,7 +308,7 @@ impl Signals {
                 }
             }
         });
-        Self { state, registered }
+        registered
     }
 
     /// Has a signal arrived? Exact at any moment (the handler's own flag).
@@ -332,6 +358,7 @@ impl Drop for Signals {
     /// Tokio's own handler stays (tokio never removes one), so a signal after this is still not fatal: the
     /// delegate that may run after the hold keeps TypeScript's "finish, then exit" behaviour.
     fn drop(&mut self) {
+        #[cfg(unix)]
         for id in self.registered.drain(..) {
             signal_hook::low_level::unregister(id);
         }
@@ -934,6 +961,12 @@ impl<'h, 'c> Hold<'h, 'c> {
         let waits = HoldWaits::from_scale(env.seams.hold_scale);
 
         // ---- first contact ---------------------------------------------------------------------------
+        // Armed BEFORE the card goes up: a quick Yes in the terminal can run the tool before round 1.
+        let mut tool_result = ToolResultProbe::new(agent, tool_name, tool_input, transcript_path);
+        tool_result.arm();
+        if tool_result.armed() {
+            self.trace(&Trace::LocalAnswerWatch { seq: 0 });
+        }
         if let Some(gate) = &env.seams.hold_gate {
             wait_at_hold_gate(gate);
         }
@@ -1065,6 +1098,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                 tool_input,
                 suggestions.as_ref(),
                 transcript_path,
+                &mut tool_result,
                 waits,
             )
             .await;
@@ -1371,7 +1405,10 @@ impl<'h, 'c> Hold<'h, 'c> {
     }
 
     /// `withdrawCard`: retire THIS hold's worker record. The caller has already written its `exit` line
-    /// (so a SIGKILL inside the 3 s window still leaves it); this writes the `withdraw` outcome line.
+    /// (so a SIGKILL inside the 3 s window still leaves it); this writes the `withdraw` outcome line. The
+    /// `.hold` marker stays until after this returns, so a hook killed mid-withdraw (Claude Code on Windows
+    /// ends it on a terminal No, no signal first) still hands the card to the helper's hold prune
+    /// (`helper/nets/hold_prune.rs`), which resolves it.
     async fn withdraw_card(&self, g: &Granted<'_>, tag: Withdraw<'_>) {
         let Ok(body) = to_js_json(&ResolveBody {
             request_id: g.request_id,
@@ -1402,6 +1439,57 @@ impl<'h, 'c> Hold<'h, 'c> {
             },
         };
         self.trace(&Trace::Withdraw(outcome));
+    }
+
+    /// The resolve frame of a terminal answer (`outbox/resolve.rs`): one atomic write, nothing before it.
+    fn queue_resolve(&self, g: &Granted<'_>) -> Result<QueuedResolve, Refused> {
+        let seams = &self.env.seams;
+        queue_resolve(
+            &self.env.paths,
+            seams.outbox_mode,
+            Some(seams.state_uid()),
+            &NewResolveFrame::new(
+                g.request_id,
+                g.config.pairing_id.as_str(),
+                g.version.as_str(),
+                seams.clock.now(),
+            ),
+        )
+    }
+
+    /// The withdraw after a terminal answer: a live courier gets its grace to claim the resolve frame
+    /// (looked at every [`RESOLVE_CLAIM_POLL`], so a claim in milliseconds ends the wait in milliseconds);
+    /// one it claimed is its to send (`skipped: "courier"`), else the hook takes the frame back and resolves
+    /// directly, as before. A signal ends the wait at once.
+    async fn withdraw_local_answer(&self, g: &Granted<'_>, queued: Result<QueuedResolve, Refused>) {
+        let tag = Withdraw {
+            reason: "local-answer",
+            ..Withdraw::default()
+        };
+        match queued {
+            Err(refused) => self.trace(&Trace::ResolveFrame {
+                refused: refused.as_str(),
+            }),
+            Ok(frame) => {
+                if frame.courier_may_claim(&self.env.paths, self.env.seams.outbox_mode) {
+                    let until = tokio::time::Instant::now() + self.env.seams.resolve_claim_grace;
+                    while !frame.claimed()
+                        && !self.signals.signalled()
+                        && tokio::time::Instant::now() < until
+                    {
+                        self.signals.sleep(RESOLVE_CLAIM_POLL).await;
+                    }
+                }
+                if frame.take_back() == Claim::Courier {
+                    self.trace(&Trace::Withdraw(Withdraw {
+                        skipped: Some("courier"),
+                        ..tag
+                    }));
+                    return;
+                }
+            }
+        }
+        self.withdraw_card(g, tag).await;
     }
 
     /// A signal stopped the hook before its hold began: nothing printed, and a card an earlier POST may have
@@ -1586,6 +1674,7 @@ impl<'h, 'c> Hold<'h, 'c> {
         tool_input: &JsonObject,
         suggestions: Option<&Value>,
         transcript_path: &str,
+        tool_result: &mut ToolResultProbe<'_>,
         waits: HoldWaits,
     ) -> Result<(), HoldError> {
         let agent = self.call.agent;
@@ -1619,19 +1708,25 @@ impl<'h, 'c> Hold<'h, 'c> {
                 return Ok(());
             }
             // ANSWERED AT THE MAC: before the poll, so the latch primes on round 1 and a worker outage can
-            // never keep a settled card on the phone. Nothing is printed; the card is withdrawn.
-            if local.answered_at_the_mac() {
+            // never keep a settled card on the phone. Nothing is printed; the card is withdrawn. Any other
+            // tool: its own result in the transcript (Claude Code on Windows sends no signal on a terminal
+            // answer: a Yes leaves this hook running, a No ends it, often mid-withdraw; see `withdraw_card`).
+            let armed = tool_result.armed();
+            let ran = tool_result.answered_at_the_terminal();
+            if !armed && tool_result.armed() {
+                self.trace(&Trace::LocalAnswerWatch { seq });
+            }
+            if ran || local.answered_at_the_mac() {
+                // FIRST, before any line: the card's resolve, left for the helper's courier. Claude Code on
+                // Windows kills this hook right after a terminal No, before its own resolve lands.
+                let queued = self.queue_resolve(g);
                 fin.settle = Settle::Working;
-                self.trace(&Trace::LocalAnswer { seq });
+                self.trace(&Trace::LocalAnswer {
+                    seq,
+                    via: ran.then_some("tool-result"),
+                });
                 self.exit(Exit::reason("local-answer"));
-                self.withdraw_card(
-                    g,
-                    Withdraw {
-                        reason: "local-answer",
-                        ..Withdraw::default()
-                    },
-                )
-                .await;
+                self.withdraw_local_answer(g, queued).await;
                 return Ok(());
             }
             // ABANDONED: a signal arrived, or the agent gave up on this hook.
@@ -1765,8 +1860,14 @@ impl<'h, 'c> Hold<'h, 'c> {
                 }
             }
             // THE WORKER CADENCE IS THIS LINE: the LAN race can only cut the wait short, and a signal wakes it.
+            // A terminal answer's tool result cuts it short too (the next round's probe then exits on it).
             let pause = waits.interval + waits.jitter();
-            if let Some(lan) = loopback.wait(self.signals.sleep(pause)).await
+            let sleeping = async {
+                let mut sleep = std::pin::pin!(self.signals.sleep(pause));
+                let mut landed = std::pin::pin!(tool_result.result_landed());
+                race(&mut sleep, &mut landed).await;
+            };
+            if let Some(lan) = loopback.wait(sleeping).await
                 && self.apply_answer(g, fin, &lan, "lan", &req).await? == Applied::Done
             {
                 return Ok(());
@@ -1787,6 +1888,8 @@ fn seal(key: &SymmetricKey, json: &str) -> Result<String, HoldError> {
 }
 
 #[cfg(test)]
+// Unix only for now: the hold catches Unix signals; console signals on Windows are NOM-328.
+#[cfg(unix)]
 mod tests {
     use super::*;
 

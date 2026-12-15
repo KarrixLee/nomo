@@ -70,6 +70,8 @@ pub fn run(paths: &StatePaths, switch: Switch) -> i32 {
 }
 
 #[cfg(test)]
+// Unix only for now: these tests assert Unix file modes.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

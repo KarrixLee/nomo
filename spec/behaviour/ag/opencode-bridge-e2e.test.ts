@@ -78,6 +78,12 @@ spec("BS-AG-700", "1.x end to end: a full turn with a phone-answered permission 
       ev("message.updated", { info: { role: "assistant", sessionID: S, providerID: "anthropic", modelID: "claude-sonnet-4-5" } }),
       ev("session.status", { sessionID: S, status: { type: "busy" } }),
       ev("todo.updated", { sessionID: S, todos }),
+      // The baseline's todo frame went out before the ask (M1 sent in-process). Through the bridge the
+      // `start` POST can outlast the driver's 20 ms step (the macOS Intel runner); the todo's working
+      // update then waits behind it, the ask's hold puts its card up meanwhile, and the plugin drops that
+      // update at send time — the guarded behaviour of BS-AG-308. So the ask waits until the update is
+      // past that gate: the bridge writes the plan onto the session record before it POSTs.
+      { waitText: [sb.path(`sessions/${S}.json`), "planFull"] },
       ask("per_1"), { waitCall: "post" },
       ev("permission.replied", { sessionID: S, requestID: "per_1", reply: "once" }), { sleep: 300 },
       ask("per_2"), { waitFile: sb.path(`sessions/${S}.hold`) },

@@ -75,7 +75,7 @@ function build(key: string, done: string): string {
   });
   if (r.status !== 0) throw new Error(`rebuildPluginCopy: cargo build of the second binary failed:\n${r.stderr ?? r.error}`);
   const tmp = `${done}.tmp`;
-  copyFileSync(join(target, "debug", "nomo"), tmp);
+  copyFileSync(join(target, "debug", process.platform === "win32" ? "nomo.exe" : "nomo"), tmp);
   renameSync(tmp, done);
   rmSync(join(pkg, "src"), { recursive: true, force: true }); // keep only the binary and the manifest
   return done;

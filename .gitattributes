@@ -1,0 +1,3 @@
+# Byte-exact in every checkout, whatever core.autocrlf says (NOM-369): the build stamp hashes engine/'s bytes,
+# include_str! embeds files as they are, and test fixtures are compared byte for byte.
+* -text

@@ -5,8 +5,6 @@ import { type Reply, spec } from "../../harness";
 
 const presenceOnly = { NOMO_NO_SERVICES: "lan,bridge,activity" };
 const ROUTE = "POST /v1/cc/presence";
-/** Slack for request latency when a gap is measured between two receipt times. */
-const LATENCY = 25;
 
 spec("BS-AD-80", "429, 5xx, a JSON 404 that is not 'not found', 409 and a network error leave free mode alone; 410 is a gone strike that does not touch it either", async (sb) => {
   const marker = String(Date.now());
@@ -54,8 +52,9 @@ spec("BS-AD-81", "a change the relay refused (429) is retried at the 27 s minimu
   expect(refused.status).toBe(429);
   expect(retry.json.coding).toEqual(["claude"]);
   expect(retry.status).toBe(200);
-  expect(retry.at - refused.at).toBeGreaterThanOrEqual(minGap - LATENCY);
-  expect(retry.at - refused.at).toBeLessThan(every); // the min gap, not the heartbeat
+  // Timed from the refused POST's answer (the helper counts gaps from an attempt's end): no latency slack.
+  expect(retry.at - refused.answeredAt!).toBeGreaterThanOrEqual(minGap);
+  expect(retry.at - refused.answeredAt!).toBeLessThan(every); // the min gap, not the heartbeat
 });
 
 spec("BS-AD-82", "an idle exit whose accepted presence is already empty sends no clear; a SIGTERM stop sends none even when it is not", async (sb) => {

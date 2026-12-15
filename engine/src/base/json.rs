@@ -69,6 +69,22 @@ pub fn to_js_json<T: Serialize + ?Sized>(value: &T) -> Result<String, JsonError>
     String::from_utf8(out).map_err(|_| JsonError::NotUtf8)
 }
 
+/// `JSON.stringify(value, null, 2)`: two-space indent, JS number formatting. For files a person also edits
+/// (an agent's `hooks.json` or `config.json`, NOM-340).
+///
+/// # Errors
+///
+/// As [`to_js_json`].
+pub fn to_js_json_pretty<T: Serialize + ?Sized>(value: &T) -> Result<String, JsonError> {
+    let mut out = Vec::with_capacity(1024);
+    let mut ser = serde_json::Serializer::with_formatter(
+        &mut out,
+        JsPrettyFormatter(serde_json::ser::PrettyFormatter::with_indent(b"  ")),
+    );
+    value.serialize(&mut ser)?;
+    String::from_utf8(out).map_err(|_| JsonError::NotUtf8)
+}
+
 /// Parse a JSON object (`JSON.parse` that must yield an object). Anything else, including an array,
 /// reads as "no object", which every TypeScript caller treats as absent.
 ///
@@ -448,6 +464,60 @@ impl serde_json::ser::Formatter for JsFormatter {
             let sign = if value < 0 { "-" } else { "" };
             writer.write_all(format!("{sign}{magnitude}").as_bytes())
         }
+    }
+}
+
+/// serde's pretty layout (which is `JSON.stringify(v, null, 2)`'s: `"key": value`, `[]` and `{}` for empty
+/// ones) with [`JsFormatter`]'s numbers.
+struct JsPrettyFormatter<'a>(serde_json::ser::PrettyFormatter<'a>);
+
+impl serde_json::ser::Formatter for JsPrettyFormatter<'_> {
+    fn write_f64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
+        JsFormatter.write_f64(writer, value)
+    }
+    fn write_f32<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: f32) -> io::Result<()> {
+        JsFormatter.write_f32(writer, value)
+    }
+    fn write_u64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: u64) -> io::Result<()> {
+        JsFormatter.write_u64(writer, value)
+    }
+    fn write_i64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: i64) -> io::Result<()> {
+        JsFormatter.write_i64(writer, value)
+    }
+    fn begin_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.0.begin_array(writer)
+    }
+    fn end_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.0.end_array(writer)
+    }
+    fn begin_array_value<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        self.0.begin_array_value(writer, first)
+    }
+    fn end_array_value<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.0.end_array_value(writer)
+    }
+    fn begin_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.0.begin_object(writer)
+    }
+    fn end_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.0.end_object(writer)
+    }
+    fn begin_object_key<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        self.0.begin_object_key(writer, first)
+    }
+    fn begin_object_value<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.0.begin_object_value(writer)
+    }
+    fn end_object_value<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.0.end_object_value(writer)
     }
 }
 

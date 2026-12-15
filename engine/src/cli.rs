@@ -50,6 +50,8 @@ const IMPLEMENTED: &[&str] = &[
     "opencode-update",
     "opencode-bridge",
     "cc-watchdog",
+    "setup",
+    "usage",
 ];
 
 /// Every entry name (plan section 3.1): a start of any of them keeps the hook shim current, as a start
@@ -73,9 +75,95 @@ const ENTRIES: &[&str] = &[
     "status-cmd",
     "opencode-update",
     "opencode-bridge",
+    "usage",
+    // Started by a hook in place of the helper when this build is newer than Windows' installed copy.
+    crate::desktop::update::ENTRY,
+    // `nomo update`: Nomo Desktop's signed self-update on a Windows computer with no agent plugin (NOM-368).
+    crate::desktop::self_update::ENTRY,
 ];
 
+/// The user commands' entry names ([`user_command`]).
+const USER_COMMANDS: &[&str] = &[
+    "pair",
+    "unpair",
+    "reset",
+    "status-cmd",
+    "opencode-update",
+    "usage",
+    "update",
+];
+
+/// One of the user commands, by its entry name.
+fn user_command(name: &str, args: &[String]) -> i32 {
+    match name {
+        "pair" => crate::commands::pair::main(args),
+        "unpair" => crate::commands::unpair::main(args),
+        "reset" => crate::commands::reset::main(args),
+        "status-cmd" => crate::commands::status::main(args),
+        "usage" => crate::commands::usage::main(args),
+        "update" => crate::desktop::self_update::main(args),
+        _ => crate::commands::opencode_update::main(args),
+    }
+}
+
+/// What `--update-keys` prints for release-build.yml's `update keys` step (NOM-368): `configured` for a real P-256
+/// main key, `placeholder` while it is still all zeros, `invalid` for anything else (a mistyped key). Without
+/// `configured`, `nomo update` is inert ("not configured"). A word, not an exit code: an engine without this
+/// flag exits 0 in silence and must not read as configured.
+fn print_update_keys() -> i32 {
+    use crate::desktop::update_manifest::{main_key_is_placeholder, release_keys_configured};
+    let word = if release_keys_configured() {
+        "configured"
+    } else if main_key_is_placeholder() {
+        "placeholder"
+    } else {
+        "invalid"
+    };
+    write_lines(std::iter::once(word));
+    0
+}
+
+/// `setsid(2)`. Windows has no sessions to leave; how the helper outlives its hook there is NOM-328.
+fn leave_hook_session() {
+    #[cfg(unix)]
+    let _ = rustix::process::setsid();
+}
+
+/// What a person may type for an entry: `status` is `status-cmd`, as the short `nomo` command maps it
+/// (`setup/commands.rs`). No hook line or shim names `status` (their whitelists stop it first).
+fn entry_name(typed: &str) -> &str {
+    if typed == "status" {
+        "status-cmd"
+    } else {
+        typed
+    }
+}
+
+/// The one stderr line for an unknown or missing entry, shown only to a person at a terminal.
+fn unknown_command_line(entry: Option<&str>) -> String {
+    let commands = if cfg!(windows) {
+        "pair, unpair, reset, status, usage, update"
+    } else {
+        "pair, unpair, reset, status, usage"
+    };
+    match entry {
+        Some(name) => format!("nomo: unknown command '{name}' — the commands are {commands}"),
+        None => format!("nomo: no command given — the commands are {commands}"),
+    }
+}
+
+/// An unknown or missing entry: one line on stderr when it is a terminal (a hook's stderr is a pipe), exit 0.
+fn unknown_entry(entry: Option<&str>) -> i32 {
+    use std::io::{IsTerminal as _, Write as _};
+    let mut err = std::io::stderr().lock();
+    if err.is_terminal() {
+        let _ = writeln!(err, "{}", unknown_command_line(entry));
+    }
+    0
+}
+
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
+    let entry = entry.map(entry_name);
     // THE STATE-FOLDER GUARD (plan D93, D94), before anything reads or writes there (the shim upkeep and
     // the panic hook's trace line included): one check for every entry instead of one per caller.
     if let Some(name) = entry.filter(|e| ENTRIES.contains(e)) {
@@ -93,12 +181,15 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
         // the TypeScript helper: the hook spawned it as a plain child (a group leader could not call
         // `setsid`), and a terminal or agent closing must never take it down.
         Some("cc-watchdog") => {
-            let _ = rustix::process::setsid();
+            leave_hook_session();
             crate::helper::run::main(args)
         }
         // The OpenCode plugin's engine half (plan 3.9): a long-lived child of the plugin, speaking JSON lines
         // on stdin/stdout until stdin ends.
         Some("opencode-bridge") => crate::opencode_bridge::main(),
+        // Windows: bring the installed copy up to this build, then start the helper from it (desktop/update.rs).
+        Some(crate::desktop::update::ENTRY) => crate::desktop::update::main(),
+        Some("setup") => crate::setup::main(args), // the installer (NOM-340), never an ENTRIES entry
         Some("--entries") => {
             write_lines(IMPLEMENTED.iter().copied());
             0
@@ -116,6 +207,8 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             write_lines(std::iter::once(crate::base::version::BUILD_STAMP));
             0
         }
+        // The release check on the owner's self-update key (NOM-368, [`print_update_keys`]).
+        Some("--update-keys") => print_update_keys(),
         Some("cursor-status") => {
             if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) {
                 crate::agents::cursor::run_hook(
@@ -175,24 +268,20 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             0
         }
         // The user commands (M9): interactive, they never read stdin and set their own exit code.
-        Some(name @ ("pair" | "unpair" | "reset" | "status-cmd" | "opencode-update")) => {
-            let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
-            match name {
-                "pair" => crate::commands::pair::main(&args),
-                "unpair" => crate::commands::unpair::main(&args),
-                "reset" => crate::commands::reset::main(&args),
-                "status-cmd" => crate::commands::status::main(&args),
-                _ => crate::commands::opencode_update::main(&args),
-            }
-        }
+        Some(name) if USER_COMMANDS.contains(&name) => user_command(
+            name,
+            &args
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+        ),
         Some(name) if STDIN_ENTRIES.contains(&name) => {
             // Errors are swallowed: a hook exits 0 whatever happens (the hook contract).
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
             0
         }
-        // The other entry (opencode-bridge) never reads stdin; not implemented yet: exit 0. Unknown or
-        // missing entry: exit 0 in silence.
-        _ => 0,
+        // Unknown or missing entry: exit 0 with stdout empty (an older or newer hook line naming an entry this
+        // build lacks must never fail loudly); a person at a terminal gets one hint on stderr.
+        _ => unknown_entry(entry),
     }
 }
 
@@ -210,6 +299,8 @@ fn enter_state_folder(name: &str) -> Result<(), (StatePaths, StateProblem)> {
         Ok(opened) => opened,
         Err(problem) => return Err((paths, problem)),
     };
+    // A folder that is here now is never made again by this process if it goes away (D88).
+    crate::base::fsx::keep_state_root(paths.root());
     install_panic_hook(name);
     paths.record_opened(seams.clock.now(), &opened);
     crate::hook::shim_upkeep::keep_shim_current(&process_env, !opened.is_empty());
@@ -227,7 +318,7 @@ fn refuse(
     mut args: impl Iterator<Item = OsString>,
 ) -> i32 {
     let command = match entry {
-        "pair" | "unpair" | "reset" | "status-cmd" | "opencode-update" => true,
+        name if USER_COMMANDS.contains(&name) => true,
         "cc-permission" | "codex-permission" => args
             .next()
             .is_some_and(|a| crate::hold::approvals::Switch::parse(a.to_str()).is_some()),
@@ -324,6 +415,22 @@ fn permission_entry(agent: Agent, args: impl Iterator<Item = OsString>) -> i32 {
 /// reads cannot hang the hook (TypeScript's unref'd 1000 ms timer).
 fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
     use crate::hold::run::{HoldCall, HoldEnv, Stdin, run_hold, trace_exit_event};
+    // WINDOWS: no signal reaches a Claude hold there (NOM-328), so a Claude Code that dies (its window closed)
+    // would leave the card live for good. Claude Code is the hook's direct parent (exec form, no shell between:
+    // device pass 2026-12-12), so its death is the hold's `abandoned`, as SIGTERM/SIGHUP are on Unix. Pinned by
+    // pid AND start time, so a reused pid never keeps the hold open. Unix keeps HD-62: the signal path.
+    #[cfg(windows)]
+    let parent_at_start = (agent == Agent::Claude).then(crate::base::procs::ParentAtStart::read);
+    #[cfg(windows)]
+    let mut parent_gone = || {
+        parent_at_start
+            .as_ref()
+            .is_some_and(crate::base::procs::ParentAtStart::gone)
+    };
+    #[cfg(windows)]
+    let abandoned: Option<&mut dyn FnMut() -> bool> = Some(&mut parent_gone);
+    #[cfg(unix)]
+    let abandoned: Option<&mut dyn FnMut() -> bool> = None;
     let seams = Seams::from_env(&process_env);
     let clock = seams.clock;
     let mut writer: Option<(std::time::Instant, std::sync::mpsc::Receiver<()>)> = None;
@@ -357,7 +464,7 @@ fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
             delegate: &mut delegate,
             emit: &mut emit,
             deadline_at: None,
-            abandoned: None,
+            abandoned,
             stop: None,
             grant: None,
             detail: None,
@@ -429,10 +536,10 @@ fn start_entry_cap(cap_ms: f64, fallback: &'static str) {
 /// `devin-approve` (`entries/devin-approve.ts`): at most one decision line, and NOTHING (Devin's own
 /// prompt) on every path without a phone answer, its own cap included. No signal handler here: the hold
 /// owns the one signal path (NOM-234). Devin gives up by `SIGKILLing` our parent shell (`; exit 0` keeps one
-/// between), which the hold sees as a parent-pid change.
+/// between), which the hold sees as the parent going away (`ParentAtStart`).
 fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
     use crate::agents::devin::approval as devin;
-    let parent_at_start = std::os::unix::process::parent_id();
+    let parent_at_start = crate::base::procs::ParentAtStart::read();
     let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
     let cap = crate::base::seams::lower_only_ms(
         &process_env,
@@ -454,7 +561,7 @@ fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
     );
     let mut gone = false;
     let mut abandoned = || {
-        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone = gone || parent_at_start.gone();
         gone
     };
     let line = devin::run_approval(
@@ -470,10 +577,10 @@ fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
 
 /// `cursor-approve` (NOM-289, the opt-in phone gate): EXACTLY one answer line, `{"permission":"ask"}` (Cursor's
 /// own prompt) on every path without a phone answer, its own cap included. No signal handler: the hold owns
-/// the one signal path; Cursor giving up on the hook shows as a parent-pid change (the hook line `exec`s us).
+/// the one signal path; Cursor giving up on the hook shows as the parent going away (the hook line `exec`s us).
 fn cursor_approve_entry() -> ! {
     use crate::agents::cursor_approval as cursor;
-    let parent_at_start = std::os::unix::process::parent_id();
+    let parent_at_start = crate::base::procs::ParentAtStart::read();
     let cap = crate::base::seams::lower_only_ms(
         &process_env,
         "NOMO_APPROVE_ENTRY_CAP_MS",
@@ -490,7 +597,7 @@ fn cursor_approve_entry() -> ! {
     );
     let mut gone = false;
     let mut abandoned = || {
-        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone = gone || parent_at_start.gone();
         gone
     };
     let line = cursor::run_approval(
@@ -509,7 +616,7 @@ fn cursor_approve_entry() -> ! {
 /// the card.
 fn antigravity_approve_entry() {
     use crate::agents::antigravity::approval as agy;
-    let parent_at_start = std::os::unix::process::parent_id();
+    let parent_at_start = crate::base::procs::ParentAtStart::read();
     let cap = crate::base::seams::lower_only_ms(
         &process_env,
         "NOMO_APPROVE_ENTRY_CAP_MS",
@@ -526,7 +633,7 @@ fn antigravity_approve_entry() {
     );
     let mut gone = false;
     let mut abandoned = || {
-        gone = gone || std::os::unix::process::parent_id() != parent_at_start;
+        gone = gone || parent_at_start.gone();
         gone
     };
     let line = agy::run_approval(
@@ -559,6 +666,7 @@ fn antigravity_status_entry(mut args: impl Iterator<Item = OsString>) {
         &process_env,
         &raw,
         event.as_deref(),
+        // Set by our own plugin/scripts/antigravity-hook.sh for a run that may answer the event.
         process_env("NOMO_AGY_SYNC").as_deref() == Some("1"),
         &mut std::io::stdout().lock(),
     );
@@ -639,7 +747,28 @@ fn write_lines<'a>(lines: impl Iterator<Item = &'a str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::panic_location;
+    use super::{entry_name, panic_location, unknown_command_line};
+
+    /// `nomo status` runs the status report, like the short command; every other name is unchanged.
+    #[test]
+    fn status_is_the_status_report() {
+        assert_eq!(entry_name("status"), "status-cmd");
+        for name in ["status-cmd", "cc-status", "pair", "statuss", ""] {
+            assert_eq!(entry_name(name), name);
+        }
+    }
+
+    /// The hint names the command and what a person can type instead.
+    #[test]
+    fn an_unknown_command_names_the_commands() {
+        let line = unknown_command_line(Some("statsu"));
+        assert!(
+            line.starts_with("nomo: unknown command 'statsu' — the commands are pair, unpair, reset, status, usage"),
+            "{line}"
+        );
+        assert_eq!(line.ends_with(", update"), cfg!(windows), "{line}");
+        assert!(unknown_command_line(None).starts_with("nomo: no command given — "));
+    }
 
     #[test]
     fn panic_locations_carry_no_home_path() {
@@ -676,14 +805,16 @@ mod tests {
             let commands = group["hooks"].as_array().unwrap();
             assert_eq!(commands.len(), 1, "{manifest}");
             assert_eq!(commands[0]["timeout"], timeout, "{manifest}");
-            // The shim fallback names the entry as its own argv word.
-            assert!(
-                commands[0]["command"]
+            // Claude's hooks are exec form (NOM-333): the entry is the launcher's one argument. Codex's shell
+            // line names it to the shim fallback as its own argv word.
+            let names_entry = match commands[0].get("args") {
+                Some(args) => *args == serde_json::json!([entry]),
+                None => commands[0]["command"]
                     .as_str()
                     .unwrap()
                     .contains(&format!("\"$NOMOS\" {entry};")),
-                "{manifest}"
-            );
+            };
+            assert!(names_entry, "{manifest}");
             let deciders: Vec<&str> = hooks
                 .iter()
                 .filter(|(_, groups)| groups.to_string().contains(entry))
@@ -694,10 +825,11 @@ mod tests {
     }
 
     /// HD-45 / HD-62 (structural): the ONE place Claude and Codex holds are built (`hold_entry`, behind
-    /// `cc-permission` / `codex-permission`) passes no deadline, no `abandoned` probe (so no parent-death
-    /// exit) and no phone-Stop probe: such a hold ends only by an answer, a terminal record, a give-up
-    /// rule, a local answer or the process's death. The poll loop's behaviour with these unset is
-    /// `hold::run::tests::a_claude_or_codex_hold_polls_until_terminal`.
+    /// `cc-permission` / `codex-permission`) passes no deadline, no `abandoned` probe on Unix (so no
+    /// parent-death exit there: the signal path covers it) and no phone-Stop probe: such a hold ends only by
+    /// an answer, a terminal record, a give-up rule, a local answer or the process's death. On Windows a
+    /// Claude hold's `abandoned` is its parent's death (no signals there). The poll loop's behaviour with these
+    /// unset is `hold::run::tests::a_claude_or_codex_hold_polls_until_terminal`.
     #[test]
     fn claude_codex_holds_are_uncapped() {
         let source = include_str!("cli.rs");
@@ -707,7 +839,13 @@ mod tests {
         let start = source.find("\nfn hold_entry(").unwrap();
         let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
         assert_eq!(body.matches("run_hold(").count(), 1);
-        for field in ["deadline_at: None,", "abandoned: None,", "stop: None,"] {
+        for field in [
+            "deadline_at: None,",
+            "#[cfg(unix)]\n    let abandoned: Option<&mut dyn FnMut() -> bool> = None;",
+            "(agent == Agent::Claude).then(crate::base::procs::ParentAtStart::read)",
+            "abandoned,\n",
+            "stop: None,",
+        ] {
             assert!(body.contains(field), "hold_entry must pass `{field}`");
         }
     }

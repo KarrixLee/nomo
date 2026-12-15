@@ -11,8 +11,12 @@
 //!    deduped by id and files are written atomically, so the worst case is one extra upload.
 //! 5. Pairing, keys and `config.json` are NOT touched (that is `unpair`).
 //!
-//! Always exit 0: "nothing to reset" is a normal outcome. The helper restarts on the next hook.
+//! Exit 0: "nothing to reset" is a normal outcome. Exit 1 only when `reset.lock` stays held past its wait (a
+//! stuck Nomo Desktop or another reset, NOM-345): then nothing is changed and the user is told what to quit.
+//! The helper restarts on the next hook, or from Nomo Desktop; on Windows, where no hook starts it, `reset`
+//! starts the installed Nomo Desktop when none runs.
 
+use std::fs::TryLockError;
 use std::time::Duration;
 
 use super::{print, terminal_command};
@@ -26,6 +30,7 @@ use crate::base::procs::{self, Pid};
 use crate::base::seams::Seams;
 use crate::base::tier;
 use crate::base::version::PluginVersion;
+use crate::desktop::{Gate, LockMode};
 use crate::helper::ownership::is_helper_command;
 use crate::outbox::route::session_frame_files;
 use crate::session::marker::forget_all_devin_grants;
@@ -50,12 +55,83 @@ pub fn main(args: &[String]) -> i32 {
     )
 }
 
+/// How long `reset` waits for `reset.lock` (NOM-345): past the longest a Nomo Desktop start holds it
+/// (`keeper::START_WAIT`), so only a stuck holder runs it out. Scaled by `NOMO_TIME_SCALE` in tests.
+const RESET_LOCK_WAIT: Duration =
+    crate::desktop::keeper::START_WAIT.saturating_add(Duration::from_secs(10));
+
+/// Who holds `reset.lock` up (NOM-345): another `reset` holds it exclusively, a Nomo Desktop start shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    Desktop,
+    Reset,
+}
+
+/// Asked with a shared try-lock on a fresh handle: refused means an exclusive holder, another reset (a
+/// terminal's, or Nomo Desktop's menu running one). Granted means a shared holder, Nomo Desktop starting the
+/// watchdog; the grant goes with the handle at once. Whatever cannot tell, and a lock free by now, counts as
+/// Nomo Desktop only when one runs.
+fn holder(paths: &StatePaths) -> Holder {
+    let refused = crate::helper::ownership::open_lock_file(&paths.reset_lock(), false)
+        .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)));
+    if !refused && crate::desktop::companion_alive(paths) {
+        Holder::Desktop
+    } else {
+        Holder::Reset
+    }
+}
+
+/// What `reset` says while it waits for `reset.lock`.
+fn waiting_line(holder: Holder) -> String {
+    let secs = RESET_LOCK_WAIT.as_secs();
+    match holder {
+        Holder::Desktop => {
+            format!("Waiting for the Nomo app to finish starting the watchdog (up to {secs} s)…")
+        }
+        Holder::Reset => format!("Waiting for another reset to finish (up to {secs} s)…"),
+    }
+}
+
+/// What `reset` says when `reset.lock` stayed held past [`RESET_LOCK_WAIT`]; it then changed nothing. Nomo
+/// Desktop holds it only while it starts the watchdog, so one still holding it is stuck.
+fn held_up_line(paths: &StatePaths, holder: Holder) -> String {
+    let again = terminal_command(paths, "reset");
+    if holder == Holder::Reset {
+        return format!(
+            "Nothing was reset: another reset is still running (in another window, or from the Nomo app's menu). Let it finish, or close the window it runs in, then run {again} again."
+        );
+    }
+    // Only the Mac app has an icon (`src/bin/nomo-desktop`). On Windows the reset run next starts Nomo
+    // Desktop again itself (`Comeback::StartDesktop`); elsewhere the user opens it again.
+    let quit = if cfg!(target_os = "macos") {
+        format!(
+            "Quit it: click its icon in the menu bar and choose Quit Nomo (if it does not respond, force quit nomo-desktop in Activity Monitor). Then run {again} again, and open the Nomo app again from Applications."
+        )
+    } else if cfg!(windows) {
+        format!(
+            "Close it: open Task Manager, find nomo-desktop.exe under Details and choose End task. Then run {again} again (it starts the Nomo app again)."
+        )
+    } else {
+        format!(
+            "Stop it (for example `pkill -x nomo-desktop`), then run {again} again, and start the Nomo app again."
+        )
+    };
+    format!("Nothing was reset: the Nomo app seems stuck and is holding up the reset. {quit}")
+}
+
 /// What stopping the helper found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stopped {
+pub(crate) enum Stopped {
     Killed,
     StalePidfile,
     None,
+    /// Windows: asked and then stopped hard, and it still runs as the helper: the pidfile is kept, so the
+    /// next start still sees it (removing it would leave a helper nothing can find).
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "a hard stop that fails is Windows' alone")
+    )]
+    StillRunning,
 }
 
 /// `pidAlive(pid)` on a JavaScript number: `process.kill(pid, 0)` succeeds or fails with EPERM. Node
@@ -88,9 +164,9 @@ fn should_clear(record_text: Option<&str>) -> bool {
     !js_pid_alive(pid)
 }
 
-/// `stopWatchdog`: pidfile → pid → VERIFY its command line names `cc-watchdog` → SIGTERM → wait for it to
-/// exit (bounded) → remove the pidfile. A stale pidfile (dead or recycled pid) is removed, nothing killed.
-fn stop_helper(paths: &StatePaths) -> Stopped {
+/// `stopWatchdog`: pidfile → pid → VERIFY its command line names `cc-watchdog` → SIGTERM (Windows: a stop
+/// request, then a hard stop after its grace) → wait for it to exit (bounded) → remove the pidfile. A stale pidfile (dead or recycled pid) is removed, nothing killed.
+pub(crate) fn stop_helper(paths: &StatePaths) -> Stopped {
     let pidfile = paths.watchdog_pid();
     let Ok(raw) = fsx::read_limited(&pidfile, PIDFILE_READ_LIMIT) else {
         return Stopped::None; // no pidfile: no helper to stop
@@ -101,7 +177,22 @@ fn stop_helper(paths: &StatePaths) -> Stopped {
         .and_then(Pid::from_f64)
         && procs::command_line(pid).is_some_and(|cmd| is_helper_command(&cmd))
     {
-        killed = procs::terminate(pid);
+        // Windows (NOM-328): asked to stop first, stopped hard only after the grace (Killed then, however long
+        // it takes to finish exiting); the wait below then follows it as on Unix.
+        #[cfg(windows)]
+        {
+            use crate::helper::ownership::{HelperStop, stop_helper_and_wait};
+            killed = stop_helper_and_wait(&pidfile, pid) != HelperStop::NotStopped;
+            // NotStopped is also a recycled pid (then gone, and the pidfile stale): only the helper still
+            // running keeps it.
+            if !killed && procs::command_line(pid).is_some_and(|cmd| is_helper_command(&cmd)) {
+                return Stopped::StillRunning;
+            }
+        }
+        #[cfg(unix)]
+        {
+            killed = procs::terminate(pid);
+        }
         // Let it finish exiting (its SIGTERM path takes ~250 ms) so a scan it had in flight cannot write
         // activity-days.json under the activity step below. Bounded at ~1 s.
         for _ in 0..20 {
@@ -117,6 +208,125 @@ fn stop_helper(paths: &StatePaths) -> Stopped {
     } else {
         Stopped::StalePidfile
     }
+}
+
+/// Who starts the helper again once `reset` stopped it, so its lines say only what will happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Comeback {
+    /// A running Nomo Desktop, as soon as `reset.lock` is let go.
+    Desktop,
+    /// Windows: none runs, so `reset` starts this installed Nomo Desktop (this build's, paired) at its end.
+    StartDesktop(std::path::PathBuf),
+    /// Windows: as `StartDesktop`, but this terminal is elevated (`install::starts_elevated`), so `reset`
+    /// starts nothing that would run elevated.
+    Elevated,
+    /// macOS and Linux: the next hook.
+    NextSession,
+    /// Windows, unpaired, this build's Nomo Desktop installed: it starts the helper once paired.
+    WhenPaired,
+    /// Windows: no Nomo Desktop of this build is installed (or a test run, which starts none).
+    NoDesktop,
+}
+
+impl Comeback {
+    /// What `reset` says after it stopped a running helper.
+    fn stopped_line(&self) -> &'static str {
+        match self {
+            Comeback::Desktop | Comeback::StartDesktop(_) => {
+                "Stopped the watchdog (the Nomo app starts it again when this reset is done)."
+            }
+            // The line at the end says why nothing is started and what to do.
+            Comeback::Elevated => "Stopped the watchdog.",
+            Comeback::NextSession => {
+                "Stopped the watchdog (it restarts automatically on your next session)."
+            }
+            Comeback::WhenPaired => {
+                "Stopped the watchdog (the Nomo app starts it again once this computer is paired)."
+            }
+            Comeback::NoDesktop => {
+                "Stopped the watchdog (on Windows only the Nomo app starts it, and this version's is not installed: run `npx nomo-ai`)."
+            }
+        }
+    }
+}
+
+/// [`Comeback`] from what runs and what is installed. `desktop`: a Nomo Desktop holds its lock now; `paired`:
+/// a config is there; `installed`: on Windows, this build's installed Nomo Desktop (`None` off Windows);
+/// `elevated`: this terminal would start it elevated.
+fn comeback(
+    desktop: bool,
+    paired: bool,
+    installed: Option<std::path::PathBuf>,
+    elevated: bool,
+) -> Comeback {
+    if desktop {
+        return Comeback::Desktop;
+    }
+    if !cfg!(windows) {
+        return Comeback::NextSession;
+    }
+    match installed {
+        None => Comeback::NoDesktop,
+        Some(_) if !paired => Comeback::WhenPaired,
+        Some(_) if elevated => Comeback::Elevated,
+        Some(companion) => Comeback::StartDesktop(companion),
+    }
+}
+
+/// Windows: the installed Nomo Desktop when it is THIS build's (an older one would start an older helper, as
+/// `pair` refuses too), never in a test run (`NOMO_SKIP_WATCHDOG=1` starts nothing). `None` elsewhere.
+fn companion_to_start(seams: &Seams) -> Option<std::path::PathBuf> {
+    if seams.skip_helper {
+        return None;
+    }
+    #[cfg(windows)]
+    if let Some(installed) = crate::desktop::install::installed(&process_env)
+        && crate::desktop::install::is_this_build(&installed.dir)
+    {
+        return Some(installed.companion);
+    }
+    None
+}
+
+/// The way back's line (Windows, NOM-328): said only once a Nomo Desktop will act on it.
+const STARTUP_AGAIN: &str = "The Nomo app adds itself to Startup apps again (it keeps the on/off switch you set in Task Manager).";
+
+/// Windows (NOM-328): the way back to start at sign-in after it was turned off, when Task Manager lists nothing
+/// (Nomo Desktop normally lists a gone item again switched off, `login_item::Action::RestoreOff`; this is for when
+/// it could not). Before the helper stops, so Nomo Desktop's next sync, when it starts the
+/// helper again, already sees it. True when the user's "off" was forgotten. Said now only when a Nomo Desktop
+/// runs or waits for a pairing; a Nomo Desktop `reset` starts says it once it came up ([`start_desktop`]).
+fn way_back(paths: &StatePaths, comeback: &Comeback) -> bool {
+    // Windows' alone: on macOS the menu's "Start at login" is the way back.
+    let forgot = cfg!(windows) && crate::desktop::login_item::forget_turned_off(paths);
+    if forgot {
+        match comeback {
+            Comeback::Desktop => print(STARTUP_AGAIN),
+            Comeback::WhenPaired => print(
+                "The Nomo app adds itself to Startup apps again once this computer is paired (it keeps the on/off switch you set in Task Manager).",
+            ),
+            Comeback::StartDesktop(_)
+            | Comeback::Elevated
+            | Comeback::NextSession
+            | Comeback::NoDesktop => {}
+        }
+    }
+    forgot
+}
+
+/// Windows: start the installed Nomo Desktop at the end of `reset` (none runs, and no hook starts the helper
+/// there). It waits for `reset.lock`, held until `reset` returns, before it starts the helper. True when it
+/// came up.
+fn start_desktop(paths: &StatePaths, companion: &std::path::Path) -> bool {
+    let started = crate::desktop::install::start_companion_checked(companion, paths);
+    print(&match &started {
+        Ok(true) => {
+            "Started the Nomo app: it starts the watchdog again and keeps it running.".to_owned()
+        }
+        Ok(false) => "The Nomo app was started but is not running after 5 s (an antivirus may still be checking it); status shows whether it runs now.".to_owned(),
+        Err(e) => format!("The Nomo app could not be started ({e}): run reset again."),
+    });
+    matches!(started, Ok(true))
 }
 
 /// A blob-less end envelope, in TypeScript's key order.
@@ -166,17 +376,56 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// `reset()`. Always 0.
+/// Step 0 of [`reset`]: `reset.lock`, exclusively, held while the returned gate lives (NOM-338). Nomo Desktop
+/// starts the helper again as soon as it stops, so it waits for this lock first; without it a new helper's
+/// courier would replay the frames being cleared and two activity scans would write the same files
+/// (NOM-261). Waits while Nomo Desktop is starting a helper (`keeper::START_WAIT`) or another reset runs, at
+/// most [`RESET_LOCK_WAIT`] (NOM-345). Held past that, the holder is stuck: [`Gate::StillHeld`], said here,
+/// and reset stops before it changes anything, because going on would bring back the very race the lock
+/// prevents, and the stuck holder is not this process's to stop. A lock that cannot be taken
+/// ([`Gate::Failed`]) changes nothing but that wait: reset then runs as it did before 2.5.8 (a hook could
+/// always start a helper meanwhile).
+fn take_reset_lock(paths: &StatePaths, seams: &Seams) -> Gate {
+    let gate = crate::desktop::lock_within(
+        &paths.reset_lock(),
+        LockMode::Exclusive,
+        RESET_LOCK_WAIT.mul_f64(seams.time_scale),
+        || print(&waiting_line(holder(paths))),
+    );
+    if matches!(gate, Gate::StillHeld) {
+        print(&held_up_line(paths, holder(paths)));
+    }
+    gate
+}
+
+/// `reset()`. 0, or 1 when `reset.lock` stayed held and nothing was changed.
 fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
+    // 0. `reset.lock`, held to the end.
+    let _gate = match take_reset_lock(paths, seams) {
+        Gate::StillHeld => return 1,
+        gate => gate,
+    };
+    // The pairing is needed for the phone-side ends and the activity summary; local cleanup works unpaired.
+    let config = config::load_config(paths);
+    let comeback = comeback(
+        crate::desktop::companion_alive(paths),
+        config.is_some(),
+        companion_to_start(seams),
+        crate::desktop::install::starts_elevated(&process_env),
+    );
+    // Windows (NOM-328): the way back to start at sign-in, before the helper stops (`way_back`).
+    let forgot = way_back(paths, &comeback);
     // 1. The helper.
     print(match stop_helper(paths) {
-        Stopped::Killed => "Stopped the watchdog (it restarts automatically on your next session).",
+        Stopped::Killed => comeback.stopped_line(),
         Stopped::StalePidfile => "Removed a stale watchdog pidfile (no watchdog was running).",
         Stopped::None => "No watchdog running.",
+        Stopped::StillRunning => {
+            "The watchdog is still running: it could not be stopped (close it in Task Manager)."
+        }
     });
 
-    // 2. The session sweep: the pairing is needed only for the phone-side end; local cleanup works unpaired.
-    let config = config::load_config(paths);
+    // 2. The session sweep.
     let sessions = paths.sessions_dir();
     // `readdir` → names ending `.json` (case-sensitive, as `endsWith`), sorted for a stable POST order.
     let mut ids: Vec<String> = std::fs::read_dir(&sessions)
@@ -248,6 +497,16 @@ fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
             print(line);
         }
     }
+    // 5. Windows: no hook starts the helper there (`start_desktop`), and none is started elevated.
+    match &comeback {
+        Comeback::StartDesktop(companion) => {
+            if start_desktop(paths, companion) && forgot {
+                print(STARTUP_AGAIN);
+            }
+        }
+        Comeback::Elevated => print(crate::desktop::install::NOT_STARTED_ELEVATED),
+        Comeback::Desktop | Comeback::NextSession | Comeback::WhenPaired | Comeback::NoDesktop => {}
+    }
     print(&format!(
         "Pairing and keys were not touched — to disconnect this computer, run {}, or your agent's unpair command.",
         terminal_command(paths, "unpair")
@@ -258,6 +517,121 @@ fn reset(paths: &StatePaths, seams: &Seams) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows' way back to start at sign-in: `reset` forgets the user's turned-off record (Nomo Desktop adds
+    /// the item again at its next sync), and Nomo's own opt-out stays.
+    #[cfg(windows)]
+    #[test]
+    fn reset_forgets_the_turned_off_record_and_keeps_the_opt_out() {
+        let dir = crate::base::fsx::testdir::TestDir::new("reset-login-item");
+        let paths = StatePaths::at(dir.path());
+        std::fs::write(paths.login_item(), "turned-off").unwrap();
+        std::fs::write(paths.no_login_item(), "").unwrap();
+        assert_eq!(reset(&paths, &Seams::from_env(&|_: &str| None)), 0);
+        assert!(!paths.login_item().exists(), "the turned-off record stayed");
+        assert!(paths.no_login_item().exists(), "the opt-out went");
+    }
+
+    /// `reset` says who starts the helper again, and only what is true: a running Nomo Desktop; on Windows
+    /// (no hook starts it there) the installed one `reset` starts itself when paired, else nobody until a
+    /// pairing or an install; elsewhere the next hook.
+    #[test]
+    fn reset_says_who_starts_the_watchdog_again() {
+        let companion = std::path::PathBuf::from("nomo-desktop.exe");
+        let some = || Some(companion.clone());
+        assert_eq!(comeback(true, false, some(), true), Comeback::Desktop);
+        if cfg!(windows) {
+            assert_eq!(
+                comeback(false, true, some(), false),
+                Comeback::StartDesktop(companion.clone())
+            );
+            assert_eq!(comeback(false, false, some(), false), Comeback::WhenPaired);
+            assert_eq!(comeback(false, true, None, false), Comeback::NoDesktop);
+            assert_eq!(
+                comeback(false, false, None, false),
+                Comeback::NoDesktop,
+                "unpaired with nothing installed: no Nomo app to wait for a pairing"
+            );
+            assert_eq!(
+                comeback(false, true, some(), true),
+                Comeback::Elevated,
+                "an admin terminal starts nothing elevated"
+            );
+        } else {
+            assert_eq!(comeback(false, true, None, false), Comeback::NextSession);
+        }
+        // Only the next hook "restarts automatically on your next session", which no Windows case says.
+        for windows in [
+            Comeback::StartDesktop(companion.clone()),
+            Comeback::Elevated,
+            Comeback::WhenPaired,
+            Comeback::NoDesktop,
+        ] {
+            assert!(
+                !windows.stopped_line().contains("next session"),
+                "{windows:?}"
+            );
+        }
+        // A test run starts no Nomo Desktop.
+        let test_run =
+            Seams::from_env(&|k: &str| (k == "NOMO_SKIP_WATCHDOG").then(|| "1".to_owned()));
+        assert_eq!(companion_to_start(&test_run), None);
+    }
+
+    /// NOM-345: a holder of `reset.lock` that never lets go (a stuck Nomo Desktop: alive, so the OS keeps its
+    /// lock) no longer hangs `reset`. It gives up within its wait, exits 1 and changes nothing. A second handle
+    /// of the same file contends like another process (`flock` per open file, `LockFileEx` per handle).
+    #[test]
+    fn reset_stops_without_changes_when_the_reset_lock_stays_held() {
+        let dir = crate::base::fsx::testdir::TestDir::new("reset-held-up");
+        let paths = StatePaths::at(dir.path());
+        let stuck = crate::helper::ownership::open_lock_file(&paths.reset_lock(), true).unwrap();
+        stuck.lock().unwrap();
+        std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+        let record = paths.sessions_dir().join("dead.json");
+        std::fs::write(&record, r#"{"pid":-1}"#).unwrap();
+        std::fs::write(paths.watchdog_pid(), "999999999").unwrap();
+        // A 300 ms wait instead of 30 s, then 3 s: room for the first reset's lock thread, which takes the lock
+        // and lets go of it once `stuck` goes, on a loaded runner.
+        let scaled = |scale: &'static str| {
+            Seams::from_env(&move |k: &str| match k {
+                "NOMO_TIME_SCALE" => Some(scale.to_owned()),
+                "NOMO_SKIP_WATCHDOG" => Some("1".to_owned()),
+                _ => None,
+            })
+        };
+        let seams = scaled("0.01");
+        // An exclusive holder is another reset, Nomo Desktop or not.
+        assert_eq!(holder(&paths), Holder::Reset);
+        let started = std::time::Instant::now();
+        assert_eq!(reset(&paths, &seams), 1);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(record.exists(), "a held-up reset cleared a session");
+        assert!(
+            paths.watchdog_pid().exists(),
+            "a held-up reset removed the pidfile"
+        );
+        // Let go: the same reset now runs to the end.
+        drop(stuck);
+        assert_eq!(reset(&paths, &scaled("0.1")), 0);
+        assert!(!record.exists());
+        // What it says names who holds it up and what to do.
+        assert!(held_up_line(&paths, Holder::Desktop).contains("the Nomo app seems stuck"));
+        assert!(held_up_line(&paths, Holder::Reset).contains("another reset is still running"));
+        // A shared holder, with a Nomo Desktop running, is that Nomo Desktop starting the watchdog.
+        let open = |path: std::path::PathBuf| {
+            crate::helper::ownership::open_lock_file(&path, true).unwrap()
+        };
+        let desktop = open(paths.companion_lock());
+        desktop.lock().unwrap();
+        let start = open(paths.reset_lock());
+        start.lock_shared().unwrap();
+        assert_eq!(holder(&paths), Holder::Desktop);
+    }
 
     #[test]
     fn the_sweep_clears_corrupt_pidless_provisional_and_dead() {

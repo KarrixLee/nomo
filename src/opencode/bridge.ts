@@ -21,7 +21,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The bridge protocol this plugin speaks (engine/src/opencode_bridge/proto.rs PROTOCOLS). A bridge that does
@@ -100,8 +100,10 @@ interface Pending { resolve: (value: Record<string, unknown> | null) => void; ti
 
 /** This system's engine binary name, by the rule run.sh and the hook lines use (NOM-245): macOS (where
  *  `/System/Library/CoreServices` exists) takes the universal `nomo-darwin`; Linux reads the machine name
- *  from `/proc/sys/kernel/arch` (exactly what `uname -m` prints). Undefined when neither answers. */
+ *  from `/proc/sys/kernel/arch` (exactly what `uname -m` prints); Windows has the one x64 build, which Windows
+ *  on Arm runs under emulation (NOM-334). Undefined when none answers. */
 function engineName(): string | undefined {
+  if (process.platform === "win32") return "nomo-windows-x86_64.exe";
   if (existsSync("/System/Library/CoreServices")) return "nomo-darwin";
   try {
     const arch = readFileSync("/proc/sys/kernel/arch", "utf8").trim();
@@ -109,28 +111,86 @@ function engineName(): string | undefined {
   } catch { return undefined; }
 }
 
+/** Whether a `NOMO_TEST_OPENCODE_BRIDGE` value is a FULLY absolute path (NOM-388): not a bare name (looked up on
+ *  OpenCode's PATH) and not relative (resolved against whatever folder OpenCode runs in). On Windows that is a
+ *  drive (`C:\` or `C:/`) or a UNC or `\\?\` path; `isAbsolute` also accepts `\nomo.exe`, which is relative to
+ *  the current drive. Spelled out rather than `resolve(raw) === raw` so the rule is the same on every machine
+ *  the tests run on. */
+export function seamBridge(raw: string | undefined, windows = process.platform === "win32"): raw is string {
+  if (!raw) return false;
+  return windows ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(raw) : raw.startsWith("/");
+}
+
 /** The child's command line.
  *  - `NOMO_TEST_OPENCODE_BRIDGE=<binary>` (test seam: a unit test's fake bridge, or a case pointing at
- *    nothing) runs `<binary> opencode-bridge`.
+ *    nothing) runs `<binary> opencode-bridge`. A fully absolute path only ([`seamBridge`], NOM-388).
  *  - Otherwise this plugin root's engine, started DIRECTLY — this is in-process JavaScript, so no shell
  *    sits in between (NOM-245): `<root>/bin/nomo-<platform> opencode-bridge`.
  *  - When that binary is missing or not executable, the launcher every hook used:
  *    `<root>/scripts/run.sh <root>/dist/opencode-bridge.mjs`, which finds the engine by `uname` or says
- *    there is none for this system. */
+ *    there is none for this system. Never on Windows, where a `.sh` cannot start: the engine's path stands
+ *    (the installed copy unless it is older, `windowsEngine`), and a missing one fails the spawn, which is a dead bridge
+ *    like any other (fail-open). */
 function bridgeArgv(): string[] {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
-  if (forced) return [forced, "opencode-bridge"];
+  if (seamBridge(forced)) return [forced, "opencode-bridge"];
   const dist = dirname(fileURLToPath(import.meta.url));
   const root = join(dist, "..");
   const name = engineName();
   if (name) {
     const bin = join(root, "bin", name);
+    if (process.platform === "win32") return [windowsEngine(bin), "opencode-bridge"];
     try {
       accessSync(bin, constants.X_OK);
       if (statSync(bin).isFile()) return [bin, "opencode-bridge"];
     } catch { /* missing or not executable: the old launcher below */ }
   }
   return [join(root, "scripts", "run.sh"), join(dist, "opencode-bridge.mjs")];
+}
+
+/** Windows: the engine the Nomo app's install folder holds (`%LOCALAPPDATA%\Programs\Nomo\nomo.exe`,
+ *  engine/src/desktop/install.rs), as the helper runs (NOM-328), when it is not older than this plugin; else
+ *  `bin` (this root's own). Windows cannot replace a running .exe, and a bridge runs as long as OpenCode: running
+ *  `~/.nomo`'s file would stand in the way of every update of that checkout (the updaters move it aside, but
+ *  the installed copy needs no such step). An OLDER installed copy is never chosen: nothing an OpenCode-only
+ *  user runs would bring it up to date (Claude Code's hooks do, and the self-updater once usage keys exist), so
+ *  an updated `~/.nomo` would keep the old engine. A bridge from `bin` starts `desktop-update` when it wants a
+ *  helper (engine/src/helper/ownership.rs), which brings the installed copy up to this build. One small read
+ *  per bridge start: the install folder's build stamp. PROTO guards a copy of another version. */
+function windowsEngine(bin: string): string {
+  const local = process.env.LOCALAPPDATA;
+  if (local && isAbsolute(local)) {
+    const dir = join(local, "Programs", "Nomo");
+    const installed = join(dir, "nomo.exe");
+    let stamp: string | undefined;
+    try { stamp = readFileSync(join(dir, "build-stamp"), "utf8"); } catch { /* none: not a finished install */ }
+    if (existsSync(installed) && installedIsCurrent(stamp, PLUGIN_VERSION)) return installed;
+  }
+  return bin;
+}
+
+/** A version's numeric core (`2.5.4+codex.1`, `0.0.0-dev` → [2,5,4], [0,0,0]), as engine/src/base/version.rs
+ *  `version_core` reads it; undefined when it is not plain dotted numbers. */
+function versionCore(v: string): number[] | undefined {
+  const core = v.trim().split("+")[0]!.split("-")[0]!;
+  if (!core) return undefined;
+  const parts = core.split(".");
+  return parts.every((p) => /^\d+$/.test(p)) ? parts.map(Number) : undefined;
+}
+
+/** Is the installed copy, whose build stamp (`<version> <build>`) is `stamp`, at least this plugin's version
+ *  `mine`? No stamp, or one that cannot be read as a version, is no: this root's own engine always works. A
+ *  `mine` that cannot be read (never on a release) leaves the installed copy chosen, as before. */
+export function installedIsCurrent(stamp: string | undefined, mine: string): boolean {
+  const installed = stamp === undefined ? undefined : versionCore(stamp.trim().split(" ")[0] ?? "");
+  if (!installed) return false;
+  const own = versionCore(mine);
+  if (!own) return true;
+  for (let i = 0; i < Math.max(installed.length, own.length); i++) {
+    const a = installed[i] ?? 0, b = own[i] ?? 0;
+    if (a !== b) return a > b;
+  }
+  return true;
 }
 
 class BridgeProcess implements Bridge {
@@ -160,7 +220,9 @@ class BridgeProcess implements Bridge {
     this.helloTimedOut = false;
     try {
       const [cmd, ...args] = bridgeArgv();
-      const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"] });
+      // windowsHide: a console program started by a parent without a console (OpenCode 2.x's background
+      // service can be one) would open a window of its own.
+      const child = spawn(cmd!, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       this.child = child;
       this.alive = true;
       child.on("error", () => this.died(child));

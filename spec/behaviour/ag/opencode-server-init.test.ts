@@ -90,9 +90,18 @@ spec("BS-AG-302", "with no client the reply goes to serverUrl over HTTP; with ne
 
   const T = "ses_302b";
   const ask = ev("permission.asked", { id: "per_2", sessionID: T, permission: "bash", patterns: ["ls"], metadata: { command: "ls" }, always: [] });
-  await sb.opencode({ mode: "v1", steps: [ev("session.created", { info: { id: T } }), busy(T), ask, { sleep: 300 }] });
+  // The stand-in OpenCode stays up until the relay has the needsAttention update. The repaint is decided when
+  // the plugin's send chain reaches it: after a fixed 300 ms, a chain still busy with the start POST on a
+  // loaded runner was overtaken by dispose, which ends the row, so the update was rightly never sent and no
+  // wait after the run could see it (NOM-363: the relay had start, end).
+  const shown = join(sb.root, "tmp", "shown");
+  const run = sb.opencode({ mode: "v1", steps: [ev("session.created", { info: { id: T } }), busy(T), ask, { waitFile: shown }] });
+  const attentionOf = () => sb.relay.events().filter((e) => e.sessionId === T && e.prio === 1);
+  await sb.waitFor(() => attentionOf().length > 0 || null, { what: "the needsAttention update" });
+  sb.write(shown, "");
+  await run;
+  const attention = attentionOf();
   expect(sb.relay.find("POST /v1/cc/decision").filter((q) => q.json.sessionId === T)).toEqual([]);
-  const attention = sb.relay.events().filter((e) => e.sessionId === T && e.prio === 1);
   expect(attention.map((e) => e.op)).toEqual(["update"]);
   expect((await sb.phone.open(attention[0].blob)).status).toBe("needsAttention");
 });

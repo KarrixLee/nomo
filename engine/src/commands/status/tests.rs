@@ -118,7 +118,7 @@ fn lan_trace_round_trip() {
         render_lan_trace(&parse_lan_trace(&raw), t),
         [
             "listening on port 51234 (id abcdef12) since 5m ago",
-            "phone last reached this Mac 30s ago (ping)",
+            &format!("phone last reached {THIS_MACHINE} 30s ago (ping)"),
             "address last advertised 2m ago (2 interfaces)",
             "last request REFUSED 10s ago: decrypt",
         ]
@@ -137,18 +137,36 @@ fn lan_trace_round_trip() {
         render_lan_trace(&parse_lan_trace(&failed), t),
         [
             "NOT listening — bind failed 2h ago (EADDRINUSE)",
-            "phone last reached this Mac 5s ago",
+            &format!("phone last reached {THIS_MACHINE} 5s ago"),
             "address NEVER advertised — it rides on watchdog POSTs, so this needs an active session",
         ]
     );
-    let hint = line(60_000.0, r#""result":"hint","hosts":1"#);
+    // Advertised, never reached; a hold's loopback answer-poll is not the phone.
+    let hint = [
+        line(60_000.0, r#""result":"hint","hosts":1"#),
+        line(1_000.0, r#""result":"ok","op":"answer-poll""#),
+    ]
+    .join("\n");
+    let mut want = vec!["not listening"];
+    want.extend(NEVER_REACHED);
+    want.push("address last advertised 1m ago (1 interface)");
+    assert_eq!(render_lan_trace(&parse_lan_trace(&hint), t), want);
+    if cfg!(windows) {
+        assert!(NEVER_REACHED.concat().contains("Windows Firewall"));
+    }
+    // Windows, not the installed engine: no socket this start, whatever an earlier start bound.
+    let not_installed = [
+        line(
+            600_000.0,
+            r#""result":"bound","port":51234,"lid":"abcdef12""#,
+        ),
+        line(500_000.0, r#""result":"hint","hosts":1"#),
+        line(2_000.0, r#""result":"bind-failed","why":"not-installed""#),
+    ]
+    .join("\n");
     assert_eq!(
-        render_lan_trace(&parse_lan_trace(&hint), t),
-        [
-            "not listening",
-            "phone has NEVER reached this Mac — LAN has not worked yet on this machine",
-            "address last advertised 1m ago (1 interface)",
-        ]
+        render_lan_trace(&parse_lan_trace(&not_installed), t),
+        [NOT_INSTALLED]
     );
     // `String(lid)` for a non-string lid.
     let numeric = line(0.0, r#""result":"bound","port":1,"lid":123456789012"#);
@@ -331,6 +349,64 @@ fn cursor_hooks_not_firing_seams() {
     assert!(out.iter().any(|l| l.contains("firing · last")), "{out:#?}");
 }
 
+/// The Approvals row follows the switch and the plan on every OS: Windows holds Claude Code and OpenCode
+/// prompts too since 2.5.8, so its old "not on Windows yet" row is gone.
+#[test]
+fn the_approvals_row_follows_the_switch_on_every_os() {
+    use crate::base::fsx::testdir::TestDir;
+    let dir = TestDir::new("status-approvals");
+    let root = dir.path().to_string_lossy().into_owned();
+    let paths = StatePaths::at(dir.path().join("state"));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    std::fs::write(
+        paths.config(),
+        r#"{"url":"http://127.0.0.1:9","pairingId":"0123456789abcdef0123456789abcdef","pcSecret":"s","e2eKeyB64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
+    )
+    .unwrap();
+    let env = |k: &str| (k == "HOME").then(|| format!("{root}/home"));
+    let no_socket = || false;
+    let now = ms_f64(Seams::from_env(&|_: &str| None).clock.now());
+    let approvals = || {
+        let inputs = Inputs {
+            paths: &paths,
+            env: &env,
+            now,
+            outbox_env_off: false,
+            codex_socket: &no_socket,
+        };
+        let out = status_lines(&inputs, Some(Agent::Claude), false);
+        let at = out.iter().position(|l| l.starts_with("Approvals")).unwrap();
+        out[at..].iter().take(2).cloned().collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        approvals()[0],
+        row(
+            "Approvals",
+            "on — permission prompts are held and sent to your phone"
+        )
+    );
+    std::fs::write(paths.no_hold(), "").unwrap();
+    assert_eq!(
+        approvals(),
+        [
+            row(
+                "Approvals",
+                "PAUSED — prompts stay in this terminal, your phone is never asked"
+            ),
+            cont("→ run /nomo-cc:approvals on"),
+        ]
+    );
+    std::fs::write(paths.free_mode(), (now - 60_000.0).to_string()).unwrap();
+    assert_eq!(
+        approvals()[0],
+        row(
+            "Approvals",
+            "off — free pairing, prompts stay in this terminal"
+        )
+    );
+}
+
 /// The LAN trace's `lid` is shown through `String(v)`, which walks nested arrays: a trace value as deep as a
 /// parse allows (the line object, then 511 arrays) is written out on the smallest stack.
 #[test]
@@ -378,5 +454,118 @@ fn the_cloud_push_row_reads_the_last_socket_line() {
         )
         .as_deref(),
         Some("reconnecting (code 4409), next try 4 s after 2s ago; commands ride the check-ins")
+    );
+}
+
+/// NOM-307: the `Usage` row names the last reading, its source, the error state and the last upload.
+#[test]
+fn the_usage_row_says_what_was_read_how_and_when_it_reached_the_phone() {
+    use crate::usage::{Read, ReadState, UsageState, Why};
+    let now = 1_765_100_000_000_i64;
+    #[expect(clippy::cast_precision_loss, reason = "test epoch ms")]
+    let at = |ms: i64| ms as f64;
+    assert_eq!(
+        usage_rows(&UsageState::default(), true, at(now)),
+        ["off (no-usage file) — usage limits are not read or sent"]
+    );
+    assert_eq!(
+        usage_rows(&UsageState::default(), false, at(now)),
+        ["Antigravity: not read yet (the watchdog runs `agy usage` while it is up)"]
+    );
+    let mut state = UsageState::default();
+    state.antigravity.apply(
+        Read {
+            ver: Some("1.5.22".to_owned()),
+            ..Read::ok(Vec::new())
+        },
+        now - 4 * 60_000,
+    );
+    state.upload.at = Some(now - 4 * 60_000);
+    state.upload.tried = state.upload.at;
+    assert_eq!(
+        usage_rows(&state, false, at(now)),
+        [
+            "Antigravity: read 4m ago with agy 1.5.22",
+            "sent to your phone 4m ago"
+        ]
+    );
+    state.antigravity.apply(
+        Read::failed(ReadState::Error, Some(Why::Timeout), None),
+        now - 60_000,
+    );
+    state.upload.tried = Some(now - 60_000);
+    state.upload.status = Some(404);
+    assert_eq!(
+        usage_rows(&state, false, at(now)),
+        [
+            "Antigravity: last read failed 1m ago (timeout), retrying within 15 min; last good reading 4m ago",
+            "last send to your phone failed 1m ago (HTTP 404), last sent 4m ago"
+        ]
+    );
+    state.antigravity.apply(
+        Read::failed(ReadState::TooOld, None, Some("1.5.5".to_owned())),
+        now,
+    );
+    assert_eq!(
+        usage_rows(&state, false, at(now))
+            .first()
+            .map(String::as_str),
+        Some("Antigravity: needs agy 1.5.22 or newer (found 1.5.5) — update agy")
+    );
+    state
+        .antigravity
+        .apply(Read::failed(ReadState::SignedOut, None, None), now);
+    assert_eq!(
+        usage_rows(&state, false, at(now))
+            .first()
+            .map(String::as_str),
+        Some("Antigravity: agy is not signed in (checked 0s ago) — run agy once to sign in")
+    );
+    state
+        .antigravity
+        .apply(Read::failed(ReadState::NotInstalled, None, None), now);
+    assert_eq!(
+        usage_rows(&state, false, at(now))
+            .first()
+            .map(String::as_str),
+        Some("Antigravity: agy not found (checked 0s ago)")
+    );
+}
+
+/// NOM-338: the Desktop row exists only on a computer that runs (or ran) Nomo Desktop, and says whether it
+/// runs and what start at login is.
+#[test]
+fn the_desktop_row() {
+    let dir = crate::base::fsx::testdir::TestDir::new("status-desktop");
+    let paths = StatePaths::at(dir.path());
+    assert_eq!(desktop_row(&paths), None, "never ran: no row");
+    std::fs::write(paths.login_item(), "turned-off").unwrap();
+    let (off, at) = if cfg!(windows) {
+        (
+            format!(
+                "turned off — switch it on in Task Manager > Startup apps (Startup on Windows 10), or run {} if Nomo is not listed",
+                terminal_command(&paths, "reset")
+            ),
+            "sign-in",
+        )
+    } else {
+        ("turned off in System Settings".to_owned(), "login")
+    };
+    assert_eq!(
+        desktop_row(&paths).as_deref(),
+        Some(
+            format!("Nomo app not running — the helper stops when idle · start at {at} {off}")
+                .as_str()
+        )
+    );
+    std::fs::write(paths.no_login_item(), "").unwrap();
+    let claim = crate::desktop::claim_companion(&paths);
+    assert!(claim.is_ok());
+    assert_eq!(
+        desktop_row(&paths),
+        Some(format!(
+            "Nomo app running (pid {}) — keeps the helper running while paired · start at {at} off",
+            std::process::id()
+        ))
     );
 }

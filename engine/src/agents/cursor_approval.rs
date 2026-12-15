@@ -1,5 +1,5 @@
 //! Answering a Cursor `beforeShellExecution` from the phone: the opt-in "phone is the gate" mode
-//! (NOM-289). Installed only by `cursor-install.mjs --approvals on`; the `hooks.json` entry IS the switch.
+//! (NOM-289). Installed only by `nomo setup cursor-install --approvals on`; the `hooks.json` entry IS the switch.
 //!
 //! THE WIRE (Cursor 3.33.7, `cursor-agent-exec/dist/main.js`): Cursor reads only `deny` (reject) and `ask`
 //! (its own prompt, even in Run Everything). `allow` is never read: the hook runs BEFORE Cursor's own

@@ -5,7 +5,7 @@
 import { expect } from "bun:test";
 import { cpSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec, type Sandbox } from "../../harness";
+import { PLUGIN, setupArgv, spec, type Sandbox } from "../../harness";
 
 const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
 const CURSOR_EVENTS = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterShellExecution", "afterFileEdit", "stop", "sessionEnd"];
@@ -54,16 +54,15 @@ const devinRaw = (root: string) => {
   };
 };
 
-/** A throwaway checkout holding both installers, stub bundles and a stub run.sh. */
+/** A throwaway checkout holding the engine (both installers), stub bundles and a stub run.sh. */
 function checkout(sb: Sandbox): { root: string; install: (agent: "cursor" | "devin") => ReturnType<Sandbox["exec"]> } {
   const at = join(sb.root, "nomo/plugin");
-  for (const f of ["cursor-install.mjs", "devin-install.mjs"]) cpSync(join(PLUGIN, "scripts", f), join(at, "scripts", f));
   cpSync(join(PLUGIN, "cursor-skills"), join(at, "cursor-skills"), { recursive: true });
   cpSync(join(PLUGIN, "devin-skills"), join(at, "devin-skills"), { recursive: true });
   sb.write(join(at, "scripts/run.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   for (const b of ["cursor-status", "devin-status", "devin-approve"]) sb.write(join(at, `dist/${b}.mjs`), "", { mode: 0o644 });
-  const root = realpathSync(at); // node reports the script's resolved path (TMPDIR /var is a symlink on macOS)
-  return { root, install: (agent) => sb.exec([join(sb.binDir, "node"), join(root, `scripts/${agent}-install.mjs`)]) };
+  const root = realpathSync(at); // the engine reports its own resolved path (TMPDIR /var is a symlink on macOS)
+  return { root, install: (agent) => sb.exec(setupArgv(root, `${agent}-install`)) };
 }
 
 spec("BS-NEW-132", "status names a doubled Cursor or Devin install (either line shape) with its fix, and says nothing for one line per event", async (sb) => {

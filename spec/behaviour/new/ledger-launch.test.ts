@@ -5,6 +5,9 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { entryArgv, PLUGIN, spec } from "../../harness";
 
+/** A path as the engine's `node` path rules write it: with `/` on Windows too (NOM-320, as BS-HK-33). */
+const stored = (p: string) => (process.platform === "win32" ? p.replaceAll("\\", "/") : p);
+
 spec("BS-NEW-27", "run.sh starts the engine in the caller's cwd (no cd), and that project's bunfig.toml preload and .env files have no effect", { machineName: null, env: { NOMO_OUTBOX: "0", DEVIN_PROJECT_DIR: "/tmp/proj/api" } }, async (sb) => {
   const repo = join(sb.root, "repo");
   const marker = join(sb.root, "preload-ran");
@@ -17,7 +20,7 @@ spec("BS-NEW-27", "run.sh starts the engine in the caller's cwd (no cd), and tha
 
   const update = await sb.exec(entryArgv("opencode-update", ["--dry-run"]), { cwd: repo });
   expect(update.exitCode).toBe(1);
-  expect(update.stdout.split("\n")[0]).toBe(`${realpathSync(repo)}/.opencode/plugins/nomo.js exists but is not a Nomo stub — something else wrote that file.`);
+  expect(update.stdout.split("\n")[0]).toBe(`${stored(realpathSync(repo))}/.opencode/plugins/nomo.js exists but is not a Nomo stub — something else wrote that file.`);
 
   // The machine name falls back to the hostname seam, which .env / .env.local would have set.
   const devin = await sb.exec(entryArgv("devin-status"), { cwd: repo, stdin: { hook_event_name: "UserPromptSubmit", session_id: "brawny-shirt", prompt_id: "p1", prompt: "hi" } });

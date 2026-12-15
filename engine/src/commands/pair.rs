@@ -44,7 +44,8 @@ use crate::hook::notify_wire::{
 };
 use crate::wire::relay::{self, Auth, HeaderValue, Method, RelayClient, Request};
 
-/// The production worker (`DEFAULT_WORKER_URL`). Override with `NOMO_WORKER_URL` (wrangler dev, staging).
+/// The production worker (`DEFAULT_WORKER_URL`). A developer's build only: override with `NOMO_WORKER_URL`
+/// (wrangler dev, staging); a release build always pairs here (NOM-389).
 pub const DEFAULT_WORKER_URL: &str = "https://api.nomo.gg";
 /// `POLL_INTERVAL_MS`.
 const POLL_INTERVAL: Duration = Duration::from_millis(3000);
@@ -112,11 +113,13 @@ fn fail(what: &str) -> i32 {
 struct PairEnv {
     paths: StatePaths,
     seams: Seams,
-    /// `NOMO_WORKER_URL ?? DEFAULT_WORKER_URL`, one trailing `/` removed.
+    /// `NOMO_WORKER_URL ?? DEFAULT_WORKER_URL`, one trailing `/` removed. The variable: a developer's build
+    /// only.
     worker_url: String,
     home: String,
     codex_home: String,
-    /// `NOMO_NO_OPEN=1`: never launch a browser (tests, headless).
+    /// `NOMO_NO_OPEN=1`: never launch a browser (tests; a developer's build only, headless users have
+    /// `pair --show-code`).
     no_open: bool,
 }
 
@@ -252,6 +255,27 @@ async fn pair_start(env: &PairEnv, client: &RelayClient, show_code: bool) -> i32
     tier::clear_free_mode(&env.paths);
     // The helper completes a claimed-but-pending config if `wait` never runs (Ctrl-C, closed terminal).
     ensure_helper(&env.paths.watchdog_pid(), env.seams.skip_helper);
+    // Windows (NOM-328): no hook ever starts the helper there, so Nomo Desktop must run once paired: it adds
+    // the start at sign-in and keeps the helper running. It waits for this pairing to complete.
+    #[cfg(windows)]
+    if !env.seams.skip_helper
+        && let Some(installed) =
+            crate::desktop::install::installed(&crate::base::paths::process_env)
+    {
+        // Only this build's companion: an older one would start an older helper beside this pairing. Never
+        // from an elevated terminal: it would run elevated, out of a normal uninstall's reach.
+        if crate::desktop::install::starts_elevated(&crate::base::paths::process_env) {
+            print(crate::desktop::install::NOT_STARTED_ELEVATED);
+        } else if crate::desktop::install::is_this_build(&installed.dir) {
+            // Best-effort: without it the helper still runs until it idles out, and nothing else restarts
+            // it until the next pairing (or sign-in, once the companion added its Run value).
+            let _ = crate::desktop::install::start_companion(&installed.companion);
+        } else {
+            print(
+                "The Nomo app was not started: the copy on this computer is a different build. Run `nomo setup` to update it.",
+            );
+        }
+    }
 
     let code = code.as_ref().map(|(c, _)| c.as_str());
     // `--show-code` skips the browser only when there IS a code to read instead (an old worker has none,
@@ -431,19 +455,11 @@ pub fn build_pair_url(
     )
 }
 
-/// `openInBrowser`: `open` (macOS) / `xdg-open` (Linux), detached and never waited on. `false` on any
-/// other platform or a spawn failure: the caller prints the saved path instead.
+/// `openInBrowser`: `open` (macOS) / `xdg-open` (Linux) / `explorer.exe` (Windows, NOM-331: it opens the
+/// file with the default browser), detached and never waited on. `false` on any other platform or a spawn
+/// failure: the caller prints the saved path instead.
 fn open_in_browser(path: &Path) -> bool {
-    // Never a PATH lookup from the user's project folder (plan D86): macOS's `open` is fixed, `xdg-open`
-    // is resolved on an absolute PATH entry.
-    let program = if cfg!(target_os = "macos") {
-        PathBuf::from("/usr/bin/open")
-    } else if cfg!(target_os = "linux") {
-        match crate::base::program::find_program("xdg-open", &crate::base::paths::process_env) {
-            Ok(program) => program,
-            Err(_) => return false,
-        }
-    } else {
+    let Some(program) = browser_program() else {
         return false;
     };
     std::process::Command::new(program)
@@ -453,6 +469,33 @@ fn open_in_browser(path: &Path) -> bool {
         .stderr(std::process::Stdio::null())
         .spawn()
         .is_ok()
+}
+
+/// The program that opens a file or a URL in the default browser (the pairing page here, Nomo Desktop's Help):
+/// `None` on any other platform, or a Linux without `xdg-open`. Never a PATH lookup from the user's project
+/// folder (plan D86): macOS's `open` and Windows' Explorer are fixed, `xdg-open` is resolved on an absolute
+/// PATH entry.
+pub fn browser_program() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        Some(PathBuf::from("/usr/bin/open"))
+    } else if cfg!(target_os = "linux") {
+        crate::base::program::find_program("xdg-open", &crate::base::paths::process_env).ok()
+    } else if cfg!(windows) {
+        Some(windows_folder(&crate::base::paths::process_env).join("explorer.exe"))
+    } else {
+        None
+    }
+}
+
+/// The Windows folder: `SystemRoot` when it is a full DRIVE path (`X:\` or `X:/`), else its usual place. Never a
+/// relative path (it would resolve against the folder we run in) nor a network share (`\\host\share`): Windows
+/// itself is always on a local drive, so a share there is not the system's own folder.
+fn windows_folder(env: &impl crate::base::paths::EnvLookup) -> PathBuf {
+    env("SystemRoot")
+        .filter(|v| {
+            matches!(v.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+        })
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
 }
 
 /// What a revoke presents, from EITHER a completed or a still-pending config (`revokeCreds`; unpair's
@@ -646,18 +689,14 @@ async fn pair_wait(env: &PairEnv, client: &RelayClient, soft_timeout_ms: Option<
 /// redundant (run.sh installs it on every invocation), but `config.toml` never gets a second chance. Never
 /// overwrites an existing shim (a newer one may be there; run.sh owns that discipline).
 fn ensure_notify_program(root: &str, program: &str) -> bool {
-    use std::os::unix::fs::DirBuilderExt as _;
+    #[cfg(unix)]
     if rustix::fs::access(program, rustix::fs::Access::EXEC_OK).is_ok() {
         return true;
     }
     let program = Path::new(program);
-    let dir_ready = program.parent().is_none_or(|dir| {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .is_ok()
-    });
+    let dir_ready = program
+        .parent()
+        .is_none_or(|dir| fsx::create_dir_all_mode(dir, 0o700).is_ok());
     dir_ready
         && std::fs::read(Path::new(root).join("scripts").join("hook-shim.sh")).is_ok_and(|shim| {
             let text = String::from_utf8_lossy(&shim);
@@ -668,6 +707,7 @@ fn ensure_notify_program(root: &str, program: &str) -> bool {
 /// `wireNotify`: wire (or refresh) the Codex notify backstop. Exit 1 only when an existing notify is a
 /// shape that cannot safely be rewritten (it is never clobbered).
 fn wire_notify(env: &PairEnv, root: &str) -> i32 {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
     let toml_path = format!("{}/config.toml", env.codex_home);
     let program = nomo_notify_program(&env.home);
@@ -699,7 +739,11 @@ fn wire_notify(env: &PairEnv, root: &str) -> i32 {
     }
     // Keep the file's permission bits (it may hold MCP API keys): the atomic rename would not, and the
     // backup would leak a 0644 duplicate. 0600 for a new file.
+    #[cfg(unix)]
     let mode = std::fs::metadata(&toml_path).map_or(0o600, |m| m.permissions().mode() & 0o777);
+    // No permission bits on Windows: the mode is unused there, and the file inherits its folder's access list.
+    #[cfg(windows)]
+    let mode = fsx::MODE_OWNER_ONLY;
     // One-time backup of the pre-change file, never overwritten by later runs.
     if !toml.is_empty() {
         let bak = format!("{toml_path}.bak-nomo");
@@ -736,6 +780,25 @@ fn wire_notify(env: &PairEnv, root: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pairing page opens through `<Windows folder>\explorer.exe` (NOM-331): `SystemRoot` only when it names
+    /// one place whatever the current folder and drive, else `C:\Windows`.
+    #[test]
+    fn the_windows_folder_is_systemroot_only_when_it_is_a_full_path() {
+        let at = |v: Option<&'static str>| {
+            windows_folder(&move |k: &str| v.filter(|_| k == "SystemRoot").map(str::to_owned))
+        };
+        let usual = PathBuf::from(r"C:\Windows");
+        assert_eq!(at(None), usual);
+        assert_eq!(at(Some("Windows")), usual, "a relative SystemRoot");
+        assert_eq!(at(Some(r"\Windows")), usual, "on whatever drive is current");
+        assert_eq!(at(Some("D:Win")), usual, "relative to D:'s current folder");
+        assert_eq!(at(Some(r"\\host\share\Windows")), usual, "a network share");
+        assert_eq!(at(Some("/win")), usual);
+        for full in [r"D:\Win", "d:/Win"] {
+            assert_eq!(at(Some(full)), PathBuf::from(full));
+        }
+    }
 
     #[test]
     fn the_pair_url_omits_u_for_the_production_worker() {
