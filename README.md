@@ -92,14 +92,19 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   with the list at the release tag on GitHub. [Runtime and launch](#runtime-and-launch)
 - **Windows: per user, guarded, not yet signed.** Two programs in your own `%LOCALAPPDATA%`, no
   administrator rights; the state folder stays inside your user folder; one sign-in entry you can switch
-  off in Task Manager; self-update only from a file signed by the owner's key (off until the key is built
-  in). The `.exe` files carry no Authenticode signature yet: check them with `SHA256SUMS` and
-  `gh attestation verify`. [Windows](#windows)
+  off in Task Manager; self-update only from a file signed by the owner's key. The `.exe` files carry no
+  Authenticode signature yet: check them with `SHA256SUMS` and `gh attestation verify`. [Windows](#windows)
 - **Open source (MIT), zero npm dependencies.** The engine is built from `engine/` (Rust, `Cargo.lock`
   committed, `cargo deny` and `cargo audit` on every push); `plugin/dist/` holds the OpenCode plugin and
   small forwarding files. [Development](#development)
 
 ## Install
+
+**Nomo for your computer** is a free app for Mac and Windows, downloaded from
+[nomo.gg/download](https://nomo.gg/download), no terminal. It lives in the menu bar on a Mac and in the
+system tray on Windows, and sets Nomo up for the coding agents it finds. Steps:
+[Mac](https://docs.nomo.gg/setup/mac), [Windows](https://docs.nomo.gg/setup/windows). Linux has no app: use
+the command below. The command works on a Mac and on Windows too (`npx nomo-ai` there, in PowerShell).
 
 **Works on** macOS 12 or newer (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
 arm64 (static builds, no glibc version to match). On Windows 10 and 11 (x86_64), `npx nomo-ai` (PowerShell
@@ -260,7 +265,7 @@ valid. The page is deleted when pairing completes.
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
 | `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update`; never when `~/.nomo` is the Nomo app's copy | clone / fetch / pull of this repo |
 | `raw.githubusercontent.com/KarrixLee/nomo` | `bunx nomo-ai`, when the installer program for this computer is not cached yet | `GET /v<version>/plugin/bin/<engine>` of the release the npm package came from; run only if its SHA-256 matches the package's `SHA256SUMS` |
-| `nomo.gg`, then `raw.githubusercontent.com/KarrixLee/nomo`; on the Mac also `github.com` (the release's app zip, redirected to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`) | `nomo update` on Windows (plugin 2.5.8) and in the Mac app (`GET /update/v1/macos-universal.signed`, then the version's `nomo-desktop-macos.zip`; the Mac app's zip alone follows up to 3 redirects to GitHub's hosts), run by you or by the installed Nomo app (a few minutes after it starts, then about once a day, only while no session is busy; `nomo update --off` stops the automatic checks at once, `NOMO_DISABLE_AUTOUPDATE=1` from the next sign-in), beside any agent plugin (none updates itself by default there), and only once the owner's release signing key is built in (until then it refuses without a network call) | `GET /update/v1/windows-x86_64.signed`, a file signed by the owner's key; when it offers a newer version, the two programs of that version from the signed host, installed only after their size and SHA-256 match the signed ones. No Nomo header, id or pairing data; no other redirect followed |
+| `nomo.gg`, then `raw.githubusercontent.com/KarrixLee/nomo`; on the Mac also `github.com` (the release's app zip, redirected to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`) | `nomo update` on Windows (plugin 2.5.8) and in the Mac app (`GET /update/v1/macos-universal.signed`, then the version's `nomo-desktop-macos.zip`; the Mac app's zip alone follows up to 3 redirects to GitHub's hosts), run by you or by the installed Nomo app (a few minutes after it starts, then about once a day, only while no session is busy; `nomo update --off` stops the automatic checks at once, `NOMO_DISABLE_AUTOUPDATE=1` from the next sign-in), beside any agent plugin (none updates itself by default there) | `GET /update/v1/windows-x86_64.signed`, a file signed by the owner's key; when it offers a newer version, the two programs of that version from the signed host, installed only after their size and SHA-256 match the signed ones. No Nomo header, id or pairing data; no other redirect followed |
 | The npm registry, via your package manager | `bunx nomo-ai`, for the short `nomo` command (skip with `--no-global`) | `bun add -g nomo-ai` or `npm install -g nomo-ai` |
 
 Nothing else: no analytics, no crash reporting, no reads of agent credentials.
@@ -930,7 +935,9 @@ section is what runs and how it is kept safe.
 - **Unsigned for now** (NOM-329). The two `.exe` files carry no Authenticode signature yet; a code-signing
   certificate comes later. `npx nomo-ai` downloads them with Node (or Windows' own curl), so they carry no
   "downloaded from the internet" mark and SmartScreen usually stays quiet. Defender, another antivirus or
-  Smart App Control may still flag or block a new unsigned program. Check the files as below; never turn
+  Smart App Control may still flag or block a new unsigned program. The installer downloaded from
+  [nomo.gg/download](https://nomo.gg/download) does carry that mark, so SmartScreen shows "Windows protected
+  your PC": choose More info, then Run anyway. Check the files as below; never turn
   your antivirus off for Nomo.
 - **WSL.** A plugin inside WSL is the Linux plugin and pairs as its own computer.
 
@@ -1233,8 +1240,9 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   `NOMO_ALLOW_ELEVATED=1` to go ahead anyway. `nomo-ai uninstall` removes OpenCode's stub, prints Claude
   Code's own `claude plugin uninstall nomo-cc@nomo` when Claude Code lists Nomo, stops the Nomo app and the
   helper, removes the sign-in entry (in-process, no `reg.exe`) and the install folder; the pairing stays
-  (`unpair` ends it). **The Windows installer** (`Nomo-Setup-<version>.exe`, NOM-341; unsigned for now)
-  is the same install without a terminal: per user, no administrator prompt, `/VERYSILENT` for a silent run. It
+  (`unpair` ends it). **The Windows installer** (`Nomo-Setup-<version>.exe`, NOM-341; unsigned for now;
+  `nomo-desktop-setup-windows-x86_64.exe` on the GitHub release and nomo.gg/download) is the same install
+  without a terminal: per user, no administrator prompt, `/VERYSILENT` for a silent run. It
   unpacks the two programs into its own temp folder and runs that engine's `setup --desktop-only --json`, which
   installs them into the folder above (each copy checked against the SHA-256 built into the installer); once
   Setup's own files are in place, the installed engine starts the Nomo app (`setup --desktop-only --start-only`).
