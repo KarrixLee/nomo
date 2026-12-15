@@ -20,7 +20,7 @@ use crate::session::record::{FieldValue, Record};
 
 use super::Fix;
 use super::hold_prune::decision_hold_is_live;
-use super::snapshot::{read_record_at, record_moved_since, write_record_at};
+use super::snapshot::{record_unmoved_at as unmoved, write_record_at};
 use crate::agents::title_repair;
 use crate::helper::envelope;
 use crate::helper::post::{self, PostOutcome};
@@ -47,12 +47,6 @@ pub fn title_repaired_record(record: &Record, title: &str, blob: &str, pairing: 
         out.patch(&[("pairingId", FieldValue::Text(pairing))]);
     }
     out
-}
-
-/// The stale-snapshot guard (no seam): this re-POSTs the snapshot's op/status, so a record a hook moved
-/// since the sweep read it must not be answered with its old state. An unreadable re-read counts as moved.
-fn unmoved(path: &Path, record: &Record) -> bool {
-    read_record_at(path).is_some_and(|fresh| !record_moved_since(record, &fresh))
 }
 
 /// `repairTitle`. No title yet (pre-thread_name, empty rollout, no chat name) or nothing new → nothing, and

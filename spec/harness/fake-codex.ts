@@ -19,7 +19,7 @@
 //                 {"$endStdout": true} closes stdout (the proxy's "daemon went away" signal).
 
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 const [mode, arg] = process.argv.slice(2);
@@ -55,7 +55,25 @@ function proxy(): void {
 
   let buf = Buffer.alloc(0);
   let upgraded = false;
-  const write = (bytes: Uint8Array | string): void => { process.stdout.write(bytes); };
+  let stdoutEnded = false;
+  const write = (bytes: Uint8Array | string): void => { if (!stdoutEnded) process.stdout.write(bytes); };
+  // `process.stdout.end()` does not close the pipe: bun keeps its own dup of fd 1, so the helper read no EOF
+  // until the proxy died (its next answer wrote after end and crashed it), and then EOF and exit raced
+  // (BS-HD-54). Close fd 1 and bun's dup of it (found by the pipe's identity): EOF now, with the proxy alive.
+  // Never fd 0 or fd 2 (stderr is its own pipe; the helper only keeps its tail for an exit message). When the
+  // identity is unknown (ino 0, as libuv reports for a Windows pipe) or stderr shares stdout's pipe, there is
+  // no safe way to find the dup: plain end(). (The helper never spawns the proxy on Windows: no Codex bridge.)
+  const endStdout = (): void => {
+    stdoutEnded = true;
+    const id = (fd: number): string | undefined => {
+      try { const st = fstatSync(fd); return st.ino ? `${st.dev}:${st.ino}` : undefined; } catch { return undefined; }
+    };
+    const out = id(1);
+    if (out === undefined || id(2) === out) { process.stdout.end(); return; }
+    closeSync(1);
+    // ponytail: scans fds 3..255; a stand-in has a handful open.
+    for (let fd = 3; fd < 256; fd++) if (id(fd) === out) closeSync(fd);
+  };
   /** One unmasked server frame. */
   const frame = (opcode: number, payload: Buffer): Buffer => {
     const n = payload.length;
@@ -141,7 +159,7 @@ function proxy(): void {
       unlinkSync(path);
       log({ kind: "sent", item });
       if (item.$raw) write(Buffer.from(item.$raw, "base64"));
-      else if (item.$endStdout) process.stdout.end();
+      else if (item.$endStdout) endStdout();
       else sendJson(item);
     }
   }, 20);

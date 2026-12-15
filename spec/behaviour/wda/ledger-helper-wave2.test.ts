@@ -10,6 +10,8 @@ import { type Sandbox, spec } from "../../harness";
 const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
 const withLan = { NOMO_NO_SERVICES: "bridge,activity,presence" };
 const MIN = 60_000;
+// Windows opens the LAN socket only once the pairing is keyed (NOM-347).
+const WINDOWS = process.platform === "win32";
 const HOUR = 60 * MIN;
 const at = new Date().toISOString();
 const ev = (type: string, extra: object = {}) => ({ timestamp: at, type: "event_msg", payload: { type, ...extra } });
@@ -169,9 +171,9 @@ spec("BS-WDA-68", "under an expired free-mode mark a 409 answer leaves the LAN f
   let pro = false;
   sb.relay.on("POST /v1/cc/event", () => (pro ? undefined : { status: 409, json: { error: "pairing not claimed" } }));
   await sb.helper.start({ env: { ...withLan, NOMO_POLL_MS: "100" } });
-  await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json (listener bound)" });
-  const port = sb.file("lan.json").json<{ port: number }>().port;
-  const answers = () => sb.phone.lan("ping", {}, { port }).then((r) => r.status === 200, () => false);
+  // Windows opens the LAN socket only once the pairing is keyed (NOM-347), so under the mark nothing listens.
+  if (!WINDOWS) await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json (listener bound)" });
+  const answers = () => sb.phone.lan("ping").then((r) => r.status === 200, () => false);
   sb.record("s1", { pid: await sb.deadPid() });
   await sb.relay.waitFor("POST /v1/cc/event", { count: 3 }); // three 409s
   // Barrier: a row written now is posted only by a LATER sweep, so the cycle that handled the third 409
@@ -179,6 +181,7 @@ spec("BS-WDA-68", "under an expired free-mode mark a 409 answer leaves the LAN f
   sb.record("probe", { pid: await sb.deadPid() });
   await sb.waitFor(() => sb.relay.find("POST /v1/cc/event").some((r) => r.json?.sessionId === "probe"), { what: "a later sweep (the probe row posted)" });
   expect(await answers()).toBe(false);
+  expect(sb.file("lan.json").exists).toBe(!WINDOWS);
   expect(sb.file("free-mode").exists).toBe(true);
   for (const r of sb.relay.find("POST /v1/cc/event")) expect(r.json).not.toHaveProperty("lanHint");
 
@@ -194,11 +197,13 @@ spec("BS-WDA-69", "the Free→Pro flip forces one greet beat carrying the LAN hi
   const blob = await sb.phone.seal({ status: "working", title: "T" });
   sb.record("g", { lastEvent: "working", op: "update", prio: 0, blob });
   await sb.helper.start({ env: { ...withLan, NOMO_POLL_MS: "100" } });
-  await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json (listener bound)" });
+  // Windows opens the LAN socket at the flip itself (NOM-347): no socket, no firewall dialog, while free.
+  if (!WINDOWS) await sb.waitFor(() => sb.file("lan.json").exists, { what: "lan.json (listener bound)" });
   await Bun.sleep(500);
   sb.write("free-mode", String(Date.now() - 20 * MIN)); // expired: events may flow, LAN may not
   await Bun.sleep(500);
   expect(sb.relay.find("POST /v1/cc/event")).toEqual([]);
+  expect(sb.file("lan.json").exists).toBe(!WINDOWS);
 
   rmSync(sb.path("free-mode")); // presence answered "pro"
   const greet = await sb.relay.waitFor("POST /v1/cc/event");

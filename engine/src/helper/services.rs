@@ -90,6 +90,7 @@ pub struct Services {
     bridge: BridgeService,
     presence: PresenceService,
     activity: ActivityService,
+    usage: UsageService,
     focus: FocusService,
     /// The command socket (NOM-294). `None` = off (`NOMO_NO_SERVICES=cmdsocket`, or no HTTP client).
     cmd_socket: Option<CmdSocket>,
@@ -150,16 +151,19 @@ impl Services {
             cmd_socket,
             presence: PresenceService::default(),
             activity: ActivityService::default(),
+            usage: UsageService::default(),
             focus: FocusService::start(env),
             relay,
         }
     }
 
     /// The services started after the courier and the Antigravity settle tick: the activity loop (scan
-    /// now, then hourly) and the presence loop (at once on a change, else every 60 s).
+    /// now, then hourly), the usage collector (NOM-307) and the presence loop (at once on a change, else
+    /// every 60 s).
     pub fn start_timers(&mut self, env: ServiceEnv<'_>) {
         let off = |s: Service| env.seams.disabled.contains(&s);
         self.activity = ActivityService::start(env, off(Service::Activity));
+        self.usage = UsageService::start(env, off(Service::Usage), self.relay.as_ref());
         self.presence = PresenceService::start(env, off(Service::Presence), self.relay.as_ref());
     }
 
@@ -252,6 +256,21 @@ impl Services {
         self.lan.store_answer(request_id, answer_blob, now_ms)
     }
 
+    /// The phone's `usage-refresh` (NOM-309): ask the usage collector for a fresh read and upload now.
+    /// `false` when the collector is off (`NOMO_NO_SERVICES=usage`, or no HTTP client). A refresh already
+    /// waiting absorbs this one.
+    pub fn usage_refresh(&self) -> bool {
+        self.usage.refresh()
+    }
+
+    /// The pairing appeared or changed: the usage collector works out its wait again at once. An unpaired
+    /// collector sleeps its whole 15-minute wake, so without this the first reading after pairing waited
+    /// up to that long. Forces nothing: the read gap and cadences hold, and a new pairing's upload is due
+    /// on its own (`usage::upload_due`).
+    pub fn usage_recheck(&self) {
+        self.usage.recheck();
+    }
+
     /// `focusTerminalForPid(pid, { context })`: raise the window of a located TUI.
     pub async fn focus_terminal(&mut self, pid: Pid, request: &FocusRequest<'_>) -> FocusResult {
         self.focus.focus(pid, request).await
@@ -273,16 +292,19 @@ impl Services {
     /// right before presence's last POST (`idleExit && !successorHoldsPidfile()`): only an idle exit with
     /// no successor clears the server's "coding" copy. Bounded by presence's own 5 s timeout.
     pub async fn stop_timers(&mut self, clear_presence: &dyn Fn() -> bool) {
-        self.activity.stop().await;
+        self.stop_state_writers().await;
         self.presence.stop(clear_presence).await;
     }
 
-    /// Stop the activity loop and wait for the cycle in flight (bounded by [`ACTIVITY_STOP_WAIT`]). Every
-    /// exit calls this BEFORE it hands the pidfile back (NOM-261): the pidfile is what keeps one writer on
-    /// `activity-days.json`, and a cycle still running after the release (a scan, its save) wrote the file
-    /// alongside the successor's own cycle. Idempotent.
-    pub async fn stop_activity(&mut self) {
+    /// Stop the services whose state files only the pidfile guards: the activity loop, waiting for the
+    /// cycle in flight (bounded by [`ACTIVITY_STOP_WAIT`]), and the usage collector, whose read in flight is
+    /// killed with its process group. Every exit calls this BEFORE it hands the pidfile back (NOM-261): the
+    /// pidfile is what keeps one writer on `activity-days.json` and `usage-state.json` (and one usage child
+    /// per computer), and a cycle still running after the release wrote alongside the successor's own.
+    /// Idempotent.
+    pub async fn stop_state_writers(&mut self) {
         self.activity.stop().await;
+        self.usage.stop().await;
     }
 }
 
@@ -372,9 +394,16 @@ impl LanService {
 /// OWNED BY M7: the Codex remote-input bridge supervisor (`createBridgeSupervisor`,
 /// `codex_bridge/supervisor.rs`). With `NOMO_NO_SERVICES=bridge` the supervisor still runs, with a probe
 /// that always says "no daemon" and no daemon start, exactly as TypeScript passes it (so `daemon_down`
-/// reads true while paired, there too). `None` only when no HTTP client could be built.
+/// reads true while paired, there too). `None` when no HTTP client could be built, and always on Windows.
 #[derive(Debug, Default)]
 struct BridgeService(Option<crate::codex_bridge::supervisor::BridgeSupervisor>);
+
+/// The Codex bridge runs only where Codex's app-server control socket can exist: a Unix socket. On Windows
+/// (Codex comes after 2.5.8) a supervisor would find no socket every cycle and run `codex app-server daemon
+/// start` every cooldown: a daemon nothing can use that outlives the helper, a pattern antivirus scores as
+/// hostile, and a `cxbridge:down` breadcrumb for an outage that is not one. No supervisor at all: never down,
+/// never started, every Codex wait and interrupt reads "unavailable".
+const BRIDGE_ON_THIS_SYSTEM: bool = cfg!(unix);
 
 impl BridgeService {
     fn start(
@@ -383,7 +412,7 @@ impl BridgeService {
         relay: Option<&RelayClient>,
         answers: &AnswerStore,
     ) -> Self {
-        BridgeService(relay.map(|relay| {
+        BridgeService(relay.filter(|_| BRIDGE_ON_THIS_SYSTEM).map(|relay| {
             crate::codex_bridge::supervisor::BridgeSupervisor::start(
                 env.paths,
                 env.seams,
@@ -639,6 +668,61 @@ impl Drop for GateMarker {
     }
 }
 
+/// The usage collector (NOM-307, `usage/`): its own local task, sleeping between reads; a read runs one
+/// locked-down child at a time on this runtime (`tokio::process`), never on the sweep's path. `refresh` is
+/// the phone's fresh-read request; dropping it ends the loop. Stopping aborts the task, which drops a read
+/// in flight and so kills its process group (`usage::sandbox`): no read is waited for.
+#[derive(Debug, Default)]
+struct UsageService {
+    task: Option<tokio::task::JoinHandle<()>>,
+    refresh: Option<mpsc::Sender<()>>,
+    /// The pairing appeared or changed: wake the collector to work out its wait again (never a forced read).
+    recheck: Option<mpsc::Sender<()>>,
+}
+
+impl UsageService {
+    fn start(env: ServiceEnv<'_>, disabled: bool, relay: Option<&RelayClient>) -> Self {
+        let Some(relay) = relay.filter(|_| !disabled) else {
+            return UsageService::default();
+        };
+        // One slot each: a refresh (or recheck) while another waits is the same request.
+        let (refresh, requests) = mpsc::channel(1);
+        let (recheck, rechecks) = mpsc::channel(1);
+        // The task owns its copies: it outlives this call (paths and seams are small, the client a handle).
+        let collector =
+            crate::usage::Collector::new(env.paths.clone(), env.seams.clone(), relay.clone());
+        UsageService {
+            task: Some(tokio::task::spawn_local(collector.run(requests, rechecks))),
+            refresh: Some(refresh),
+            recheck: Some(recheck),
+        }
+    }
+
+    fn refresh(&self) -> bool {
+        nudge(self.refresh.as_ref())
+    }
+
+    fn recheck(&self) {
+        nudge(self.recheck.as_ref());
+    }
+
+    async fn stop(&mut self) {
+        self.refresh = None;
+        self.recheck = None;
+        if let Some(task) = self.task.take() {
+            task.abort();
+            // Returns once the task (and the read it held) has been dropped.
+            let _ = task.await;
+        }
+    }
+}
+
+/// Wake the collector through `tx`'s one slot: `false` only when it is off (no sender, or the task ended).
+/// A full slot is a wake already waiting, which this one joins.
+fn nudge(tx: Option<&mpsc::Sender<()>>) -> bool {
+    tx.is_some_and(|tx| !matches!(tx.try_send(()), Err(mpsc::error::TrySendError::Closed(()))))
+}
+
 /// OWNED BY M7: "Open on Mac" (`focusTerminalForPid`, `focus.rs`). Blocking work (`osascript`, `herdr`,
 /// up to 4 s each) runs on the blocking pool, never on the loop's thread. Writes no trace line of its own
 /// (ledger row 917: production never wired `FocusDeps.trace`); the drain's `focus-terminal` line is the
@@ -676,5 +760,39 @@ impl FocusService {
                 reason: failure.as_str(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    /// The Codex bridge supervisor exists only where Codex's control socket (a Unix socket) can: on Windows the
+    /// helper never starts one, so no `codex app-server daemon start` every cooldown and no `cxbridge:down`
+    /// breadcrumb; elsewhere it runs as before.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_codex_bridge_runs_only_where_its_unix_socket_can() {
+        let dir = TestDir::new("bridge-service");
+        let paths = StatePaths::at(dir.path());
+        let seams = Seams::from_env(&|_: &str| None);
+        let relay = RelayClient::new().ok();
+        assert!(relay.is_some(), "no HTTP client: the test proves nothing");
+        let answers = AnswerStore::new(120_000, 8);
+        let env = ServiceEnv {
+            paths: &paths,
+            seams: &seams,
+        };
+        let mut bridge = BridgeService::start(env, false, relay.as_ref(), &answers);
+        assert_eq!(bridge.0.is_some(), cfg!(unix));
+        assert!(!bridge.daemon_down());
+        if cfg!(windows) {
+            let thread = SessionId::parse("t").unwrap();
+            assert_eq!(
+                bridge.thread_wait_state(&thread).await,
+                ThreadWaitState::Unavailable
+            );
+        }
+        bridge.shutdown();
     }
 }

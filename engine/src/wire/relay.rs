@@ -5,7 +5,8 @@
 //! Rules a port most easily breaks (plan 5.2), each made a type here:
 //! - hook frames NEVER send `x-cc-role`; only the helper's own posts send `x-cc-role: watchdog` ([`Role`]);
 //! - `x-cc-approvals` is exactly `on` or `off` ([`Approvals`]);
-//! - `x-cc-version` is the version stored with the frame, plain dotted numbers;
+//! - `x-cc-version` is the version stored with the frame, plain dotted numbers, and `x-cc-os` follows it
+//!   on every route that sends it (this computer's [`OS_ARCH`], NOM-318);
 //! - 404 and 410 are "gone" strikes, nothing else is; a 200 with `dropped` is a success ([`Outcome`]).
 //!
 //! TLS is rustls (aws-lc-rs provider, post-quantum X25519MLKEM768 key exchange first: NOM-300) with bundled
@@ -23,7 +24,7 @@ use serde::Deserialize;
 use crate::base::config::{PairingId, PcSecret};
 use crate::base::json::{LenientStr, from_object_text};
 use crate::base::tier::Approvals;
-use crate::base::version::PluginVersion;
+use crate::base::version::{OS_ARCH, PluginVersion};
 
 /// A direct hook POST gives up after 2 s: a dead network must never stall a session.
 pub const HOOK_POST_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -131,6 +132,7 @@ pub fn event_request(
     let mut headers = vec![("content-type", plain("application/json"))];
     headers.extend(auth_headers(auth));
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     headers.push(("x-cc-approvals", plain(approvals.header_value())));
     if role == Role::Watchdog {
         headers.push(("x-cc-role", plain("watchdog")));
@@ -154,6 +156,7 @@ pub fn full_text_request(
     let mut headers = vec![("content-type", plain("application/json"))];
     headers.extend(auth_headers(auth));
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     Request {
         method: Method::Post,
         url: format!("{base_url}/v1/cc/full"),
@@ -175,6 +178,7 @@ pub fn decision_request(
     let mut headers = vec![("content-type", plain("application/json"))];
     headers.extend(auth_headers(auth));
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     Request {
         method: Method::Post,
         url: format!("{base_url}/v1/cc/decision"),
@@ -195,6 +199,7 @@ pub fn decision_poll_request(
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     Request {
         method: Method::Get,
         url: format!("{base_url}/v1/cc/decision/{request_id}"),
@@ -215,6 +220,7 @@ pub fn decision_resolve_request(
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     headers.push(("content-type", plain("application/json")));
     Request {
         method: Method::Post,
@@ -236,6 +242,7 @@ pub fn pong_request(
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     headers.push(("content-type", plain("application/json")));
     Request {
         method: Method::Post,
@@ -257,6 +264,7 @@ pub fn commands_socket_request(
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     Request {
         method: Method::Get,
         url: format!("{base_url}/v1/cc/commands/ws"),
@@ -290,6 +298,7 @@ pub fn presence_request(
     let mut headers = vec![("content-type", plain("application/json"))];
     headers.extend(auth_headers(auth));
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     if let Some(verdict) = codex_hooks {
         headers.push(("x-cc-codex-hooks", plain(verdict)));
     }
@@ -326,6 +335,7 @@ pub fn pair_ack_request(
 ) -> Request {
     let mut headers: Vec<_> = auth_headers(auth).into();
     headers.push(("x-cc-version", plain(version.as_str())));
+    headers.push(("x-cc-os", plain(OS_ARCH)));
     Request {
         method: Method::Post,
         url: format!("{base_url}/v1/cc/pair/ack"),
@@ -406,8 +416,9 @@ pub enum RelayError {
 pub struct RelayClient {
     /// Remote hosts (the relay), through the environment's proxy if it names one.
     client: reqwest::Client,
-    /// Loopback hosts, never proxied. Built on first use (only a hold's LAN poll and a local relay ever
-    /// ask) and shared by every clone, so a hold builds it once.
+    /// Loopback hosts, never proxied, with a short connect timeout ([`LOOPBACK_CONNECT_TIMEOUT`]). Built on
+    /// first use (only a hold's LAN poll and a local relay ever ask) and shared by every clone, so a hold
+    /// builds it once.
     direct: Arc<OnceLock<reqwest::Client>>,
 }
 
@@ -429,9 +440,28 @@ fn builder() -> reqwest::ClientBuilder {
     install_tls_provider();
     reqwest::Client::builder()
         .use_rustls_tls()
-        .https_only(false) // a local relay (tests, NOMO_WORKER_URL) is plain http, as today
+        // A local relay (tests; `NOMO_WORKER_URL`, a developer's build only) is plain http, as today.
+        .https_only(false)
         .redirect(reqwest::redirect::Policy::none())
 }
+
+/// How long a connect to THIS machine may take (NOM-343). The kernel answers a loopback SYN itself, at once:
+/// with a connection when something listens (no program has to run), with a refusal when nothing does. But
+/// Windows does not take a refusal for an answer: it sends the SYN again, twice, so a connect to a closed
+/// local port failed only after ~2 s there (Mac and Linux: under a millisecond), and a hook uploading to a
+/// local relay that was down spent its whole 2 s budget and traced a timeout instead of a network error.
+///
+/// 500 ms, for the whole connect (reqwest's timeout covers every address): `localhost` names `::1` first,
+/// and against a listener on 127.0.0.1 only Windows retries that refusal too, so the second address must
+/// still get its turn when hyper-util's happy-eyeballs fallback starts it at 300 ms (seen on the Windows
+/// runner with a 200 ms cut). A connect to a listening loopback address finishes in microseconds, and
+/// tokio polls the connect before the timer, so the cut lands only on a port that refuses, or on a Linux
+/// listener whose accept queue is full and drops the SYN: a wedged local listener, which every caller
+/// already treats as down (the hold's LAN poll allows 250 ms in all). The one connect that can succeed
+/// late is a `localhost` dev relay on a loaded Windows machine, where the IPv4 fallback starts at ~300 ms
+/// and can pass 500 ms. The helper's LAN peers and the test relays use 127.0.0.1, so only a hand-set
+/// `NOMO_WORKER_URL=http://localhost:…` (a developer's build only) can hit it.
+const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Is `url`'s host this machine: `localhost`, 127.0.0.0/8 or `::1` (an IPv4-mapped one included)?
 fn is_loopback_url(url: &str) -> bool {
@@ -472,6 +502,7 @@ impl RelayClient {
         }
         let built = builder()
             .no_proxy()
+            .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
             .build()
             .map_err(|_| RelayError::Setup)?;
         Ok(self.direct.get_or_init(|| built))
@@ -515,6 +546,154 @@ impl RelayClient {
             .await
             .map_err(|_| RelayError::Timeout)?
     }
+
+    /// GET `url` into `out`, streaming: at most `max` bytes (a `Content-Length` over it is refused before any
+    /// body is read), `total` for the whole exchange, and `stall` for the answer and between any two chunks.
+    /// Only a 200 counts. A redirect is never followed (the client has redirects off), so a 3xx is just
+    /// another status: a download never leaves the host it was built for. No header of ours goes out (no
+    /// `x-cc-*`, no ids): the self-updater's requests say nothing about the computer (NOM-368 L6).
+    ///
+    /// # Errors
+    ///
+    /// [`DownloadError`]; what was already written to `out` is the caller's to throw away.
+    pub async fn download_to(
+        &self,
+        url: &str,
+        out: &mut impl std::io::Write,
+        max: u64,
+        total: Duration,
+        stall: Duration,
+    ) -> Result<u64, DownloadError> {
+        self.get_into(url, None, out, max, total, stall).await
+    }
+
+    /// [`download_to`](Self::download_to), following a redirect (301, 302, 303, 307, 308) only to a URL
+    /// `follow` accepts, at most [`MAX_REDIRECTS`] times, all within `total`. For a GitHub release asset
+    /// (NOM-341): `github.com/…/releases/download/…` always answers with a redirect to its storage host. Still
+    /// no header of ours on any hop, so a redirect carries nothing anywhere; what is downloaded is the caller's
+    /// to check (a SHA-256 it already knows).
+    ///
+    /// # Errors
+    ///
+    /// As [`download_to`](Self::download_to), plus [`DownloadError::RedirectRefused`] (a redirect `follow`
+    /// refuses) and [`DownloadError::TooManyRedirects`].
+    pub async fn download_following(
+        &self,
+        url: &str,
+        follow: impl Fn(&reqwest::Url) -> bool + Sync,
+        out: &mut impl std::io::Write,
+        max: u64,
+        total: Duration,
+        stall: Duration,
+    ) -> Result<u64, DownloadError> {
+        self.get_into(url, Some(&follow), out, max, total, stall)
+            .await
+    }
+
+    /// The two downloads: `follow` `None` follows no redirect (a 3xx is its status).
+    async fn get_into(
+        &self,
+        url: &str,
+        follow: Option<&(dyn Fn(&reqwest::Url) -> bool + Sync)>,
+        out: &mut impl std::io::Write,
+        max: u64,
+        total: Duration,
+        stall: Duration,
+    ) -> Result<u64, DownloadError> {
+        let stalled = |_| DownloadError::Stalled(stall);
+        let exchange = async {
+            let mut url = reqwest::Url::parse(url).map_err(|_| DownloadError::Setup)?;
+            let mut hops = 0;
+            let mut response = loop {
+                let client = self
+                    .client_for(url.as_str())
+                    .map_err(|_| DownloadError::Setup)?;
+                let response = tokio::time::timeout(stall, client.get(url.as_str()).send())
+                    .await
+                    .map_err(stalled)?
+                    .map_err(|_| DownloadError::Transport)?;
+                let status = response.status().as_u16();
+                let next = follow
+                    .filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308))
+                    .and_then(|follow| {
+                        let next = response
+                            .headers()
+                            .get(reqwest::header::LOCATION)?
+                            .to_str()
+                            .ok()
+                            .and_then(|v| url.join(v).ok())?;
+                        Some((follow, next))
+                    });
+                let Some((follow, next)) = next else {
+                    if status == 200 {
+                        break response;
+                    }
+                    return Err(DownloadError::Status(status));
+                };
+                if hops == MAX_REDIRECTS {
+                    return Err(DownloadError::TooManyRedirects);
+                }
+                if !follow(&next) {
+                    return Err(DownloadError::RedirectRefused(host_port(&next)));
+                }
+                hops += 1;
+                url = next;
+            };
+            if response.content_length().is_some_and(|n| n > max) {
+                return Err(DownloadError::TooLarge(max));
+            }
+            let mut written: u64 = 0;
+            while let Some(chunk) = tokio::time::timeout(stall, response.chunk())
+                .await
+                .map_err(stalled)?
+                .map_err(|_| DownloadError::Transport)?
+            {
+                written = u64::try_from(chunk.len())
+                    .ok()
+                    .and_then(|n| written.checked_add(n))
+                    .filter(|&n| n <= max)
+                    .ok_or(DownloadError::TooLarge(max))?;
+                out.write_all(&chunk).map_err(DownloadError::Write)?;
+            }
+            Ok(written)
+        };
+        tokio::time::timeout(total, exchange)
+            .await
+            .map_err(|_| DownloadError::Timeout)?
+    }
+}
+
+/// How many redirects [`RelayClient::download_following`] follows: GitHub's release download needs one.
+const MAX_REDIRECTS: u32 = 3;
+
+/// `host[:port]` of `url`, for a refused redirect's message (never its path: a signed asset URL is long).
+fn host_port(url: &reqwest::Url) -> String {
+    let host = url.host_str().unwrap_or("no host");
+    url.port()
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+}
+
+/// Why [`RelayClient::download_to`] produced no file.
+#[derive(Debug, thiserror::Error)]
+pub enum DownloadError {
+    #[error("client setup failed")]
+    Setup,
+    #[error("timed out")]
+    Timeout,
+    #[error("no bytes for {} ms", .0.as_millis())]
+    Stalled(Duration),
+    #[error("transport error")]
+    Transport,
+    #[error("HTTP {0}")]
+    Status(u16),
+    #[error("redirect to {0} refused")]
+    RedirectRefused(String),
+    #[error("too many redirects")]
+    TooManyRedirects,
+    #[error("over {0} bytes")]
+    TooLarge(u64),
+    #[error("write: {0}")]
+    Write(std::io::Error),
 }
 
 impl RelayClient {
@@ -647,6 +826,95 @@ mod tests {
         (url, handle)
     }
 
+    /// A fake host on 127.0.0.1 for the downloads: answers each request by its path from `answers`
+    /// (`(path, status, location, body)`), 404 otherwise, until the test ends.
+    fn fake_host(answers: Vec<(&'static str, u16, &'static str, &'static str)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line.trim_end().is_empty() {
+                        break;
+                    }
+                }
+                let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+                let (status, location, body) = answers
+                    .iter()
+                    .find(|a| a.0 == path)
+                    .map_or((404, "", ""), |a| (a.1, a.2, a.3));
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nlocation: {location}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
+    }
+
+    fn download(
+        url: &str,
+        follow: impl Fn(&reqwest::Url) -> bool + Sync,
+        max: u64,
+    ) -> Result<(u64, Vec<u8>), DownloadError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut out = Vec::new();
+        let n = runtime.block_on(RelayClient::new().unwrap().download_following(
+            url,
+            follow,
+            &mut out,
+            max,
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        ))?;
+        Ok((n, out))
+    }
+
+    /// A redirect `follow` accepts is followed (relative locations too); one it refuses, or one past the cap,
+    /// fails naming why (never as a bare "HTTP 302"); a body over `max` is refused; `download_to` follows none.
+    #[test]
+    fn downloads_follow_only_accepted_redirects_within_the_cap() {
+        let base = fake_host(vec![
+            ("/a", 302, "/b", ""),
+            ("/b", 200, "", "hello"),
+            ("/away", 302, "http://elsewhere.invalid:81/x", ""),
+            ("/loop", 302, "/loop", ""),
+        ]);
+        let same = |u: &reqwest::Url| u.host_str() == Some("127.0.0.1");
+        let (n, body) = download(&format!("{base}/a"), same, 64).unwrap();
+        assert_eq!((n, body.as_slice()), (5, b"hello".as_slice()));
+        let e = download(&format!("{base}/away"), same, 64).unwrap_err();
+        assert_eq!(e.to_string(), "redirect to elsewhere.invalid:81 refused");
+        let e = download(&format!("{base}/loop"), same, 64).unwrap_err();
+        assert_eq!(e.to_string(), "too many redirects");
+        let e = download(&format!("{base}/a"), same, 4).unwrap_err();
+        assert!(matches!(e, DownloadError::TooLarge(4)), "{e}");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let e = runtime
+            .block_on(RelayClient::new().unwrap().download_to(
+                &format!("{base}/a"),
+                &mut Vec::new(),
+                64,
+                Duration::from_secs(10),
+                Duration::from_secs(5),
+            ))
+            .unwrap_err();
+        assert!(matches!(e, DownloadError::Status(302)), "{e}");
+    }
+
     fn auth_parts() -> (PairingId, PcSecret) {
         (
             PairingId::parse("0123abcd0123abcd0123abcd0123abcd").unwrap(),
@@ -693,6 +961,7 @@ mod tests {
                 "x-cc-pairing: 0123abcd0123abcd0123abcd0123abcd",
                 "x-cc-auth: pc-secret",
                 "x-cc-version: 2.5.4",
+                &format!("x-cc-os: {OS_ARCH}"),
                 "x-cc-approvals: off"
             ]
         );
@@ -723,7 +992,13 @@ mod tests {
         assert_eq!(names(&wd).last(), Some(&"x-cc-role"));
         assert_eq!(
             names(&full_text_request("u", auth, &v("2.5.4"), String::new())),
-            ["content-type", "x-cc-pairing", "x-cc-auth", "x-cc-version"]
+            [
+                "content-type",
+                "x-cc-pairing",
+                "x-cc-auth",
+                "x-cc-version",
+                "x-cc-os"
+            ]
         );
         let status = pair_status_request("https://r", auth, PAIR_POLL_TIMEOUT);
         assert_eq!(
@@ -735,7 +1010,7 @@ mod tests {
         );
         assert_eq!(
             names(&pair_ack_request("u", auth, &v("2.5.4"), PAIR_POLL_TIMEOUT)),
-            ["x-cc-pairing", "x-cc-auth", "x-cc-version"]
+            ["x-cc-pairing", "x-cc-auth", "x-cc-version", "x-cc-os"]
         );
     }
 
@@ -799,6 +1074,39 @@ mod tests {
         }
     }
 
+    /// NOM-343: a connect to a closed port on this machine fails at once as a transport error (the hook
+    /// traces `network`), not after the request's whole budget as a timeout. Windows retries a refused SYN
+    /// for ~2 s; both numbers are printed (`--nocapture`, run so on the Windows CI job).
+    #[test]
+    #[expect(
+        clippy::print_stderr,
+        reason = "the measured numbers are printed for the CI log"
+    )]
+    fn a_refused_loopback_connect_fails_fast_as_a_transport_error() {
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        // What the OS alone takes to refuse it: what every relay call waited before the connect timeout.
+        let started = std::time::Instant::now();
+        let raw = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5));
+        let os = started.elapsed();
+        let request = Request {
+            method: Method::Post,
+            url: format!("http://{addr}/v1/cc/event"),
+            headers: Vec::new(),
+            body: Some(bytes::Bytes::from_static(b"{}")),
+            timeout: HOOK_POST_TIMEOUT,
+        };
+        let started = std::time::Instant::now();
+        let result = send_blocking(&request);
+        let ours = started.elapsed();
+        eprintln!("refused loopback connect: the OS alone {os:?}, the relay client {ours:?}");
+        assert!(raw.is_err());
+        assert!(matches!(result, Err(RelayError::Transport)), "{result:?}");
+        assert!(ours < Duration::from_secs(1), "{ours:?}");
+    }
+
     /// The child half of [`loopback_requests_never_go_through_a_proxy`]: requests to a relay on this
     /// machine, made with the proxy variables the parent set.
     fn proxied_child() {
@@ -847,7 +1155,7 @@ mod tests {
     #[test]
     fn loopback_requests_never_go_through_a_proxy() {
         const CHILD: &str = "NOMO_TEST_PROXIED_CHILD";
-        if std::env::var_os(CHILD).is_some() {
+        if crate::base::paths::process_env(CHILD).is_some() {
             return proxied_child();
         }
         let proxy = TcpListener::bind("127.0.0.1:0").unwrap();

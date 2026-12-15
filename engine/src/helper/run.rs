@@ -20,7 +20,7 @@
 //!   9. paired: drain phone commands buffered on this cycle's responses
 //!  10. gone-strike gate (sweep revoke or presence gone) → teardown at the limit
 //!  11. unpaired: pending-pairing self-heal, else exit
-//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session and an empty outbox
+//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session, an empty outbox and no Nomo Desktop
 //!  13. wait for the next iteration, serving the settle tick and LAN commands meanwhile
 //!
 //! `--sweep-once` (plan 6.3) runs ONE iteration, drains the courier, and exits through the same teardown.
@@ -98,6 +98,9 @@ pub struct HelperEnv {
     pub trace: TraceFile,
     /// `--sweep-once`.
     pub sweep_once: bool,
+    /// `--from-desktop`: Nomo Desktop started this helper (NOM-338), so its pidfile says so and the first hook
+    /// replaces it once with a helper in the hook's environment (`ownership::ensure_decision`).
+    pub from_desktop: bool,
     /// The state folder this helper started in ([`fsx::dir_id`]): see [`HelperEnv::state_folder_kept`].
     pub state_folder: Option<(u64, u64)>,
 }
@@ -156,8 +159,9 @@ pub struct HelperState {
     /// `resendBackoff`: shared with the courier's held-`end` retries (same back-off clock), so it is a
     /// `Copy` value in an `Rc<Cell>`: one thread, no lock, no borrow that can fail.
     pub resend: Rc<Cell<ResendBackoff>>,
-    /// `greetedPairingId`: the pairing this process has delivered its one-shot greet beat for.
-    pub greeted_pairing: Option<PairingId>,
+    /// `greetedPairingId`: the one-shot greet beat, claimed per pairing, owed per held-off session
+    /// ([`sweep::GreetLedger`]). BOUND: its owed set is a subset of the latest sweep's listing.
+    pub greet: sweep::GreetLedger,
     /// `waitingBeatAt`: the last delivered waiting-session beat (one clock for all waiting sessions).
     pub waiting_beat_at: Option<UnixMillis>,
     /// `codexBridgeDown`, published each cycle from the bridge supervisor (step 5).
@@ -178,6 +182,9 @@ pub struct HelperState {
     /// The Cursor question tick (NOM-292). BOUND: one entry per live Cursor session
     /// (`agents/cursor_question.rs`).
     pub cursor_questions: nets::cursor_question::CursorQuestions,
+    /// The dead holders' card resolves still owed a retry (`nets/hold_prune.rs`). BOUND: rebuilt by every
+    /// sweep from the `.hold` markers it listed, each entry at most three sweeps.
+    pub hold_resolves: nets::hold_prune::ResolveRetries,
 }
 
 impl HelperState {
@@ -187,7 +194,7 @@ impl HelperState {
             done_attempts: HashMap::new(),
             idle_reap_in_flight: HashSet::new(),
             resend: Rc::new(Cell::new(ResendBackoff::default())),
-            greeted_pairing: None,
+            greet: sweep::GreetLedger::default(),
             waiting_beat_at: None,
             codex_bridge_down: false,
             agy_runs: RunStateCache::default(),
@@ -196,6 +203,7 @@ impl HelperState {
             socket_commands: None,
             records: RecordCache::default(),
             cursor_questions: nets::cursor_question::CursorQuestions::new(),
+            hold_resolves: nets::hold_prune::ResolveRetries::default(),
         }
     }
 
@@ -305,9 +313,22 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     // helper keeps (`state_folder`, D93) name the folder it will really use.
     let _ = fsx::create_private_dir_all(paths.root());
     if std::env::set_current_dir(paths.root()).is_err() {
+        // Windows: the profile folder (NOM-328), only an absolute one (an unset USERPROFILE reads as the text
+        // `undefined`, a relative name); else `\`, the root of the drive it started on, never the folder
+        // that started it.
+        #[cfg(windows)]
+        {
+            let profile = std::path::PathBuf::from(crate::base::paths::home_text(&process_env));
+            if !profile.is_absolute() || std::env::set_current_dir(&profile).is_err() {
+                let _ = std::env::set_current_dir("\\");
+            }
+        }
+        #[cfg(unix)]
         let _ = std::env::set_current_dir("/");
     }
-    let sweep_once = args.into_iter().any(|a| a == "--sweep-once");
+    let args: Vec<OsString> = args.into_iter().collect();
+    let sweep_once = args.iter().any(|a| a == "--sweep-once");
+    let from_desktop = args.iter().any(|a| a == "--from-desktop");
     let seams = Seams::from_env(&process_env);
     let Ok(relay) = RelayClient::new() else {
         return 0;
@@ -320,6 +341,7 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
         relay,
         trace,
         sweep_once,
+        from_desktop,
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -330,6 +352,32 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, run(&env));
     0
+}
+
+/// `{event:"instance-lock",result:"none",why}`: this helper runs without `watchdog.lock` (NOM-338). One helper
+/// still runs (the pidfile); Nomo Desktop only learns of its end later, from the state folder's doorbell.
+#[derive(serde::Serialize)]
+struct InstanceLockTrace<'a> {
+    event: &'static str,
+    result: &'static str,
+    why: &'a str,
+}
+
+/// `{event:"helper-start",age_ms?,claim_ms,took_over,replaced?,from}`, once the claim is won: where a slow start
+/// went. `age_ms` (process age by the kernel's start time, up to 1 s high) minus `claim_ms` is the time before
+/// `run` (process creation, an antivirus scan of the exe, runtime set-up); `claim_ms` is the wait for an older
+/// helper (`replaced`, its pid) to let go. `from`: `desktop` (`--from-desktop`) or `other` (a hook, a plugin
+/// command, an update).
+#[derive(serde::Serialize)]
+struct StartTrace {
+    event: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    age_ms: Option<u64>,
+    claim_ms: u64,
+    took_over: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replaced: Option<u32>,
+    from: &'static str,
 }
 
 /// `{event:"command-nonces",result:"empty",why}`: the replay set started empty (D85).
@@ -353,9 +401,31 @@ enum Exit {
 /// `run()` plus the entry's SIGTERM/SIGINT handler.
 async fn run(env: &HelperEnv) {
     // Installed before anything else, like the entry's `process.on("SIGTERM")`.
-    let mut signals = Signals::install();
-    if !ownership::claim_single_instance(&env.paths.watchdog_pid()).await {
+    let mut signals = Signals::install(&env.paths);
+    // Held to the end of `run`: on Windows the claim IS the single-instance lock.
+    let claim_began = std::time::Instant::now();
+    let Some(claim) =
+        ownership::claim_single_instance(&env.paths.watchdog_pid(), env.from_desktop).await
+    else {
         return; // another live helper owns the beat
+    };
+    env.trace(&StartTrace {
+        event: "helper-start",
+        age_ms: crate::base::procs::this_process_age_ms(),
+        claim_ms: u64::try_from(claim_began.elapsed().as_millis()).unwrap_or(u64::MAX),
+        took_over: claim.replaced.is_some(),
+        replaced: claim.replaced.map(|pid| pid.0),
+        from: if env.from_desktop { "desktop" } else { "other" },
+    });
+    if let Some(why) = &claim.lock_problem {
+        env.trace.write(
+            env.now(),
+            &InstanceLockTrace {
+                event: "instance-lock",
+                result: "none",
+                why,
+            },
+        );
     }
     // NOM-242: redact raw argv a pre-2.5.4 plugin left in the trace (once per start; no-op when clean).
     crate::base::trace::scrub_command_lines(&env.paths.session_trace());
@@ -420,8 +490,11 @@ async fn run(env: &HelperEnv) {
                 exit == Exit::Idle && !ownership::successor_holds_pidfile(&env.paths.watchdog_pid())
             };
             services.shutdown();
-            services.stop_activity().await; // before the release (NOM-261)
+            services.stop_state_writers().await; // before the release (NOM-261)
             ownership::release_single_instance(&env.paths.watchdog_pid());
+            // Windows: a stop request naming this helper goes with it, however the loop ended.
+            #[cfg(windows)]
+            signals.clear_own_request();
             let ((), ()) = futures_join(services.stop_timers(&clear), courier.stop()).await;
         }
         Ended::Signal(exit_at) => {
@@ -432,11 +505,30 @@ async fn run(env: &HelperEnv) {
             // cycle in flight is stopped and waited for before the release too: the pidfile is what keeps
             // one writer on `activity-days.json` (NOM-261).
             services.shutdown();
-            services.stop_activity().await;
+            services.stop_state_writers().await;
             ownership::release_single_instance(&env.paths.watchdog_pid());
+            // Windows: the stop request this helper obeyed goes with it (never another process's).
+            #[cfg(windows)]
+            signals.clear_own_request();
             let ((), ()) = futures_join(courier.stop(), tokio::time::sleep_until(exit_at)).await;
         }
     }
+}
+
+/// Did the usage switch change since the cycle before? The first look only records it.
+fn usage_switch_flipped(seen: &mut Option<bool>, off: bool) -> bool {
+    seen.replace(off).is_some_and(|was| was != off)
+}
+
+/// Is `now` a pairing the cycle before did not have (unpaired → paired, or a new pairing id)? Remembers
+/// `now`, copying the id only when it changed. A helper that starts paired answers yes once: harmless, the
+/// collector only works out its wait again.
+fn pairing_appeared(seen: &mut Option<PairingId>, now: Option<&PairingId>) -> bool {
+    if seen.as_ref() == now {
+        return false;
+    }
+    *seen = now.cloned();
+    now.is_some()
 }
 
 /// How [`run`]'s loop ended: on its own, or by a signal (the deadline its exit waits for).
@@ -458,6 +550,10 @@ struct Lane {
     settle_every: Duration,
     /// Where the loop is, shared with the signal path (D92).
     phase: Rc<Cell<Phase>>,
+    /// The usage switch (`no-usage`) as the last cycle saw it (step 9b).
+    usage_off: Option<bool>,
+    /// The pairing as the last cycle saw it (step 9c).
+    usage_pairing: Option<PairingId>,
 }
 
 impl std::fmt::Debug for Lane {
@@ -487,6 +583,8 @@ impl Lane {
             next_settle: tokio::time::Instant::now() + settle_every,
             settle_every,
             phase,
+            usage_off: None,
+            usage_pairing: None,
         }
     }
 
@@ -567,6 +665,16 @@ impl Lane {
             }
             None => sweep::sweep_unpaired(env, state).await,
         };
+        // 9b. The usage switch (`nomo usage on|off`, the Nomo Desktop menu, NOM-337): a flip reaches the phone
+        // now, not at the collector's next wake (up to 15 min). The collector reads the switch itself.
+        if usage_switch_flipped(&mut self.usage_off, fsx::flag_exists(&env.paths.no_usage())) {
+            services.usage_refresh();
+        }
+        // 9c. The pairing appeared or changed (Nomo Desktop starts the helper before pairing completes): the
+        // collector, asleep for its whole unpaired wake, works out its wait now (PC test, 9 Dec).
+        if pairing_appeared(&mut self.usage_pairing, pairing.as_ref()) {
+            services.usage_recheck();
+        }
         // 10. The presence answer is taken every cycle (`presenceGoneFor = null`), whatever the sweep did.
         // `--sweep-once` has no next cycle to carry presence's first answer to: wait for it here (bounded by
         // its 5 s timeout), so a one-shot run sees what TypeScript's slower iteration sees by the time it
@@ -604,17 +712,24 @@ impl Lane {
             return self.unpaired(env, state, services, courier).await;
         }
         // 12. A live session or an undelivered frame resets the idle clock: never exit with outbox work.
+        // Nor while Nomo Desktop runs (NOM-338): paired (step 11 is behind us) and a live companion holds its
+        // lock, so the usage collector and the activity summary keep running. Asked only once the grace is
+        // up, so an idle helper with a companion probes one lock every `idle_grace_ms`, not every cycle.
         let now = env.now();
         let outbox_pending = courier.pending();
-        if remaining > 0 || outbox_pending > 0 {
+        let grace_up = f64_of(now.0 - self.last_active.0) >= env.seams.idle_grace_ms;
+        if remaining > 0
+            || outbox_pending > 0
+            || grace_up && crate::desktop::companion_alive(&env.paths)
+        {
             self.last_active = now;
-        } else if f64_of(now.0 - self.last_active.0) >= env.seams.idle_grace_ms {
+        } else if grace_up {
             // Hand the pidfile back FIRST, then read the outbox one last time: a hook that confirmed us
             // re-checks the pidfile after writing its frame, so every frame is either on disk before this
             // read or written by a hook that finds the pidfile gone and spawns a successor (which drains
             // at start-up; couriers take a per-session lock, so running alongside is safe). The activity
             // cycle in flight goes first: its state files have no lock, only this pidfile (NOM-261).
-            services.stop_activity().await;
+            services.stop_state_writers().await;
             ownership::release_single_instance(&env.paths.watchdog_pid());
             courier.drain_for_exit().await;
             return Flow::Stop(Exit::Idle);
@@ -898,20 +1013,77 @@ async fn futures_join<A, B>(a: impl Future<Output = A>, b: impl Future<Output = 
 
 /// SIGTERM / SIGINT (the entry's `process.on`). A hook that outranks us SIGTERMs us; default handling
 /// would skip the teardown and leave the pidfile claimed by a dead pid.
+///
+/// Windows (NOM-328): a stop request, `watchdog.stop` naming this process (`ownership::StopRequest`), seen
+/// through the state folder's doorbell (`base/watch.rs`). Sign-out and shutdown end the helper without a word
+/// (it has no window to hear them); every state file is written atomically, so nothing is left half-written.
 struct Signals {
+    #[cfg(unix)]
     streams: Vec<tokio::signal::unix::Signal>,
+    #[cfg(windows)]
+    stop_file: std::path::PathBuf,
+    /// The request that names this process (`ownership::stop_request_text`): pid and start time.
+    #[cfg(windows)]
+    own: String,
+    /// Rung by the watch thread. `Arc<Notify>`: the one value shared with that thread, holding at most one
+    /// stored wake-up however many rings come.
+    #[cfg(windows)]
+    rung: Option<std::sync::Arc<tokio::sync::Notify>>,
+    #[cfg(windows)]
+    _watch: Option<crate::base::watch::FolderWatch>,
 }
 
 impl std::fmt::Debug for Signals {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Signals")
-            .field("streams", &self.streams.len())
-            .finish()
+        let mut s = f.debug_struct("Signals");
+        #[cfg(unix)]
+        s.field("streams", &self.streams.len());
+        #[cfg(windows)]
+        s.field("stop_file", &self.stop_file)
+            .field("watching", &self.rung.is_some());
+        s.finish_non_exhaustive()
     }
 }
 
+#[cfg(windows)]
 impl Signals {
-    fn install() -> Self {
+    fn install(paths: &StatePaths) -> Self {
+        use crate::base::watch::{Files, FolderWatch};
+        let rung = std::sync::Arc::new(tokio::sync::Notify::new());
+        let bell = std::sync::Arc::clone(&rung);
+        // The folder is made before the claim; one that cannot be watched leaves the takeover's pidfile check
+        // and the hard stop after the grace.
+        let _ = fsx::create_private_dir_all(paths.root());
+        let watch = FolderWatch::new(paths.root(), Files::FolderOnly, move || bell.notify_one());
+        Self {
+            stop_file: ownership::stop_request_path(&paths.watchdog_pid()),
+            own: ownership::stop_request_text(crate::base::procs::Pid::current()),
+            rung: watch.is_some().then_some(rung),
+            _watch: watch,
+        }
+    }
+
+    /// Resolves once a stop request names this process. Never without a watch.
+    async fn next(&mut self) {
+        let Some(rung) = &self.rung else {
+            return std::future::pending().await;
+        };
+        loop {
+            if ownership::stop_requested(&self.stop_file, &self.own) {
+                return;
+            }
+            rung.notified().await;
+        }
+    }
+
+    fn clear_own_request(&self) {
+        ownership::clear_stop_request(&self.stop_file, &self.own);
+    }
+}
+
+#[cfg(unix)]
+impl Signals {
+    fn install(_paths: &StatePaths) -> Self {
         use tokio::signal::unix::{SignalKind, signal};
         Self {
             streams: [SignalKind::terminate(), SignalKind::interrupt()]
@@ -945,6 +1117,31 @@ mod tests {
 
     fn rec(json: &str) -> Record {
         Record::parse(json).unwrap()
+    }
+
+    /// Step 9b: only a CHANGE of the usage switch asks for an upload; the first cycle only looks.
+    #[test]
+    fn only_a_flip_of_the_usage_switch_asks_for_an_upload() {
+        let mut seen = None;
+        assert!(!usage_switch_flipped(&mut seen, false), "the first look");
+        assert!(!usage_switch_flipped(&mut seen, false));
+        assert!(usage_switch_flipped(&mut seen, true), "turned off");
+        assert!(!usage_switch_flipped(&mut seen, true));
+        assert!(usage_switch_flipped(&mut seen, false), "turned on");
+    }
+
+    /// Step 9c: the collector is woken when a pairing appears or changes, not every paired cycle.
+    #[test]
+    fn a_new_pairing_wakes_the_usage_collector_once() {
+        let a = PairingId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let b = PairingId::parse("fedcba9876543210fedcba9876543210").unwrap();
+        let mut seen = None;
+        assert!(!pairing_appeared(&mut seen, None), "unpaired");
+        assert!(pairing_appeared(&mut seen, Some(&a)), "paired");
+        assert!(!pairing_appeared(&mut seen, Some(&a)));
+        assert!(pairing_appeared(&mut seen, Some(&b)), "re-paired");
+        assert!(!pairing_appeared(&mut seen, None), "unpaired again");
+        assert!(pairing_appeared(&mut seen, Some(&b)), "paired again");
     }
 
     #[test]
@@ -1026,6 +1223,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Windows: folder identity, not built yet
     #[test]
     fn a_state_folder_swapped_under_the_helper_is_not_kept() {
         let rig = super::test_rig::Rig::new("helper-swap");
@@ -1067,6 +1265,7 @@ mod tests {
 /// but the code under test writes the trace a test reads. The config points at a closed port unless the
 /// test points it at its own fake relay.
 #[cfg(test)]
+#[cfg(unix)] // its users still assert Unix file modes or use Unix-only helpers
 pub(crate) mod test_rig {
     use super::{Cycle, HelperEnv, HelperState};
     use crate::base::config::{Config, PairingId, PcSecret};
@@ -1106,6 +1305,7 @@ pub(crate) mod test_rig {
                 }),
                 relay: RelayClient::new().unwrap(),
                 sweep_once: true,
+                from_desktop: false,
                 state_folder: crate::base::fsx::dir_id(dir.path()),
             };
             let config = Config {

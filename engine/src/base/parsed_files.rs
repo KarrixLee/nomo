@@ -102,6 +102,7 @@ impl<T: Clone> ParsedFiles<T> {
             .retain(|name, _| listed.contains(name.as_str()));
     }
 
+    #[cfg(unix)]
     #[cfg(test)]
     fn len(&self) -> usize {
         self.entries.len()
@@ -109,6 +110,8 @@ impl<T: Clone> ParsedFiles<T> {
 }
 
 #[cfg(test)]
+// Unix only for now: the parse cache keys on file identity (dev/inode/ctime), not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

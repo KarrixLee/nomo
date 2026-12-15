@@ -7,6 +7,8 @@ pub mod config;
 pub mod fsx;
 pub mod json;
 pub mod jsstr;
+#[cfg(windows)]
+pub mod no_inherit;
 pub mod parsed_files;
 pub mod paths;
 pub mod procs;

@@ -4,11 +4,16 @@
 //! the first card answers `hold:false` on a young row, SIGTERM lands in the re-ask wait, and the hold must
 //! withdraw the card and exit 0 within a second, with no second card and nothing on stdout.
 
+// Unix only: Windows has no SIGTERM (console signals for the hold are NOM-328).
+#![cfg(unix)]
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod support;
 
 /// One recorded request: method and path.
 type Seen = (String, String);
@@ -63,8 +68,8 @@ fn relay(seen: mpsc::Sender<Seen>) -> u16 {
 
 #[test]
 fn a_signal_in_the_re_ask_wait_ends_the_hold_at_once() {
-    let dir = std::env::temp_dir().join(format!("nomo-hold-signal-{}", std::process::id()));
-    let cc = dir.join("cc");
+    let sandbox = support::Sandbox::new("hold-signal");
+    let cc = sandbox.cc();
     std::fs::create_dir_all(cc.join("sessions")).unwrap();
     let (tx, rx) = mpsc::channel();
     let port = relay(tx);
@@ -85,13 +90,9 @@ fn a_signal_in_the_re_ask_wait_ends_the_hold_at_once() {
         format!(r#"{{"op":"update","prio":0,"lastEvent":"working","ts":{now}}}"#),
     )
     .unwrap();
-    let mut hold = Command::new(env!("CARGO_BIN_EXE_nomo"))
+    let mut hold = sandbox
+        .nomo()
         .arg("cc-permission")
-        .env("NOMO_CC_DIR", &cc)
-        .env("HOME", &dir)
-        .env_remove("NOMO_HOLD_POLL_MS")
-        .env_remove("CURSOR_VERSION")
-        .env_remove("DEVIN_PROJECT_DIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -136,5 +137,4 @@ fn a_signal_in_the_re_ask_wait_ends_the_hold_at_once() {
     ] {
         assert!(trace.contains(event), "{event} missing from:\n{trace}");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }

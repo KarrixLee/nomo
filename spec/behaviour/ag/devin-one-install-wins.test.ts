@@ -1,9 +1,9 @@
 // AG: One install wins: plugin vs installer (src/core/devin.ts) — the native plugin's copy goes quiet behind a
 // live `nomo-ai --devin` install, and the installer refuses to take over a plugin install.
 import { expect } from "bun:test";
-import { cpSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec } from "../../harness";
+import { setupArgv, spec } from "../../harness";
 
 spec("BS-AG-250", "the plugin's approve hook posts no card and prints no decision while the installer's hooks are live", { env: { DEVIN_PROJECT_DIR: "/tmp/proj/api", NOMO_OUTBOX: "0" } }, async (sb) => {
   const root = join(sb.home, ".nomo/plugin");
@@ -22,11 +22,10 @@ spec("BS-AG-250", "the plugin's approve hook posts no card and prints no decisio
 
 spec("BS-AG-276", "with Nomo in Devin's plugin lock.json the installer says so in one line and writes nothing", async (sb) => {
   const at = join(sb.root, "nomo/plugin");
-  cpSync(join(PLUGIN, "scripts/devin-install.mjs"), join(at, "scripts/devin-install.mjs"));
   sb.write(join(at, "scripts/run.sh"), "#!/bin/sh\n", { mode: 0o755 });
   for (const b of ["devin-status", "devin-approve"]) sb.write(join(at, `dist/${b}.mjs`), "");
   sb.write("~/.local/share/devin/cli/plugins/lock.json", { resolved: [{ name: "devin-playbooks" }, { name: "nomo" }] });
-  const r = await sb.exec([join(sb.binDir, "node"), join(realpathSync(at), "scripts/devin-install.mjs")]);
+  const r = await sb.exec(setupArgv(realpathSync(at), "devin-install"));
 
   expect([r.exitCode, r.stdout]).toEqual([0, "devin-install: Nomo is already installed as a Devin plugin — nothing to do\n"]);
   expect(sb.file("~/.config/devin/config.json").exists).toBe(false);

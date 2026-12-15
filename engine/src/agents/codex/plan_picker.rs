@@ -290,6 +290,7 @@ mod tests {
         assert_eq!(state_from_tail(&aborted), PickerState::None);
     }
 
+    #[cfg(unix)] // Windows: process facts, not built yet
     #[test]
     fn a_dead_pid_is_exited() {
         let ev = pid_evidence(Pid(0), "/nowhere", "/nowhere");

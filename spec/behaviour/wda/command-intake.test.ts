@@ -143,7 +143,9 @@ spec("BS-WDA-20", "a LAN command acts at once, and its worker twin then reads as
   const t0 = Date.now();
   const lan = await sb.phone.lan("command", { blob });
   expect(lan.reply?.payload).toEqual({ ok: true });
-  await sb.waitFor(() => sb.file("sessions/s1.interrupt").exists, { what: "s1.interrupt", timeoutMs: 1000 });
+  // The helper writes the flag, then its focus-terminal line: wait for both, or a read between them sees no
+  // line (54 ms apart on a macOS runner).
+  await sb.waitFor(() => sb.file("sessions/s1.interrupt").exists && traces(sb).length > 0, { what: "s1.interrupt and its focus-terminal line", timeoutMs: 1000 });
   expect(Date.now() - t0).toBeLessThan(1000);
   expect(traces(sb)).toEqual([expect.objectContaining({ id: `lan:${lan.nonce}`, result: "interrupt-flagged" })]);
 

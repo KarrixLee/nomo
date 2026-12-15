@@ -3,7 +3,8 @@
 //! Each one does nothing when its variable is unset or empty; no real install sets any of them. They
 //! replace TypeScript's argv sniffing for test mode (deliberate difference D3): a switch is named,
 //! documented and cannot fire by accident. Scaling seams only ever SHORTEN waits; request timeouts and
-//! age gates are never scaled.
+//! age gates are never scaled. The `NOMO_TEST_*` ones work in a developer's build only: production reads
+//! them through `paths::process_env`, which hides them from a release (NOM-388).
 
 use std::collections::HashSet;
 
@@ -20,6 +21,10 @@ pub enum Service {
     Presence,
     /// The command socket (NOM-294).
     CmdSocket,
+    /// The usage collector (NOM-307).
+    Usage,
+    /// Nomo Desktop's menu bar icon (NOM-337): off, the companion only keeps the helper running.
+    Icon,
 }
 
 impl Service {
@@ -30,6 +35,8 @@ impl Service {
             "activity" => Service::Activity,
             "presence" => Service::Presence,
             "cmdsocket" => Service::CmdSocket,
+            "usage" => Service::Usage,
+            "icon" => Service::Icon,
             _ => return None,
         })
     }
@@ -78,6 +85,9 @@ pub struct Seams {
     /// `<dir>/pass` exists, writing `<dir>/pass.waiting` while paused (at most 10 s), so a case can hold a
     /// pass in flight across a re-pair.
     pub lan_gates: Option<std::path::PathBuf>,
+    /// `NOMO_TEST_LAN_ANY_EXE=1`: a Windows helper opens its LAN socket from any path, not only as the
+    /// installed engine (`lan::listener`), since the suite's helpers run from the checkout.
+    pub lan_any_exe: bool,
     /// `NOMO_TEST_ACTIVITY_GATES=<dir>`: an activity cycle pauses at its start, on its blocking thread, while
     /// `<dir>/cycle` exists, writing `<dir>/cycle.waiting` while paused (at most 10 s), so a case can hold a
     /// cycle in flight across a stop (NOM-261).
@@ -90,6 +100,10 @@ pub struct Seams {
     pub outbox_mode: OutboxMode,
     /// `NOMO_NOTIFY_DEFER_MS`: the Codex notify backstop's deferral (default 3000; existing seam).
     pub notify_defer_ms: f64,
+    /// `NOMO_TEST_RESOLVE_GRACE_MS`: how long a hook leaves its resolve frame to a live courier after a
+    /// terminal answer (default and floor 300 ms, at most 5 s), so a slow CI runner cannot lose the race the
+    /// suite measures (BS-WDB-427/428). Not a user setting.
+    pub resolve_claim_grace: std::time::Duration,
     /// `NOMO_TEST_WATCHDOG_CHECK_LOG`: the OpenCode bridge appends `check` to this file for every FULL
     /// helper check it pays for (BS-AG-323, -368).
     pub watchdog_check_log: Option<std::path::PathBuf>,
@@ -110,9 +124,17 @@ impl Seams {
     /// The uid the state folder must belong to: the whole-folder guard (plan D93, `cli::run`) and the
     /// outbox's own check compare against it. `NOMO_TEST_UID` stands for a folder another user owns (no
     /// test can `chown` without root); otherwise this process's real uid (`process.getuid()`).
+    #[cfg(unix)]
     pub fn state_uid(&self) -> u32 {
         self.test_uid
             .unwrap_or_else(|| rustix::process::getuid().as_raw())
+    }
+
+    /// [`Seams::state_uid`] on Windows, which has no uid: `NOMO_TEST_UID` or 0, never compared. Privacy there is
+    /// the Windows rule in base/fsx.rs (inside the profile, no reparse point on the way), not an owner check.
+    #[cfg(windows)]
+    pub fn state_uid(&self) -> u32 {
+        self.test_uid.unwrap_or(0)
     }
 
     pub const DEFAULT_POLL_MS: f64 = 5000.0;
@@ -120,6 +142,8 @@ impl Seams {
     pub const DEFAULT_HOLD_POLL_MS: f64 = 3000.0;
     pub const DEFAULT_CODEX_REQUIREMENTS: &'static str = "/etc/codex/requirements.toml";
     pub const DEFAULT_NOTIFY_DEFER_MS: f64 = 3000.0;
+    pub const DEFAULT_RESOLVE_GRACE_MS: f64 = 300.0;
+    pub const MAX_RESOLVE_GRACE_MS: f64 = 5000.0;
 
     pub fn from_env(env: &impl EnvLookup) -> Self {
         let hold_ms = env_ms(env, "NOMO_HOLD_POLL_MS", Self::DEFAULT_HOLD_POLL_MS);
@@ -165,6 +189,7 @@ impl Seams {
             lan_gates: env("NOMO_TEST_LAN_GATES")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
+            lan_any_exe: env("NOMO_TEST_LAN_ANY_EXE").as_deref() == Some("1"),
             activity_gates: env("NOMO_TEST_ACTIVITY_GATES")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
@@ -178,6 +203,15 @@ impl Seams {
                 _ => OutboxMode::Normal,
             },
             notify_defer_ms: notify_defer_ms(env),
+            resolve_claim_grace: std::time::Duration::from_secs_f64(
+                env_ms(
+                    env,
+                    "NOMO_TEST_RESOLVE_GRACE_MS",
+                    Self::DEFAULT_RESOLVE_GRACE_MS,
+                )
+                .clamp(Self::DEFAULT_RESOLVE_GRACE_MS, Self::MAX_RESOLVE_GRACE_MS)
+                    / 1000.0,
+            ),
             watchdog_check_log: env("NOMO_TEST_WATCHDOG_CHECK_LOG")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from),
@@ -280,6 +314,16 @@ mod tests {
         assert!(!s.skip_helper);
         assert_eq!(s.outbox_mode, OutboxMode::Normal);
         assert_eq!(s.notify_defer_ms, 3000.0);
+        assert_eq!(s.resolve_claim_grace, std::time::Duration::from_millis(300));
+    }
+
+    /// The resolve grace only ever lengthens, and never past 5 s.
+    #[test]
+    fn the_resolve_grace_is_bounded() {
+        let grace = |v: &str| seams(&[("NOMO_TEST_RESOLVE_GRACE_MS", v)]).resolve_claim_grace;
+        assert_eq!(grace("2000"), std::time::Duration::from_millis(2000));
+        assert_eq!(grace("5"), std::time::Duration::from_millis(300));
+        assert_eq!(grace("60000"), std::time::Duration::from_secs(5));
     }
 
     #[test]

@@ -69,7 +69,20 @@ const POLL_3: &str = r#"
       card.innerHTML =
         '<div class="check" aria-hidden="true">✓</div>' +
         '<h1>Paired successfully</h1>' +
-        '<p class="sub">You can close this window.</p>';
+        "#;
+/// The success card's last line(s). Windows (NOM-339): Windows 11 puts a new tray icon in the hidden-icons
+/// overflow, and there is no supported way for a program to promote it (Nomo never writes `IsPromoted`), so the
+/// page says how to show it. Windows (NOM-347): a few seconds after the claim the helper opens its LAN socket,
+/// which is when Windows Defender Firewall asks about it by its file description, "Nomo engine" (nomo.exe);
+/// the card is still on screen, so it says what the dialog is and what to choose.
+const PAIRED_NOTE: &str = if cfg!(windows) {
+    r#"'<p class="sub">You can close this window.</p>' +
+        '<p class="sub">Windows may ask whether to allow Nomo engine (nomo.exe) on your networks. Tick Private networks only, then choose Allow access, so your phone can connect directly on your home Wi-Fi. Cancel is fine too: your phone then connects through the cloud.</p>' +
+        '<p class="sub">Can’t see Nomo’s icon by the clock? Click ^ (Show hidden icons), or turn it on in Settings › Personalization › Taskbar › Other system tray icons.</p>';"#
+} else {
+    r#"'<p class="sub">You can close this window.</p>';"#
+};
+const POLL_4: &str = r#"
     }
     // GET {workerURL}/v1/cc/pair/status?p={pairingId} with the x-cc-auth header (worker serves CORS for
     // this route). 404 → the pending record is gone (expired) → expire(). Network / CORS blips are
@@ -348,6 +361,8 @@ pub fn render_pair_page(page: &PairPage<'_>) -> String {
             POLL_2,
             &js_str(p.pc_secret),
             POLL_3,
+            PAIRED_NOTE,
+            POLL_4,
         ]
         .concat()
     });
@@ -399,12 +414,12 @@ mod tests {
                 expires_at: input["expiresAt"].as_i64().unwrap(),
                 poll,
             };
-            assert_eq!(
-                render_pair_page(&page),
-                row["expected"].as_str().unwrap(),
-                "{}",
-                row["name"]
+            // The TypeScript page, plus Windows' tray-icon hint (NOM-339) on Windows.
+            let expected = row["expected"].as_str().unwrap().replace(
+                r#"'<p class="sub">You can close this window.</p>';"#,
+                PAIRED_NOTE,
             );
+            assert_eq!(render_pair_page(&page), expected, "{}", row["name"]);
         }
     }
 

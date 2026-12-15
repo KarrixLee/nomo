@@ -11,7 +11,9 @@ const CONV = "c0ffee00-0000-4000-8000-000000000001";
 const AGY = { entries: ["antigravity-status"], env: { NOMO_OUTBOX: "0" } };
 const SYNC = { NOMO_AGY_SYNC: "1" };
 const TERMINATE = '{"terminationBehavior":"terminate"}\n';
-const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
+// `usage` off too: a sweep also starts the usage collector, which would run a case's fake agy
+// (`NOMO_AGY_BIN`) as `agy --version` alongside the resume under test (BS-AG-349 flaked on it).
+const quiet = { NOMO_NO_SERVICES: "lan,bridge,activity,presence,usage" };
 const payload = (extra: Record<string, unknown> = {}) => ({ conversationId: CONV, workspacePaths: ["/w/proj"], modelName: "gemini-3-pro", ...extra });
 const titleOf = async (sb: Sandbox, id: string) => (await sb.phone.open(sb.relay.events().filter((e) => e.sessionId === id).at(-1).blob)).title;
 

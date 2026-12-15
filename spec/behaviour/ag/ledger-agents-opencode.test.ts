@@ -1,19 +1,19 @@
 // AG (ledger GAP fill, NOM-226): OpenCode — /nomo-update edge paths (src/entries/opencode-update.ts) and
 // the plugin's phone holds (src/opencode, through the shared permission hold) the unit tests pinned alone.
 import { expect } from "bun:test";
-import { join } from "node:path";
-import { spec, type Sandbox } from "../../harness";
+import { basename, join } from "node:path";
+import { rustBinary, spec, type Sandbox } from "../../harness";
 
 // ── /nomo-update: git is a PATH stand-in scripted per state (the entry runs `git -C <dir> …` by name) ──
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 type Answer = string | { out?: string; err?: string; code?: number };
 
-/** A Nomo checkout at <root> with a stand-in installer that logs "<args>" to <sandbox>/tmp/installs.log. */
+/** A Nomo checkout at <root> with a stand-in engine (the installer is `<engine> setup opencode-install`) that logs "<args>" to <sandbox>/tmp/installs.log. */
 function checkout(sb: Sandbox, root: string, version: string): { target: string; installs: string } {
   const installs = join(sb.root, "tmp", "installs.log");
   sb.write(join(root, "plugin", "dist", "opencode.js"), "export default {};\n");
   sb.write(join(root, "plugin", ".claude-plugin", "plugin.json"), { name: "nomo", version });
-  sb.write(join(root, "plugin", "scripts", "opencode-install.sh"), `#!/bin/sh\necho "$*" >> ${shq(installs)}\n`, { mode: 0o755 });
+  sb.write(join(root, "plugin", "bin", basename(rustBinary())), `#!/bin/sh\necho "$*" >> ${shq(installs)}\n`, { mode: 0o755 });
   return { target: join(root, "plugin", "dist", "opencode.js"), installs };
 }
 const stubText = (target: string) => `// nomo-opencode-install — regenerate with x\nexport { default } from "${target}";\n`;

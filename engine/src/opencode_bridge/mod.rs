@@ -502,6 +502,7 @@ impl Bridge {
         let status = crate::helper::ownership::ensure_helper_with(
             &self.paths.watchdog_pid(),
             self.seams.skip_helper,
+            false,
             &mut || {
                 if let Ok(child) = crate::helper::ownership::spawn_helper_child() {
                     started.push(child);
@@ -774,10 +775,28 @@ fn write_raw(line: &str) -> bool {
 
 // ---- signals --------------------------------------------------------------------------------------------
 
+#[cfg(unix)]
 type SignalStreams = Vec<(tokio::signal::unix::Signal, &'static str)>;
+
+/// Windows: no console-signal handling yet (NOM-328); the bridge still ends when its stdin does.
+#[cfg(windows)]
+#[derive(Debug)]
+struct SignalStreams;
+
+#[cfg(windows)]
+fn install_signals() -> SignalStreams {
+    SignalStreams
+}
+
+/// Windows: never resolves, as on Unix when no handler could be installed.
+#[cfg(windows)]
+async fn next_signal(_streams: &mut SignalStreams) -> &'static str {
+    std::future::pending().await
+}
 
 /// SIGTERM, SIGINT and SIGHUP, caught for the bridge's whole life. One that cannot be installed is left
 /// to its default action (which ends the process, the outcome wanted anyway).
+#[cfg(unix)]
 fn install_signals() -> SignalStreams {
     use tokio::signal::unix::{SignalKind, signal};
     [
@@ -791,6 +810,7 @@ fn install_signals() -> SignalStreams {
 }
 
 /// The next signal's name. Never resolves when none could be installed.
+#[cfg(unix)]
 async fn next_signal(streams: &mut SignalStreams) -> &'static str {
     std::future::poll_fn(|cx| {
         for (stream, name) in streams.iter_mut() {

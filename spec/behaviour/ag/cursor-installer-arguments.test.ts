@@ -1,11 +1,11 @@
-// AG: Installer: arguments, paths, preflight (plugin/scripts/cursor-install.mjs). Kept JS, run with node.
+// AG: Installer: arguments, paths, preflight (`nomo setup cursor-install`, engine/src/setup/cursor.rs).
 import { expect } from "bun:test";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec, type Sandbox } from "../../harness";
+import { PLUGIN, setupArgv, spec, type Sandbox } from "../../harness";
 
 const EVENTS = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "afterShellExecution", "afterFileEdit", "stop", "sessionEnd"];
-const SKILLS = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair"];
+const SKILLS = ["nomo-approvals", "nomo-pair", "nomo-reset", "nomo-status", "nomo-unpair", "nomo-usage"];
 const MARK = "\n\n<!-- nomo-cursor-install -->\n";
 
 /** A plugin root with the installer, the skills, a stub bundle and run.sh — real path (node resolves it). */
@@ -13,21 +13,19 @@ function pluginRoot(sb: Sandbox, name = "plugin"): string {
   const root = join(sb.root, name);
   mkdirSync(join(root, "scripts"), { recursive: true });
   mkdirSync(join(root, "dist"), { recursive: true });
-  copyFileSync(join(PLUGIN, "scripts", "cursor-install.mjs"), join(root, "scripts", "cursor-install.mjs"));
   cpSync(join(PLUGIN, "cursor-skills"), join(root, "cursor-skills"), { recursive: true });
   writeFileSync(join(root, "dist", "cursor-status.mjs"), "// stub bundle\n");
   writeFileSync(join(root, "scripts", "run.sh"), '#!/bin/sh\necho "$@"\n', { mode: 0o755 });
   return realpathSync(root);
 }
-const node = (sb: Sandbox) => (existsSync(join(sb.binDir, "node")) ? join(sb.binDir, "node") : join(sb.binDir, "bun"));
 const install = (sb: Sandbox, root: string, args: string[] = [], env: Record<string, string> = {}) =>
-  sb.exec([node(sb), join(root, "scripts", "cursor-install.mjs"), ...args], { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor"), ...env } });
+  sb.exec(setupArgv(root, "cursor-install", args), { env: { CURSOR_CONFIG_DIR: sb.path("~/.cursor"), ...env } });
 
 spec("BS-AG-151", "--help prints the usage and writes nothing; an unknown argument is named on stderr, exit 1", async (sb) => {
   const root = pluginRoot(sb);
   mkdirSync(sb.path("~/.cursor"));
   const help = await install(sb, root, ["--help"]);
-  expect([help.exitCode, help.stdout, help.stderr]).toEqual([0, "usage: cursor-install.mjs [--uninstall] [--force] [--approvals on|off]\n", ""]);
+  expect([help.exitCode, help.stdout, help.stderr]).toEqual([0, "usage: nomo setup cursor-install [--uninstall] [--force] [--approvals on|off]\n", ""]);
   const bogus = await install(sb, root, ["--bogus"]);
   expect([bogus.exitCode, bogus.stdout, bogus.stderr]).toEqual([1, "", "cursor-install: unknown argument: --bogus\n"]);
   expect(sb.ls("~/.cursor")).toEqual([]);
@@ -56,7 +54,7 @@ spec("BS-AG-139", "a fresh install writes hooks.json (8 events, our command, 2-s
   expect(r.stdout).toBe([
     `cursor-install: hooks    -> ${dir}/hooks.json`,
     `cursor-install:             8 events run ${root}/dist/cursor-status.mjs`,
-    "cursor-install: skills   -> /nomo-approvals /nomo-pair /nomo-reset /nomo-status /nomo-unpair",
+    "cursor-install: skills   -> /nomo-approvals /nomo-pair /nomo-reset /nomo-status /nomo-unpair /nomo-usage",
     `cursor-install:             in ${dir}/skills/`,
     "cursor-install: restart Cursor (and any open cursor-agent) so it re-reads hooks.json.",
     "cursor-install: then run /nomo-status — or /nomo-pair if this computer has never been paired.",
@@ -67,7 +65,7 @@ spec("BS-AG-139", "a fresh install writes hooks.json (8 events, our command, 2-s
 spec("BS-AG-149", "a plugin path that is not shell-safe is refused before anything is written", async (sb) => {
   const dir = sb.path("~/.cursor");
   mkdirSync(dir);
-  for (const name of ["plug$(touch pwned)", "plug`touch pwned`", 'plug"q', "plug$&", "plug'q"]) {
+  for (const name of ["plug$(touch pwned)", "plug`touch pwned`", 'plug"q', "plug$&", "plug'q", "plug\nq", "plug\rq"]) {
     const r = await install(sb, pluginRoot(sb, name));
     expect([name, r.exitCode, r.stderr]).toEqual([name, 1, expect.stringContaining("cannot be written safely")]);
   }

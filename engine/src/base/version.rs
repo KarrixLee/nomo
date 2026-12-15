@@ -8,6 +8,11 @@ use super::jsstr::js_trim;
 /// sentinel for an unbuilt development run (never a `-rust` suffix: the phone would hide features).
 pub const PLUGIN_VERSION: &str = env!("NOMO_PLUGIN_VERSION");
 
+/// This computer's OS and CPU as `std::env::consts` names them (`macos-aarch64`, `linux-x86_64`,
+/// `windows-x86_64`, ...): the plaintext `x-cc-os` header sent beside `x-cc-version`, so the worker can count
+/// computers by OS (NOM-318). Not secret, never in a sealed blob. The build target's, fixed at compile time.
+pub const OS_ARCH: &str = env!("NOMO_OS_ARCH");
+
 /// This build's identity beyond the version (D5): content-derived at compile time, so a rebuild under
 /// an unchanged version still replaces a helper running the old code.
 pub const BUILD_STAMP: &str = env!("NOMO_BUILD_STAMP");
@@ -59,6 +64,32 @@ pub fn version_core(v: &str) -> Option<Vec<f64>> {
             }
         })
         .collect()
+}
+
+/// A macOS app bundle's `CFBundleShortVersionString` (`<app>/Contents/Info.plist`, XML, as Cursor's app and Nomo
+/// Desktop's ship it): `None` when unreadable or not a plain version (at most 32 of `[A-Za-z0-9.-]`).
+pub fn bundle_version(app: &std::path::Path) -> Option<String> {
+    bundle_string(app, "CFBundleShortVersionString").filter(|v| v.len() <= 32)
+}
+
+/// The string value of `key` in a macOS app bundle's `<app>/Contents/Info.plist` (XML): `None` when unreadable
+/// or not plain (at most 255 of `[A-Za-z0-9.-]`, which a version or a bundle identifier is). Unsigned: what it
+/// says is only as good as whoever wrote the bundle.
+pub fn bundle_string(app: &std::path::Path, key: &str) -> Option<String> {
+    let plist =
+        super::fsx::read_limited(&app.join("Contents").join("Info.plist"), 256 * 1024).ok()?;
+    let after = plist.split(&format!("<key>{key}</key>")).nth(1)?;
+    let value = after
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split("</string>")
+        .next()?;
+    let ok = !value.is_empty()
+        && value.len() <= 255
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    ok.then(|| value.to_owned())
 }
 
 /// May a build stamped `mine` evict a live helper stamped `incumbent`? The ONLY place versions are
@@ -119,6 +150,14 @@ pub fn fnv1a_base36(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::crypto::vectors::{rows, str_at};
+
+    #[test]
+    fn os_arch_is_the_running_targets_os_and_cpu() {
+        assert_eq!(
+            OS_ARCH,
+            format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+        );
+    }
 
     #[test]
     fn version_vectors() {

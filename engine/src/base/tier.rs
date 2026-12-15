@@ -485,17 +485,22 @@ mod tests {
         clear_free_mode(&paths);
         assert!(!lan_blocked_by_free_mode(&paths), "cleared marker re-opens");
 
-        // A state root that is a FILE: stat of `<file>/free-mode` fails with ENOTDIR, not ENOENT.
-        let file_root = dir.path().join("not-a-dir");
-        std::fs::write(&file_root, "x").unwrap();
-        let broken = StatePaths::at(&file_root);
-        assert_ne!(
-            std::fs::metadata(broken.free_mode()).unwrap_err().kind(),
-            std::io::ErrorKind::NotFound
-        );
-        assert!(
-            lan_blocked_by_free_mode(&broken),
-            "a stat error other than ENOENT blocks"
-        );
+        // A state root that is a FILE: stat of `<file>/free-mode` fails with ENOTDIR, not ENOENT. Windows
+        // reports PATH_NOT_FOUND there, which is "not found" (and the state-folder guard refuses a file root
+        // before any entry gets here, on every platform).
+        #[cfg(unix)]
+        {
+            let file_root = dir.path().join("not-a-dir");
+            std::fs::write(&file_root, "x").unwrap();
+            let broken = StatePaths::at(&file_root);
+            assert_ne!(
+                std::fs::metadata(broken.free_mode()).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+            assert!(
+                lan_blocked_by_free_mode(&broken),
+                "a stat error other than ENOENT blocks"
+            );
+        }
     }
 }

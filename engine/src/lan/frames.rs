@@ -1821,4 +1821,6 @@ impl Actor {
 }
 
 #[cfg(test)]
+// Unix only for now: LAN frames read process facts, not built on Windows yet (NOM-321).
+#[cfg(unix)]
 mod tests;

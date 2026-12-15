@@ -1,6 +1,7 @@
 // HK: Run-level guards and agent resolution — host import guards, the session-id gate, and the
 // Codex-in-Claude restamp that picks the agent (and adapter) for the whole run.
 import { expect } from "bun:test";
+import { sep } from "node:path";
 import { type Sandbox, spec } from "../../harness";
 
 const base = { session_id: "s1", hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p" };
@@ -61,14 +62,14 @@ spec("BS-HK-08", "a turn_id in the Claude entry's payload restamps the whole run
 
 spec("BS-HK-09", "a transcript under /.codex/ restamps to Codex; one under /.claude/ never does", { env: { NOMO_OUTBOX: "0" } }, async (sb) => {
   const rollout = sb.codexRollout("s1", [{ type: "event_msg", payload: { type: "user_message", message: "hi" } }]);
-  expect(rollout).toContain("/.codex/");
+  expect(rollout).toContain(`${sep}.codex${sep}`); // the native spelling: C:\Users\me\.codex\… on Windows
   await sb.run("cc-status", { stdin: { ...base, transcript_path: rollout } });
   expect(sb.file("last-hook-codex").exists).toBe(true);
   expect(sb.file("sessions/s1.json").json()).toMatchObject({ agent: "codex" });
   expect(await sb.phone.open(sb.relay.events()[0].blob)).toMatchObject({ agent: "codex" });
 
   const transcript = sb.claudeTranscript([{ type: "user", message: { role: "user", content: "hi" } }]);
-  expect(transcript).toContain("/.claude/");
+  expect(transcript).toContain(`${sep}.claude${sep}`);
   await sb.run("cc-status", { stdin: { ...base, session_id: "s2", transcript_path: transcript } });
   expect(sb.file("last-hook-claude").exists).toBe(true);
   expect(sb.file("sessions/s2.json").json()).not.toHaveProperty("agent");

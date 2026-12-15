@@ -120,6 +120,18 @@ pub enum Trace<'a> {
     },
     LocalAnswer {
         seq: u32,
+        /// `tool-result`: the call's own result in the transcript ([`local_answer::ToolResultProbe`]).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        via: Option<&'a str>,
+    },
+    /// No resolve frame was left for the courier after a terminal answer (`outbox/resolve.rs`): `switch`,
+    /// `untrusted` or `write-failed`. The hook resolves directly.
+    ResolveFrame {
+        refused: &'a str,
+    },
+    /// The terminal-answer watch found this prompt's call waiting (`seq` 0: before the card went up).
+    LocalAnswerWatch {
+        seq: u32,
     },
     Giveup {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -210,7 +222,8 @@ pub struct Withdraw<'a> {
     /// `timeout` / `network` when nothing answered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<&'a str>,
-    /// `no-card`: nothing was ever posted, so nothing was sent.
+    /// `no-card`: nothing was ever posted, so nothing was sent. `courier`: the helper's courier claimed the
+    /// resolve frame and sends it (`outbox/resolve.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<&'a str>,
 }

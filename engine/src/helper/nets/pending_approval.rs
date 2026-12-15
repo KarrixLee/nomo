@@ -20,7 +20,7 @@ use crate::session::SessionId;
 use crate::session::record::{FieldValue, Record};
 
 use super::Fix;
-use super::idle_reap::{now_seconds, write_at};
+use super::idle_reap::{now_seconds, unmoved, write_at};
 use super::interrupt::INTERRUPT_TAIL_BYTES;
 use crate::helper::envelope;
 use crate::helper::post::{self, PostOutcome};
@@ -48,7 +48,8 @@ pub fn should_pending_approval_check(record: &Record, has_classifier: bool) -> b
 /// notify `done` backstop) is what clears needsAttention.
 ///
 /// Returns `Corrected` (a needsAttention landed), `Uncorrected` (nothing to do, or a failed POST) or
-/// `Revoked`. No re-read before the write.
+/// `Revoked`. The write re-reads first and is skipped when a hook moved the record during the POST
+/// (NOM-383).
 pub async fn correct(
     cx: &mut Cycle<'_>,
     path: &Path,
@@ -98,6 +99,11 @@ pub async fn correct(
         PostOutcome::Revoked => return Fix::Revoked,
         PostOutcome::Failed => return Fix::Uncorrected, // keep the file, retry next sweep
         PostOutcome::Delivered => {}
+    }
+    // A hook landed DURING the POST (the user answered at the TUI): write nothing over it. The worker may
+    // briefly show the card; the session's very next hook replaces it. The hook's record is the truth.
+    if !unmoved(path, record) {
+        return Fix::Corrected;
     }
     // 2xx: pin the session needsAttention so this net fires once per episode and the interrupt net watches
     // it. sentDone:false so a later re-arm behaves like a live session, not a re-armed done. Heartbeats

@@ -14,6 +14,18 @@
 //! `end` — the only frame with no net, because its session file is already gone — is kept (renamed
 //! `.held.json`) and retried on the helper's shared back-off clock for at most an hour.
 //!
+//! RESOLVE FRAMES (`outbox/resolve.rs`): a hook that saw a phone card answered at the terminal leaves one
+//! before anything else, because Claude Code on Windows kills it right after a terminal No, often before its
+//! own resolve lands. The courier CLAIMS the file by deleting it (only one of the courier, a second courier
+//! and the hook taking it back can), then sends the very `POST /v1/cc/decision/resolve` the hook would have
+//! (its version, the pairing's auth, the request id) on the warm connection, and traces `outbox-resolve`. At
+//! most [`RESOLVE_MAX_IN_FLIGHT`] are on their way; the rest wait for the scan each answer starts. A frame it
+//! will not send (another pairing, unpaired) is left for its hook to take back, so to a hook "gone" always
+//! means "sent". A failed resolve is not retried here: a killed hook's `.hold` marker sends the helper's
+//! hold prune after it (`helper/nets/hold_prune.rs`), and the worker's poll-liveness expiry is the last net.
+//! The hold prune asks [`Courier::resolve_state`] first, so it never resolves a card the courier is
+//! resolving or has just resolved.
+//!
 //! The helper's pending-done / pending-update nets and its reap ask [`Courier::owns`] and stand down while
 //! a frame of that session is waiting or on its way, so the nets never race the courier.
 //!
@@ -34,9 +46,8 @@
 //! after every step, before it answers any command.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::task::Poll;
@@ -55,23 +66,31 @@ use super::frame::{
     parse_outbox_tmp_name, plain_name, read_outbox_frame_text,
 };
 use super::locks::{SessionLocks, session_lock_name};
-use super::planner::{Content, DropReason, InFlight, PlanEntry, PlanInput, Sendable, plan_outbox};
+use super::planner::{
+    Content, DropReason, InFlight, OUTBOX_RESOLVE_EXPIRE_MS, PlanEntry, PlanInput, Sendable,
+    plan_outbox,
+};
 use super::route::{FALLBACK_LOG_MAX_BYTES, FallbackReason, outbox_dir_problem};
 use crate::base::clock::UnixMillis;
 use crate::base::config::{Config, PairingId, parse_config};
 use crate::base::fsx::{self, ReadError};
+use crate::base::json::to_js_json;
 use crate::base::jsstr::js_trim;
 use crate::base::paths::StatePaths;
 use crate::base::procs::{self, Pid};
 use crate::base::seams::Seams;
 use crate::base::tier;
 use crate::base::trace::TraceFile;
+use crate::helper::nets::hold_prune::ResolveBody;
 use crate::helper::nets::pending_update::{ResendBackoff, note_resend, resend_allowed};
 use crate::helper::run::HelperEnv;
+use crate::hold::poll::RESOLVE_TIMEOUT;
 use crate::session::SessionId;
 use crate::session::record::mark_update_pending_at;
 use crate::wire::envelope::Op;
-use crate::wire::relay::{self, Auth, RelayClient, RelayError, Response, Role};
+use crate::wire::relay::{
+    self, Auth, RelayClient, RelayError, Response, Role, decision_resolve_request,
+};
 
 /// Least time between two attempts at the same held end, so a failed end never hot-loops while the shared
 /// clock is still open.
@@ -89,6 +108,15 @@ pub const COURIER_STOP_CAP: Duration = Duration::from_millis(1000);
 /// `OUTBOX_MAX_FILES` (200, hooks upload directly past it); a frame past the cap is simply read again at
 /// the next scan.
 pub const FRAME_CACHE_MAX: usize = 256;
+
+/// At most this many resolves on their way at once (RUST-STYLE 6: a planted flood of resolve frames costs
+/// a handful of sockets, not one each); the rest wait for the next scan.
+pub const RESOLVE_MAX_IN_FLIGHT: usize = 8;
+/// The resolves the worker answered, remembered this long so the hold prune can retire their markers
+/// without a second POST (its next sweep is at most one poll, 5 s, away).
+pub const RESOLVED_KEEP_MS: i64 = 60_000;
+/// ... and at most this many of them.
+pub const RESOLVED_KEEP_MAX: usize = 64;
 
 /// The fallback-log lines the stats line counts; nothing else in that file ever reaches the trace.
 const FALLBACK_REASONS: [FallbackReason; 6] = [
@@ -131,6 +159,15 @@ struct View {
     flying: HashMap<String, usize>,
     /// Held ends (waiting for their retry).
     held: usize,
+    /// The request ids of the resolves on their way.
+    resolving: HashSet<String>,
+    /// Resolve frames waiting for a free slot ([`RESOLVE_MAX_IN_FLIGHT`]).
+    resolves_waiting: usize,
+    /// The request ids of the resolve frames this courier will send later: waiting for a slot, or seen while
+    /// `config.json` could not be read.
+    resolves_later: HashSet<String>,
+    /// The request ids the worker answered lately (BOUND: [`RESOLVED_KEEP_MAX`]).
+    resolved: HashSet<String>,
     /// Lock names another live courier held at the last survey.
     foreign: HashSet<String>,
 }
@@ -224,10 +261,28 @@ impl Courier {
             || view.foreign.contains(&session_lock_name(id))
     }
 
-    /// `pending()`: frames waiting, in flight or held. A non-zero count keeps the helper from its idle exit.
+    /// `pending()`: frames waiting, in flight or held, and resolves on their way. A non-zero count keeps the
+    /// helper from its idle exit.
     pub fn pending(&self) -> usize {
         let view = self.view.borrow();
-        view.flying.values().sum::<usize>() + view.held + view.waiting.values().sum::<usize>()
+        view.flying.values().sum::<usize>()
+            + view.held
+            + view.resolving.len()
+            + view.resolves_waiting
+            + view.waiting.values().sum::<usize>()
+    }
+
+    /// Where the courier stands with one card's resolve, for the hold prune (its marker names the same
+    /// request): sending it now or later, or the worker answered it lately.
+    pub fn resolve_state(&self, request_id: &str) -> ResolveState {
+        let view = self.view.borrow();
+        if view.resolving.contains(request_id) || view.resolves_later.contains(request_id) {
+            ResolveState::Sending
+        } else if view.resolved.contains(request_id) {
+            ResolveState::Sent
+        } else {
+            ResolveState::Idle
+        }
     }
 
     /// `drainForExit()`: before the helper exits, AFTER it has handed its pidfile back: read the folder
@@ -264,6 +319,25 @@ struct Flight {
     /// The pairing the frame is sent under (a re-pair mid-flight must not move its strikes).
     config: Rc<Config>,
     queued_ms: u64,
+}
+
+/// [`Courier::resolve_state`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveState {
+    /// Nothing known: the hold prune resolves the card itself.
+    Idle,
+    /// On its way: the prune leaves the marker for its next sweep.
+    Sending,
+    /// The worker answered it lately: the prune clears the marker without a POST.
+    Sent,
+}
+
+/// One resolve on its way (its file is already gone: the claim).
+#[derive(Debug)]
+struct ResolveFlight {
+    request_id: String,
+    /// From the hook's write to the claim.
+    wait_ms: u64,
 }
 
 /// The pairing as the courier reads it before every batch.
@@ -308,6 +382,8 @@ struct Stats {
     sent: u64,
     failed: u64,
     merged: u64,
+    /// Resolve frames sent (each has its own `outbox-resolve` line).
+    resolves: u64,
     dropped: Counts,
     /// BOUND: [`SAMPLE_CAP`].
     waits: Vec<u64>,
@@ -347,6 +423,8 @@ struct StatsLine<'a> {
     sent: u64,
     merged: u64,
     failed: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    resolves: u64,
     dropped: &'a Counts,
     #[serde(rename = "waitP50", skip_serializing_if = "Option::is_none")]
     wait_p50: Option<u64>,
@@ -359,6 +437,29 @@ struct StatsLine<'a> {
     #[serde(rename = "uploadP90", skip_serializing_if = "Option::is_none")]
     upload_p90: Option<u64>,
     fallbacks: &'a Counts,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+const fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// `{event:"outbox-resolve", requestId, status | error, ms, waitMs}`: one resolve frame, as it went.
+#[derive(Serialize)]
+struct ResolveTrace<'a> {
+    event: &'static str,
+    #[serde(rename = "requestId")]
+    request_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'static str>,
+    ms: u64,
+    #[serde(rename = "waitMs")]
+    wait_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -426,6 +527,17 @@ struct Actor {
     cache: HashMap<String, Rc<PlanEntry>>,
     /// Frames on their way, by file name. BOUND: at most two per session (rules 3-5).
     in_flight: HashMap<String, Flight>,
+    /// Resolves on their way, by file name. BOUND: one per request id (the planner merges the rest), each
+    /// gone within its send's 3 s cap.
+    resolving: HashMap<String, ResolveFlight>,
+    /// Resolve frames left for the next scan by [`RESOLVE_MAX_IN_FLIGHT`].
+    resolves_waiting: usize,
+    /// Their request ids, and those of the resolve frames a scan saw while the pairing could not be read.
+    /// BOUND: rebuilt from the listing every scan.
+    resolves_later: HashSet<String>,
+    /// The resolves the worker answered, oldest first, with when. BOUND: [`RESOLVED_KEEP_MAX`] entries, none
+    /// older than [`RESOLVED_KEEP_MS`].
+    resolved: VecDeque<(String, i64)>,
     waiting: HashMap<String, usize>,
     held_count: usize,
     /// When each held end (keyed by its plain name, which does not change when it is held) was last
@@ -467,6 +579,10 @@ impl Actor {
             locks,
             cache: HashMap::new(),
             in_flight: HashMap::new(),
+            resolving: HashMap::new(),
+            resolves_waiting: 0,
+            resolves_later: HashSet::new(),
+            resolved: VecDeque::new(),
             waiting: HashMap::new(),
             held_count: 0,
             held_attempt_at: HashMap::new(),
@@ -544,7 +660,7 @@ impl Actor {
                 self.scan();
                 drop(gate);
             }
-            if self.in_flight.is_empty() && !self.rescan {
+            if self.in_flight.is_empty() && self.resolving.is_empty() && !self.rescan {
                 for drain in self.drains.drain(..) {
                     let _ = drain.send(());
                 }
@@ -561,10 +677,7 @@ impl Actor {
         match command {
             Command::Start(reply) => {
                 if self.dir_trusted() {
-                    let _ = fs::DirBuilder::new()
-                        .recursive(true)
-                        .mode(OUTBOX_DIR_MODE)
-                        .create(self.outbox());
+                    let _ = fsx::create_dir_all_mode(&self.outbox(), OUTBOX_DIR_MODE);
                 }
                 self.ensure_watching();
                 self.scan();
@@ -609,11 +722,21 @@ impl Actor {
             }
         }
         let foreign = self.locks.foreign_names();
+        let resolving = self
+            .resolving
+            .values()
+            .map(|r| r.request_id.clone())
+            .collect();
+        let resolved = self.resolved.iter().map(|(id, _)| id.clone()).collect();
         self.view_tx.send_modify(|view| {
             // A snapshot for the helper's synchronous questions: a copy of a few small maps per step.
             view.waiting.clone_from(&self.waiting);
             view.flying = flying;
             view.held = self.held_count;
+            view.resolving = resolving;
+            view.resolves_waiting = self.resolves_waiting;
+            view.resolves_later.clone_from(&self.resolves_later);
+            view.resolved = resolved;
             view.foreign = foreign;
         });
     }
@@ -707,10 +830,7 @@ impl Actor {
             // actually sending — a stale `waiting` would keep the debt nets standing down forever.
             self.waiting.clear();
             self.held_count = 0;
-            let _ = fs::DirBuilder::new()
-                .recursive(true)
-                .mode(OUTBOX_DIR_MODE)
-                .create(&outbox);
+            let _ = fsx::create_dir_all_mode(&outbox, OUTBOX_DIR_MODE);
             self.ensure_watching();
             return;
         };
@@ -750,6 +870,7 @@ impl Actor {
             FrameCheck::Send(frame) => {
                 Sendable::new(frame).map_or(Content::Malformed, Content::Frame)
             }
+            FrameCheck::Resolve(resolve) => Content::Resolve(resolve),
             FrameCheck::Malformed => Content::Malformed,
             FrameCheck::Unknown => Content::Unknown,
         };
@@ -761,13 +882,13 @@ impl Actor {
         });
         // Only a frame this build understands is cached: an unknown file is re-read next time (a foreign
         // writer that is not atomic must not be judged on a half-written first look).
-        if entry.sendable().is_some() {
+        if entry.sendable().is_some() || entry.resolve().is_some() {
             // ponytail: past FRAME_CACHE_MAX a frame is re-read (and counted as written) every scan; hooks
             // stop queueing at 200 files, so only a planted flood gets there.
             if self.cache.len() < FRAME_CACHE_MAX {
                 self.cache.insert(name.to_owned(), Rc::clone(&entry));
             }
-            if !parsed.held {
+            if !parsed.held && entry.sendable().is_some() {
                 self.stats.seen += 1;
             }
         }
@@ -777,8 +898,18 @@ impl Actor {
     /// Read the pairing, plan, delete what the plan drops and start what it sends.
     fn plan_and_start(&mut self, entries: &[Rc<PlanEntry>], present: &HashSet<&str>, now: i64) {
         let config = match self.load_pairing() {
-            // Not "unpaired": delete nothing, send nothing, look again next scan.
-            Pairing::Unknown => return,
+            // Not "unpaired": delete nothing, send nothing, look again next scan. The resolve frames it will
+            // most likely send then are named for the hold prune (not for `pending()`: a pairing that stays
+            // unreadable must not keep the helper up); only young ones, so the prune is never held off long.
+            Pairing::Unknown => {
+                self.resolves_waiting = 0;
+                self.resolves_later = entries
+                    .iter()
+                    .filter(|e| now - e.written_at <= OUTBOX_RESOLVE_EXPIRE_MS)
+                    .filter_map(|e| e.resolve().map(|r| r.request_id.clone()))
+                    .collect();
+                return;
+            }
             Pairing::Unpaired => None,
             Pairing::Paired(config) => Some(Rc::new(config)),
         };
@@ -808,9 +939,15 @@ impl Actor {
                 })
             })
             .collect();
+        let resolving: Vec<&str> = self
+            .resolving
+            .values()
+            .map(|r| r.request_id.as_str())
+            .collect();
         let plan = plan_outbox(&PlanInput {
             entries: &plannable,
             in_flight: &flights,
+            resolving: &resolving,
             pairing_id: config.as_deref().map(|c| c.pairing_id.as_str()),
             now,
             retry_allowed: resend_allowed(&self.resend, UnixMillis(now)),
@@ -820,6 +957,10 @@ impl Actor {
             .iter()
             .filter(|e| e.held && e.sendable().is_some() && !dropped.contains(e.name.as_str()))
             .count();
+        let resolves: Vec<Rc<PlanEntry>> = plan.resolve.iter().map(|e| Rc::clone(e)).collect();
+        // Set below when the slots run out.
+        self.resolves_waiting = 0;
+        self.resolves_later.clear();
         let send: Vec<Rc<PlanEntry>> = plan.send.iter().map(|e| Rc::clone(e)).collect();
         let drops: Vec<(Rc<PlanEntry>, DropReason)> =
             plan.drop.iter().map(|(e, r)| (Rc::clone(e), *r)).collect();
@@ -833,6 +974,17 @@ impl Actor {
             present.contains(key.as_str()) || present.contains(held_name(key).as_str())
         });
         if let Some(config) = &config {
+            // A card to retire goes before anything else, a bounded number at once.
+            let free = RESOLVE_MAX_IN_FLIGHT.saturating_sub(self.resolving.len());
+            let (start, later) = resolves.split_at(free.min(resolves.len()));
+            for entry in start {
+                self.start_resolve(entry, config);
+            }
+            self.resolves_waiting = later.len();
+            self.resolves_later = later
+                .iter()
+                .filter_map(|e| e.resolve().map(|r| r.request_id.clone()))
+                .collect();
             for entry in &send {
                 self.start_send(entry, config);
             }
@@ -969,8 +1121,92 @@ impl Actor {
         });
     }
 
+    /// Claim one resolve frame and send it: the same request the hook would have sent. The claim is the
+    /// delete: of this courier, a second one and the hook taking its frame back, only one deletes the file,
+    /// and only that one sends (a double resolve is harmless on the worker one after another, but two at
+    /// once can both find the record pending and push the phone twice). Anything but a clean delete leaves
+    /// the file for the next look (a Windows scanner holding it for a moment) or to whoever got it.
+    fn start_resolve(&mut self, entry: &PlanEntry, config: &Config) {
+        let Some(r) = entry.resolve() else {
+            return;
+        };
+        // Everything that can fail comes before the claim: a claimed frame is always sent.
+        let Ok(body) = to_js_json(&ResolveBody {
+            request_id: &r.request_id,
+        }) else {
+            return; // a string body always serialises
+        };
+        let request = decision_resolve_request(
+            &config.url,
+            Auth {
+                pairing_id: &config.pairing_id,
+                pc_secret: &config.pc_secret,
+            },
+            &r.version,
+            body,
+            RESOLVE_TIMEOUT,
+        );
+        self.cache.remove(&entry.name);
+        if fs::remove_file(self.outbox().join(&entry.name)).is_err() {
+            return;
+        }
+        let wait_ms = u64::try_from((self.now() - entry.written_at).max(0)).unwrap_or(0);
+        self.resolving.insert(
+            entry.name.clone(),
+            ResolveFlight {
+                request_id: r.request_id.clone(),
+                wait_ms,
+            },
+        );
+        let name = entry.name.clone();
+        let relay = self.env.relay.clone();
+        let results = self.upload_tx.clone();
+        tokio::task::spawn_local(async move {
+            let started = Instant::now();
+            let result = relay.send(&request).await;
+            let ms = ms_since(started);
+            let _ = results.send(Uploaded { name, result, ms });
+        });
+    }
+
+    /// A resolve's answer: one trace line, counted. Nothing to retry (see the module note).
+    fn resolved(&mut self, flight: &ResolveFlight, done: &Uploaded) {
+        let (status, error) = match &done.result {
+            Ok(res) => (Some(res.status), None),
+            Err(RelayError::Timeout) => (None, Some("timeout")),
+            Err(_) => (None, Some("network")),
+        };
+        self.stats.resolves += 1;
+        // Answered for good (as the hold prune judges its own): remembered for the prune.
+        let now = self.now();
+        if status.is_some_and(|s| s < 500 && s != 429) {
+            self.resolved.push_back((flight.request_id.clone(), now));
+        }
+        while self.resolved.len() > RESOLVED_KEEP_MAX
+            || self
+                .resolved
+                .front()
+                .is_some_and(|(_, at)| now - at > RESOLVED_KEEP_MS)
+        {
+            self.resolved.pop_front();
+        }
+        self.trace(&ResolveTrace {
+            event: "outbox-resolve",
+            request_id: &flight.request_id,
+            status,
+            error,
+            ms: done.ms,
+            wait_ms: flight.wait_ms,
+        });
+    }
+
     /// An upload's answer: the shared bookkeeping, then the file.
     fn uploaded(&mut self, done: Uploaded) {
+        if let Some(flight) = self.resolving.remove(&done.name) {
+            self.resolved(&flight, &done);
+            self.rescan = true; // a resolve that waited for this slot may go now
+            return;
+        }
         let Some(flight) = self.in_flight.get(&done.name) else {
             return;
         };
@@ -1104,7 +1340,11 @@ impl Actor {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if parse_outbox_name(&name).is_none() {
+            // A resolve frame stays for its hook to take back ("gone" must mean "sent"); the planner drops
+            // it once no hook can.
+            if parse_outbox_name(&name).is_none()
+                || self.cache.get(&name).is_some_and(|e| e.resolve().is_some())
+            {
                 continue;
             }
             let _ = fs::remove_file(outbox.join(&name));
@@ -1192,6 +1432,7 @@ impl Actor {
         let since = std::mem::replace(&mut self.stats_since, now);
         let fallbacks = self.read_fallbacks();
         let traffic = s.seen
+            + s.resolves
             + s.sent
             + s.failed
             + s.merged
@@ -1206,6 +1447,7 @@ impl Actor {
             sent: s.sent,
             merged: s.merged,
             failed: s.failed,
+            resolves: s.resolves,
             dropped: &s.dropped,
             wait_p50: pct(&s.waits, 0.5),
             wait_p90: pct(&s.waits, 0.9),
@@ -1282,6 +1524,29 @@ mod tests {
         (actor, wake_rx)
     }
 
+    /// An actor and a [`Courier`] handle reading the view it publishes (no command channel behind it).
+    fn actor_and_courier(dir: &Path) -> (Actor, Courier) {
+        let paths = StatePaths::at(dir);
+        let env = CourierEnv {
+            trace: TraceFile::new(paths.session_trace()),
+            paths,
+            seams: Seams::from_env(&|_: &str| None),
+            relay: RelayClient::new().unwrap(),
+        };
+        let (wake_tx, _wake_rx) = mpsc::channel(1);
+        let (upload_tx, _upload_rx) = mpsc::unbounded_channel();
+        let (view_tx, view) = watch::channel(View::default());
+        let actor = Actor::new(
+            env,
+            Rc::new(Cell::new(ResendBackoff::default())),
+            wake_tx,
+            upload_tx,
+            view_tx,
+        );
+        let (commands, _) = mpsc::unbounded_channel();
+        (actor, Courier { commands, view })
+    }
+
     fn frame_text(session: &str, ts: i64) -> String {
         format!(
             r#"{{"v":1,"sessionId":"{session}","op":"update","prio":0,"pairingId":"0123456789abcdef0123456789abcdef","agent":"claude","event":"PostToolUse","version":"2.5.4","writtenAt":{ts},"body":{{"v":2,"sessionId":"{session}","op":"update","prio":0,"ts":{ts},"blob":"QUJD"}}}}"#
@@ -1326,6 +1591,163 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(rang);
+    }
+
+    /// A resolve frame: claimed by its delete and sent once (a second frame of the same request is merged
+    /// away), its answer traced and counted; a frame someone else deleted first is never sent.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_resolve_frame_is_claimed_sent_once_and_traced() {
+        use crate::outbox::frame::{NewResolveFrame, write_resolve_frame};
+        const PAIRING: &str = "0123456789abcdef0123456789abcdef";
+        let dir = TestDir::new("courier-resolve");
+        let paths = StatePaths::at(dir.path());
+        fs::create_dir_all(paths.outbox_dir()).unwrap();
+        // Nothing listens on port 9: the resolve fails fast with a network error.
+        fs::write(
+            paths.config(),
+            format!(
+                r#"{{"url":"http://127.0.0.1:9","pairingId":"{PAIRING}","pcSecret":"s","e2eKeyB64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}"#
+            ),
+        )
+        .unwrap();
+        let env = CourierEnv {
+            trace: TraceFile::new(paths.session_trace()),
+            paths: paths.clone(),
+            seams: Seams::from_env(&|_: &str| None),
+            relay: RelayClient::new().unwrap(),
+        };
+        let (wake_tx, _wake_rx) = mpsc::channel(1);
+        let (upload_tx, mut upload_rx) = mpsc::unbounded_channel();
+        let (view_tx, view) = watch::channel(View::default());
+        let mut a = Actor::new(
+            env,
+            Rc::new(Cell::new(ResendBackoff::default())),
+            wake_tx,
+            upload_tx,
+            view_tx,
+        );
+        let now = a.now();
+        for at in [now - 2, now - 1] {
+            let frame = NewResolveFrame::new("R1", PAIRING, "2.5.8", UnixMillis(at));
+            write_resolve_frame(&paths, &frame).unwrap();
+        }
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                a.scan_once();
+                assert_eq!(fs::read_dir(paths.outbox_dir()).unwrap().count(), 0);
+                assert_eq!(a.resolving.len(), 1);
+                assert_eq!(a.stats.merged, 1);
+                a.publish();
+                assert!(
+                    view.borrow().resolving.contains("R1"),
+                    "pending() keeps the helper up"
+                );
+                let done = upload_rx.recv().await.unwrap();
+                a.uploaded(done);
+            })
+            .await;
+        assert!(a.resolving.is_empty());
+        assert_eq!(a.stats.resolves, 1);
+        let trace = fs::read_to_string(paths.session_trace()).unwrap();
+        assert!(
+            trace.contains(r#""event":"outbox-resolve","requestId":"R1","error":"network","ms":"#),
+            "{trace}"
+        );
+
+        // The hook took its frame back before the claim: nothing is sent.
+        let frame = NewResolveFrame::new("R2", PAIRING, "2.5.8", UnixMillis(now));
+        let name = write_resolve_frame(&paths, &frame).unwrap();
+        let entry = Rc::new(PlanEntry {
+            name: name.clone(),
+            written_at: now,
+            held: false,
+            content: match check_outbox_frame(
+                &fs::read_to_string(paths.outbox_dir().join(&name)).unwrap(),
+            ) {
+                FrameCheck::Resolve(r) => Content::Resolve(r),
+                other => panic!("{other:?}"),
+            },
+        });
+        fs::remove_file(paths.outbox_dir().join(&name)).unwrap();
+        let config = parse_config(&fs::read_to_string(paths.config()).unwrap()).unwrap();
+        a.start_resolve(&entry, &config);
+        assert!(a.resolving.is_empty());
+    }
+
+    /// RUST-STYLE 6: at most `RESOLVE_MAX_IN_FLIGHT` resolves on their way, the rest wait (counted for
+    /// `pending()`); a frame under another pairing is left for its hook to take back, never deleted unsent
+    /// while it could.
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolves_are_capped_and_an_unsendable_one_is_left_for_its_hook() {
+        use crate::outbox::frame::{NewResolveFrame, write_resolve_frame};
+        const PAIRING: &str = "0123456789abcdef0123456789abcdef";
+        let dir = TestDir::new("courier-resolve-cap");
+        let (mut a, courier) = actor_and_courier(dir.path());
+        let paths = a.env.paths.clone();
+        fs::create_dir_all(paths.outbox_dir()).unwrap();
+        fs::write(
+            paths.config(),
+            format!(
+                r#"{{"url":"http://127.0.0.1:9","pairingId":"{PAIRING}","pcSecret":"s","e2eKeyB64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}"#
+            ),
+        )
+        .unwrap();
+        let now = a.now();
+        let total = RESOLVE_MAX_IN_FLIGHT + 2;
+        for n in 0..total {
+            let id = format!("R{n}");
+            let frame = NewResolveFrame::new(&id, PAIRING, "2.5.8", UnixMillis(now));
+            write_resolve_frame(&paths, &frame).unwrap();
+        }
+        let other = NewResolveFrame::new(
+            "OTHER",
+            "ffffffffffffffffffffffffffffffff",
+            "2.5.8",
+            UnixMillis(now),
+        );
+        let other = write_resolve_frame(&paths, &other).unwrap();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                a.scan_once();
+                assert_eq!(a.resolving.len(), RESOLVE_MAX_IN_FLIGHT);
+                assert_eq!(a.resolves_waiting, 2);
+                a.publish();
+                let waiting: Vec<&String> = a.resolves_later.iter().collect();
+                assert_eq!(waiting.len(), 2);
+                // The prune holds off on a card the courier will send once a slot frees.
+                assert_eq!(courier.resolve_state(waiting[0]), ResolveState::Sending);
+                // The two waiting and the other pairing's are still on disk.
+                assert_eq!(fs::read_dir(paths.outbox_dir()).unwrap().count(), 3);
+                assert!(paths.outbox_dir().join(&other).exists());
+            })
+            .await;
+    }
+
+    /// A resolve frame seen while `config.json` cannot be read is one the courier will send at its next
+    /// look: the prune holds off on its card, but `pending()` does not keep the helper up for it.
+    #[test]
+    fn a_resolve_seen_with_an_unreadable_pairing_is_named_for_the_prune_only() {
+        use crate::outbox::frame::{NewResolveFrame, write_resolve_frame};
+        let dir = TestDir::new("courier-resolve-unknown");
+        let (mut a, courier) = actor_and_courier(dir.path());
+        let paths = a.env.paths.clone();
+        fs::create_dir_all(paths.outbox_dir()).unwrap();
+        fs::write(paths.config(), "{\"url\":").unwrap(); // half-written: Pairing::Unknown
+        a.resolves_waiting = 3; // left from an earlier scan
+        let now = a.now();
+        let frame = NewResolveFrame::new(
+            "R1",
+            "0123456789abcdef0123456789abcdef",
+            "2.5.8",
+            UnixMillis(now),
+        );
+        write_resolve_frame(&paths, &frame).unwrap();
+        a.scan_once();
+        a.publish();
+        assert_eq!(courier.resolve_state("R1"), ResolveState::Sending);
+        assert_eq!(courier.resolve_state("R2"), ResolveState::Idle);
+        assert_eq!(courier.pending(), 0);
+        assert_eq!(fs::read_dir(paths.outbox_dir()).unwrap().count(), 1);
     }
 
     #[test]
@@ -1395,6 +1817,7 @@ mod tests {
     }
 
     /// The fallback log: renamed, read never through a link and only for known reasons, then deleted.
+    #[cfg(unix)] // plants a Unix symbolic link (a Windows one needs a privilege)
     #[test]
     fn the_fallback_log_counts_only_known_reasons_and_never_follows_a_link() {
         let dir = TestDir::new("courier-fallbacks");

@@ -4,9 +4,9 @@ import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, utimesSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { spec, type Sandbox } from "../../harness";
+import { anHourAgo, spec, type Sandbox } from "../../harness";
 
-const T = Math.floor(Date.now() / 1000) - 3600; // an hour ago, epoch seconds: inside the hot window
+const T = anHourAgo() / 1000; // epoch seconds: inside the hot window, and T + a few s stays in one day and hour
 
 /** A real SQLite file at `path` (dirs created), built by `fill`. */
 function sqlite(path: string, fill: (db: Database) => void): string {
