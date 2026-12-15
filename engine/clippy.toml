@@ -6,3 +6,18 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+disallowed-methods = [
+    # The environment (NOM-388): read only through `base::paths::process_env`, which reads a test seam
+    # (`NOMO_TEST_*`, `NOMO_*_TEST_*`) as unset outside a developer's build. A direct read would let a seam
+    # work in a release. The exceptions, `#[expect]`ed: build.rs (build time) and update_schedule's list of
+    # NAMES to remove.
+    { path = "std::env::var", reason = "read the environment through base::paths::process_env (the test-seam gate, NOM-388)" },
+    { path = "std::env::var_os", reason = "read the environment through base::paths::process_env (the test-seam gate, NOM-388)" },
+    { path = "std::env::vars", reason = "read the environment through base::paths::process_env (the test-seam gate, NOM-388)" },
+    { path = "std::env::vars_os", reason = "read the environment through base::paths::process_env (the test-seam gate, NOM-388)" },
+    # libc's readers (the security review of #176); `allow-invalid`: not every target's libc has both. The
+    # windows-sys `Win32_System_Environment` functions (`GetEnvironmentVariableW`, `GetEnvironmentStringsW`) are
+    # not enabled today; ban them here too if that feature is ever turned on.
+    { path = "libc::getenv", reason = "read the environment through base::paths::process_env (the test-seam gate, NOM-388)", allow-invalid = true },
+    { path = "libc::secure_getenv", reason = "read the environment through base::paths::process_env (the test-seam gate, NOM-388)", allow-invalid = true },
+]

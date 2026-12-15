@@ -58,7 +58,8 @@ spec("BS-NEW-2942", "the worker closes the socket: the helper reconnects after a
   await openSocket(sb);
   const closedAt = Date.now();
   sb.relay.closeSockets(1000, "bye");
-  await sb.waitFor(() => sb.relay.socketOpens >= 2, { what: "the second socket", timeoutMs: 5000 });
+  // Both ends: the relay counts the socket when it sends the 101, the helper writes its line once it has read it.
+  await sb.waitFor(() => sb.relay.socketOpens >= 2 && socketLines(sb).filter((l) => l.result === "open").length >= 2, { what: "the second socket", timeoutMs: 5000 });
   const reopened = sb.relay.find("GET /v1/cc/commands/ws")[1]!;
   expect(reopened.at - closedAt).toBeGreaterThanOrEqual(450);
   const lines = socketLines(sb).map((l) => [l.result, l.code]);

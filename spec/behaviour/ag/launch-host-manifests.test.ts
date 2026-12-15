@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PLUGIN, REPO, spec } from "../../harness";
 import { ran, shell, standinRoot } from "./launch-kit";
 
-/** The command every Claude/Codex hook runs (plan 4.1, NOM-245): the engine binary under the live root
+/** The command every Codex hook runs (plan 4.1, NOM-245): the engine binary under the live root
  *  (a fork-free platform pick) once run.sh has seen it answer --version (NOM-250), then the live root's run.sh with the old path spelling, then the
  *  version-stable shim, only while it is this user's own file (`-O`, NOM-266). Codex trusts a hook by a hash of the whole plugin, so a change re-asks once, like
  *  every update; the bytes are pinned so a change is always deliberate. */
@@ -16,12 +16,17 @@ const template = (rootVar: string, entry: string) =>
   `[ -n "$NOMOR" ] && [ -x "$NOMOR/bin/$NOMOB" ] && [ "$HOME/.config/cc-status/engine-ok$NOMOR/bin/$NOMOB" -nt "$NOMOR/bin/$NOMOB" ] && exec "$NOMOR/bin/$NOMOB" ${entry}; ` +
   `[ -n "$NOMOR" ] && [ -x "$NOMOR/scripts/run.sh" ] && exec "$NOMOR/scripts/run.sh" "$NOMOR/dist/${entry}.mjs"; [ -x "$NOMOS" ] && [ -O "$NOMOS" ] && exec "$NOMOS" ${entry}; exit 0`;
 
+/** Every Claude Code hook (NOM-333): exec form, the launcher bin/nomo-hook with the entry as its one argument.
+ *  On macOS and Linux that file is engine/nomo-hook.sh (the same three clauses as the Codex line); Windows
+ *  completes the name with .exe, the engine. One file for every platform, no shell on any. */
+const CLAUDE_COMMAND = "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook";
+
 type Row = [event: string, matcher: string | undefined, entry: string, timeout: number | undefined];
 const table = (file: string): Row[] =>
-  Object.entries(JSON.parse(readFileSync(file, "utf8")).hooks as Record<string, { matcher?: string; hooks: { type: string; command: string; timeout?: number }[] }[]>)
+  Object.entries(JSON.parse(readFileSync(file, "utf8")).hooks as Record<string, { matcher?: string; hooks: { type: string; command: string; args?: string[]; timeout?: number }[] }[]>)
     .map(([event, [block]]) => {
       const [h] = block!.hooks;
-      return [event, block!.matcher, /dist\/([a-z-]+)\.mjs/.exec(h!.command)![1]!, h!.timeout] as Row;
+      return [event, block!.matcher, h!.args?.[0] ?? /dist\/([a-z-]+)\.mjs/.exec(h!.command)![1]!, h!.timeout] as Row;
     });
 
 spec("BS-AG-31", "the Claude and Codex hook manifests: events, matchers, entries, timeouts and byte-stable commands", async () => {
@@ -55,14 +60,18 @@ spec("BS-AG-31", "the Claude and Codex hook manifests: events, matchers, entries
     ["PostCompact", undefined, "codex-status", 30],
     ["Interrupt", undefined, "codex-status", 3],
   ]);
-  for (const [file, rootVar] of [[claude, "CLAUDE_PLUGIN_ROOT"], [codex, "PLUGIN_ROOT"]] as const) {
-    for (const [event, blocks] of Object.entries(JSON.parse(readFileSync(file, "utf8")).hooks as Record<string, { hooks: { type: string; command: string }[] }[]>)) {
-      expect(blocks).toHaveLength(1);
-      expect(blocks[0]!.hooks).toHaveLength(1);
-      const { type, command } = blocks[0]!.hooks[0]!;
-      const entry = /dist\/([a-z-]+)\.mjs/.exec(command)![1]!;
-      expect([event, type, command]).toEqual([event, "command", template(rootVar, entry)]);
-    }
+  for (const [event, blocks] of Object.entries(JSON.parse(readFileSync(claude, "utf8")).hooks as Record<string, { hooks: { type: string; command: string; args: string[]; timeout?: number }[] }[]>)) {
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]!.hooks).toHaveLength(1);
+    const h = blocks[0]!.hooks[0]!;
+    expect([event, h]).toEqual([event, { type: "command", command: CLAUDE_COMMAND, args: [h.args[0]!], ...(h.timeout ? { timeout: h.timeout } : {}) }]);
+  }
+  for (const [event, blocks] of Object.entries(JSON.parse(readFileSync(codex, "utf8")).hooks as Record<string, { hooks: { type: string; command: string }[] }[]>)) {
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]!.hooks).toHaveLength(1);
+    const { type, command } = blocks[0]!.hooks[0]!;
+    const entry = /dist\/([a-z-]+)\.mjs/.exec(command)![1]!;
+    expect([event, type, command]).toEqual([event, "command", template("PLUGIN_ROOT", entry)]);
   }
 });
 

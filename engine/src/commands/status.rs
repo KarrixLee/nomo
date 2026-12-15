@@ -499,7 +499,8 @@ struct LanTrace {
     bound: Option<(f64, String, String)>,
     /// Last time this Mac attached its address to a POST: how many interfaces.
     hint: Option<(f64, f64)>,
-    /// Last request the phone actually made to us (THE detection signal), and its op.
+    /// Last request the phone actually made to us (THE detection signal), and its op. A hold's loopback
+    /// `answer-poll` is this computer asking itself, never the phone, so it does not count.
     served: Option<(f64, Option<String>)>,
     /// Last refusal, so a wrong key does not look like silence.
     reject: Option<(f64, Option<String>)>,
@@ -562,9 +563,18 @@ fn parse_lan_trace(raw: &str) -> LanTrace {
             Some("hint") => {
                 out.hint = Some((ts, e.get("hosts").and_then(Value::as_f64).unwrap_or(0.0)));
             }
-            Some("ok") => out.served = Some((ts, text("op"))),
+            Some("ok") if text("op").as_deref() != Some("answer-poll") => {
+                out.served = Some((ts, text("op")));
+            }
             Some("reject") => out.reject = Some((ts, text("why"))),
-            Some("bind-failed") => out.bind_failed = Some((ts, text("why"))),
+            Some("bind-failed") => {
+                let why = text("why");
+                // Windows, not the installed engine: no socket this start, whatever an earlier one bound.
+                if why.as_deref() == Some(crate::lan::listener::LAN_NOT_INSTALLED) {
+                    out.bound = None;
+                }
+                out.bind_failed = Some((ts, why));
+            }
             _ => {}
         }
     }
@@ -576,11 +586,42 @@ fn truthy(s: Option<&String>) -> Option<&str> {
     s.map(String::as_str).filter(|t| !t.is_empty())
 }
 
+/// What the LAN rows call this machine: TypeScript's "this Mac" (Linux included, as 2.5.3 printed it), "this
+/// computer" on Windows.
+const THIS_MACHINE: &str = if cfg!(windows) {
+    "this computer"
+} else {
+    "this Mac"
+};
+
+/// Advertised, never reached. On Windows the likely cause is the firewall: Nomo's socket is allowed only if the
+/// user chose Allow access for private networks, and this computer cannot read its own firewall rules without
+/// admin rights, so it says what it knows (the phone uses the cloud) and what to check, never "blocked" as a
+/// fact (the phone's Local network switch, off by default, looks the same from here).
+const NEVER_REACHED: &[&str] = if cfg!(windows) {
+    &[
+        "phone has not reached this computer directly yet — it uses the cloud",
+        "if Local network is on in the app and both are on the same Wi-Fi, Windows Firewall is probably blocking Nomo engine (nomo.exe): allow it on Private networks",
+    ]
+} else {
+    &["phone has NEVER reached this Mac — LAN has not worked yet on this machine"]
+};
+
+/// A Windows helper that is not the installed engine never opens the LAN socket (`lan::listener::refuse_bind`).
+const NOT_INSTALLED: &str = "not listening — a direct connection needs the Nomo app installed and up to date; your phone uses the cloud";
+
 /// `renderLanTrace`: the LAN rows; empty when this machine has no LAN history at all (LAN is opt-in on
 /// the phone). `served` is the number this exists for: the phone's own arrival, stamped by us.
 fn render_lan_trace(s: &LanTrace, now: f64) -> Vec<String> {
     if s.bound.is_none() && s.hint.is_none() && s.served.is_none() && s.bind_failed.is_none() {
         return Vec::new();
+    }
+    if s.bound.is_none()
+        && let Some((_, Some(why))) = &s.bind_failed
+        && why == crate::lan::listener::LAN_NOT_INSTALLED
+    {
+        // Nothing listens, so nothing was advertised or reached: one line that says why.
+        return vec![NOT_INSTALLED.to_owned()];
     }
     let mut lines = Vec::new();
     if let Some((ts, port, lid)) = &s.bound {
@@ -601,13 +642,11 @@ fn render_lan_trace(s: &LanTrace, now: f64) -> Vec<String> {
     if let Some((ts, op)) = &s.served {
         let op = truthy(op.as_ref()).map_or(String::new(), |o| format!(" ({o})"));
         lines.push(format!(
-            "phone last reached this Mac {}{op}",
+            "phone last reached {THIS_MACHINE} {}{op}",
             human_age(now - ts)
         ));
     } else if s.hint.is_some() {
-        lines.push(
-            "phone has NEVER reached this Mac — LAN has not worked yet on this machine".to_owned(),
-        );
+        lines.extend(NEVER_REACHED.iter().map(|l| (*l).to_owned()));
     }
     if let Some((ts, hosts)) = s.hint {
         let plural = if hosts.total_cmp(&1.0).is_eq() {
@@ -671,6 +710,83 @@ fn render_cmd_socket(raw: &str, now: f64) -> Option<String> {
         "closed" => format!("closed {age}{detail}"),
         _ => return None,
     })
+}
+
+/// The `Usage` row (NOM-307): what the usage collector last read, how, and when it last reached the phone,
+/// from `usage-state.json`. One line per provider, then the upload.
+fn usage_rows(state: &crate::usage::UsageState, opted_out: bool, now: f64) -> Vec<String> {
+    use crate::usage::{Provider, ReadState, backoff_ms};
+    if opted_out {
+        return vec!["off (no-usage file) — usage limits are not read or sent".to_owned()];
+    }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "epoch ms are far inside f64's exact range"
+    )]
+    let age = |ms: i64| human_age(now - ms as f64);
+    let mut lines = Vec::new();
+    for p in Provider::ALL {
+        let st = state.provider(p);
+        let name = match p {
+            Provider::Antigravity => "Antigravity",
+        };
+        let (Some(checked), Some(read)) = (st.checked, st.state) else {
+            lines.push(format!(
+                "{name}: not read yet (the watchdog runs `agy usage` while it is up)"
+            ));
+            continue;
+        };
+        let ver = st.ver.as_deref().unwrap_or("?");
+        lines.push(match read {
+            ReadState::Ok => format!("{name}: read {} with agy {ver}", age(checked)),
+            ReadState::NotInstalled => format!("{name}: agy not found (checked {})", age(checked)),
+            ReadState::TooOld => format!(
+                "{name}: needs agy {}.{}.{} or newer (found {ver}) — update agy",
+                crate::usage::antigravity::MIN_VERSION.0,
+                crate::usage::antigravity::MIN_VERSION.1,
+                crate::usage::antigravity::MIN_VERSION.2
+            ),
+            ReadState::SignedOut => format!(
+                "{name}: agy is not signed in (checked {}) — run agy once to sign in",
+                age(checked)
+            ),
+            ReadState::Error => {
+                let why = st
+                    .why
+                    .and_then(|w| crate::base::json::to_js_json(&w).ok())
+                    .unwrap_or_default();
+                let kept = st.at.map_or(String::new(), |at| {
+                    format!("; last good reading {}", age(at))
+                });
+                format!(
+                    "{name}: last read failed {} ({}), retrying within {} min{kept}",
+                    age(checked),
+                    why.trim_matches('"'),
+                    backoff_ms(st.fails) / 60_000
+                )
+            }
+        });
+    }
+    let u = &state.upload;
+    let sent = match (u.at, u.tried) {
+        (_, Some(tried)) if u.at != Some(tried) => {
+            let answer = u
+                .status
+                .map_or_else(|| "no answer".to_owned(), |s| format!("HTTP {s}"));
+            let last =
+                u.at.map_or(String::new(), |at| format!(", last sent {}", age(at)));
+            format!(
+                "last send to your phone failed {} ({answer}){last}",
+                age(tried)
+            )
+        }
+        (Some(at), _) => format!("sent to your phone {}", age(at)),
+        (None, _) => "not sent to your phone yet".to_owned(),
+    };
+    if state.antigravity.checked.is_some() || u.tried.is_some() {
+        lines.push(sent);
+    }
+    lines
 }
 
 /// What `--plain` says (`plainStatusLines`'s input).
@@ -1085,6 +1201,16 @@ fn status_lines<E: EnvLookup>(
     }
 
     out.push(row("Engine", &engine_row()));
+    if let Some(desktop) = desktop_row(paths) {
+        out.push(row("Desktop", &desktop));
+    }
+    // Where Nomo Desktop is installed (Windows, and the Mac app since NOM-341 slice 8): its own signed updates (NOM-368).
+    if let Some((updates, problem)) = crate::desktop::self_update::status(paths, env) {
+        out.push(row("Updates", &updates));
+        if let Some(problem) = problem {
+            out.push(cont(&format!("! {problem}")));
+        }
+    }
 
     if paired {
         push_paired_rows(i, audience, reader_ui, &mut out);
@@ -1174,7 +1300,11 @@ fn status_lines<E: EnvLookup>(
     if !plain && matches!(audience, None | Some(Agent::Codex)) {
         codex.detail.push((
             "Plan",
-            if (i.codex_socket)() {
+            if cfg!(windows) {
+                // No Codex bridge on Windows yet (helper/services.rs): no daemon to start, nothing is down.
+                "questions can only be answered here (answering them from your phone is not on Windows yet)"
+                    .to_owned()
+            } else if (i.codex_socket)() {
                 "questions are answerable from your phone".to_owned()
             } else {
                 // Not "socket missing": the socket FILE can outlive its daemon; nothing is listening.
@@ -1361,6 +1491,60 @@ fn duplicate_hooks_problem(installer: Installer, config_text: &str) -> Option<Pr
     })
 }
 
+/// Nomo Desktop (NOM-338): whether it runs, and start at login as the companion last saw it (this binary never
+/// asks the OS: that would link the OS framework into every hook start). No row on a computer that has never
+/// run it, so nothing changes for people who don't use it.
+fn desktop_row(paths: &StatePaths) -> Option<String> {
+    use crate::desktop::{ids, login_item::Report};
+    let running = crate::desktop::running(paths);
+    let login = crate::desktop::login_item::report(paths);
+    if running.is_none() && login == Report::Unknown {
+        return None;
+    }
+    let settings = if cfg!(windows) {
+        "Windows Settings"
+    } else {
+        "System Settings"
+    };
+    let mut parts = vec![match running {
+        Some(Some(p)) => format!(
+            "{} app running (pid {}) — keeps the helper running while paired",
+            ids::APP_NAME,
+            p.pid.0
+        ),
+        Some(None) => format!(
+            "{} app running — keeps the helper running while paired",
+            ids::APP_NAME
+        ),
+        None => format!(
+            "{} app not running — the helper stops when idle",
+            ids::APP_NAME
+        ),
+    }];
+    // Windows says "sign-in" (Settings > Apps > Startup), macOS "login".
+    let at = if cfg!(windows) { "sign-in" } else { "login" };
+    match login {
+        Report::On => parts.push(format!("starts at {at}")),
+        Report::OptedOut => parts.push(format!("start at {at} off")),
+        // macOS only (Windows never asks): where to allow it.
+        Report::NeedsApproval => parts.push(format!(
+            "start at {at} waits for your approval in {settings}, under General > Login Items"
+        )),
+        // Windows: Nomo Desktop lists a gone item again switched off (`login_item::Action::RestoreOff`); when it
+        // could not, `reset` adds it back (`login_item::forget_turned_off`).
+        Report::TurnedOffInOs if cfg!(windows) => parts.push(format!(
+            "start at {at} turned off — switch it on in Task Manager > Startup apps (Startup on Windows 10), or run {} if Nomo is not listed",
+            terminal_command(paths, "reset")
+        )),
+        Report::TurnedOffInOs => parts.push(format!("start at {at} turned off in {settings}")),
+        Report::Unknown => {}
+    }
+    Some(parts.join(" · "))
+}
+
+/// The Delivery row's helper half on Windows when it is not running: Nomo Desktop keeps it running there.
+const HELPER_IDLE_ON_WINDOWS: &str = "helper not running — the Nomo app starts it at sign-in";
+
 /// The paired-only machine rows: Delivery, Outbox, LAN, Approvals.
 fn push_paired_rows<E: EnvLookup>(
     i: &Inputs<'_, E>,
@@ -1369,7 +1553,8 @@ fn push_paired_rows<E: EnvLookup>(
     out: &mut Vec<String>,
 ) {
     let (paths, now) = (i.paths, i.now);
-    // The watchdog is spawned BY the hooks, so "not running" on an idle machine is normal: say so.
+    // The watchdog is spawned BY the hooks, so "not running" on an idle machine is normal: say so. Windows:
+    // Nomo Desktop starts the helper at sign-in and keeps it running, so that is the line there.
     let watchdog = fsx::read_state_prefix(&paths.watchdog_pid(), MARKER_READ_LIMIT)
         .ok()
         .and_then(|t| js_parse_int(js_trim(&t)))
@@ -1377,8 +1562,17 @@ fn push_paired_rows<E: EnvLookup>(
         .and_then(Pid::from_f64)
         .filter(|p| procs::alive(*p))
         .map_or_else(
-            || "watchdog idle (the next turn starts it)".to_owned(),
-            |p| format!("watchdog running (pid {})", p.0),
+            || {
+                if cfg!(windows) {
+                    HELPER_IDLE_ON_WINDOWS.to_owned()
+                } else {
+                    "watchdog idle (the next turn starts it)".to_owned()
+                }
+            },
+            |p| {
+                let name = if cfg!(windows) { "helper" } else { "watchdog" };
+                format!("{name} running (pid {})", p.0)
+            },
         );
     let sent = read_ms_marker(&paths.last_send());
     let last_send = if sent > 0.0 {
@@ -1417,7 +1611,8 @@ fn push_paired_rows<E: EnvLookup>(
         out.push(row("Outbox", &format!("on, {waiting} waiting{oldest}")));
     }
 
-    // LAN, from the trace the listener already writes; silent with no LAN history.
+    // LAN, from the trace the listener already writes; silent with no LAN history (on Windows the listener
+    // binds only once the pairing is keyed, NOM-347).
     let trace = fsx::read_limited(&paths.session_trace(), TRACE_READ_LIMIT).unwrap_or_default();
     let lan = render_lan_trace(&parse_lan_trace(&trace), now);
     if let Some((first, rest)) = lan.split_first() {
@@ -1427,9 +1622,15 @@ fn push_paired_rows<E: EnvLookup>(
     if let Some(socket) = render_cmd_socket(&trace, now) {
         out.push(row("Cloud push", &socket));
     }
+    let usage = crate::usage::UsageState::load(&paths.usage_state());
+    let usage = usage_rows(&usage, fsx::flag_exists(&paths.no_usage()), now);
+    if let Some((first, rest)) = usage.split_first() {
+        out.push(row("Usage", first));
+        out.extend(rest.iter().map(|l| cont(l)));
+    }
 
     // The whole answer to "why didn't my phone ask me?". A free pairing never holds, so it outranks the
-    // switch ("on" would be false).
+    // switch ("on" would be false). The same on Windows, where Claude Code and OpenCode hold prompts too.
     if tier::is_free_mode(paths, ms_from(now)) {
         out.push(row(
             "Approvals",
@@ -1552,7 +1753,7 @@ fn opencode_report<E: EnvLookup>(
     let target = stub.as_deref().and_then(opencode_stub_target);
     let mut problems = Vec::new();
     if let Some(target) = target
-        && !fsx::flag_exists(Path::new(target))
+        && !fsx::flag_exists(Path::new(&*target))
     {
         problems.push(Problem {
             what: format!(

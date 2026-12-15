@@ -136,7 +136,8 @@ fn trace_unexpected_refusal_once(pid: Pid) {
 
 /// `sysctl(CTL_KERN, KERN_PROCARGS2, pid)` into `buf`; the byte count the kernel wrote.
 ///
-/// The ONLY `unsafe` in the engine. Audit notes: the block holds exactly one call; every pointer passed
+/// One of the engine's two audited `unsafe` calls (RUST-STYLE section 4; the other is Windows-only,
+/// `base/no_inherit.rs`). Audit notes: the block holds exactly one call; every pointer passed
 /// is derived from a live Rust value owned by this frame (the 3-element `mib` array, the caller's
 /// initialised buffer and its length, the in/out length); nothing is read back through a raw pointer
 /// (no `from_raw_parts`, no `CStr::from_ptr`, no uninitialised memory): the result is the caller's own

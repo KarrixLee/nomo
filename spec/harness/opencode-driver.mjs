@@ -15,12 +15,14 @@
 //        · {waitText: [path, text]} (until the file contains text, e.g. a trace line the plugin writes)
 //        · {touch: path} (create the file: tells the case the steps before it were delivered)
 //        · {listeners: label} · {sigint: true}
-//        · {killBridge: true} (SIGKILL this process's `opencode-bridge` child: the plugin's engine dies mid-session)
+//        · {killBridge: true} (SIGKILL this process's `opencode-bridge` child: the plugin's engine dies mid-session;
+//          found with ps; on Windows from a kernel32 process snapshot)
 //   v2 with `instances: [dir, …]`: ONE server hosting several directories (the 2.x background service), one
 //        `setup(ctx)` per directory, each with its own stream. `{ev, i}` goes to instance i (default 0);
 //        `{dispose: i}` runs that instance's cleanup now (the others keep the shared bridge).
 // After the last step it disposes (1.x `hooks.dispose()`, 2.x the returned cleanup), logs `exit`, exits 0.
 
+import { dlopen, FFIType } from "bun:ffi";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -126,9 +128,12 @@ for (const step of s.steps ?? []) {
   } else if ("listeners" in step) {
     listeners(step.listeners);
   } else if ("killBridge" in step) {
-    const ps = spawnSync("/bin/ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8" }).stdout ?? "";
-    const pids = ps.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean)
-      .filter((m) => Number(m[2]) === process.pid && m[3].includes("opencode-bridge")).map((m) => Number(m[1]));
+    // Elsewhere ps; on Windows a Toolhelp snapshot (windowsChildren): the engine image among this process's children.
+    const pids = process.platform === "win32"
+      ? windowsChildren().filter((c) => /^nomo/i.test(c.exe)).map((c) => c.pid)
+      : (spawnSync("/bin/ps", ["-axo", "pid=,ppid=,args="], { encoding: "utf8" }).stdout ?? "").split("\n")
+        .map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean)
+        .filter((m) => Number(m[2]) === process.pid && m[3].includes("opencode-bridge")).map((m) => Number(m[1]));
     for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
     log({ call: "killBridge", pids });
     await sleep(100);
@@ -146,3 +151,29 @@ await hooks.dispose?.();
 for (const cleanup of cleanups) await cleanup?.();
 log({ call: "exit" });
 process.exit(0);
+
+/** Windows: this process's children ({pid, exe}), from a kernel32 Toolhelp snapshot through bun:ffi, in
+ *  milliseconds. Not PowerShell: in the sandbox's trimmed environment any cmdlet that loads a module
+ *  (Get-CimInstance, Get-Process) took ~19.5 s on windows-latest, against 0.4 s with the runner's full
+ *  environment from this same process (spec-pick 48651770462); the case waits 10 s. PROCESSENTRY32W
+ *  (64-bit): th32ProcessID at 8, th32ParentProcessID at 32, szExeFile (WCHAR[260]) at 44, 568 bytes. */
+function windowsChildren() {
+  const { symbols: k } = dlopen("kernel32.dll", {
+    CreateToolhelp32Snapshot: { args: [FFIType.u32, FFIType.u32], returns: FFIType.u64 },
+    Process32FirstW: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+    Process32NextW: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+    CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
+  });
+  const snapshot = k.CreateToolhelp32Snapshot(0x2, 0); // TH32CS_SNAPPROCESS; INVALID_HANDLE_VALUE fails the walk below
+  const entry = new Uint8Array(568);
+  const view = new DataView(entry.buffer);
+  view.setUint32(0, entry.length, true); // dwSize
+  const children = [];
+  for (let ok = k.Process32FirstW(snapshot, entry); ok; ok = k.Process32NextW(snapshot, entry)) {
+    if (view.getUint32(32, true) !== process.pid) continue;
+    const exe = new TextDecoder("utf-16le").decode(entry.subarray(44, 564)).split("\0")[0];
+    children.push({ pid: view.getUint32(8, true), exe });
+  }
+  k.CloseHandle(snapshot);
+  return children;
+}

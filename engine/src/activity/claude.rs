@@ -242,7 +242,7 @@ pub fn parse_claude_line(line: &str) -> Option<Event<'_>> {
 /// second account), all `<dir>/projects`, plus Claude Desktop's agent-mode transcripts. Only dirs that
 /// exist; each once.
 pub fn claude_roots(env: &impl EnvLookup) -> Vec<String> {
-    let home = env("HOME").unwrap_or_else(|| "undefined".to_owned());
+    let home = crate::base::paths::home_text(env);
     let configured = env("CLAUDE_CONFIG_DIR").unwrap_or_default();
     let mut dirs: Vec<String> = [format!("{home}/.claude"), format!("{home}/.config/claude")]
         .into_iter()
@@ -255,9 +255,12 @@ pub fn claude_roots(env: &impl EnvLookup) -> Vec<String> {
         )
         .map(|d| format!("{}/projects", d.trim_end_matches('/')))
         .collect();
-    dirs.extend(agent_mode_roots(&format!(
-        "{home}/Library/Application Support/Claude/local-agent-mode-sessions"
-    )));
+    // Claude Desktop's Mac folder. Windows: its folder there is unverified (NOM-330), so not guessed.
+    if cfg!(unix) {
+        dirs.extend(agent_mode_roots(&format!(
+            "{home}/Library/Application Support/Claude/local-agent-mode-sessions"
+        )));
+    }
     let mut unique = HashSet::new();
     dirs.retain(|d| unique.insert(d.clone()) && std::fs::metadata(d).is_ok());
     dirs

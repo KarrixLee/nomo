@@ -6,11 +6,13 @@
 //! `body` is the exact envelope the hook would have uploaded. No secret is stored: the courier reads the
 //! pairing secret from `config.json` when it sends, and `pairingId` keeps a frame sealed under an old
 //! pairing from ever going out under a new one. `event` is for the trace only.
+//!
+//! A resolve frame (`v` 2, [`RESOLVE_FRAME_VERSION`]) is the other kind: no envelope, only the request id of
+//! a phone card a hook wants retired the moment it saw the answer at the terminal (`outbox/resolve.rs`).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -31,6 +33,14 @@ pub const OUTBOX_FRAME_VERSION: u8 = 1;
 pub const OUTBOX_FRAME_MAX_BYTES: usize = 64 * 1024;
 /// The outbox directory's mode: only this user may list or plant frames.
 pub const OUTBOX_DIR_MODE: u32 = 0o700;
+
+/// A resolve frame's format number: `{"v":2,"kind":"resolve","requestId","pairingId","version","writtenAt"}`,
+/// a hook's "retire this card" for the courier to send as `POST /v1/cc/decision/resolve`. Its own number on
+/// purpose: a courier that predates it reads it as another format and leaves it alone, so the hook finds it
+/// still there and resolves directly (a courier that deleted it as malformed would look like one that sent it).
+pub const RESOLVE_FRAME_VERSION: u8 = 2;
+/// The only `kind` a resolve-format frame has today; any other is left alone (a newer build's).
+const RESOLVE_KIND: &str = "resolve";
 
 /// One frame as a hook writes it. Field order is the file's key order.
 #[derive(Debug, Serialize)]
@@ -108,24 +118,67 @@ fn frame_file_name(written_at: UnixMillis, pid: u32, n: u64) -> String {
 ///
 /// Any I/O error: the caller then uploads directly.
 pub fn write_outbox_frame(paths: &StatePaths, frame: &NewFrame<'_>) -> io::Result<String> {
+    let text = frame.to_json().map_err(io::Error::other)?;
+    write_frame_file(paths, frame.written_at, &text)
+}
+
+/// A resolve frame as a hook writes it (see [`RESOLVE_FRAME_VERSION`]). Field order is the file's key order.
+#[derive(Debug, Serialize)]
+pub struct NewResolveFrame<'a> {
+    v: u8,
+    kind: &'static str,
+    #[serde(rename = "requestId")]
+    request_id: &'a str,
+    #[serde(rename = "pairingId")]
+    pairing_id: &'a str,
+    /// The hook's version (`x-cc-version` when the courier sends it).
+    version: &'a str,
+    #[serde(rename = "writtenAt", serialize_with = "ser_millis")]
+    written_at: UnixMillis,
+}
+
+impl<'a> NewResolveFrame<'a> {
+    pub fn new(
+        request_id: &'a str,
+        pairing_id: &'a str,
+        version: &'a str,
+        written_at: UnixMillis,
+    ) -> Self {
+        Self {
+            v: RESOLVE_FRAME_VERSION,
+            kind: RESOLVE_KIND,
+            request_id,
+            pairing_id,
+            version,
+            written_at,
+        }
+    }
+}
+
+/// [`write_outbox_frame`] for a resolve frame: the same name, folder, mode and atomic write. Returns the file
+/// name.
+///
+/// # Errors
+///
+/// Any I/O error: the caller then resolves directly.
+pub fn write_resolve_frame(paths: &StatePaths, frame: &NewResolveFrame<'_>) -> io::Result<String> {
+    let text = to_js_json(frame).map_err(io::Error::other)?;
+    write_frame_file(paths, frame.written_at, &text)
+}
+
+fn write_frame_file(paths: &StatePaths, written_at: UnixMillis, text: &str) -> io::Result<String> {
     let dir = paths.outbox_dir();
     let name = frame_file_name(
-        frame.written_at,
+        written_at,
         std::process::id(),
         FRAME_COUNTER.fetch_add(1, Ordering::Relaxed),
     );
-    let text = frame.to_json().map_err(io::Error::other)?;
     // `outbox/` is made (0700, with any missing parent) only when the write finds it missing.
     fsx::atomic_write_creating_parent(
         &dir.join(&name),
         text.as_bytes(),
         Some(MODE_OWNER_ONLY),
-        |parent| {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(OUTBOX_DIR_MODE)
-                .create(parent)
-        },
+        |parent| fsx::create_dir_all_mode(parent, OUTBOX_DIR_MODE),
     )?;
     Ok(name)
 }
@@ -214,11 +267,21 @@ pub struct OutboxFrame {
     pub blob: Option<String>,
 }
 
+/// A resolve frame this build sends, as read back from a file.
+#[derive(Debug)]
+pub struct ResolveFrame {
+    pub request_id: String,
+    pub pairing_id: String,
+    pub version: PluginVersion,
+}
+
 /// The judge's verdict on a frame file's text (`checkOutboxFrame`).
 #[derive(Debug)]
 pub enum FrameCheck {
     /// A frame this build sends.
     Send(OutboxFrame),
+    /// A resolve frame this build sends.
+    Resolve(ResolveFrame),
     /// It claims this format but is not a valid frame, or is too big: dropped at once, never sent.
     Malformed,
     /// Not JSON, or another format version (a newer helper's, a writer caught mid-write): left alone.
@@ -280,10 +343,43 @@ pub fn check_outbox_frame(raw: &str) -> FrameCheck {
     let Some(f) = from_object_text::<RawFrame<'_>>(raw, &mut scratch) else {
         return FrameCheck::Unknown;
     };
-    if f.v.and_then(raw_finite) != Some(f64::from(OUTBOX_FRAME_VERSION)) {
-        return FrameCheck::Unknown;
+    let v = f.v.and_then(raw_finite);
+    if v == Some(f64::from(OUTBOX_FRAME_VERSION)) {
+        judge(&f).map_or(FrameCheck::Malformed, FrameCheck::Send)
+    } else if v == Some(f64::from(RESOLVE_FRAME_VERSION))
+        && f.kind.and_then(raw_str).as_deref() == Some(RESOLVE_KIND)
+    {
+        judge_resolve(&f).map_or(FrameCheck::Malformed, FrameCheck::Resolve)
+    } else {
+        FrameCheck::Unknown
     }
-    judge(&f).map_or(FrameCheck::Malformed, FrameCheck::Send)
+}
+
+/// The worker's request id rule (`isRequestId`): 1 to 128 of `[A-Za-z0-9_-]`. It goes into a request body
+/// the courier signs, so a planted file can name nothing else.
+fn is_request_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn judge_resolve(f: &RawFrame<'_>) -> Option<ResolveFrame> {
+    let request_id = f
+        .request_id
+        .and_then(raw_str)
+        .filter(|id| is_request_id(id))?;
+    let pairing_id = f.pairing_id.and_then(raw_str)?;
+    f.written_at.and_then(raw_finite)?;
+    let version = f
+        .version
+        .and_then(raw_str)
+        .and_then(|v| PluginVersion::parse(&v))?;
+    Some(ResolveFrame {
+        request_id,
+        pairing_id,
+        version,
+    })
 }
 
 #[derive(Deserialize)]
@@ -291,6 +387,12 @@ pub fn check_outbox_frame(raw: &str) -> FrameCheck {
 struct RawFrame<'a> {
     #[serde(borrow, default)]
     v: Option<&'a RawValue>,
+    /// A resolve frame's.
+    #[serde(borrow, default)]
+    kind: Option<&'a RawValue>,
+    /// A resolve frame's.
+    #[serde(rename = "requestId", borrow, default)]
+    request_id: Option<&'a RawValue>,
     #[serde(rename = "sessionId", borrow, default)]
     session_id: Option<&'a RawValue>,
     #[serde(borrow, default)]
@@ -408,6 +510,7 @@ mod tests {
     }
 
     /// `outbox/` is created on demand, owner-only, and an existing folder is written into as is.
+    #[cfg(unix)] // Windows: asserts Unix file modes
     #[test]
     fn the_writer_creates_an_owner_only_outbox_when_it_is_missing() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -484,6 +587,52 @@ mod tests {
         ));
     }
 
+    /// A resolve frame: its frozen shape, read back, and every field judged (a planted file reaches this).
+    #[test]
+    fn a_resolve_frame_reads_back_and_the_judge_refuses_what_it_should() {
+        let text = to_js_json(&NewResolveFrame::new(
+            "4f1c-Req_9",
+            "0123456789abcdef0123456789abcdef",
+            "2.5.8",
+            UnixMillis(1_700_000_000_123),
+        ))
+        .unwrap();
+        assert_eq!(
+            text,
+            r#"{"v":2,"kind":"resolve","requestId":"4f1c-Req_9","pairingId":"0123456789abcdef0123456789abcdef","version":"2.5.8","writtenAt":1700000000123}"#
+        );
+        let FrameCheck::Resolve(r) = check_outbox_frame(&text) else {
+            panic!("not a resolve: {text}");
+        };
+        assert_eq!(
+            (r.request_id.as_str(), r.version.as_str()),
+            ("4f1c-Req_9", "2.5.8")
+        );
+        for bad in [
+            text.replace("4f1c-Req_9", "a b"),
+            text.replace("4f1c-Req_9", ""),
+            text.replace("4f1c-Req_9", &"x".repeat(129)),
+            text.replace(r#""2.5.8""#, r#""2.5 8""#),
+            text.replace("1700000000123", "null"),
+            text.replace(r#""pairingId":"0123456789abcdef0123456789abcdef","#, ""),
+        ] {
+            assert!(
+                matches!(check_outbox_frame(&bad), FrameCheck::Malformed),
+                "{bad}"
+            );
+        }
+        // Another kind, or no kind, under this format number: a newer build's, left alone.
+        for other in [
+            text.replace(r#""kind":"resolve""#, r#""kind":"later""#),
+            text.replace(r#""kind":"resolve","#, ""),
+        ] {
+            assert!(
+                matches!(check_outbox_frame(&other), FrameCheck::Unknown),
+                "{other}"
+            );
+        }
+    }
+
     #[test]
     fn names() {
         assert_eq!(
@@ -549,6 +698,9 @@ mod tests {
                 ),
                 FrameCheck::Malformed => r#""malformed""#.to_owned(),
                 FrameCheck::Unknown => "null".to_owned(),
+                FrameCheck::Resolve(_) => {
+                    panic!("{name}: a TypeScript row read as a resolve frame")
+                }
             };
             assert_eq!(got, r["expected"].to_string(), "{name}");
         }

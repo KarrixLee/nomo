@@ -2,6 +2,7 @@
 //! (`outbox.ts` `outboxRoute`, `helperCanDrain`, `outboxDirProblem`, `noteFallback`, `sessionFrameFiles`).
 
 use std::io::Write as _;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
@@ -87,14 +88,24 @@ pub fn helper_can_drain(version: Option<&str>) -> bool {
 /// `"outbox:link"`, …), or `None` when it may. The state dir, `outbox/` and `outbox-locks/` must be real
 /// directories (not links) owned by `uid`; the two subdirectories may be absent. A helper run as another
 /// user (an agent under `sudo` keeping HOME) must not plant or move files in someone else's directory.
+///
+/// Windows has no uid, so `uid` is not compared there, given or not: a link is any reparse point (a junction
+/// included), and the folders are private by the Windows privacy rule (base/fsx.rs), which the state-folder
+/// guard checks on the root before any entry gets here. Refusing every folder there instead would only send
+/// every frame direct, with no gain in privacy.
 pub fn outbox_dir_problem(paths: &StatePaths, uid: Option<u32>) -> Option<String> {
+    #[cfg(windows)]
+    let _ = uid;
     let check = |name: &str, path: &Path, may_be_absent: bool| -> Option<String> {
         match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_symlink() => Some(format!("{name}:link")),
+            Ok(meta) if fsx::is_link(&meta) => Some(format!("{name}:link")),
             Ok(meta) if !meta.is_dir() => Some(format!("{name}:not-dir")),
+            #[cfg(unix)]
             Ok(meta) => uid
                 .filter(|u| meta.uid() != *u)
                 .map(|_| format!("{name}:owner")),
+            #[cfg(windows)]
+            Ok(_) => None,
             Err(e) if may_be_absent && e.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => Some(format!("{name}:unreadable")),
         }
@@ -262,8 +273,10 @@ pub fn session_frame_files(paths: &StatePaths, session_id: &str) -> Vec<String> 
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
+    #[cfg(unix)]
     use crate::base::procs::Pid;
 
+    #[cfg(unix)]
     fn confirmed(version: &str) -> HelperStatus {
         HelperStatus {
             confirmed: true,
@@ -283,6 +296,29 @@ mod tests {
         assert!(!helper_can_drain(None));
     }
 
+    /// Windows (NOM-326): no uid to compare, given or not, and a junction where a folder belongs is a link.
+    #[cfg(windows)]
+    #[test]
+    fn windows_outbox_folders_refuse_junctions_and_compare_no_uid() {
+        let dir = TestDir::new("route-win");
+        let paths = StatePaths::at(dir.path().join("cc"));
+        std::fs::create_dir(paths.root()).unwrap();
+        assert_eq!(outbox_dir_problem(&paths, None), None);
+        assert_eq!(outbox_dir_problem(&paths, Some(u32::MAX)), None);
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        crate::base::fsx::testdir::junction(&paths.outbox_locks_dir(), &elsewhere);
+        assert_eq!(
+            outbox_dir_problem(&paths, Some(u32::MAX)).as_deref(),
+            Some("locks:link")
+        );
+        std::fs::create_dir(paths.outbox_dir()).unwrap();
+        std::fs::remove_dir(paths.outbox_locks_dir()).unwrap(); // the junction itself, never its target
+        assert!(elsewhere.is_dir());
+        assert_eq!(outbox_dir_problem(&paths, None), None);
+    }
+
+    #[cfg(unix)] // Windows: compares folder owners, which Windows has no uid for
     #[test]
     fn route_rules() {
         let dir = TestDir::new("route");

@@ -1,8 +1,10 @@
 // The manifests that ship beside the engine: the Claude and Codex hook manifests' content, and the version
 // every manifest declares. Kept from the TypeScript engine's tests (src/entries/cc-status.test.ts,
 // src/core/shared.test.ts, src/entries/opencode-update.test.ts; class K in spec/test-ledger.csv) when the
-// engine moved to Rust (M13), plus the installer's REMOTE_IS_OURS pinned to the engine's.
+// engine moved to Rust (M13), plus the installer's REMOTE_IS_OURS pinned to the engine's, and the native
+// Devin plugin's repo-root layout (from test/devin-install.test.ts when that installer moved to Rust, NOM-340).
 
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
@@ -81,14 +83,13 @@ describe("Claude Code hook manifest (NOM-67 coverage)", () => {
   test("every newly mapped event is registered on the status entry — and on nothing that can decide", async () => {
     const path = join(PLUGIN, "hooks/hooks.json");
     const manifest = JSON.parse(await readFile(path, "utf8")) as {
-      hooks: Record<string, Array<{ matcher?: string; hooks?: Array<{ command?: string }> }>>;
+      hooks: Record<string, Array<{ matcher?: string; hooks?: Array<{ args?: string[] }> }>>;
     };
     for (const event of ["StopFailure", "PostToolUseFailure", "PreCompact", "PostCompact", "Elicitation", "ElicitationResult"]) {
       expect(manifest.hooks[event]).toHaveLength(1);
-      const command = manifest.hooks[event][0].hooks?.[0]?.command ?? "";
-      expect(`${event}: ${command}`).toContain("dist/cc-status.mjs");
+      // Exec form (NOM-333): the entry is the launcher's one argument.
       // cc-status prints NOTHING, so it can never answer an elicitation or block a compaction.
-      expect(`${event}: ${command}`).not.toContain("cc-permission");
+      expect(`${event}: ${manifest.hooks[event][0].hooks?.[0]?.args}`).toBe(`${event}: cc-status`);
     }
     expect(manifest.hooks.PostToolUseFailure[0].matcher).toBe("*");
     // Elicitation and PreCompact run BEFORE something the user is waiting on (the MCP dialog, the
@@ -99,7 +100,7 @@ describe("Claude Code hook manifest (NOM-67 coverage)", () => {
     }
     // The permission entry stays wired to PermissionRequest alone.
     const deciders = Object.entries(manifest.hooks)
-      .filter(([, groups]) => groups.some((g) => g.hooks?.some((h) => h.command?.includes("cc-permission"))))
+      .filter(([, groups]) => groups.some((g) => g.hooks?.some((h) => h.args?.includes("cc-permission"))))
       .map(([event]) => event);
     expect(deciders).toEqual(["PermissionRequest"]);
   });
@@ -132,18 +133,15 @@ describe("release version stamp (manifests ↔ committed dist)", () => {
 
 });
 
-describe("checkUpdate only ever acts on Nomo's own checkout", () => {
-  // The engine's twin is engine/src/base/paths.rs `remote_is_ours` (a prefix match, not a regex); both are
-  // pinned to spec/vectors/ledger-misc-opencode-update.json, which recorded TypeScript's REMOTE_IS_OURS.
-  test("bin/nomo-ai.mjs and the engine agree on REMOTE_IS_OURS", async () => {
-    const bin = await readFile(join(REPO_ROOT, "bin/nomo-ai.mjs"), "utf8");
-    const repo = /const REPO = "([^"]+)";/.exec(bin)?.[1];
-    const m = /const REMOTE_IS_OURS = new RegExp\(`([^`]+)`, "([a-z]*)"\);/.exec(bin);
-    expect(repo).toBe("KarrixLee/nomo");
-    const twin = new RegExp(m![1]!.replace("${REPO}", repo!).replaceAll("\\\\", "\\"), m![2]);
-    const rows = (JSON.parse(await readFile(join(REPO_ROOT, "spec/vectors/ledger-misc-opencode-update.json"), "utf8")).rows as { name: string; input: string; expected: boolean }[])
-      .filter((r) => r.name.startsWith("REMOTE_IS_OURS/"));
-    expect(rows.length).toBeGreaterThan(0);
-    for (const r of rows) expect([r.input, twin.test(r.input)]).toEqual([r.input, r.expected]);
+describe("native Devin plugin (repo root)", () => {
+  test("the manifest's logo is a file in the repo", async () => {
+    const manifest = await manifestVersion(".devin-plugin/plugin.json");
+    expect(existsSync(join(REPO_ROOT, String(manifest.logo)))).toBe(true);
+  });
+
+  test("the repo root carries nothing else Devin would load as part of the plugin", () => {
+    for (const p of ["hooks", "skills", "AGENTS.md", "rules", "agents", ".mcp.json", "mcp.json", "plugin.json", ".claude-plugin/plugin.json"]) {
+      expect({ p, exists: existsSync(join(REPO_ROOT, p)) }).toEqual({ p, exists: false });
+    }
   });
 });

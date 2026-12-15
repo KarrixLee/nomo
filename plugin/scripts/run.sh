@@ -87,7 +87,9 @@ nomo_atomic_copy() {
 # --version (its stamp in engine-ok/ newer than the binary, see ASK BEFORE EXEC); else through run.sh.
 # rev 8 (v2.5.5, D98): the shim reads only a stamp it owns and runs only a root whose scripts/run.sh is a
 # regular file it owns.
-NOMO_SHIM_REV=8
+# rev 9 (v2.5.8, NOM-337): `usage` joins the entry whitelist, so /nomo-cc:usage still resolves when the root
+# baked into the command file has gone stale (a rev-8 shim exits 0 on that name: "did nothing").
+NOMO_SHIM_REV=9
 
 # Numeric semver compare: true when $1 sorts strictly AFTER $2. A DELIBERATE TWIN of the function in
 # hook-shim.sh — run.sh has to stay a standalone file that works when nothing else on disk does, so it
@@ -211,19 +213,25 @@ nomo_bin="${nomo_root:-${0%/*}/..}/bin/$nomo_plat"
 # No engine to run: a hook stays silent; a command says why (and how to fix it) and exits 1.
 nomo_no_engine() {
   case "$nomo_entry" in
-    pair|unpair|reset|status-cmd|opencode-update) ;;
+    pair|unpair|reset|status-cmd|opencode-update|usage) ;;
     cc-permission|codex-permission) case "$1" in on|off|status) ;; *) exit 0 ;; esac ;;
     *) exit 0 ;;
   esac
   # macOS 11 or older (Darwin 20 and below): the engine is built for macOS 12 (plan 4.3, owner decision
   # NOM-264), so it cannot start there whatever its state. One fork, on this failure path only.
   # Windows (NOM-305): Git Bash, MSYS2 and Cygwin run this file and land on a Linux build that can never
-  # start there, so the generic lines below would send the user to reinstall or chmod it. Every way in on
-  # Windows ends here: no engine-ok stamp is ever written there, so hook lines and the shim come through
-  # this file. Plain ASCII: a Windows console may not print UTF-8.
+  # start there, so the generic lines below would send the user to reinstall or chmod it. What does work on
+  # Windows (2.5.8) is `npx nomo-ai` (NOM-331: the Windows engine, pairing, usage limits) and Claude Code's
+  # hooks (NOM-333: exec form, so Claude Code starts bin/nomo-hook.exe itself and never comes here). What
+  # still comes here is a slash command run through Git Bash, and anything else that runs the sh files.
+  # Plain ASCII: a Windows console may not print UTF-8.
   case "$(uname -sr 2>/dev/null)" in
     'Darwin '[0-9].*|'Darwin '1[0-9].*|'Darwin '20.*) printf 'Nomo needs macOS 12 or newer.\n'; exit 1 ;;
-    MINGW*|MSYS*|CYGWIN*) printf "Nomo doesn't support Windows yet. It runs on macOS and Linux. Details: https://docs.nomo.gg/setup/install\n"; exit 1 ;;
+    MINGW*|MSYS*|CYGWIN*)
+      printf "%s %s %s\n" "Nomo's commands don't run in Git Bash yet." \
+        "To pair this computer or check it, run npx nomo-ai in PowerShell." \
+        "Details: https://docs.nomo.gg/setup/install"
+      exit 1 ;;
   esac
   if [ -x "$nomo_bin" ]; then
     # Executable, yet it did not start (the probe below): corrupt, or another machine's build.

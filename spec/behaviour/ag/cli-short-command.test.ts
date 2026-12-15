@@ -1,10 +1,10 @@
-// AG: Short `nomo` command (bin/nomo-ai.mjs). Engine-independent: the installer stays JS. npm and bun are fakes;
+// AG: Short `nomo` command (`nomo setup`, engine/src/setup/commands.rs). npm and bun are fakes;
 // nothing is ever installed globally for real.
 import { expect } from "bun:test";
 import { rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { type Sandbox, spec } from "../../harness";
-import { fakeCopySh, INSTALLER, installer, NOMO_AI } from "./cli-kit";
+import { fakeCopySh, INSTALLER, installer, npmPackage } from "./cli-kit";
 
 const USABLE = "type nomo pair, nomo status or nomo reset from any folder.";
 /** A global bin folder on PATH after the sandbox bin, and a fake `claude` whose install leaves a plugin copy. */
@@ -17,7 +17,7 @@ function machine(sb: Sandbox) {
   return { cli, gbin, env, run: (args: string[], extra: Record<string, string> = {}) => cli.run(args, { env: { ...env, ...extra } }) };
 }
 
-spec("BS-AG-98", "installer (engine-independent): another program called `nomo` on PATH is never run and never replaced", INSTALLER, async (sb) => {
+spec("BS-AG-98", "installer: another program called `nomo` on PATH is never run and never replaced", INSTALLER, async (sb) => {
   const m = machine(sb);
   const marker = join(sb.root, "foreign-ran");
   sb.write(join(m.gbin, "nomo"), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
@@ -30,9 +30,9 @@ spec("BS-AG-98", "installer (engine-independent): another program called `nomo` 
   expect(sb.fakeCalls("npm")).toEqual([]);
 });
 
-spec("BS-AG-99", "installer (engine-independent): ours at this version already on PATH: nothing installed, and the list says `nomo pair`", INSTALLER, async (sb) => {
+spec("BS-AG-99", "installer: ours at this version already on PATH: nothing installed, and the list says `nomo pair`", INSTALLER, async (sb) => {
   const m = machine(sb);
-  symlinkSync(NOMO_AI, join(m.gbin, "nomo"));
+  symlinkSync(npmPackage(sb), join(m.gbin, "nomo"));
   sb.fakeBin("npm");
   const r = await m.run(["--claude"]);
 
@@ -42,12 +42,9 @@ spec("BS-AG-99", "installer (engine-independent): ours at this version already o
   expect(sb.file("short-command").text).toBe("1\n");
 });
 
-spec("BS-AG-100", "installer (engine-independent): ours at another version is reinstalled; a `nomo` only in node_modules/.bin counts as missing", INSTALLER, async (sb) => {
+spec("BS-AG-100", "installer: ours at another version is reinstalled; a `nomo` only in node_modules/.bin counts as missing", INSTALLER, async (sb) => {
   const m = machine(sb);
-  const old = join(sb.root, "oldpkg");
-  sb.write(join(old, "package.json"), { name: "nomo-ai", version: "0.0.1" });
-  sb.write(join(old, "bin", "nomo-ai.mjs"), "#!/usr/bin/env node\n", { mode: 0o755 });
-  symlinkSync(join(old, "bin", "nomo-ai.mjs"), join(m.gbin, "nomo"));
+  symlinkSync(npmPackage(sb, "0.0.1"), join(m.gbin, "nomo"));
   sb.fakeBin("npm");
   const installs = () => sb.fakeCalls("npm").filter((a) => a[0] === "install");
   await m.run(["--claude"]);
@@ -56,14 +53,14 @@ spec("BS-AG-100", "installer (engine-independent): ours at another version is re
   rmSync(join(m.gbin, "nomo"));
   const npx = join(sb.root, "x", "node_modules", ".bin");
   sb.write(join(npx, ".keep"), "");
-  symlinkSync(NOMO_AI, join(npx, "nomo"));
+  symlinkSync(npmPackage(sb), join(npx, "nomo"));
   await m.run(["--claude"], { PATH: `${sb.binDir}:${npx}:/usr/bin:/bin` });
   expect(installs()).toEqual([["install", "-g", "nomo-ai"], ["install", "-g", "nomo-ai"]]);
 });
 
-spec("BS-AG-101", "installer (engine-independent): the short command is installed after the agent with npm, or bun when the run came from bun or npm is absent", INSTALLER, async (sb) => {
+spec("BS-AG-101", "installer: the short command is installed after the agent with npm, or bun when the run came from bun or npm is absent", INSTALLER, async (sb) => {
   const m = machine(sb);
-  const link = `ln -sf '${NOMO_AI}' '${join(m.gbin, "nomo")}'`;
+  const link = `ln -sf '${npmPackage(sb)}' '${join(m.gbin, "nomo")}'`;
   sb.fakeBin("npm", `[ "$1" = install ] && ${link}; exit 0`);
   const cc = sb.path("~/cc");
   const r = await m.run(["--claude"], { NOMO_CC_DIR: cc });
@@ -85,7 +82,7 @@ spec("BS-AG-101", "installer (engine-independent): the short command is installe
   expect(sb.fakeCalls("npm")).toHaveLength(1);
 });
 
-spec("BS-AG-102", "installer (engine-independent): --no-global installs and says nothing, records 0, and hints name the runner", INSTALLER, async (sb) => {
+spec("BS-AG-102", "installer: --no-global installs and says nothing, records 0, and hints name the runner", INSTALLER, async (sb) => {
   const m = machine(sb);
   sb.fakeBin("npm");
   const r = await m.run(["--claude", "--no-global"]);
@@ -96,7 +93,7 @@ spec("BS-AG-102", "installer (engine-independent): --no-global installs and says
   expect(r.stdout).toContain("Pair your phone: run `bunx nomo-ai pair` from any folder");
 });
 
-spec("BS-AG-103", "installer (engine-independent): a failed short-command install is one calm line; the package manager's noise is hidden and the exit stays 0", INSTALLER, async (sb) => {
+spec("BS-AG-103", "installer: a failed short-command install is one calm line; the package manager's noise is hidden and the exit stays 0", INSTALLER, async (sb) => {
   const m = machine(sb);
   sb.fakeBin("npm", `echo 'npm ERR! boom' >&2; echo 'npm ERR! boom'; exit 1`);
   const r = await m.run(["--claude"]);
@@ -107,7 +104,7 @@ spec("BS-AG-103", "installer (engine-independent): a failed short-command instal
   expect(sb.file("short-command").text).toBe("0\n");
 });
 
-spec("BS-AG-104", "installer (engine-independent): installed but its bin folder is not on PATH: the folder is named", INSTALLER, async (sb) => {
+spec("BS-AG-104", "installer: installed but its bin folder is not on PATH: the folder is named", INSTALLER, async (sb) => {
   const m = machine(sb);
   sb.fakeBin("npm", `[ "$1" = prefix ] && echo '${sb.home}/elsewhere'; exit 0`);
   const r = await m.run(["--claude"]);

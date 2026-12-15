@@ -1,13 +1,17 @@
-# CI for every push and pull request (plan 4.4, RUST-STYLE 6). No secrets, a read-only token, and nothing
-# that runs code from a pull request with any privilege: pull_request (never pull_request_target), so a
-# fork's PR runs here with an empty secret store. The release build lives in release.yml.
+# CI for every pull request and every push to main and dev (plan 4.4, RUST-STYLE 6). No secrets, a read-only
+# token, and nothing that runs code from a pull request with any privilege: pull_request (never
+# pull_request_target), so a fork's PR runs here with an empty secret store. The release build lives in release.yml.
 name: ci
 on:
-  # A release/* branch always has its pull request into main, whose run covers every push to it: a push trigger
-  # there too ran the same jobs twice (2 Dec 2026).
+  # A push runs CI only on main and dev, the two branches pushed to directly (a release PR's merge; RELEASE.md's
+  # merge-main-into-dev step). Every other branch has a pull request, whose run covers each push to it: a push
+  # run there too ran the whole CI twice in two concurrency groups that never cancel each other (release/**
+  # from 2 Dec 2026, every branch from 9 Dec 2026). A branch with no pull request (a mutation proof, a
+  # throwaway measurement) gets a run on demand: `gh workflow run ci.yml --ref <branch>`.
   push:
-    branches-ignore: ['release/**']
+    branches: [main, dev]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -15,6 +19,12 @@ concurrency:
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: never
+# Build caches (Swatinem/rust-cache: ~/.cargo and the DEPENDENCIES' build output in engine/target, never our own
+# crate's, which every run compiles fresh): on the jobs that compile the engine before testing it, where a cold
+# build is 2-6 min of each job. The checks are the same commands either way; only the dependency compile is
+# skipped when the lockfile, toolchain and runner match. A pull request's run reads its own caches, its base
+# branch's and main's, and writes only its own (GitHub scopes caches by ref), so it can never feed another
+# branch. release-build.yml and release.yml use NO cache: the shipped files are always built from scratch.
 
 jobs:
   # A 5 MB binary never slips into a feature commit: plugin/bin/ is committed only on release/* by
@@ -35,8 +45,12 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
+        # A pull request's HEAD is refs/pull/N/merge: its head merged into the base tip GitHub saw at checkout.
+        # Diff against that tip (HEAD^1), not the event's base.sha: base.sha is the tip at the PR's last push and
+        # goes stale when the base moves, so a release run's binaries commit on the base got blamed on the PR (#152).
         run: |
-          if [ "$EVENT" = pull_request ]; then base=$(git merge-base "$PR_BASE" HEAD)
+          if [ "$EVENT" = pull_request ]; then
+            if git rev-parse -q --verify HEAD^2 >/dev/null; then base=HEAD^1; else base=$(git merge-base "$PR_BASE" HEAD); fi
           elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then base=$BEFORE
           else base=$(git merge-base origin/main HEAD); fi
           tools/check-no-binaries.sh "$base" HEAD
@@ -45,7 +59,8 @@ jobs:
   # runnable binary exits 0 in silence, so a main without the release workflow's binaries is Nomo dead for
   # every agent with no error. On every push to main and every pull request into main: the three binaries
   # committed 100755 and nothing else in plugin/bin, SHA256SUMS matching, engine/, the toolchain and
-  # plugin.json unchanged since the binary commit (hence the full history), each runner's own binary
+  # plugin/ (bin/ aside: the Windows engine carries the plugin copy, NOM-378) unchanged since the binary commit
+  # (hence the full history), each runner's own binary
   # reporting plugin.json's version as a release build, and on macOS a strict-valid signature by the release
   # team (H79Y35YW74, or the repository variable NOMO_TEAM_ID when set) with the hardened runtime (NOM-266; RELEASE.md, "Each release" and
   # "One-time setup"). Red on the release pull request until the release workflow has committed the binaries
@@ -58,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -92,8 +107,13 @@ jobs:
           persist-credentials: false
       - name: no secrets where release code is built
         run: |
-          if grep -nE 'secrets|environment' .github/workflows/release-build.yml | grep -vE '^[0-9]+:[[:space:]]*#'; then
-            echo "release-build.yml runs cargo: it must never name a secret or an environment" >&2; exit 1
+          # dmg-layout.yml (NOM-398) runs dmgbuild, and release-build.yml calls it: the same rule.
+          if grep -nE 'secrets|environment' .github/workflows/release-build.yml .github/workflows/dmg-layout.yml | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#'; then
+            echo "release-build.yml runs cargo and dmg-layout.yml runs dmgbuild: neither may name a secret or an environment" >&2; exit 1
+          fi
+          # The sign job's script (NOM-398): no Python, uv, dmgbuild, Homebrew or JavaScript runtime next to the signing secrets.
+          if grep -nE '\b(python[0-9.]*|uvx?|pip[0-9x]*|dmgbuild|brew|npx|bunx?|node)\b|layout\.sh|check-layout|render-background' tools/sign-macos.sh | grep -vE '^[0-9]+:[[:space:]]*#'; then
+            echo "tools/sign-macos.sh runs in the sign job: it must never run Python, uv, pip, dmgbuild, brew, node, npx or bun" >&2; exit 1
           fi
           awk '
             function flush() { if (s && b) { print FILENAME ": job " job " builds and can reach secrets" > "/dev/stderr"; bad = 1 } }
@@ -102,7 +122,7 @@ jobs:
             injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { flush(); job = $1; s = 0; b = 0; next }
             injobs && job != "" {
               if ($0 ~ /secrets|environment/) s = 1
-              if ($0 ~ /cargo|rustup|zig|pip|bun|npm|build-release|dev-bin|sign-macos\.sh build|release-build\.yml/) b = 1
+              if ($0 ~ /cargo|rustup|zig|pip|bun|npm|uv|python|dmgbuild|layout\.sh|check-layout|render-background|requirements\.txt|build-release|dev-bin|sign-macos\.sh build|release-build\.yml/) b = 1
             }
             END { flush(); if (!bad) print FILENAME ": no job both builds and names a secret"; exit bad }
           ' .github/workflows/release.yml
@@ -123,6 +143,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain # installs the toolchain rust-toolchain.toml pins
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
       # tests/cross_engine.rs runs its JavaScript (WebCrypto) half, spec/m2-cross-engine.ts, under Bun: the
       # same pinned action and version as the linux-launch job.
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
@@ -133,6 +156,61 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # Nomo Desktop and the helper end to end on the fast seams, which a developer's build alone reads (NOM-389).
+      - run: cargo test --locked --test companion
+        env:
+          NOMO_DEV_BUILD: '1'
+      # The unit tests again as a developer's build: some assert DEV_BUILD-dependent rules (NOM-397).
+      - if: runner.os == 'Linux'
+        run: cargo test --locked --lib
+        env:
+          NOMO_DEV_BUILD: "1"
+      # The release flow on macOS too: tools/sign-macos.sh's cleanup against a stand-in hdiutil (NOM-398), which
+      # mounts nothing. The tests that attach a real dmg stay opt-in (NOMO_TEST_HDIUTIL=1).
+      - if: runner.os == 'macOS'
+        run: bun test test/release-flow.test.ts
+        working-directory: .
+
+  # The engine on Windows (NOM-320): fmt, clippy (-D warnings) and the unit and integration tests for
+  # x86_64-pc-windows-msvc, the runner's own host, on every push (public repository: Windows runners are free).
+  # Windows paths that are not built yet refuse with "not supported on Windows yet" (NOM-319); the tests that
+  # need them are Unix-only until their slice lands (NOM-321, NOM-328). The state folder's privacy rule,
+  # junctions (made for real with `mklink /J`), atomic replace and the cross-process locks are tested here
+  # (NOM-326). The behaviour suite's Windows subset is `spec-windows` below (long: marked commits only).
+  engine-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: engine
+        shell: bash
+    steps:
+      # Byte-exact fixtures and vectors: no CRLF conversion in the checkout.
+      - run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain # installs the toolchain rust-toolchain.toml pins
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # tests/cross_engine.rs checks the crypto against WebCrypto under Bun; the crypto is the same code on
+      # every platform and runs that check on macOS and Linux above.
+      - run: cargo test --locked
+        env:
+          NOMO_SKIP_CROSS_ENGINE: '1'
+      # The helper on Windows end to end, on the fast seams: a developer's build only (NOM-389).
+      - run: cargo test --locked --test helper_windows
+        env:
+          NOMO_DEV_BUILD: '1'
+      # A hook's own process lookups (parent, ancestors, their command lines) on this runner's real chain:
+      # median under 5 ms, numbers printed in the log (NOM-321).
+      - run: cargo test --locked --lib hook_lookups_timing -- --ignored --nocapture
+      # A connect to a closed port on this machine: what Windows alone takes to refuse it (~2 s, it retries the
+      # SYN) and what the relay client takes with its loopback connect timeout, printed in the log (NOM-343).
+      - run: cargo test --locked --lib refused_loopback -- --nocapture
 
   # Licences, advisories, banned and duplicate crates; RustSec advisories. On every push (RUST-STYLE 6).
   supply-chain:
@@ -145,6 +223,12 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
+      # ~/.cargo/bin is cached: `cargo install` of the same pinned versions then finds them installed (3.5 min
+      # saved). A version bump here changes nothing in the key, so cargo builds the new one, as before.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          cache-targets: false
       - run: cargo install --locked cargo-deny@0.22.2 cargo-audit@0.23.0
       - run: cargo deny --locked check
       - run: cargo audit
@@ -206,12 +290,12 @@ jobs:
       - run: bun test test/ src/
 
   # The behaviour suite against the Rust engine on macOS arm64, macOS x86_64 and Linux x86_64 (spec/README
-  # "Which run decides what"). Every pull request and feat/* push runs it in parallel through tools/spec-run.ts
+  # "Which run decides what"). Every pull request and manual run runs it in parallel through tools/spec-run.ts
   # (4 groups balanced by measured duration; a few minutes, and the busier machine exposes timing races sooner).
   # The slow sequential `bun test spec/` runs once when a commit message says [spec-gate]: put it on the
   # release's [release-build] commit, and use it to chase a suspected flake (owner's call, 2 Dec 2026).
   spec-gate:
-    if: ${{ github.event_name == 'pull_request' || startsWith(github.ref_name, 'feat/') || contains(github.event.head_commit.message, '[spec-gate]') }}
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[spec-gate]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -227,6 +311,9 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
       # The installer cases drive a pty through expect(1) (spec/README, sb.pty); macOS ships it.
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q expect
@@ -252,6 +339,115 @@ jobs:
           name: spec-gate-${{ matrix.os }}
           path: spec-gate/
           retention-days: 14
+
+  # Is this commit marked for the long runs? `[spec-gate]` or `[release-build]` on a line of its own in the
+  # pushed commit's message (on a pull request, the head commit's: the merge ref's second parent), as
+  # spec-gate reads it. `spec` starts spec-windows; `release` (only `[spec-gate]`: a `[release-build]`
+  # commit starts release.yml, which builds the same files) starts the release-build dry run.
+  long-run-marker:
+    runs-on: ubuntu-24.04
+    outputs:
+      spec: ${{ steps.check.outputs.spec }}
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: check
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then head=HEAD^2; else head=HEAD; fi
+          msg=$(git log -1 --format=%B "$head")
+          if printf '%s\n' "$msg" | grep -qxE '\[(spec-gate|release-build)\]'; then echo spec=true >>"$GITHUB_OUTPUT"; fi
+          if printf '%s\n' "$msg" | grep -qx '\[spec-gate\]'; then echo release=true >>"$GITHUB_OUTPUT"; fi
+
+  # The behaviour suite's Windows subset (NOM-320), sequential, under the runner's Git Bash: the long run, so
+  # only on a marked commit (long-run-marker). Every case runs except those spec/windows-skip.txt lists by name
+  # with a reason; any other skip fails the run (spec/harness/windows-skip.ts). The suite starts the engine
+  # directly there (the plugin launcher picks no Windows binary yet) with no parent-chain stand-ins.
+  spec-windows:
+    needs: long-run-marker
+    if: ${{ needs.long-run-marker.outputs.spec == 'true' }}
+    # Four machines, a quarter of the test files each (one suite per machine: helpersOf scans the machine).
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain
+      # One cache for the four shards (the same build); shard 0 alone saves it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+          save-if: ${{ matrix.shard == 0 }}
+      - run: bun install --frozen-lockfile
+      - run: tools/dev-bin.sh
+      - name: behaviour suite (Windows subset, spec/windows-skip.txt)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p spec-windows
+          files=$(git ls-files 'spec/*.test.ts' | sort | awk -v s="$SHARD" 'NR % 4 == s')
+          # The npx bootstrap's Windows cases (NOM-331) need this build of the Windows engine: here, on shard 0.
+          if [ "$SHARD" = 0 ]; then files="$files test/nomo-ai-bootstrap.test.ts"; fi
+          # shellcheck disable=SC2086 # one word per test file
+          bun test $files --reporter=junit --reporter-outfile="spec-windows/junit-$SHARD.xml" 2>&1 | tee "spec-windows/run-$SHARD.log"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: spec-windows-${{ matrix.shard }}
+          path: spec-windows/
+          retention-days: 14
+
+  # The release build, dry (NOM-320): every file release.yml would commit, built and checked by the same
+  # secret-free workflow, plus the Windows size budget (sizes in the run summary). On `[spec-gate]` commits,
+  # so a release branch learns before its `[release-build]` that the build and the budget hold.
+  release-build-dry-run:
+    needs: long-run-marker
+    if: ${{ needs.long-run-marker.outputs.release == 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-build.yml
+
+  # The release keeps its optional files from ever stopping the core release (NOM-341): release-build.yml only
+  # warns when one is missing. A `[spec-gate]` run must still catch it: each name below has to be among the dry run's
+  # artifacts, or this job fails. One entry per optional file; add new ones to the list.
+  optional-artifacts:
+    needs: release-build-dry-run
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact:
+          - nomo-desktop-macos-adhoc
+          - nomo-desktop-setup-windows-x86_64
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.artifact }}
+          path: got
+      - name: present
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          [ -n "$(ls -A got)" ] || { echo "::error title=Missing optional artifact::$ARTIFACT is empty: see release-build's steps for it" >&2; exit 1; }
+          ls -l got
 
   # The upgrade test (plan 6.7, NOM-231) on Linux x64: the released 2.5.4 (git tag) → this branch's engine
   # (a developer's build reporting 2.5.5) → 2.5.4 again, in a sandbox with the fake relay and phone. The

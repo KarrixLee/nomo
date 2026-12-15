@@ -30,9 +30,17 @@ spec("BS-WDB-11", "an update debt is re-sent once, stamped now; failed re-sends 
 
   const tries = sb.trace("pending-update").filter((t) => t.sessionId !== "s1");
   expect(tries.slice(0, 7).map((t) => t.backoffMs)).toEqual([1, 2, 4, 8, 12, 12, 12].map((k) => k * POLL)); // 5, 10, 20, 40, 60, 60, 60 s
-  for (let i = 0; i < tries.length; i++) {
-    expect(tries[i]!).toMatchObject({ outcome: "failed", delivered: false, status: 503 });
-    if (i > 0) expect(tries[i]!.ts - tries[i - 1]!.ts).toBeGreaterThanOrEqual(tries[i - 1]!.backoffMs - 50); // trace ts is taken after each POST
+  for (const t of tries) expect(t).toMatchObject({ outcome: "failed", delivered: false, status: 503 });
+  // On the helper's own clock, with no slack: each failed try says when the next may go (`retryAt`: its sweep's
+  // time plus `backoffMs`), armed in the sweep that sent it (after the try before it was written, and no later
+  // than its own POST began, `ts - ms`), and the next POST never begins earlier. The gap between trace lines
+  // undercounted the wait by the earlier POST's own duration (NOM-366, as NOM-363 for the done debt).
+  const began = (t: Record<string, any>) => t.ts - t.ms;
+  for (let i = 1; i < tries.length; i++) {
+    const [prev, next] = [tries[i - 1]!, tries[i]!];
+    const armedFrom = prev.retryAt - prev.backoffMs;
+    expect({ i, armedFrom: armedFrom <= began(prev) && (i < 2 || armedFrom >= tries[i - 2]!.ts) }).toEqual({ i, armedFrom: true });
+    expect({ i, paced: began(next) >= prev.retryAt }).toEqual({ i, paced: true });
   }
   for (const id of ["s2", "s3"]) expect(sb.file(`sessions/${id}.json`).json()).toMatchObject({ updatePending: true });
 });

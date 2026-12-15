@@ -16,10 +16,10 @@
 //! the same session can never interleave: TypeScript needed a per-session promise queue for that
 //! (`oneAtATime`, TR-57); here it holds by construction.
 
+use crate::base::fsx;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -104,10 +104,23 @@ struct LockFile {
 
 /// Never through a link, and a FIFO under a lock's name cannot hang the open (TR-157).
 fn open_no_follow(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
+    fsx::refuse_links_and_fifos(OpenOptions::new().read(true)).open(path)
+}
+
+/// [`open_no_follow`] for a refresh, which also sets the file's times through the handle. A Unix descriptor
+/// opened for reading may already do that to a file of ours; Windows wants the right asked for at open
+/// (`FILE_WRITE_ATTRIBUTES`), or the touch fails and a held lock reads as lost.
+fn open_to_refresh(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        options.access_mode(GENERIC_READ | FILE_WRITE_ATTRIBUTES);
+    }
+    fsx::refuse_links_and_fifos(&mut options).open(path)
 }
 
 fn age_ms(modified: SystemTime) -> f64 {
@@ -220,6 +233,7 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// The errno's name, as Node's `error.code` reports it (only for the one trace line).
+#[cfg(unix)]
 fn errno_code(e: &io::Error) -> Option<&'static str> {
     Some(match e.raw_os_error()? {
         libc::EACCES => "EACCES",
@@ -237,6 +251,13 @@ fn errno_code(e: &io::Error) -> Option<&'static str> {
         libc::EISDIR => "EISDIR",
         _ => return None,
     })
+}
+
+/// [`errno_code`] on Windows, where `raw_os_error` is a Win32 code (not an errno): its Win32 name
+/// (`ACCESS_DENIED`, `DISK_FULL`, `NOT_SUPPORTED` for a filesystem without hard links, …).
+#[cfg(windows)]
+fn errno_code(e: &io::Error) -> Option<&'static str> {
+    fsx::win32_error_name(e)
 }
 
 #[derive(Serialize)]
@@ -300,7 +321,7 @@ impl SessionLocks {
     /// wedged). The touch goes through the handle the token was read from, so another courier's lock is
     /// never refreshed by mistake.
     fn refresh(&self, path: &Path) -> bool {
-        let Ok(mut file) = open_no_follow(path) else {
+        let Ok(mut file) = open_to_refresh(path) else {
             return false;
         };
         let mut text = String::new();
@@ -323,10 +344,7 @@ impl SessionLocks {
             }
             self.held.remove(session_id); // lost: try again like any other courier
         }
-        let _ = fs::DirBuilder::new()
-            .recursive(true)
-            .mode(LOCK_DIR_MODE)
-            .create(&self.dir);
+        let _ = fsx::create_dir_all_mode(&self.dir, LOCK_DIR_MODE);
         let tmp = sibling(
             &path,
             &format!(".{}.{}.tmp", std::process::id(), self.token),
@@ -374,13 +392,10 @@ impl SessionLocks {
 
     /// The temp file `<pid> <token>`, 0600, never through a link planted at its name.
     fn write_temp(&self, tmp: &Path) -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(tmp)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut file =
+            fsx::refuse_links_and_fifos(fsx::new_file_mode(&mut options, 0o600)?).open(tmp)?;
         file.write_all(format!("{} {}", std::process::id(), self.token).as_bytes())
     }
 
@@ -477,6 +492,9 @@ impl SessionLocks {
 }
 
 #[cfg(test)]
+// Unix only: these cases use file modes, FIFOs, symbolic links and dead pids (no process facts on Windows yet,
+// NOM-321). The two-process case at the end runs everywhere.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
@@ -756,5 +774,68 @@ mod tests {
         let mut a = SessionLocks::new(d.to_owned());
         a.survey(); // returns: neither is read as a live lock nor waited on
         assert!(!a.held_by_other("l") && !a.held_by_other("f"));
+    }
+}
+
+/// Two PROCESSES (NOM-326), the case the locks exist for, on every platform: a lock another process holds
+/// stands this one off, a survey leaves it alone, and it is free once that process lets go.
+#[cfg(test)]
+mod across_processes {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+    use std::io::{BufRead as _, BufReader};
+    use std::process::{Command, Stdio};
+
+    const HOLDER: &str = "NOMO_TEST_LOCK_HOLDER";
+    const HELD: &str = "nomo-test-lock-held";
+
+    #[test]
+    fn a_lock_another_process_holds_stands_this_one_off() {
+        if let Some(dir) = crate::base::paths::process_env(HOLDER) {
+            // The other process: take the lock (and refresh it), say so, keep it until stdin closes.
+            let dir = PathBuf::from(dir);
+            let trace = TraceFile::new(dir.join("trace.log"));
+            let mut locks = SessionLocks::new(dir.join("outbox-locks"));
+            assert!(locks.acquire("s", &trace, UnixMillis(0)));
+            assert!(locks.acquire("s", &trace, UnixMillis(0)), "a refresh");
+            let mut out = std::io::stdout();
+            out.write_all(format!("\n{HELD}\n").as_bytes()).unwrap();
+            out.flush().unwrap();
+            let _ = std::io::stdin().read_to_end(&mut Vec::new());
+            locks.release("s");
+            return;
+        }
+        let dir = TestDir::new("locks-procs");
+        let mut holder = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "outbox::locks::across_processes::a_lock_another_process_holds_stands_this_one_off",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(HOLDER, dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(holder.stdout.take().unwrap()).lines();
+        assert!(
+            lines.any(|l| l.is_ok_and(|l| l == HELD)),
+            "the other process never took the lock"
+        );
+        let trace = TraceFile::new(dir.path().join("trace.log"));
+        let mut mine = SessionLocks::new(dir.path().join("outbox-locks"));
+        assert!(!mine.acquire("s", &trace, UnixMillis(0)));
+        assert!(mine.held_by_other("s"));
+        mine.survey();
+        assert!(mine.held_by_other("s"), "a survey leaves a live lock alone");
+        drop(holder.stdin.take());
+        assert!(holder.wait().unwrap().success());
+        assert!(mine.acquire("s", &trace, UnixMillis(0)), "free once let go");
+        assert!(mine.acquire("s", &trace, UnixMillis(0)), "and refreshed");
+        assert!(
+            !dir.path().join("trace.log").exists(),
+            "no lock was unavailable"
+        );
     }
 }

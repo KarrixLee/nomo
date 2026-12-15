@@ -6,14 +6,17 @@
 // to every process is built from scratch, not inherited.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, existsSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, linkSync, watch, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { b64url, fromHex } from "./crypto";
 import { entryArgv, PLUGIN, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
 import { FakePhone } from "./phone";
 import { helpersOf, killHelpersOf, registerSandbox } from "./helpers";
 import { FakeRelay } from "./relay";
-import { Spawner } from "./spawner";
+import { newSpawner, type Spawner, writeStdinFrame } from "./spawner";
+
+const WINDOWS = process.platform === "win32";
 
 /** The fake Codex app-server's script (spec/harness/fake-codex.ts). */
 export interface CodexScript {
@@ -53,6 +56,9 @@ export interface RunOptions {
   stdin?: unknown;
   /** Leave stdin open after writing (`proc.stdin` stays writable). */
   keepStdinOpen?: boolean;
+  /** The harness's own test only (spec/harness/stdin-fifo.test.ts): with keepStdinOpen, the process that
+   *  feeds the fifo to the child starts this much later, to prove nothing written before then is lost. */
+  feedDelayMs?: number;
   args?: string[];
   env?: Env;
   cwd?: string;
@@ -126,6 +132,8 @@ export class Sandbox {
   readonly ccDir: string;
   readonly codexHome: string;
   readonly binDir: string;
+  /** The fixed install folders' stand-in (NOMO_TEST_INSTALL_DIRS): not created until a case plants a program. */
+  readonly installBin: string;
   readonly relay: FakeRelay;
   readonly phone: FakePhone;
   readonly pairing: { url: string; pairingId: string; pcSecret: string; e2eKeyB64: string; machineName?: string };
@@ -154,16 +162,19 @@ export class Sandbox {
   private constructor(readonly opts: SandboxOptions) {
     // Under /tmp, not $TMPDIR (/var/folders/…/T on macOS): unix socket paths are capped at 104 bytes, and
     // Codex's control socket under $CODEX_HOME must fit (plain /tmp keeps it at ~80).
-    this.root = mkdtempSync("/tmp/nomo-spec-");
+    // Windows (NOM-320): the user's temp folder, which lies inside the profile, as the state folder must
+    // (README "State folder guard"); no unix socket path to keep short there.
+    this.root = mkdtempSync(WINDOWS ? join(tmpdir(), "nomo-spec-") : "/tmp/nomo-spec-");
     registerSandbox(this.root);
     this.home = join(this.root, "home");
     this.ccDir = join(this.home, ".config", "cc-status");
     this.codexHome = join(this.home, ".codex"); // not created: an existing ~/.codex means "Codex is installed"
     this.binDir = join(this.root, "bin");
+    this.installBin = join(this.root, "install-bin");
     this.procDir = join(this.root, "procs");
     for (const d of [join(this.ccDir, "sessions"), this.binDir, join(this.root, "tmp"), this.procDir]) mkdirSync(d, { recursive: true });
     chmodSync(this.ccDir, 0o700);
-    this.spawner = new Spawner(this.procDir);
+    this.spawner = newSpawner(this.procDir);
     this.relay = new FakeRelay();
     const key = fromHex(TEST_PAIRING.e2eKeyHex);
     this.pairing = {
@@ -175,9 +186,12 @@ export class Sandbox {
     // Runtimes the launcher may pick, and fakes for tools the engine must never run for real here:
     // `codex` (the helper starts `codex app-server daemon`), `osascript` (focus-terminal), and a `git` that
     // runs the real one for local work but refuses anything that would reach a remote.
-    symlinkSync(process.execPath, join(this.binDir, "bun"));
-    const node = Bun.which("node");
-    if (node) symlinkSync(node, join(this.binDir, "node"));
+    // (Windows: bun.exe and node.exe sit outside the sandbox, on PATH after its bin; see windowsRuntime.)
+    if (!WINDOWS) {
+      const node = Bun.which("node");
+      symlinkSync(process.execPath, join(this.binDir, "bun"));
+      if (node) symlinkSync(node, join(this.binDir, "node"));
+    }
     this.fakeBin("codex", "exit 1");
     this.fakeBin("osascript");
     this.fakeBin("git", GIT_GUARD);
@@ -185,7 +199,8 @@ export class Sandbox {
     this.baseEnv = {
       HOME: this.home,
       USER: process.env.USER,
-      PATH: `${this.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+      PATH: WINDOWS ? windowsPath(this.binDir) : `${this.binDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+      ...(WINDOWS ? windowsEnv(this.root, this.home) : {}),
       SHELL: "/bin/sh",
       TMPDIR: join(this.root, "tmp"),
       LANG: "en_US.UTF-8",
@@ -198,6 +213,16 @@ export class Sandbox {
       NOMO_NO_OPEN: "1",
       CLAUDE_CODE_ENTRYPOINT: "cli",
       NOMO_TEST_PROC_TAG: this.procTag,
+      // A missing absolute path: no case ever finds the developer's real agy (in /opt/homebrew/bin or
+      // /usr/local/bin, which the usage collector also searches). A case that wants an agy names its own.
+      NOMO_AGY_BIN: join(this.root, "no-agy"),
+      // Replaces the fixed install folders every program lookup searches after PATH (/opt/homebrew/bin,
+      // /usr/local/bin; engine/src/base/program.rs, NOM-341) with a sandbox folder, empty unless a case plants a
+      // program there: no case ever finds or runs the developer's or the runner's own codex, claude or git.
+      NOMO_TEST_INSTALL_DIRS: this.installBin,
+      // Stands in for /Applications where `nomo setup` looks for Nomo.app on a Mac (engine/src/setup/macos_app.rs,
+      // NOM-341): no case ever reads or replaces the developer's own app. Not created until a case plants one.
+      NOMO_TEST_SYSTEM_APPS: join(this.root, "Applications"),
       ...(opts.helper ? {} : { NOMO_SKIP_WATCHDOG: "1" }),
       ...opts.env,
     };
@@ -207,7 +232,9 @@ export class Sandbox {
     const sb = new Sandbox(opts);
     await sb.relay.addPairing(TEST_PAIRING.pairingId, TEST_PAIRING.pcSecret);
     if (opts.paired !== false) sb.write("config.json", sb.pairing);
-    if (opts.installShim !== false) {
+    // Windows: no shell shim exists there until the Claude Code hook path does (NOM-333); the engine removes a
+    // leftover one (hook/shim_upkeep.rs), so none is pre-installed.
+    if (opts.installShim !== false && !WINDOWS) {
       const rev = /^NOMO_SHIM_REV=(\d+)$/m.exec(readFileSync(join(PLUGIN, "scripts", "run.sh"), "utf8"))![1];
       sb.write("hook-shim.sh", readFileSync(join(PLUGIN, "scripts", "hook-shim.sh")), { mode: 0o700 });
       sb.write("hook-shim.stamp", `${rev} ${PLUGIN}\n`);
@@ -253,20 +280,22 @@ export class Sandbox {
     const f = join(this.procDir, String(++this.seq));
     let stdin: string | null = null;
     let stdinFd: number | undefined;
-    if (opts.keepStdinOpen) {
+    if (opts.keepStdinOpen && !WINDOWS) { // Windows: the spawner refuses a stdin kept open
       const mk = spawnSync("/usr/bin/mkfifo", [(stdin = `${f}.in`)]);
       if (mk.status !== 0) throw new Error(`mkfifo ${stdin}: ${mk.stderr}`);
-      stdinFd = openSync(stdin, "r+"); // read-write: opens at once; the child sees EOF once this closes
-      if (stdinText !== undefined) writeSync(stdinFd, stdinText);
+      stdinFd = openSync(stdin, "r+"); // read-write: opens at once, and holds what is written until the feeder reads it
+      if (stdinText !== undefined) writeStdinFrame(stdinFd, stdinText);
     } else if (stdinText !== undefined) {
       writeFileSync((stdin = `${f}.in`), stdinText);
     }
     const t0 = performance.now();
     const { pid, ppid, parents: parentPids } = this.spawner.spawn({
-      argv, env, cwd: opts.cwd ?? this.home, stdin, stdinFifo: !!opts.keepStdinOpen, stdout: opts.stdout === "closed" ? "closed" : `${f}.out`, stderr: `${f}.err`,
+      argv, env, cwd: opts.cwd ?? this.home, stdin, stdinFifo: !!opts.keepStdinOpen, feedDelayMs: opts.feedDelayMs, stdout: opts.stdout === "closed" ? "closed" : `${f}.out`, stderr: `${f}.err`,
       parents: opts.parentArgv === undefined ? [] : [opts.parentArgv].flat(), pidfile: `${f}.pid`, status: `${f}.status`,
     }, `${f}.json`);
     const closeStdin = () => { if (stdinFd !== undefined) try { closeSync(stdinFd); } catch { /* closed */ } stdinFd = undefined; };
+    // The child sees EOF on the end frame, not on the fifo's close (NOM-344: macOS can lose that wakeup).
+    const endStdin = () => { if (stdinFd !== undefined) writeStdinFrame(stdinFd, null); closeStdin(); };
     this.running.set(pid, { label, argv });
     let timedOut = false;
     const kill = (sig: NodeJS.Signals | number = "SIGTERM") => { try { process.kill(pid, sig); } catch { /* gone */ } };
@@ -290,7 +319,7 @@ export class Sandbox {
     void done.then(() => this.procs.delete(tracked));
     return {
       pid, ppid, parentPids, done, kill,
-      ...(opts.keepStdinOpen ? { stdin: { write: (s: string) => { writeSync(stdinFd!, s); }, end: closeStdin } } : {}),
+      ...(opts.keepStdinOpen ? { stdin: { write: (s: string) => { writeStdinFrame(stdinFd!, s); }, end: endStdin } } : {}),
     };
   }
 
@@ -303,7 +332,8 @@ export class Sandbox {
    *  stand-in helper); `ps` itself shows it behind the sandbox's tag (see procTag). `parents`: the
    *  command lines above it, outermost first (default none: its parent is `spec-sandbox`). */
   liveProcess(argv?: string, opts: { parents?: string[]; cwd?: string } = {}): LiveProcess {
-    const cmd = argv === undefined ? ["/bin/sleep", "3600"] : ["/usr/bin/env", "-i", "/usr/bin/perl", "-e", "$0 = shift; sleep 3600", `${this.procTag} ${argv}`];
+    if (WINDOWS && argv !== undefined) throw new Error(`liveProcess("${argv}"): a stand-in's command line needs perl's $0 rewrite; not on Windows (spec/windows-skip.txt)`);
+    const cmd = argv === undefined ? (WINDOWS ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "PING.EXE"), "-n", "3601", "127.0.0.1"] : ["/bin/sleep", "3600"]) : ["/usr/bin/env", "-i", "/usr/bin/perl", "-e", "$0 = shift; sleep 3600", `${this.procTag} ${argv}`];
     if (opts.cwd) mkdirSync(opts.cwd, { recursive: true });
     const p = this.spawn(argv ?? "sleep", cmd, { parentArgv: opts.parents, cwd: opts.cwd, timeoutMs: 3_600_000 });
     return { pid: p.pid, kill: async (signal = "SIGKILL") => { p.kill(signal); await p.done; } };
@@ -346,7 +376,7 @@ export class Sandbox {
 
   /** A pid that has exited and been reaped. */
   async deadPid(): Promise<number> {
-    const p = Bun.spawn(["/usr/bin/true"]);
+    const p = Bun.spawn(WINDOWS ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), "/d", "/c", "exit"] : ["/usr/bin/true"]);
     await p.exited;
     return p.pid;
   }
@@ -458,13 +488,35 @@ export class Sandbox {
     return event ? lines.filter((l) => l.event === event) : lines;
   }
   /** Write `sessions/<id>.json`. Defaults give a live, paired, working Claude record; `fields` override
-   *  and their order is kept after the defaults' (pass full objects when key order matters). */
+   *  and their order is kept after the defaults' (pass full objects when key order matters). Written
+   *  atomically: a running helper's sweep deletes a record it reads half-written (see `writeAtomic`). */
   record(id: string, fields: Record<string, unknown> = {}): string {
-    return this.write(`sessions/${id}.json`, {
+    return this.writeAtomic(`sessions/${id}.json`, {
       pid: this.livePid(), machine: TEST_PAIRING.machineName, label: "proj", ts: Date.now(), transcript: "",
       lastEvent: "working", sentDone: false, op: "update", prio: 0, pluginVersion: PLUGIN_VERSION,
       pairingId: TEST_PAIRING.pairingId, ...fields,
     });
+  }
+  /** `write`, but staged in tmp/ and renamed into place, as every engine writer does (fsx::atomic_write), so
+   *  a running helper never reads the file half-written. `write` alone leaves it empty for a moment: a sweep
+   *  that reads a record then deletes it as corrupt, and `write`'s chmod fails ENOENT (BS-WDA-44, NOM-360).
+   *  Windows refuses a rename over a file another process has open at that instant (EPERM), and the helper
+   *  re-reads records on every change and sweep: the replace is tried again for about a second, as the
+   *  engine's own writer does (fsx.rs `replace`, NOM-358). */
+  writeAtomic(rel: string, content: unknown): string {
+    const path = this.path(rel);
+    const tmp = this.write(join(this.root, "tmp", `atomic-${++this.seq}`), content);
+    mkdirSync(dirname(path), { recursive: true });
+    for (let pause = 10; ; pause *= 2) {
+      try {
+        renameSync(tmp, path);
+        return path;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code ?? "";
+        if (process.platform !== "win32" || pause > 640 || !["EPERM", "EBUSY", "EACCES"].includes(code)) throw e;
+        Bun.sleepSync(pause);
+      }
+    }
   }
 
   // ── fake tools on PATH ───────────────────────────────────────────────────────────────────────
@@ -571,8 +623,11 @@ export class Sandbox {
   pluginCopy(version = PLUGIN_VERSION, host = "cache"): string {
     const dest = join(this.root, "plugins", host, "nomo", version);
     mkdirSync(dirname(dest), { recursive: true });
-    const r = spawnSync("/bin/cp", ["-R", PLUGIN, dest]);
-    if (r.status !== 0) throw new Error(`pluginCopy: cp failed: ${r.stderr}`);
+    if (WINDOWS) cpSync(PLUGIN, dest, { recursive: true });
+    else {
+      const r = spawnSync("/bin/cp", ["-R", PLUGIN, dest]);
+      if (r.status !== 0) throw new Error(`pluginCopy: cp failed: ${r.stderr}`);
+    }
     return dest;
   }
 
@@ -581,6 +636,7 @@ export class Sandbox {
    *  timestamp resolution. Hook lines and the shim then exec the binary directly; without it they go
    *  through run.sh, which asks first. */
   proveEngine(root: string, bin = rustBinary(root)): void {
+    if (WINDOWS) return; // run.sh's stamp: the suite starts the binary directly on Windows (engine.ts entryArgv)
     const stamp = join(this.home, ".config", "cc-status", `engine-ok${root}`, "bin", bin.slice(dirname(bin).length + 1));
     mkdirSync(dirname(stamp), { recursive: true, mode: 0o700 });
     writeFileSync(stamp, "ok\n", { mode: 0o600 });
@@ -739,6 +795,71 @@ function fakeCallRecords(root: string): string[][] {
   const log = join(root, "fake-calls.log");
   if (!existsSync(log)) return [];
   return readFileSync(log, "utf8").split("\x1e").filter(Boolean).map((r) => r.split("\x1f"));
+}
+
+/** Windows PATH (`;`): the sandbox bin, the shared runtime folder (bun.exe, node.exe), then the system folders. */
+function windowsPath(binDir: string): string {
+  const sys = process.env.SystemRoot ?? "C:\\Windows";
+  return [binDir, windowsRuntime(), join(sys, "System32"), sys, join(sys, "System32", "Wbem")].join(";");
+}
+
+/** Windows (NOM-352): one folder per machine and runtime, outside every sandbox, holding bun.exe and node.exe (a
+ *  hard link, else a copy; a symbolic link needs a privilege there). They used to be linked into each sandbox's
+ *  bin, and the windows-latest image's provjobd (not ours) opened the sandbox's node.exe when it ran and held it
+ *  for seconds after node exited, without delete-sharing: close()'s rmSync then failed EBUSY (handle64 at
+ *  teardown, spec-pick run 48009970785). Nothing in the current folder is deleted, so nothing races provjobd;
+ *  the first run from a new path was also the slow one there (0.4 s, at times 13 s), now once per machine, not
+ *  once per case.
+ *  One folder per runtime build, named after its size and mtime. A hard link costs no space while it shares the
+ *  runtime's file; the copy fallback (another volume) and a link left behind by a runtime upgrade cost the full
+ *  size, so folders of other builds are removed when a new one is made (best effort: one in use stays). */
+let runtimeDir: string | undefined;
+function windowsRuntime(): string {
+  if (runtimeDir) return runtimeDir;
+  const node = Bun.which("node");
+  const sources: [from: string, name: string][] = [[process.execPath, "bun.exe"], ...(node ? [[node, "node.exe"] as [string, string]] : [])];
+  const key = sources.map(([p]) => { const st = statSync(p); return `${p}|${st.size}|${st.mtimeMs}`; }).join("|");
+  const base = join(tmpdir(), "nomo-spec-runtime");
+  const build = Bun.hash(key).toString(36);
+  const dir = join(base, build);
+  if (!existsSync(dir)) {
+    let olds: string[] = [];
+    try { olds = readdirSync(base).filter((n) => n !== build); } catch { /* no folder yet */ }
+    for (const old of olds) {
+      try { rmSync(join(base, old), { recursive: true, force: true }); } catch { /* in use (another run, provjobd): it stays */ }
+    }
+  }
+  mkdirSync(dir, { recursive: true });
+  for (const [from, name] of sources) {
+    const to = join(dir, name);
+    if (existsSync(to)) continue;
+    // Staged and renamed into place: parallel test processes never run a half-copied one.
+    const tmp = `${to}.${process.pid}.tmp`;
+    try { linkSync(from, tmp); } catch { copyFileSync(from, tmp); }
+    try { renameSync(tmp, to); } catch (e) {
+      if (!existsSync(to)) throw e; // else another process won the race
+    }
+    // Left behind when another process won (a rename between two links to one file is a no-op on POSIX).
+    try { rmSync(tmp, { force: true }); } catch { /* a link to a runtime provjobd holds: a harmless leftover */ }
+  }
+  return (runtimeDir = dir);
+}
+
+/** What a Windows process needs beyond the POSIX names (Winsock and TLS read SystemRoot), with the profile
+ *  and temp folders pointed into the sandbox: the engine's profile (USERPROFILE) holds the state folder, as
+ *  its privacy rule wants (README "State folder guard", NOM-326). */
+function windowsEnv(root: string, home: string): Env {
+  const keep = ["SystemRoot", "windir", "ComSpec", "PATHEXT", "SystemDrive", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "USERNAME", "COMPUTERNAME", "OS"];
+  return {
+    ...Object.fromEntries(keep.map((k) => [k, process.env[k]])),
+    USERPROFILE: home,
+    APPDATA: join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    TEMP: join(root, "tmp"),
+    TMP: join(root, "tmp"),
+    // The helper here runs from the checkout, not as the installed engine, which alone opens the LAN socket.
+    NOMO_TEST_LAN_ANY_EXE: "1",
+  };
 }
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;

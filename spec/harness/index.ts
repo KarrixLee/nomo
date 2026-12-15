@@ -6,8 +6,9 @@
 import { expect, test } from "bun:test";
 import { engineSkipReason, ENTRIES, missingEntries } from "./engine";
 import { Sandbox, type SandboxOptions } from "./sandbox";
+import { RUN_LISTED, windowsSkipReason } from "./windows-skip";
 
-export { entryArgv, PLUGIN, PLUGIN_VERSION, REPO, rustBinary } from "./engine";
+export { claudeHook, claudeHookArgv, entryArgv, OS_TAG, PLUGIN, PLUGIN_VERSION, REPO, NOMO_AI, rustBinary, setupArgv, terminalCommand } from "./engine";
 export { jsonl, Sandbox, TEST_PAIRING } from "./sandbox";
 export { rebuildPluginCopy } from "./rebuild";
 export type { Env, FileView, LiveProcess, Proc, PtyResult, PtyStep, RunOptions, RunResult, SandboxOptions } from "./sandbox";
@@ -38,6 +39,7 @@ export function entriesUsed(fn: Function, declared?: string[]): string[] {
   if (/\bhelper\.(start|startPastFirstSweep|sweepOnce)\b/.test(src)) used.add("cc-watchdog");
   // The OpenCode plugin talks to the engine through `opencode-bridge` (plan 3.9), started by the plugin.
   if (/\.opencode\(/.test(src)) used.add("opencode-bridge");
+  if (/\bsetupArgv\(/.test(src)) used.add("setup");
   return [...used];
 }
 type CaseFn = (sb: Sandbox) => Promise<void>;
@@ -64,6 +66,14 @@ export function spec(id: string, title: string, a: CaseOptions | CaseFn, b?: Cas
   const missing = skip || otherOs ? [] : missingEntries(used);
   const label = otherOs ? `${id} — ${title} [${opts.platforms!.join(", ")} only]`
     : missing.length ? `${id} — ${title} [engine lacks: ${missing.join(", ")}]` : `${id} — ${title}`;
+  // Windows (NOM-320): only spec/windows-skip.txt skips a case; any other skip fails, naming why.
+  if (process.platform === "win32") {
+    const listed = windowsSkipReason(id);
+    if (listed !== undefined && !RUN_LISTED) return void test.skip(`${id} — ${title} [windows: ${listed}]`, () => {});
+    if (listed === undefined && (skip || otherOs || missing.length)) {
+      return void test(label, () => { throw new Error(`${id} would be skipped on Windows (${skip ?? label}) but spec/windows-skip.txt does not list it`); });
+    }
+  }
   (skip || otherOs || missing.length ? test.skip : test)(label, async () => {
     const sb = await Sandbox.create(opts);
     const limit = opts.timeoutMs ?? 30_000;
@@ -113,9 +123,32 @@ function keyPaths(v: unknown, shape: unknown, prefix = ""): string[] {
   return Object.keys(v).flatMap((k) => [`${prefix}${k}`, ...keyPaths(v[k], shape[k], `${prefix}${k}.`)]);
 }
 
+/** A done debt's slow tries (`pending-done` lines with `backoffMs`) keep their back-off, on the helper's own
+ *  clock and with no slack: each failed try says when the next may go (`retryAt`: its sweep's time plus
+ *  `backoffMs`), armed in the sweep that sent it (after the try before it was written, `after` for the first,
+ *  and no later than its own POST began, `ts - ms`), and the next POST never begins earlier. The gap between
+ *  trace lines undercounted the wait by what ran before the earlier POST in its sweep, and by that POST's own
+ *  duration (160 ms read after a 200 ms back-off, NOM-363). */
+export function expectPacedByRetryAt(tries: Record<string, any>[], after?: Record<string, any>): void {
+  const began = (t: Record<string, any>) => t.ts - t.ms;
+  tries.forEach((t, i) => {
+    const armedFrom = t.retryAt - t.backoffMs;
+    const floor = (i > 0 ? tries[i - 1] : after)?.ts ?? -Infinity;
+    expect({ i, armedFrom: armedFrom >= floor && armedFrom <= began(t) }).toEqual({ i, armedFrom: true });
+    if (i > 0) expect({ i, paced: began(t) >= tries[i - 1]!.retryAt }).toEqual({ i, paced: true });
+  });
+}
+
 /** A ts (epoch ms) taken while the case ran: within [from, now]. */
 export function expectRecentMs(ts: unknown, from: number): void {
   expect(typeof ts).toBe("number");
   expect(ts as number).toBeGreaterThanOrEqual(from);
   expect(ts as number).toBeLessThanOrEqual(Date.now());
 }
+
+/** "An hour ago" for activity fixtures, epoch ms: half past the previous UTC hour (30–90 min ago). The engine
+ * buckets events by day and hour, and `Date.now() - 1 h` plus a few seconds of offsets split one fixture
+ * across midnight when the case ran at 00:59:59 UTC (BS-AD-44 on CI). Half past an hour leaves ±29 min of room in UTC
+ * and the whole-hour zones the cases set (Asia/Tokyo, Europe/Paris); a :30 or :45 zone would put its midnight
+ * on the half hour. Take it once per fixture. */
+export const anHourAgo = (): number => Math.floor(Date.now() / 3_600_000) * 3_600_000 - 1_800_000;

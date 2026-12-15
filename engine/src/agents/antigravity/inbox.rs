@@ -454,15 +454,33 @@ pub fn reply_route(record: &Record, resume_alive: bool, alive: &dyn Fn(Pid) -> b
     }
 }
 
-/// The `agy` to resume with (`agyBinary`): `NOMO_AGY_BIN` (tests), else the first `agy` on an ABSOLUTE
+/// `NOMO_AGY_BIN`, the test seam, when set, absolute and honoured: only by a dev build (tools/dev-bin.sh,
+/// which every behaviour-suite run builds) and unit tests. The helper runs agy on a timer, so in a release
+/// build an inherited `NOMO_AGY_BIN` must never pick the program it runs (NOM-359).
+pub fn agy_seam(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    agy_seam_in(env, crate::base::paths::SEAMS_HONOURED)
+}
+
+fn agy_seam_in(env: &dyn Fn(&str) -> Option<String>, honoured: bool) -> Option<String> {
+    // Absolute only: a relative one would resolve against whatever directory the helper runs in.
+    env("NOMO_AGY_BIN").filter(|b| honoured && Path::new(b).is_absolute())
+}
+
+/// The `agy` to resume with (`agyBinary`): [`agy_seam`] (tests), else the first `agy` on an ABSOLUTE
 /// `PATH` entry ([`find_program`]: a relative or empty one would resolve against whatever directory the
 /// helper runs in), else `~/.local/bin/agy` (where its installer puts it).
 pub fn agy_binary(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    if let Some(bin) = env("NOMO_AGY_BIN").filter(|b| !b.is_empty()) {
+    if let Some(bin) = agy_seam(env) {
         return PathBuf::from(bin);
     }
     find_program("agy", &env)
         .unwrap_or_else(|_| Path::new(&env("HOME").unwrap_or_default()).join(".local/bin/agy"))
+}
+
+/// Windows: never started (`None`, as for a missing binary); Antigravity sessions come to Windows after 2.5.8.
+#[cfg(windows)]
+pub fn spawn_agy_resume(_conv: &ConversationId, _cwd: &str, _text: &str) -> Option<Pid> {
+    None
 }
 
 /// Resume a conversation headless, detached from the helper (`spawnAgyResume`). `--print=` (not
@@ -473,6 +491,7 @@ pub fn agy_binary(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
 /// The child is REAPED on a thread of its own: Node's loop reaps its children, and an unreaped exited agy
 /// would stay a zombie that reads alive to `kill(pid, 0)`, so its `.agy-resume` would hold every later
 /// message in the queue and a died-before-first-step resume would never be refused. Holds nothing shared.
+#[cfg(unix)]
 pub fn spawn_agy_resume(conv: &ConversationId, cwd: &str, text: &str) -> Option<Pid> {
     use std::os::unix::process::CommandExt;
     let mut child = std::process::Command::new(agy_binary(&crate::base::paths::process_env))
@@ -743,6 +762,8 @@ pub fn handle_reply_command(
 }
 
 #[cfg(test)]
+// Unix only for now: Antigravity sessions are not on Windows yet, not built on Windows yet.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::session::marker::{QueuedReply, enqueue_reply, write_nudge};
@@ -943,6 +964,17 @@ mod tests {
             agy_binary(&env(None, "rel:/nope".to_owned())),
             PathBuf::from("/h/.local/bin/agy")
         );
+    }
+
+    /// A release build ignores the seam (NOM-359); a dev build and unit tests honour it.
+    #[test]
+    fn only_a_dev_build_honours_the_agy_seam() {
+        let env = |k: &str| (k == "NOMO_AGY_BIN").then(|| "/x/agy".to_owned());
+        assert_eq!(agy_seam_in(&env, false), None);
+        assert_eq!(agy_seam_in(&env, true).as_deref(), Some("/x/agy"));
+        assert_eq!(agy_seam(&env).as_deref(), Some("/x/agy"), "unit tests");
+        let relative = |k: &str| (k == "NOMO_AGY_BIN").then(|| "x/agy".to_owned());
+        assert_eq!(agy_seam_in(&relative, true), None, "absolute only");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // NEW: rows the plan adds — the explicit test switches every engine honours (plan §6.3, D3).
 import { expect } from "bun:test";
-import { PLUGIN_VERSION, spec } from "../../harness";
+import { anHourAgo, PLUGIN_VERSION, spec } from "../../harness";
 
 const MIN = 60_000;
 const allServicesOff = { NOMO_NO_SERVICES: "lan,bridge,activity,presence" };
@@ -22,7 +22,8 @@ spec("BS-NEW-12", "cc-watchdog --sweep-once runs one pass over the records, then
 
 spec("BS-NEW-13", "NOMO_NO_SERVICES starts the helper without them; an argument `test` changes nothing", async (sb) => {
   // Something for the activity service to upload, and short service intervals so each would act at once.
-  const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
+  const t0 = anHourAgo();
+  const at = (s: number) => new Date(t0 + s * 1000).toISOString();
   sb.claudeTranscript([
     { type: "user", userType: "external", sessionId: "s", uuid: "u1", timestamp: at(0), message: { role: "user", content: "Fix it" } },
     { type: "assistant", sessionId: "s", requestId: "r1", timestamp: at(1), message: { id: "m1", model: "claude-test-1", usage: { input_tokens: 3, output_tokens: 5 } } },

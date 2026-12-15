@@ -1,6 +1,6 @@
 // TR: Outbox — deliverHookFrame, the upload bookkeeping a hook and the courier share (checklist TR-18…TR-28).
 import { expect } from "bun:test";
-import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
+import { OS_TAG, PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
 
 const toolUse = (sid = "s1") => ({
   session_id: sid, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, cwd: "/tmp/p", transcript_path: "",
@@ -43,7 +43,7 @@ spec("BS-TR-02", "a direct upload carries exactly the hook headers, and a 2xx wr
   expect(post!.text).toBe(JSON.stringify(post!.json));
   expect(post!.headers["content-type"]).toBe("application/json");
   const cc = Object.fromEntries(Object.entries(post!.headers).filter(([k]) => k.startsWith("x-cc-")));
-  expect(cc).toEqual({ "x-cc-pairing": TEST_PAIRING.pairingId, "x-cc-auth": TEST_PAIRING.pcSecret, "x-cc-version": PLUGIN_VERSION, "x-cc-approvals": "on" });
+  expect(cc).toEqual({ "x-cc-pairing": TEST_PAIRING.pairingId, "x-cc-auth": TEST_PAIRING.pcSecret, "x-cc-version": PLUGIN_VERSION, "x-cc-os": OS_TAG, "x-cc-approvals": "on" });
 
   expect(Number(sb.file("last-send").text)).toBeGreaterThanOrEqual(t0);
   expect(sb.file("gone-strikes").exists).toBe(false);

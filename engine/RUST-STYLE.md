@@ -56,14 +56,57 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
 - **Small functions with honest names.** A function that may spawn a helper says so in its name.
 - **Comments explain why** (a trap, a field incident, a frozen name), never what the next line does.
   Carry over the TypeScript comments that record incidents; that history is the point.
-- **No `unsafe`, with exactly one audited exception.** Kernel facts come from vetted crates (plan D2).
-  The single exception (owner decision, NOM-227) is the `sysctl(KERN_PROCARGS2)` call that reads another
+- **No `unsafe`, with exactly four audited exceptions.** Kernel facts come from vetted crates (plan D2).
+  The first (owner decision, NOM-227) is the `sysctl(KERN_PROCARGS2)` call that reads another
   process's argv on macOS, because no vetted crate exposes it safely. It lives in one isolated module,
   `engine/src/base/procs/macos_argv.rs`: one private function carries `#[allow(unsafe_code)]`, its block
   holds the one FFI call with a written `SAFETY` argument, the parser around it is safe, Miri-checked and
-  fuzzed. The crate lint is `unsafe_code = "deny"` (not `forbid`) only so that one function can opt in;
+  fuzzed. The crate lint is `unsafe_code = "deny"` (not `forbid`) only so these audited functions can opt in;
   `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` and `unsafe_op_in_unsafe_fn` are denied,
-  and `engine/tests/supply_chain.rs` fails if `unsafe` appears anywhere else. Nowhere else, ever.
+  and `engine/tests/supply_chain.rs` fails if `unsafe` appears anywhere else. The second (owner decision,
+  NOM-328) is Windows only: `engine/src/base/no_inherit.rs`, one `pub fn keep_std_handles_from_children`
+  carrying `#[expect(unsafe_code, reason = ..)]` (a public function, called first thing in both
+  binaries' `main`), whose one block calls `SetHandleInformation` to clear the inherit flag on our three
+  standard handles, with a written `SAFETY` argument. Without it every child inherits a caller's output
+  pipes and a long-lived one makes the caller hang; std's fix (`Command::inherit_handles`) is stable only
+  from Rust 1.101, and the module is deleted at that toolchain bump (NOM-361). The third (owner decision
+  2026-12-11, NOM-374) is Windows only too: `engine/src/base/procs/windows_direct.rs`, one `fn read` carrying
+  `#[expect(unsafe_code, reason = ..)]`, which opens ONE process by its pid with
+  `PROCESS_QUERY_LIMITED_INFORMATION` and asks the kernel for its pid and parent, start time, owner SID and
+  command line: one block per FFI call (`OpenProcess`, `NtQueryInformationProcess` twice,
+  `OpenProcessToken`, `GetTokenInformation`, and the two `OwnedHandle::from_raw_handle` that close both handles
+  on every path), each with its `SAFETY` argument, every write into a local whose exact size is passed, every
+  answer decoded by safe code that checks each offset against the bytes written. sysinfo answered a one-pid
+  question with a snapshot of every process and split command lines with shell32, about 12 ms of a 20 ms hook
+  on a runner. The same module (AV audit item 1, 2026-12-12) holds the process list, `fn list` (one Toolhelp
+  snapshot: `CreateToolhelp32Snapshot`, `Process32FirstW`/`NextW`, opening no process), the program file,
+  `fn image_of` (`QueryFullProcessImageNameW` on `read`'s handle, same limited right), the start time,
+  `fn created_of` (`GetProcessTimes`, shared by `read` and the stop), and the hard stop, `fn terminate`
+  (`OpenProcess` with `PROCESS_TERMINATE` and the limited right only, the start checked on that same handle, then
+  `TerminateProcess`), so sysinfo left the shipped build: its whole-table reads opened every process,
+  `lsass.exe` included, with `PROCESS_VM_READ`, and its working-folder read used `ReadProcessMemory`, which a
+  behaviour engine scores as credential theft (Bitdefender deleted Nomo Desktop on the owner's test PC). No
+  `PROCESS_VM_READ` and no `ReadProcessMemory`, ever. It holds `fn own_token_elevated` (one block,
+  `GetTokenInformation(TokenElevation)` on our own token's never-closed pseudo-handle), which replaced a
+  write-access open of `HKLM\SOFTWARE` as the elevation probe (behaviour engines score that open). And it starts
+  the usage collector's child inside its own kill-on-close job (AV audit item 4): `fn spawn_in_job`
+  (`CreateProcessW` with `PROC_THREAD_ATTRIBUTE_JOB_LIST`, so the child is never started suspended and no thread
+  snapshot finds it to resume, the pattern behaviour engines score as process hollowing), its helpers
+  `fn new_job` and `fn make_inheritable`, and `fn wait_for_exit`; std cannot pass the attribute (`raw_attribute`
+  is unstable). It lists the network adapters' IPv4 addresses for LAN (NOM-347): `fn adapter_networks`
+  (`GetAdaptersAddresses` into an aligned buffer, retried on `ERROR_BUFFER_OVERFLOW`, the linked list walked by
+  safe code that follows only pointers landing inside that buffer) and its loader `fn get_adapters_addresses`
+  (`LoadLibraryExW` of iphlpapi.dll from System32, `GetProcAddress`, one `transmute` to the documented
+  signature), so iphlpapi is loaded in the helper only and no hook start maps it; sysinfo's `network` feature
+  would have linked it statically. Twelve functions in all (`read`, `created_of`, `image_of`, `list`,
+  `terminate`, `own_token_elevated`, `spawn_in_job`, `new_job`, `make_inheritable`, `wait_for_exit`,
+  `get_adapters_addresses`, `adapter_networks`), each with its own `#[expect(unsafe_code, ..)]` and one block
+  per FFI call, plus one measuring test. The fourth (NOM-398) is Windows only and in Nomo Desktop alone:
+  `engine/src/bin/nomo-desktop/tray/windows_balloon.rs`, one `pub fn show` carrying
+  `#[expect(unsafe_code, reason = ..)]`, whose one block calls `Shell_NotifyIconW(NIM_MODIFY)` to put the
+  first-launch balloon on the tray icon. The shell only reads a whole `NOTIFYICONDATAW` on our stack; tray-icon
+  makes the icon with the same call and exposes no balloon. `supply_chain.rs` pins each place's block count.
+  Nowhere else, ever.
 - **No clever macros, trait gymnastics or generic layers with one user.** Boring and obvious wins.
 
 ## 5. Tests

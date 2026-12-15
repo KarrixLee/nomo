@@ -22,10 +22,20 @@ bun tools/pressure/run.ts         # the pressure test (tools/pressure/README.md)
 
 **Which run decides what:**
 
-- **CI runs the whole suite on every push and pull request,** on macOS arm64, macOS x86_64 and Linux x86_64
-  (`ci.yml` `spec-gate`), in parallel through `bun tools/spec-run.ts -j 4`. The sequential run,
+- **CI runs the whole suite on every pull request and manual run (`gh workflow run ci.yml --ref <branch>`),**
+  on macOS arm64, macOS x86_64 and Linux x86_64 (`ci.yml` `spec-gate`), in parallel through `bun tools/spec-run.ts -j 4`. The sequential run,
   `bun test spec/`, runs once when a commit message says `[spec-gate]`: on the release's `[release-build]`
   commit, and to chase a suspected flake (or use the `spec-pick` workflow to repeat one case).
+- **Windows (NOM-320)** runs the suite under Git Bash on four `windows-latest` machines (`ci.yml`
+  `spec-windows`), only on a commit marked `[spec-gate]` or `[release-build]`; to check a Windows-only change
+  sooner, run the files it touches with `spec-pick` and `-f platform=windows-latest`. The harness starts the engine
+  directly there (`bin/nomo-windows-x86_64.exe`: run.sh picks no Windows binary yet; Claude Code's
+  exec-form hooks reach it as `bin/nomo-hook.exe`, NOM-333, which `tools/dev-bin.sh` places) and has no `spec-sandbox`
+  process: each process is the test runner's own child, so `parentArgv`, `parents`, stand-in command lines,
+  `keepStdinOpen`, `stdout: "closed"`, `sb.tty` and `sb.pty` throw. A case that cannot run there is listed in
+  `spec/windows-skip.txt` by id with its reason; on Windows any other skip fails the run, and
+  `NOMO_SPEC_WINDOWS_ALL=1` runs the listed cases too (to find entries that no longer apply).
+  `spec/harness/windows-skip.test.ts` checks the list everywhere: real ids, each once, each with a reason.
 - `bun tools/spec-run.ts` is the fast check while you iterate (same files, split by measured duration).
   `--record` after a passing run rewrites `spec/spec-durations.json`; a new file without a timing weighs
   the median.
@@ -223,7 +233,10 @@ grandchild holding them never delays `done`).
 ### Test switches
 
 Plan §6.3; each one's default and exactly what it touches are in `engine/src/base/seams.rs` (the one place
-they are defined, also listed in the main README):
+they are defined, also listed in the main README). The engine honours every `NOMO_TEST_*` and `NOMO_*_TEST_*`
+switch, and the older names in `UNNAMED_SEAMS` (engine/src/base/paths.rs: `NOMO_POLL_MS`, `NOMO_SKIP_WATCHDOG`,
+`NOMO_OUTBOX`, `NOMO_WORKER_URL`…), in a developer's build only (`tools/dev-bin.sh`); a release engine reads
+them as unset (NOM-388, NOM-389):
 
 | Switch | Use it for |
 | -- | -- |
@@ -236,14 +249,15 @@ they are defined, also listed in the main README):
 | `NOMO_TEST_NUMBERED_PROMPT=1` | the installer's numbered fallback prompt (BS-AG-72) |
 | `NOMO_APPROVE_HOLD_DEADLINE_MS`, `NOMO_APPROVE_ENTRY_CAP_MS` | an Antigravity / Devin approval hold that ends unanswered (BS-AG-204, -268) |
 | `NOMO_TEST_WATCHDOG_CHECK_LOG=<file>` | count the OpenCode bridge's full helper checks (BS-AG-323, -368) |
-| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` | the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's `bin/nomo-<platform>` (or the run.sh fallback). Unit tests point it at a fake bridge; a case may point it at nothing (BS-AG-322) or a stand-in (BS-AG-708) |
+| `NOMO_TEST_OPENCODE_BRIDGE=<bin>` (absolute only) | the OpenCode plugin starts `<bin> opencode-bridge` instead of its root's `bin/nomo-<platform>` (or the run.sh fallback). Unit tests point it at a fake bridge; a case may point it at nothing (BS-AG-322) or a stand-in (BS-AG-708) |
 | `NOMO_TEST_HOSTNAME=<name>` | the machine-name fallback (BS-AG-329) |
 | `NOMO_TEST_WRITE_GATE=<file>` | a hook waits between helper-confirm and its frame write while `<file>` exists (BS-TR-10) |
 | `NOMO_TEST_COURIER_GATES=<dir>` | force an interleaving: the courier pauses while `<dir>/plan` exists (a scan before it plans; in Rust a doorbell scan, before its one-step listing and plan) and while `<dir>/lock` exists (before a session-lock attempt), and the helper loop pauses while `<dir>/sweep` exists (right before the sweep), each with `<dir>/<point>.waiting` on disk meanwhile, removed once the step has run (BS-TR-402, BS-TR-403) |
 | `NOMO_TEST_ACTIVITY_GATES=<dir>` | hold a helper's activity cycle in flight: the cycle pauses at its start, on its blocking thread, while `<dir>/cycle` exists, with `<dir>/cycle.waiting` on disk until the cycle is over (at most 10 s; BS-WDB-423) |
 | `NOMO_TEST_LOCALTIME=<file>`, `NOMO_TEST_TIMEZONE_FILE=<file>` | stand in for `/etc/localtime` and `/etc/timezone` when the activity zone is read with `TZ` unset (BS-AD-420). Remove `TZ` (`TZ: undefined`) for them to matter |
 | `NOMO_TEST_LAN_GATES=<dir>` | hold a LAN frame-store pass in flight: the pass pauses after listing `sessions/` (before any record is judged against the pairing) while `<dir>/pass` exists, with `<dir>/pass.waiting` on disk until the pass is over (BS-TR-501) |
-| `NOMO_CURSOR_INSTALL_TEST_GATE=<dir>` | the Cursor installer (`plugin/scripts/cursor-install.mjs`) waits in EVERY attempt's gap (temp file written, before the re-read): attempt n writes `<dir>/attempt-<n>` and blocks until `<dir>/go-<n>` exists (at most 10 s). BS-AG-153 rewrites hooks.json in all five gaps, so the "kept changing" refusal is reached on purpose |
+| `NOMO_CURSOR_INSTALL_TEST_GATE=<dir>` | the Cursor installer (`nomo setup cursor-install`, engine/src/setup/cursor.rs) waits in EVERY attempt's gap (temp file written, before the re-read): attempt n writes `<dir>/attempt-<n>` and blocks until a byte arrives in the FIFO `<dir>/go-<n>` (the test's `installerGate`, never EOF alone: NOM-387). A developer's build only (`DEV_BUILD`; a release ignores it), as is `NOMO_DEVIN_INSTALL_TEST_GATE`. BS-AG-153 rewrites hooks.json in all five gaps, so the "kept changing" refusal is reached on purpose |
+| `NOMO_TEST_LAN_ANY_EXE=1` | Windows: the helper opens its LAN socket from any path, not only as the installed engine (`%LOCALAPPDATA%\Programs\Nomo\nomo.exe`). Every Windows sandbox sets it (`windowsEnv`), since the suite's helpers run from the checkout |
 | `NOMO_TEST_UID=<uid>` | the state-dir owner checks compare against `<uid>`, standing for a state dir another user owns: the outbox's (BS-TR-66, BS-TR-67) and, in the Rust engine, the whole-folder guard that keeps every entry out of it (plan D93, BS-NEW-124) |
 | `NOMO_TEST_NOW_MS` | a process clock that starts elsewhere (prefer back-dated fixture files) |
 | `NOMO_DEV_UPKEEP=1` | a developer's engine build keeps the hook shim current, as a release build does (BS-NEW-100…107) |
@@ -334,6 +348,8 @@ Two kinds of wait, never mixed up:
 - `expectJson(actual, expected)`: same values AND the same key order at every level. Use it for blobs,
   envelopes, records and frames, where order is part of the contract.
 - `expectRecentMs(ts, t0)`: an epoch-ms stamp taken during the case. Never compare clocks for equality.
+- `expectPacedByRetryAt(slowTries, lastFastTry?)`: a done debt's slow `pending-done` tries never go before the
+  `retryAt` the try before them armed, checked on the helper's own clock with no slack.
 - **A latency bound measures only what the row promises.** macOS assesses a freshly written executable on its
   first exec (0.4-0.9 s on a busy Mac, more in Low Power Mode; ~20 ms after that): exec a script the case just
   wrote (a plugin copy, a stub) once off the clock before timing it (see `wrapperWith` in

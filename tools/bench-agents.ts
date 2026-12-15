@@ -10,7 +10,9 @@
 // for Claude (PreToolUse), Codex (PreToolUse), Cursor (postToolUse, the installer's line), Devin (the native
 // plugin's PostToolUse line) and Antigravity (the wrapper hooks.json runs; it answers `{}` and detaches the
 // engine, so its number is the wrapper's own). Each sample is one `/bin/sh -c <line>` with the event on
-// stdin, wall time to exit; shapes interleaved, outbox emptied between samples.
+// stdin, wall time to exit; shapes interleaved, outbox emptied between samples. A hook in Claude Code's exec
+// form (`command` + `args`, plugin/hooks/hooks.json since NOM-333) is spawned as Claude Code spawns it: its
+// argv with ${CLAUDE_PLUGIN_ROOT} substituted as plain text, no shell.
 //
 //   bun tools/bench-agents.ts --bin <release nomo binary> [--runs 40]
 //
@@ -50,6 +52,9 @@ function tree(name: string) {
   const bin = join(plugin, "bin", process.platform === "darwin" ? "nomo-darwin" : `nomo-linux-${process.arch === "arm64" ? "aarch64" : "x86_64"}`);
   copyFileSync(BIN!, bin);
   chmodSync(bin, 0o755);
+  // Claude Code's launcher (NOM-333), as the release workflow ships it.
+  copyFileSync(join(REPO, "engine", "nomo-hook.sh"), join(plugin, "bin", "nomo-hook"));
+  chmodSync(join(plugin, "bin", "nomo-hook"), 0o755);
   const cc = join(home, ".config", "cc-status");
   mkdirSync(join(cc, "sessions"), { recursive: true, mode: 0o700 });
   writeFileSync(join(cc, "config.json"), JSON.stringify({ url: `http://127.0.0.1:${server.port}`, pairingId: randomBytes(16).toString("hex"), pcSecret: "s".repeat(32), e2eKeyB64: randomBytes(32).toString("base64url"), machineName: "bench" }), { mode: 0o600 });
@@ -67,7 +72,15 @@ function tree(name: string) {
 }
 type Tree = ReturnType<typeof tree>;
 
-const manifest = (text: string, event: string) => (JSON.parse(text) as { hooks: Record<string, { hooks: { command: string }[] }[]> }).hooks[event]![0]!.hooks[0]!.command;
+/** A hook as a launch: a shell line (shell form), or the argv of exec form with the root still a placeholder. */
+type Launch = string | string[];
+const manifest = (text: string, event: string): Launch => {
+  const h = (JSON.parse(text) as { hooks: Record<string, { hooks: { command: string; args?: string[] }[] }[]> }).hooks[event]![0]!.hooks[0]!;
+  return h.args ? [h.command, ...h.args] : h.command;
+};
+/** The argv Bun spawns for a launch: exec form with the root substituted, else `/bin/sh -c <line>`. */
+const argv = (launch: Launch, root: string): string[] =>
+  typeof launch === "string" ? ["/bin/sh", "-c", launch] : launch.map((a) => a.replaceAll("${CLAUDE_PLUGIN_ROOT}", root));
 const devinHooks = (text: string) => (JSON.parse(text) as Record<string, { hooks: { command: string }[] }[]>).PostToolUse![0]!.hooks[0]!.command;
 const PICK = "if [ -d /System/Library/CoreServices ]; then NOMOB=nomo-darwin; else read -r NOMOB </proc/sys/kernel/arch; NOMOB=nomo-linux-$NOMOB; fi 2>/dev/null; ";
 const lines = {
@@ -103,7 +116,7 @@ const events = {
   antigravity: (_t: Tree) => ({ conversationId: "c0ffee00-0000-4000-8000-000000000001", workspacePaths: ["/w/proj"] }),
 };
 type Agent = keyof typeof events;
-function command(agent: Agent, shape: Shape): { cmd: string; t: ReturnType<typeof tree> } {
+function command(agent: Agent, shape: Shape): { cmd: Launch; t: ReturnType<typeof tree> } {
   const t = rust;
   const which = shape;
   if (agent === "antigravity") return { cmd: `'${t.plugin}/scripts/${which === "old" ? "antigravity-hook-old.sh" : "antigravity-hook.sh"}' PostToolUse`, t };
@@ -116,7 +129,7 @@ async function once(agent: Agent, shape: Shape): Promise<number> {
   const env = { HOME: t.home, NOMO_CC_DIR: t.cc, PATH: process.env.PATH!, CLAUDE_PLUGIN_ROOT: t.plugin, PLUGIN_ROOT: t.plugin, DEVIN_PLUGIN_ROOT: t.repo, DEVIN_PROJECT_DIR: "/tmp/proj/api", TMPDIR: tmpdir() };
   const startedAt = Date.now() - 1;
   const t0 = performance.now();
-  const p = Bun.spawn(["/bin/sh", "-c", cmd], { env, stdin: new Blob([JSON.stringify(events[agent](t))]), stdout: "ignore", stderr: "ignore" });
+  const p = Bun.spawn(argv(cmd, t.plugin), { env, stdin: new Blob([JSON.stringify(events[agent](t))]), stdout: "ignore", stderr: "ignore" });
   await p.exited;
   const ms = performance.now() - t0;
   // Honest numbers only: a hook that exited early would look fast. Claude and Codex queue one frame per
@@ -150,7 +163,7 @@ for (const a of agents) for (const s of shapes) {
   if (start) {
     const { cmd, t } = command(a, s);
     const env = { HOME: t.home, NOMO_CC_DIR: t.cc, PATH: process.env.PATH!, CLAUDE_PLUGIN_ROOT: t.plugin, PLUGIN_ROOT: t.plugin, DEVIN_PLUGIN_ROOT: t.repo, DEVIN_PROJECT_DIR: "/tmp/proj/api", TMPDIR: tmpdir() };
-    await Bun.spawn(["/bin/sh", "-c", cmd], { env, stdin: new Blob([JSON.stringify(start(t))]), stdout: "ignore", stderr: "ignore" }).exited;
+    await Bun.spawn(argv(cmd, t.plugin), { env, stdin: new Blob([JSON.stringify(start(t))]), stdout: "ignore", stderr: "ignore" }).exited;
     rmSync(join(t.cc, "outbox"), { recursive: true, force: true });
   }
 }

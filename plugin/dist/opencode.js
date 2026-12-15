@@ -250,7 +250,7 @@ async function runOcApproval(request, o) {
 // src/opencode/bridge.ts
 import { spawn } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 var PROTO = 1;
 var LINE_MAX = 1024 * 1024;
@@ -258,6 +258,8 @@ var REVIVE_FIRST_MS = 1000;
 var REVIVE_MAX_MS = 60000;
 var REQUEST_TIMEOUT_MS = 15000;
 function engineName() {
+  if (process.platform === "win32")
+    return "nomo-windows-x86_64.exe";
   if (existsSync("/System/Library/CoreServices"))
     return "nomo-darwin";
   try {
@@ -267,15 +269,22 @@ function engineName() {
     return;
   }
 }
+function seamBridge(raw, windows = process.platform === "win32") {
+  if (!raw)
+    return false;
+  return windows ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(raw) : raw.startsWith("/");
+}
 function bridgeArgv() {
   const forced = process.env.NOMO_TEST_OPENCODE_BRIDGE;
-  if (forced)
+  if (seamBridge(forced))
     return [forced, "opencode-bridge"];
   const dist = dirname(fileURLToPath(import.meta.url));
   const root = join(dist, "..");
   const name = engineName();
   if (name) {
     const bin = join(root, "bin", name);
+    if (process.platform === "win32")
+      return [windowsEngine(bin), "opencode-bridge"];
     try {
       accessSync(bin, constants.X_OK);
       if (statSync(bin).isFile())
@@ -283,6 +292,41 @@ function bridgeArgv() {
     } catch {}
   }
   return [join(root, "scripts", "run.sh"), join(dist, "opencode-bridge.mjs")];
+}
+function windowsEngine(bin) {
+  const local = process.env.LOCALAPPDATA;
+  if (local && isAbsolute(local)) {
+    const dir = join(local, "Programs", "Nomo");
+    const installed = join(dir, "nomo.exe");
+    let stamp;
+    try {
+      stamp = readFileSync(join(dir, "build-stamp"), "utf8");
+    } catch {}
+    if (existsSync(installed) && installedIsCurrent(stamp, PLUGIN_VERSION))
+      return installed;
+  }
+  return bin;
+}
+function versionCore(v) {
+  const core = v.trim().split("+")[0].split("-")[0];
+  if (!core)
+    return;
+  const parts = core.split(".");
+  return parts.every((p) => /^\d+$/.test(p)) ? parts.map(Number) : undefined;
+}
+function installedIsCurrent(stamp, mine) {
+  const installed = stamp === undefined ? undefined : versionCore(stamp.trim().split(" ")[0] ?? "");
+  if (!installed)
+    return false;
+  const own = versionCore(mine);
+  if (!own)
+    return true;
+  for (let i = 0;i < Math.max(installed.length, own.length); i++) {
+    const a = installed[i] ?? 0, b = own[i] ?? 0;
+    if (a !== b)
+      return a > b;
+  }
+  return true;
 }
 
 class BridgeProcess {
@@ -309,7 +353,7 @@ class BridgeProcess {
     this.helloTimedOut = false;
     try {
       const [cmd, ...args] = bridgeArgv();
-      const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "ignore"] });
+      const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       this.child = child;
       this.alive = true;
       child.on("error", () => this.died(child));
@@ -554,7 +598,7 @@ async function connect(hello) {
     return null;
   }
 }
-var PLUGIN_VERSION = "2.5.6";
+var PLUGIN_VERSION = "2.5.8";
 
 // src/opencode/remote.ts
 var ocMessageId = (mid) => `msg_nomo_${mid}`;

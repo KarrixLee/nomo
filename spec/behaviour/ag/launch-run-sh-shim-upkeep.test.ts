@@ -3,8 +3,8 @@
 import { expect } from "bun:test";
 import { copyFileSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
-import { PLUGIN, spec } from "../../harness";
-import { HOOK_SHIM, ran, SHIM_REV, standinRoot } from "./launch-kit";
+import { claudeHookArgv, spec } from "../../harness";
+import { HOOK_SHIM, launcherOnly, ran, SHIM_REV, standinRoot } from "./launch-kit";
 
 const CLAUDE = "~/.claude/plugins/cache/nomo/nomo-cc";
 const CODEX = "~/.codex/plugins/cache/nomo/nomo";
@@ -108,12 +108,12 @@ spec("BS-AG-18", "under NOMO_CC_DIR run.sh writes the shim there, so a manifest'
   expect(sb.file(join(cc, "hook-shim.stamp")).text).toBe(`${SHIM_REV} ${root}\n`);
   expect(sb.file("~/.config/cc-status/hook-shim.sh").exists).toBe(false);
 
-  // The Claude manifest's command with a root that has since been deleted: its shim fallback looks only
-  // at $HOME/.config/cc-status, so nothing runs (even though the cache holds a complete version).
-  const manifest = JSON.parse(sb.file(join(PLUGIN, "hooks", "hooks.json")).text);
-  const cmd: string = manifest.hooks.UserPromptSubmit[0].hooks[0].command;
+  // Claude Code's hook (exec form, NOM-333) in a root whose engine and run.sh have since been deleted: the
+  // launcher's shim fallback looks only at $HOME/.config/cc-status, so nothing runs (even though the cache
+  // holds a complete version).
+  const emptied = launcherOnly(sb, join(sb.root, "deleted", "2.5.3"));
   const before = ran(sb).length;
-  const r = await sb.exec(["/bin/sh", "-c", cmd], { env: { NOMO_CC_DIR: cc, CLAUDE_PLUGIN_ROOT: join(sb.root, "deleted", "2.5.3") }, stdin: "{}" });
+  const r = await sb.exec(claudeHookArgv("UserPromptSubmit", emptied), { env: { NOMO_CC_DIR: cc, CLAUDE_PLUGIN_ROOT: emptied }, stdin: "{}" });
   expect([r.exitCode, r.stdout, r.stderr]).toEqual([0, "", ""]);
   expect(ran(sb)).toHaveLength(before);
 });

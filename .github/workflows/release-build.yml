@@ -1,5 +1,6 @@
 # The release BUILD (RELEASE.md "Engine binaries"; review F2, NOM-231): every cargo run of a release, and
-# nothing else. Called only by release.yml (workflow_call: it cannot be started on its own).
+# nothing else. Called by release.yml, and dry by ci.yml on `[spec-gate]` commits (workflow_call: it cannot be
+# started on its own).
 #
 # THIS FILE MUST NEVER SEE A SECRET. Every dependency build script and proc-macro (ring and libsqlite3-sys
 # compile C, serde_derive, thiserror-impl, ...) runs here, so: no `secrets.*`, no `environment:`, a
@@ -11,10 +12,20 @@
 name: release-build
 on:
   workflow_call:
+    inputs:
+      # NOM-341: run the sign job's Mac app steps here with ad-hoc signatures (ci.yml's dry run). release.yml passes
+      # false: its sign job signs the real app, and hdiutil need not run twice.
+      app-dry-run:
+        type: boolean
+        default: true
 permissions:
   contents: read
 env:
   CARGO_TERM_COLOR: never
+  # NOM-368: every release must carry the owner's self-update key. `required` is the only value: the `warn` mode
+  # (a release before the key existed) is gone since the key landed in 2.5.8. See the windows job's `update keys`
+  # step and RELEASE.md "Self-update keys".
+  NOMO_UPDATE_KEYS: required
 
 jobs:
   # Static musl files with cargo-zigbuild, each on its own architecture so the result can be run and
@@ -63,6 +74,8 @@ jobs:
           want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
           test "$("$f" --version)" = "$want"
           if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
+          # NOM-340: bunx nomo-ai and the old installer paths run `<engine> setup`; without it they would run nothing.
+          "$f" --entries | grep -qx setup || { echo "$f --entries does not list setup" >&2; exit 1; }
           (cd out && sha256sum nomo-linux-${{ matrix.arch }} >nomo-linux-${{ matrix.arch }}.sha256 && cat nomo-linux-${{ matrix.arch }}.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -70,8 +83,229 @@ jobs:
           path: out/
           if-no-files-found: error
 
+  # Windows x86_64 (NOM-320), on the runner's own MSVC host, through engine/build-release.sh like the others
+  # (builder paths remapped in their C:\ spelling, the C runtime linked in so no Visual C++ Redistributable is
+  # needed). UNSIGNED: Authenticode signing is NOM-324 and happens after this file, in release.yml (see the
+  # TODO(NOM-324) there), never in this secret-free workflow.
+  windows:
+    runs-on: windows-latest
+    env:
+      # A cargo home whose path is all 8.3 names, so cl.exe's /d1trimfile (engine/build-release.sh) trims
+      # aws-lc's __FILE__ paths in the long and the short (C:\Users\RUNNER~1\...) spelling alike.
+      CARGO_HOME: 'D:\cargo'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The same bytes as every other build and as ci.yml tests: no CRLF conversion in the checkout (NOM-369;
+      # .gitattributes says so too). Without it, the exe was built from CRLF sources and stamped from them.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # llvm-tools: llvm-readobj, which tools/check-windows-imports.sh reads the import table with.
+      - run: rustup show active-toolchain && rustup target add x86_64-pc-windows-msvc && rustup component add llvm-tools
+      - name: build
+        run: |
+          env -u NOMO_DEV_BUILD engine/build-release.sh --locked --target x86_64-pc-windows-msvc
+          mkdir -p out out-desktop && cp engine/target/x86_64-pc-windows-msvc/release/nomo.exe out/nomo-windows-x86_64.exe
+          # Nomo Desktop (NOM-338) for Windows: the npx bootstrap downloads it beside the engine and `nomo setup`
+          # installs both (NOM-331). Built by the same cargo run (both are [[bin]] targets of engine/).
+          cp engine/target/x86_64-pc-windows-msvc/release/nomo-desktop.exe out-desktop/nomo-desktop-windows-x86_64.exe
+      - name: check
+        # Bounds the nomo-desktop --dev-build call below: a desktop without the flag starts its event loop and
+        # never exits, so the timeout is what fails it (NOM-388). The rest of the step takes seconds.
+        timeout-minutes: 5
+        run: |
+          f=out/nomo-windows-x86_64.exe
+          tools/check-release-binary.sh "$f"
+          want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
+          test "$("$f" --version)" = "$want"
+          if "$f" --dev-build; then echo "a developer's build" >&2; exit 1; fi
+          "$f" --entries | tr -d '\r' | grep -qx setup || { echo "$f --entries does not list setup (NOM-340)" >&2; exit 1; }
+          # Nomo Desktop too (NOM-388): exactly 1, so a file that cannot run fails; one without the flag would hang
+          # in its event loop, which the step's timeout-minutes fails.
+          d=out-desktop/nomo-desktop-windows-x86_64.exe; rc=0; "$d" --dev-build || rc=$?
+          test "$rc" = 1 || { echo "$d --dev-build exited $rc, not 1 (a release)" >&2; exit 1; }
+          # NOM-369: built from the LF source tree CI tests (tools/check-shipped-binaries.sh checks it again on main).
+          stamp=$("$f" --build-stamp | tr -d '\r'); source=$(perl tools/source-stamp.pl engine)
+          test "$stamp" = "$source" || { echo "$f was built from source stamped '$stamp', the checked-out engine/ stamps '$source'" >&2; exit 1; }
+          # No Visual C++ runtime DLL to find on the user's machine (crt-static).
+          if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$f"; then echo "$f needs the Visual C++ runtime" >&2; exit 1; fi
+          # Every hook starts this file: the DLLs it imports are an exact allowlist, read from its import table.
+          tools/check-windows-imports.sh "$f"
+          (cd out && sha256sum nomo-windows-x86_64.exe >nomo-windows-x86_64.exe.sha256 && cat nomo-windows-x86_64.exe.sha256)
+          d=out-desktop/nomo-desktop-windows-x86_64.exe
+          tools/check-release-binary.sh "$d"
+          if LC_ALL=C grep -a -i -q -E 'vcruntime[0-9]+\.dll|msvcp[0-9]+\.dll' "$d"; then echo "$d needs the Visual C++ runtime" >&2; exit 1; fi
+          tools/check-windows-imports.sh --desktop "$d"
+          # NOM-341: the app icon (engine/build.rs links it in), for Explorer, the Start menu and Task Manager.
+          readobj="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-readobj"
+          # Each dump read once into a variable, then searched: `readobj | grep -q` could fail under pipefail when
+          # grep exits at its first match and readobj gets a broken pipe.
+          res_d=$("$readobj" --coff-resources "$d")
+          res_f=$("$readobj" --coff-resources "$f")
+          grep -q GROUP_ICON <<<"$res_d" || { echo "$d has no icon resource (engine/build.rs)" >&2; exit 1; }
+          # The AV audit (2026-12-12): both carry a version resource (publisher, product, description), and the engine
+          # its asInvoker manifest (engine/build.rs link_resources; tests/supply_chain.rs reads them back byte for byte).
+          grep -q 'VERSIONINFO (ID 16)' <<<"$res_d" || { echo "$d has no version resource (engine/build.rs)" >&2; exit 1; }
+          grep -q 'VERSIONINFO (ID 16)' <<<"$res_f" || { echo "$f has no version resource (engine/build.rs)" >&2; exit 1; }
+          grep -q 'MANIFEST (ID 24)' <<<"$res_f" || { echo "$f has no manifest (engine/build.rs)" >&2; exit 1; }
+          (cd out-desktop && sha256sum nomo-desktop-windows-x86_64.exe >nomo-desktop-windows-x86_64.exe.sha256 && cat nomo-desktop-windows-x86_64.exe.sha256)
+      # NOM-371: Nomo Desktop links no AWS-LC. Its update schedule only spawns `nomo update`; when it called the
+      # on-curve key check, AWS-LC's whole key parser came along (+662 KB). AWS-LC is linked statically, so the
+      # import table cannot show it. Two checks: the link map engine/build.rs asks link.exe for (every symbol it
+      # kept; AWS-LC's all carry the `aws_lc_<major>_<minor>_<patch>_` prefix, while Rust code merely instantiated
+      # in the aws-lc-rs crate is named `...9aws_lc_rs` and does not count), and AWS-LC's own strings in the exe
+      # ("AWS-LC KEM method", the version text; no other code in the companion says "AWS-LC"). A missing map
+      # fails too: the check never passes by not looking. The size budget (size-budget job) is the backstop.
+      - name: desktop links no AWS-LC
+        id: desktop-no-aws-lc
+        run: |
+          d=out-desktop/nomo-desktop-windows-x86_64.exe
+          map=engine/target/x86_64-pc-windows-msvc/release/nomo-desktop.map
+          test -s "$d" || { echo "$d is missing or empty" >&2; exit 1; }
+          test -s "$map" || { echo "$map is missing or empty (engine/build.rs asks link.exe for it)" >&2; exit 1; }
+          status=0
+          # `|| true`: no match is grep's exit 1, which the job's pipefail would turn into a silent failure.
+          linked=$({ LC_ALL=C grep -a -o -E 'aws_lc_[0-9]+_[0-9]+_[0-9]+_[A-Za-z0-9_]+' "$map" || true; } | sort -u)
+          if [ -n "$linked" ]; then
+            first=$(printf '%s\n' "$linked" | sed -n '1,5p' | tr '\n' ' ')
+            echo "::error title=AWS-LC in Nomo Desktop::$map lists $(printf '%s\n' "$linked" | wc -l | tr -d ' ') AWS-LC symbols (first: $first): something nomo-desktop calls reaches aws-lc-rs (update_manifest, self_update::Source, wire/relay?). Only nomo.exe verifies and downloads (NOM-371)."
+            status=1
+          else
+            echo "$map: no aws_lc_<version>_ symbol"
+          fi
+          if LC_ALL=C grep -a -q 'AWS-LC' "$d"; then
+            echo "::error title=AWS-LC in Nomo Desktop::$d contains AWS-LC strings (NOM-371)."
+            status=1
+          else
+            echo "$d: no AWS-LC string"
+          fi
+          exit "$status"
+      # NOM-368: does this build carry the owner's self-update key? Only `configured` with NOMO_UPDATE_KEYS
+      # `required` (top of this file) passes. `placeholder` (the all-zero key came back, say through a merge: installed
+      # copies would never update again) fails, and so does `invalid` (a main key that is not a P-256 point: a
+      # mistyped paste). The engine prints a word, not an exit code (an engine without the flag exits 0 in silence).
+      # test/release-flow.test.ts runs this step against stand-in engines.
+      - name: update keys
+        id: update-keys
+        run: |
+          f=out/nomo-windows-x86_64.exe
+          keys=$("$f" --update-keys | tr -d '\r') || keys="(exit $?) $keys"
+          case "$keys:$NOMO_UPDATE_KEYS" in
+            configured:required) echo "update keys: the owner's key is built in" ;;
+            placeholder:required)
+              echo "::error title=Placeholder update key::$f has the all-zero placeholder key: the owner's main key must stay in engine/src/desktop/update_keys.rs (RELEASE.md, Self-update keys)"
+              exit 1 ;;
+            *)
+              echo "::error title=Update keys check::$f --update-keys said '$keys', NOMO_UPDATE_KEYS is '$NOMO_UPDATE_KEYS' (want configured, and required; invalid means the main key is not a P-256 point)"
+              exit 1 ;;
+          esac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-windows-x86_64.exe
+          path: out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-desktop-windows-x86_64.exe
+          path: out-desktop/
+          if-no-files-found: error
+      # NOM-341: Nomo Desktop's per-user installer (Inno Setup, preinstalled on the runner), wrapping the two files
+      # above; the engine inside does the install. Unsigned until NOM-324. OPTIONAL: it runs after the core files are
+      # uploaded and can never fail this job (continue-on-error, 10 minutes each), so an Inno Setup or runner problem
+      # never holds back the engines, the plugin or the Mac files; the release then ships without it, with a warning.
+      # Not committed to plugin/bin (the plugin and the npm package never need it): release.yml checks and attests it
+      # and leaves it in the run's artifacts for the download page (RELEASE.md, "Windows installer").
+      - name: installer
+        id: installer
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          tools/build-windows-installer.sh out/nomo-windows-x86_64.exe out-desktop/nomo-desktop-windows-x86_64.exe out-setup
+          (cd out-setup && sha256sum Nomo-Setup-*.exe >nomo-desktop-setup-windows-x86_64.sha256 && cat nomo-desktop-setup-windows-x86_64.sha256)
+      # The installer on this runner, silent: /DIR elsewhere refused, then install over the last release's files
+      # (plugin/bin, an upgrade in place over a running Nomo Desktop), install again, uninstall; files, the running
+      # build, no plugin copy (the engine carries it, NOM-378), Run value, Start-menu shortcut and Settings > Apps
+      # entry checked each time (tools/test-windows-installer.sh). The runner's account is an administrator with UAC on, which `nomo setup`
+      # refuses without the override; a user's Setup never elevates.
+      - name: installer test
+        id: installer-test
+        if: ${{ steps.installer.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          NOMO_ALLOW_ELEVATED: '1'
+        run: |
+          older=
+          if [ -f plugin/bin/nomo-windows-x86_64.exe ] && [ -f plugin/bin/nomo-desktop-windows-x86_64.exe ]; then older=plugin/bin; fi
+          tools/test-windows-installer.sh out-setup/Nomo-Setup-*.exe out/nomo-windows-x86_64.exe $older
+      # Uploaded only when it passed its test: an installer that failed is never offered for the download page.
+      - if: ${{ steps.installer-test.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-desktop-setup-windows-x86_64
+          path: out-setup/
+          if-no-files-found: error
+      - name: no installer
+        if: ${{ steps.installer-test.outcome != 'success' }}
+        env:
+          BUILT: ${{ steps.installer.outcome }}
+          TESTED: ${{ steps.installer-test.outcome }}
+        run: |
+          msg="The Windows installer was not made (build: $BUILT, test: $TESTED): this run's core files are fine and ship without it. See the installer steps above, then run the workflow again for the installer."
+          echo "::warning title=No Windows installer::$msg"
+          printf '> [!WARNING]\n> %s\n' "$msg" >>"$GITHUB_STEP_SUMMARY"
+
+  # The Windows size budget (NOM-320): the exe may be at most the Linux x86_64 file plus 1 MB (1048576 bytes).
+  # Both sizes go to the log and the run summary either way, and Nomo Desktop's beside them (NOM-339: the tray
+  # icon's cost, read against the last release's plugin/bin file). Nomo Desktop's own budget (NOM-371): 1 MiB.
+  # About 0.88 MB with the tray once the update schedule stopped linking AWS-LC and jiff (it had reached 1.70 MB), 0.94 MB
+# with the app icon (NOM-341, 48 KB). The Windows installer (NOM-341, optional): 6 MiB, a warning only; 4.9 MiB when
+# first built (both programs LZMA-compressed plus Inno Setup's own code), so a jump means something new went into it.
+  size-budget:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+      - run: |
+          (cd artifacts/nomo-linux-x86_64 && sha256sum -c nomo-linux-x86_64.sha256)
+          (cd artifacts/nomo-windows-x86_64.exe && sha256sum -c nomo-windows-x86_64.exe.sha256)
+          (cd artifacts/nomo-desktop-windows-x86_64.exe && sha256sum -c nomo-desktop-windows-x86_64.exe.sha256)
+          desktop=$(stat -c %s artifacts/nomo-desktop-windows-x86_64.exe/nomo-desktop-windows-x86_64.exe)
+          desktop_budget=1048576
+          echo "nomo-desktop-windows-x86_64.exe $desktop bytes; budget $desktop_budget bytes (1 MiB)" | tee -a "$GITHUB_STEP_SUMMARY"
+          linux=$(stat -c %s artifacts/nomo-linux-x86_64/nomo-linux-x86_64)
+          windows=$(stat -c %s artifacts/nomo-windows-x86_64.exe/nomo-windows-x86_64.exe)
+          budget=$((linux + 1048576))
+          line="nomo-windows-x86_64.exe $windows bytes; nomo-linux-x86_64 $linux bytes; budget $budget bytes (Linux + 1 MB); difference $((windows - linux)) bytes"
+          echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+          status=0
+          test "$windows" -le "$budget" || { echo "the Windows exe is over its size budget" >&2; status=1; }
+          test "$desktop" -le "$desktop_budget" || { echo "Nomo Desktop is over its size budget (NOM-371: what does it link that only nomo.exe needs?)" >&2; status=1; }
+          # The installer (NOM-341) is optional: measured when this run made it, and over its budget only a warning.
+          if [ ! -f artifacts/nomo-desktop-setup-windows-x86_64/nomo-desktop-setup-windows-x86_64.sha256 ]; then
+            echo "no Windows installer in this run (optional, NOM-341)" | tee -a "$GITHUB_STEP_SUMMARY"
+          elif ! (cd artifacts/nomo-desktop-setup-windows-x86_64 && sha256sum -c nomo-desktop-setup-windows-x86_64.sha256); then
+            echo "::warning title=Windows installer::its artifact does not match its .sha256 (release.yml will not attest it)"
+          else
+            setup_file=$(ls artifacts/nomo-desktop-setup-windows-x86_64/Nomo-Setup-*.exe)
+            setup=$(stat -c %s "$setup_file")
+            setup_budget=6291456
+            echo "$(basename "$setup_file") $setup bytes; budget $setup_budget bytes (6 MiB)" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$setup" -gt "$setup_budget" ]; then
+              echo "::warning title=Windows installer size::$(basename "$setup_file") is $setup bytes, over its $setup_budget-byte budget (NOM-341: what went into it besides the two programs?)"
+            fi
+          fi
+          exit "$status"
+
   # Both macOS architectures, unsigned, on one runner (tools/sign-macos.sh build). lipo and the signature
-  # happen in release.yml's sign job.
+  # happen in release.yml's sign job. Nomo.app (NOM-341) too: assembled here, unsigned, for the sign job;
+  # macos-app-dry-run below runs it through the sign job's own steps.
   macos:
     # Intel: on 2 Dec 2026 GitHub twice found no arm64 macOS runner for this job in 15 minutes ("capacity
     # constraints"); Intel runners were free. Both targets cross-compile on either host. The macOS 12 floor
@@ -84,22 +318,89 @@ jobs:
           persist-credentials: false
       - run: rustup show active-toolchain
       - name: build
-        run: env -u NOMO_DEV_BUILD tools/sign-macos.sh build out
+        run: |
+          env -u NOMO_DEV_BUILD tools/sign-macos.sh build out
+          tools/sign-macos.sh assemble out out/nomo-desktop-macos-unsigned.zip
       - name: check
+        # Bounds the nomo-desktop --dev-build call below: a desktop without the flag starts its event loop and
+        # never exits, so the timeout is what fails it (NOM-388). The rest of the step takes seconds.
+        timeout-minutes: 5
         run: |
           want=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json | head -n 1)
           test "$(lipo -archs out/nomo-darwin-arm64)" = arm64
           test "$(lipo -archs out/nomo-darwin-x86_64)" = x86_64
+          test "$(lipo -archs out/nomo-desktop-arm64)" = arm64
+          test "$(lipo -archs out/nomo-desktop-x86_64)" = x86_64
           # Run each file this host can run: x86_64 on Intel; both on arm64 (x86_64 under Rosetta).
           runnable=out/nomo-darwin-x86_64
           [ "$(uname -m)" = arm64 ] && runnable="out/nomo-darwin-arm64 $runnable"
           for f in $runnable; do
             test "$("$f" --version)" = "$want"
             if "$f" --dev-build; then echo "$f: a developer's build" >&2; exit 1; fi
+            "$f" --entries | grep -qx setup || { echo "$f --entries does not list setup (NOM-340)" >&2; exit 1; }
+            # NOM-368: the Mac app updates itself too, so its engine must carry the owner's key, as on Windows.
+            keys=$("$f" --update-keys)
+            test "$keys" = configured || { echo "$f --update-keys said '$keys', not configured: the owner's main key must be in engine/src/desktop/update_keys.rs (NOM-368, RELEASE.md Self-update keys)" >&2; exit 1; }
           done
-          (cd out && shasum -a 256 nomo-darwin-arm64 nomo-darwin-x86_64 >nomo-darwin-unsigned.sha256 && cat nomo-darwin-unsigned.sha256)
+          # Nomo Desktop too (NOM-388): exactly 1, so a file that cannot run fails; one without the flag would hang
+          # in its event loop, which the step's timeout-minutes fails.
+          for f in $(printf '%s\n' $runnable | sed 's/nomo-darwin/nomo-desktop/'); do
+            rc=0; "$f" --dev-build || rc=$?
+            test "$rc" = 1 || { echo "$f --dev-build exited $rc, not 1 (a release)" >&2; exit 1; }
+          done
+          # Every hook starts this file: it links no framework at all (AppKit cost 2.2 -> 3.45 ms a start,
+          # CoreFoundation 1.25 ms; NOM-244, NOM-338). The menu bar icon lives in nomo-desktop, never here.
+          # tests/startup_libraries.rs checks the debug build on every push; this checks the shipped files.
+          for f in out/nomo-darwin-arm64 out/nomo-darwin-x86_64; do
+            if otool -L "$f" | tail -n +2 | grep '\.framework/'; then echo "$f links a framework" >&2; exit 1; fi
+          done
+          (cd out && shasum -a 256 nomo-darwin-arm64 nomo-darwin-x86_64 nomo-desktop-macos-unsigned.zip >nomo-darwin-unsigned.sha256 && cat nomo-darwin-unsigned.sha256)
+      # The sign job's input: the two thin engines and the unsigned app, as the .sha256 lists them.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nomo-darwin-unsigned
-          path: out/
+          path: |
+            out/nomo-darwin-arm64
+            out/nomo-darwin-x86_64
+            out/nomo-desktop-macos-unsigned.zip
+            out/nomo-darwin-unsigned.sha256
           if-no-files-found: error
+
+  # The dmg window's committed layout files, regenerated from their source and compared (NOM-398): on the dry run
+  # only, never in a release (release.yml passes app-dry-run false), whose sign job takes the committed files.
+  dmg-layout:
+    if: ${{ inputs.app-dry-run }}
+    uses: ./.github/workflows/dmg-layout.yml
+
+  # The sign job's app steps with ad-hoc signatures (NOM-341), on the macos job's files and the committed dmg
+  # layout: the inner nomo, then the app (strict, deep verify), the zip, the dmg (made from a folder) and its
+  # signature. Only the Developer ID, notarisation and stapling are left for the real run. Sizes go to the run
+  # summary.
+  macos-app-dry-run:
+    needs: macos
+    if: ${{ inputs.app-dry-run }}
+    runs-on: macos-15-intel
+    # hdiutil can hang; sign-macos.sh bounds each call, this bounds the rest.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nomo-darwin-unsigned
+          path: unsigned
+      - name: Nomo.app, ad-hoc
+        run: |
+          (cd unsigned && shasum -a 256 -c nomo-darwin-unsigned.sha256)
+          tools/sign-macos.sh app unsigned/nomo-desktop-macos-unsigned.zip - installer/macos/dmg-layout out-adhoc --unsigned
+          for f in unsigned/nomo-desktop-macos-unsigned.zip out-adhoc/nomo-desktop-macos.zip out-adhoc/nomo-desktop-macos.dmg; do
+            echo "${f#*/} $(stat -f %z "$f") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      # To look at, never shipped: the dry run's ad-hoc app (open the zip's app, or the dmg) and its sums.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nomo-desktop-macos-adhoc
+          path: out-adhoc/
+          if-no-files-found: error
+          retention-days: 14

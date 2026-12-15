@@ -9,7 +9,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -403,8 +402,10 @@ enum Overwritten {
 /// the cap, `O_NONBLOCK` so a path swapped for a FIFO after the stat still cannot block the hook, re-check
 /// the opened file, then strict UTF-8 with no NUL.
 fn read_overwritten_text(path: &str) -> Overwritten {
-    let gone = |e: &std::io::Error| match e.raw_os_error() {
-        Some(libc::ENOENT | libc::ENOTDIR) => Overwritten::Absent,
+    // ENOENT and ENOTDIR are exactly the errors std calls `NotFound` and `NotADirectory` (on Windows, a
+    // missing file or folder), so the kind says it on every platform.
+    let gone = |e: &std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Overwritten::Absent,
         _ => Overwritten::Unread,
     };
     let meta = match std::fs::metadata(path) {
@@ -414,14 +415,11 @@ fn read_overwritten_text(path: &str) -> Overwritten {
     if !meta.is_file() || meta.len() > OVERWRITE_DIFF_MAX_BYTES {
         return Overwritten::Unread;
     }
-    let file = match std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(f) => f,
-        Err(e) => return gone(&e),
-    };
+    let file =
+        match crate::base::fsx::never_block(std::fs::OpenOptions::new().read(true)).open(path) {
+            Ok(f) => f,
+            Err(e) => return gone(&e),
+        };
     match file.metadata() {
         Ok(m) if m.is_file() && m.len() <= OVERWRITE_DIFF_MAX_BYTES => {}
         _ => return Overwritten::Unread,
@@ -698,7 +696,9 @@ pub fn fit_permission_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::json::{parse_object, to_js_json};
+    #[cfg(unix)]
+    use crate::base::json::parse_object;
+    use crate::base::json::to_js_json;
 
     fn hunks_json(old: &str, new: &str) -> String {
         let files = vec![DiffFile {
@@ -744,6 +744,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Windows: FIFOs and Unix paths, not built yet
     #[test]
     fn write_never_reads_a_fifo_and_creates_as_added() {
         let dir = crate::base::fsx::testdir::TestDir::new("diff-fifo");
@@ -784,6 +785,7 @@ mod tests {
     }
 
     /// `files` as TypeScript's `JSON.stringify(files)` writes them (nothing capped: the vectors' lines are short).
+    #[cfg(unix)]
     fn files_json(files: &[DiffFile]) -> String {
         let preview = preview_diff(files, usize::MAX);
         assert_eq!(preview.truncated, None, "a vector line was capped");
@@ -792,6 +794,7 @@ mod tests {
 
     /// `spec/vectors/ledger-hold-diff.json`: `parseV4APatch`, and `buildPermissionDiff` + the rendered V4A
     /// detail for `Edit` / `MultiEdit` / `Write` (a `Write`'s old file staged under a temp `<root>`).
+    #[cfg(unix)] // Windows: the vectors are written with Unix paths, not built yet
     #[test]
     fn ledger_hold_diff_vectors() {
         use crate::crypto::vectors::{expand, rows, str_at};

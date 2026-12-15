@@ -41,6 +41,12 @@ impl TraceFile {
         let _ = self.try_write(now, event, None);
     }
 
+    /// [`Self::write`], saying whether the line was written (a once-only note marks itself done only then).
+    #[must_use]
+    pub fn wrote<E: Serialize + ?Sized>(&self, now: UnixMillis, event: &E) -> bool {
+        self.try_write(now, event, None).is_some()
+    }
+
     /// [`Self::write`], then `agent` set LAST (`{ts, pid, ...event, agent}`): the OpenCode hold's sink tags
     /// every line it writes, and its tag is authoritative (an event's own `agent` keeps its slot, not its
     /// value), exactly like `ocTrace`.
@@ -80,7 +86,7 @@ impl TraceFile {
         let mut file = super::fsx::open_own_append(&self.path)?;
         let meta = file.metadata().ok()?;
         if meta.len() > TRACE_MAX_BYTES {
-            file.set_len(0).ok()?;
+            super::fsx::empty_appended(&file, &self.path).ok()?;
         }
         file.write_all(text.as_bytes()).ok()
     }
@@ -128,7 +134,28 @@ pub fn scrub_command_lines(path: &std::path::Path) {
     }
 }
 
+/// Every platform: Windows empties through a second handle (`fsx::empty_appended`, NOM-320).
 #[cfg(test)]
+mod emptying_tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    #[test]
+    fn an_oversized_trace_is_emptied_then_holds_only_the_new_line() {
+        let dir = TestDir::new("trace-empty");
+        let path = dir.path().join("session-trace.log");
+        let old = vec![b'x'; usize::try_from(TRACE_MAX_BYTES).unwrap() + 10];
+        std::fs::write(&path, old).unwrap();
+        TraceFile::new(path.clone()).write(UnixMillis(1), &serde_json::json!({ "event": "new" }));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("{\"ts\":1,"), "{text}");
+        assert_eq!(text.lines().count(), 1, "{text}");
+    }
+}
+
+#[cfg(test)]
+// Unix only for now: these tests assert Unix file modes and owners.
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;

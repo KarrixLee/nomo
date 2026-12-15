@@ -221,27 +221,7 @@ pub fn cursor_version(env: &impl crate::base::paths::EnvLookup) -> Option<String
         format!("{home}/Applications/Cursor.app"),
     ]
     .iter()
-    .find_map(|app| {
-        let plist = crate::base::fsx::read_limited(
-            Path::new(&format!("{app}/Contents/Info.plist")),
-            256 * 1024,
-        )
-        .ok()?;
-        let after = plist
-            .split("<key>CFBundleShortVersionString</key>")
-            .nth(1)?;
-        let value = after
-            .trim_start()
-            .strip_prefix("<string>")?
-            .split("</string>")
-            .next()?;
-        let ok = !value.is_empty()
-            && value.len() <= 32
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
-        ok.then(|| value.to_owned())
-    })
+    .find_map(|app| crate::base::version::bundle_version(Path::new(app)))
 }
 
 /// A file's size and modification time: the poll's change gate.
@@ -877,6 +857,7 @@ mod tests {
         assert_eq!(watch.poll(&[id("live")]), reading(&[], true));
     }
 
+    #[cfg(unix)] // Windows: the Cursor app's macOS/Linux install layout, not built yet
     #[test]
     fn the_version_comes_from_the_apps_plist() {
         let dir = TestDir::new("cq-ver");
@@ -911,12 +892,15 @@ mod tests {
         reason = "a manual check: the verdict is its output"
     )]
     fn real_cursor_database_has_not_drifted() {
-        let (Ok(db), Ok(ids)) = (std::env::var("NOMO_CQ_DB"), std::env::var("NOMO_CQ_IDS")) else {
+        let (Some(db), Some(ids)) = (
+            crate::base::paths::process_env("NOMO_CQ_DB"),
+            crate::base::paths::process_env("NOMO_CQ_IDS"),
+        ) else {
             return;
         };
         let live: Vec<SessionId> = ids.split(',').map(id).collect();
         let result = QuestionWatch::new(PathBuf::from(&db)).poll(&live);
-        let version = cursor_version(&|k: &str| std::env::var(k).ok());
+        let version = cursor_version(&crate::base::paths::process_env);
         eprintln!(
             "cursor {version:?}: {result:?}; probe {:?}",
             probe(Path::new(&db), &live)

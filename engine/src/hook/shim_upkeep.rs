@@ -17,9 +17,9 @@ use crate::base::paths::{EnvLookup, StatePaths};
 /// `NOMO_SHIM_REV` in `run.sh`: the revision of `scripts/hook-shim.sh` this plugin installs. A behaviour
 /// case pins the two equal (BS-NEW-100); bump both whenever `hook-shim.sh` changes. 7 since NOM-250 (the shim
 /// asks run.sh before it execs an unproven binary); 8 since D98 (only its own stamp, only a root whose run.sh
-/// it owns). 6 skipped 5: an unreleased dev build installed a rev-5
+/// it owns); 9 since NOM-337 (`usage` in its entry whitelist). 6 skipped 5: an unreleased dev build installed a rev-5
 /// shim on real machines, and a 5 would tie with it and never replace it (see `run.sh`).
-pub const SHIM_REV: u32 = 8;
+pub const SHIM_REV: u32 = 9;
 
 /// A stamp is one short line; anything longer is not ours and reads as junk.
 const STAMP_LIMIT: usize = 4096;
@@ -191,6 +191,7 @@ fn basename(path: &str) -> &str {
 /// execute bit (D98): never through a link (`lstat`), never another user's (one put there while the folder
 /// was open to them). Anything else reads as none: the install replaces it, and a skipped install removes it.
 /// An absent file is not ours either; removing it is a no-op.
+#[cfg(unix)]
 fn is_own_file(path: &Path, executable: bool) -> bool {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     std::fs::symlink_metadata(path).is_ok_and(|m| {
@@ -202,9 +203,22 @@ fn is_own_file(path: &Path, executable: bool) -> bool {
 
 /// `[ -x path ]` for a file: it exists (through links, as the shell's test) with an execute bit. For a
 /// plugin root's `run.sh` (a plugin cache may be linked), never for the state folder's shim.
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Windows: no shell shim runs there until the Claude Code hook path is built (NOM-333), so neither file
+/// counts, and a leftover one is removed.
+#[cfg(windows)]
+fn is_own_file(_path: &Path, _executable: bool) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn is_executable(_path: &Path) -> bool {
+    false
 }
 
 /// Shim first, stamp second: a crash between them leaves a stale stamp, which only re-runs this next
@@ -230,6 +244,8 @@ fn install(dir: &Path, shim: &Path, stamp: &Path, source: &Path, root: &str) {
 }
 
 #[cfg(test)]
+// Unix only for now: no shell shim runs on Windows until the Claude Code hook path is built (NOM-333).
+#[cfg(unix)]
 mod tests {
     use super::*;
 

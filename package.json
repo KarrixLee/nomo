@@ -1,6 +1,6 @@
 {
   "name": "nomo-ai",
-  "version": "2.5.6",
+  "version": "2.5.8",
   "description": "One-command installer for the Nomo plugin — mirror Claude Code, OpenAI Codex and OpenCode sessions to the Nomo iPhone app as an end-to-end-encrypted Live Activity.",
   "type": "module",
   "bin": {
@@ -8,7 +8,9 @@
     "nomo": "bin/nomo-ai.mjs"
   },
   "files": [
-    "bin/"
+    "bin/",
+    "plugin/bin/SHA256SUMS",
+    "plugin/bin/nomo-desktop-macos.sha256"
   ],
   "engines": {
     "node": ">=18"
@@ -33,6 +35,7 @@
   ],
   "scripts": {
     "build": "bun build.ts",
+    "prepublishOnly": "bun tools/check-publish.ts",
     "test": "bun test",
     "typecheck": "tsc",
     "typecheck:bin": "tsc -p tsconfig.bin.json"

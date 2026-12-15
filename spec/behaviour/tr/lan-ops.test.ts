@@ -83,9 +83,9 @@ spec("BS-TR-37", "answer: first writer wins, loopback-only answer-poll, one dela
   expect((await sb.phone.lan("answer-poll", { requestId: "a/b" })).status).toBe(400);
   expect(rejects(sb)).toEqual(["answer-request-id", "answer-blob", "answer-poll-request-id"]);
 
-  // Off loopback, answer-poll does not exist: the same sealed bad-op as any unknown op.
   const ip = lanIPv4();
   expect(ip).toBeDefined(); // the case needs one non-internal IPv4 interface on this machine
+  // Off loopback, answer-poll does not exist: the same sealed bad-op as any unknown op.
   expect(await lanAt(sb, ip!, "answer-poll", { requestId: "r1" })).toEqual({ ok: false, err: "bad-op" });
   expect(await lanAt(sb, ip!, "ping", {})).toEqual({ ok: true });
 

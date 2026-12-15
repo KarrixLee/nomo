@@ -2,11 +2,12 @@
 import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import * as zlib from "node:zlib";
-import { type Sandbox, spec } from "../../harness";
+import { anHourAgo, type Sandbox, spec } from "../../harness";
 
-const at = (s: number) => new Date(Date.now() - 3_600_000 + s * 1000).toISOString();
+const T0 = anHourAgo();
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
 const reply = (id: string, s: number, output: number) => JSON.stringify({
   type: "assistant", sessionId: "s", requestId: `r-${id}`, timestamp: at(s),
   message: { id, model: "claude-test-1", usage: { input_tokens: 2, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
@@ -18,7 +19,7 @@ spec("BS-AD-35", "a re-scan reads only appended lines, a replaced file never cou
     const full = sb.relay.find("POST /v1/cc/full").at(-1)!;
     return (await sb.phone.open(full.json.blob)).days[0].u;
   };
-  const cursorFor = () => Object.entries(sb.file("activity-cursor.json").json<Record<string, { ino: number; offset: number }>>())
+  const cursorFor = () => Object.entries(sb.file("activity-cursor.json").json<Record<string, { ino: number; inoExact: string; offset: number }>>())
     .find(([p]) => p.endsWith("/p/s.jsonl"))![1];
 
   await sb.run("reset");
@@ -29,11 +30,18 @@ spec("BS-AD-35", "a re-scan reads only appended lines, a replaced file never cou
   expect(await tokens()).toEqual([{ m: "claude-test-1", i: 4, o: 17, cw: 0, cr: 0 }]);
 
   // Replaced by a shorter file (new inode) holding a line already counted: read from 0, counted once.
+  // First the same bytes are deleted and written back 40 times: on NTFS each reuses the file's record with a
+  // sequence number one higher, which puts the replacement's id past 2^53, where only an exact id still
+  // matches (NOM-353). Elsewhere it only cycles inodes; the cursor still holds the original one.
+  const counted = readFileSync(path);
+  for (let i = 0; i < 40; i++) { rmSync(path); writeFileSync(path, counted, { mode: 0o600 }); }
   rmSync(path);
   writeFileSync(path, reply("m1", 0, 10), { mode: 0o600 });
   await sb.run("reset");
   expect(await tokens()).toEqual([{ m: "claude-test-1", i: 4, o: 17, cw: 0, cr: 0 }]);
-  expect(cursorFor()).toMatchObject({ ino: statSync(path).ino, offset: statSync(path).size });
+  // The file id exactly (NOM-353: NTFS ids pass 2^53, where a JS number rounds), and `ino` still a number for
+  // the older engines that read only it.
+  expect(cursorFor()).toMatchObject({ ino: expect.any(Number), inoExact: statSync(path, { bigint: true }).ino.toString(), offset: statSync(path).size });
 
   // A line still being written (no newline yet) is not consumed: the offset stays after the last newline.
   const complete = statSync(path).size;
@@ -48,7 +56,7 @@ spec("BS-AD-35", "a re-scan reads only appended lines, a replaced file never cou
 
 spec("BS-AD-41", "Codex threads whose rollout is gone are backfilled from state_5.sqlite + thread_history_1.sqlite, unless already counted", async (sb) => {
   const id = "019abcde-0000-7000-8000-000000000041";
-  const created = Math.floor(Date.now() / 1000) - 3600;
+  const created = anHourAgo() / 1000;
   mkdirSync(sb.codexHome, { recursive: true });
   const sqlite = (name: string, table: string, row: (string | number)[]) => {
     const db = new Database(`${sb.codexHome}/${name}`);
@@ -128,7 +136,7 @@ const codexDay = async (sb: Sandbox) => {
 };
 
 spec("BS-AD-401", "a Codex .jsonl.zst rollout is read whole, re-read when it changes, skipped while its size is unchanged", { entries: ["reset"] }, async (sb) => {
-  const created = Math.floor(Date.now() / 1000) - 3600;
+  const created = anHourAgo() / 1000;
   const id = "019abcde-0000-7000-8000-000000000401";
   const path = zstRollout(sb, id, thread(created, "turn-a", 70, 70));
   await sb.run("reset");
@@ -143,7 +151,7 @@ spec("BS-AD-401", "a Codex .jsonl.zst rollout is read whole, re-read when it cha
 });
 
 spec("BS-AD-400", "D4: a thread already counted from SQLite as cx:th keeps that row; its now-readable .jsonl.zst rollout adds no tokens again, while another thread's .zst counts", { entries: ["reset"] }, async (sb) => {
-  const created = Math.floor(Date.now() / 1000) - 3600;
+  const created = anHourAgo() / 1000;
   const backfilled = "019abcde-0000-7000-8000-000000000400";
   const fresh = "019abcde-0000-7000-8000-000000000402";
   const h12 = (s: string) => createHash("sha1").update(s).digest("base64").slice(0, 12);

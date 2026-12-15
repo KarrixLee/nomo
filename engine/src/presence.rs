@@ -46,9 +46,10 @@ pub const PRESENCE_EVERY_MS: f64 = 60_000.0;
 /// How often the loop re-reads the local session records. Local only: no request unless the state
 /// changed or the heartbeat is due.
 pub const PRESENCE_CHECK_MS: f64 = 5_000.0;
-/// Minimum gap between two presence POSTs, change or not. The server refuses (429) a POST within 25 s of
-/// the last one it stored; +2 s covers latency skew. Also what keeps state flapping from turning into a
-/// POST burst (workers.dev bans those silently).
+/// Minimum gap between two presence POSTs, change or not, counted from the previous one's ANSWER. The
+/// server refuses (429) a POST within 25 s of the last one it stored, and it stores before it answers, so
+/// the gap it sees is never shorter than this, however slow the previous request was; +2 s is margin.
+/// Also what keeps state flapping from turning into a POST burst (workers.dev bans those silently).
 pub const PRESENCE_MIN_GAP_MS: f64 = 27_000.0;
 /// A worker that predates per-agent versions 400s a body carrying them; leave them off this long.
 pub const PRESENCE_VERSION_REPROBE_MS: f64 = 6.0 * 60.0 * 60_000.0;
@@ -234,9 +235,10 @@ pub fn presence_version(
     best.get(index).copied()
 }
 
-/// `presenceDue`: a changed state goes out on the first check at least `min_gap` after the last attempt;
-/// an unchanged one that the server accepted is refreshed every `every`. `sent_key` is the last state the
-/// server ACCEPTED (`None` after a gone/unknown answer, so it retries); no attempt yet is always due.
+/// `presenceDue`: a changed state goes out on the first check at least `min_gap` after the last attempt
+/// ended; an unchanged one that the server accepted is refreshed `every` after that. `sent_key` is the
+/// last state the server ACCEPTED (`None` after a gone/unknown answer, so it retries); no attempt yet is
+/// always due.
 pub fn presence_due(
     key: &str,
     sent_key: Option<&str>,
@@ -391,6 +393,7 @@ struct PresenceLoop {
     probe: VersionProbe,
     /// The last state the server ACCEPTED.
     sent_key: Option<String>,
+    /// When the last attempt ENDED (its answer, error or timeout; after the resend for a refused probe).
     last_attempt_at: Option<f64>,
     gone: mpsc::Sender<PairingId>,
     /// The records' presence facts, each reused while its file is unchanged. BOUND: pruned to every
@@ -450,7 +453,6 @@ impl PresenceLoop {
         version: Option<PresenceVersion<'_>>,
         codex: Option<CodexHooks>,
     ) {
-        self.last_attempt_at = Some(ms(self.clock.now()));
         let answer = send_presence(
             &self.client,
             config,
@@ -462,6 +464,10 @@ impl PresenceLoop {
             self.clock,
         )
         .await;
+        // From the end, not the start: the server stores the POST it answers, so timing the next one from
+        // the start would let a slow request (or a 400 probe and its resend) eat into the server's 25 s gate
+        // and the 60 s heartbeat.
+        self.last_attempt_at = Some(ms(self.clock.now()));
         match answer {
             PresenceAnswer::Pro | PresenceAnswer::Free => {
                 self.sent_key = Some(key);
@@ -603,12 +609,16 @@ impl Presence {
 mod tests {
     use super::*;
     use crate::base::fsx::testdir::TestDir;
+    #[cfg(unix)]
     use crate::base::tier::is_free_mode;
     use crate::crypto::vectors::{rows, str_at};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    #[cfg(unix)]
+    use std::sync::Arc;
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, mpsc as std_mpsc};
+    use std::sync::mpsc as std_mpsc;
 
     const PAIRING: &str = "0123456789abcdef0123456789abcdef";
 
@@ -802,6 +812,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(unix)] // Windows: uses this module's Unix-only test helpers
     #[test]
     fn send_presence_headers_body_and_tier() {
         let (url, seen) = fake_relay(|_| (200, r#"{"ok":true,"tier":"free"}"#.into()));
@@ -839,6 +850,7 @@ mod tests {
                 "x-cc-pairing",
                 "x-cc-auth",
                 "x-cc-version",
+                "x-cc-os",
                 "x-cc-codex-hooks"
             ]
         );
@@ -928,6 +940,7 @@ mod tests {
     }
 
     /// The next request the fake relay saw, waited for off the runtime thread.
+    #[cfg(unix)]
     async fn next_body(
         seen: std_mpsc::Receiver<(Vec<String>, String)>,
     ) -> (String, std_mpsc::Receiver<(Vec<String>, String)>) {
@@ -940,6 +953,7 @@ mod tests {
     }
 
     /// A state dir paired with the fake relay at `url`.
+    #[cfg(unix)]
     fn paired_dir(tag: &str, url: &str) -> (TestDir, StatePaths) {
         let dir = TestDir::new(tag);
         let paths = StatePaths::at(dir.path());
@@ -948,6 +962,7 @@ mod tests {
         (dir, paths)
     }
 
+    #[cfg(unix)] // Windows: uses this module's Unix-only test helpers
     #[test]
     fn the_loop_pings_at_start_reports_gone_and_clears_on_an_idle_stop() {
         let gone = Arc::new(AtomicBool::new(false));
@@ -1021,6 +1036,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)] // Windows: uses this module's Unix-only test helpers
     #[test]
     fn a_stop_that_should_not_clear_sends_nothing() {
         let (url, seen) = fake_relay(|_| (200, r#"{"tier":"pro"}"#.into()));

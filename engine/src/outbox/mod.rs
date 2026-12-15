@@ -5,4 +5,5 @@ pub mod deliver;
 pub mod frame;
 pub mod locks;
 pub mod planner;
+pub mod resolve;
 pub mod route;

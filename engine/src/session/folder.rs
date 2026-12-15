@@ -229,6 +229,7 @@ mod tests {
     use crate::base::fsx::testdir::TestDir;
     use crate::crypto::vectors::{rows, str_at};
 
+    #[cfg(unix)] // Windows: the vectors are written with Unix paths, not built yet
     #[test]
     fn folder_vectors() {
         for r in rows("m2-folder.json") {

@@ -1,6 +1,6 @@
 // TR: `status` (status-cmd) (checklist TR-145…TR-152).
 import { expect } from "bun:test";
-import { PLUGIN_VERSION, spec, TEST_PAIRING, type Sandbox } from "../../harness";
+import { PLUGIN_VERSION, spec, terminalCommand, TEST_PAIRING, type Sandbox } from "../../harness";
 
 // Ages on this screen are floored to whole seconds/minutes, so every case pins "now" for the status
 // process (NOMO_TEST_NOW_MS) and dates its fixtures from the same T: "30s ago" stays 30s on a busy box.
@@ -8,6 +8,17 @@ const at = (T: number) => ({ NOMO_TEST_NOW_MS: String(T) });
 const PENDING = { url: "http://127.0.0.1:9", pairingId: TEST_PAIRING.pairingId, pcSecret: TEST_PAIRING.pcSecret, qrSecretB64: "AQEBAQEBAQEBAQEBAQEBAQ", createdAt: 1 };
 const pad = (label: string, value: string) => `${label.padEnd(14)}${value}`;
 const cont = (text: string) => `${" ".repeat(14)}${text}`;
+// Windows has its own wording for some rows.
+const WINDOWS = process.platform === "win32";
+// The LAN rows call a Windows PC "this computer", and there a phone that never arrived most likely met the
+// firewall (NOM-347), which the computer cannot read: it says so as a likelihood.
+const MACHINE = WINDOWS ? "this computer" : "this Mac";
+const NEVER_REACHED = WINDOWS
+  ? ["phone has not reached this computer directly yet — it uses the cloud",
+     "if Local network is on in the app and both are on the same Wi-Fi, Windows Firewall is probably blocking Nomo engine (nomo.exe): allow it on Private networks"]
+  : ["phone has NEVER reached this Mac — LAN has not worked yet on this machine"];
+// Windows: Nomo Desktop starts the helper at sign-in and keeps it running.
+const HELPER_IDLE_WINDOWS = "helper not running — the Nomo app starts it at sign-in";
 
 // Every case runs `status-cmd` through status() below, outside the case bodies the harness scans: the
 // entries are declared.
@@ -19,9 +30,10 @@ async function status(sb: Sandbox, args: string[] = [], env: Record<string, stri
 }
 
 spec("BS-TR-58", "the header names the asking agent and the Phone row says paired / waiting / NOT PAIRED with the right pair hint", { entries: ["status-cmd"], paired: false }, async (sb) => {
-  const anyAgent = "nomo pair (or bunx nomo-ai pair), or your agent's pair command";
-  const claude = "/nomo-cc:pair, or nomo pair (or bunx nomo-ai pair) in a terminal";
-  const codex = "$nomo-pair, or nomo pair (or bunx nomo-ai pair) in a terminal";
+  const pair = terminalCommand("pair"); // Windows: "npx nomo-ai pair" (no short command there)
+  const anyAgent = `${pair}, or your agent's pair command`;
+  const claude = `/nomo-cc:pair, or ${pair} in a terminal`;
+  const codex = `$nomo-pair, or ${pair} in a terminal`;
   const NOT_PAIRED = pad("Phone", "NOT PAIRED — nothing from this computer reaches the app");
   const WAITING = pad("Phone", "waiting for the QR scan — pairing was started but no phone has claimed it");
 
@@ -40,7 +52,7 @@ spec("BS-TR-58", "the header names the asking agent and the Phone row says paire
   // The installer's short-command record picks the terminal form.
   sb.write("config.json", PENDING);
   sb.write("short-command", "0");
-  expect((await status(sb)).at(3)).toBe(cont("→ run bunx nomo-ai pair, or your agent's pair command to finish or retry"));
+  expect((await status(sb)).at(3)).toBe(cont(`→ run ${terminalCommand("pair", "0")}, or your agent's pair command to finish or retry`));
 });
 
 spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's Plan and Approvals rows", { entries: ["status-cmd", "cc-permission"] }, async (sb) => {
@@ -51,7 +63,8 @@ spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's 
   sb.write("no-hold", "");
   let out = await status(sb, ["claude"], at(T));
   expect(out).toContain(pad("Plan", "Nomo Pro"));
-  expect(out).toContain(pad("Delivery", `last event sent 30s ago · watchdog running (pid ${pid})`));
+  expect(out).toContain(pad("Delivery", `last event sent 30s ago · ${WINDOWS ? "helper" : "watchdog"} running (pid ${pid})`));
+  // The Approvals rows are the same on Windows, where Claude Code and OpenCode hold prompts too (2.5.8).
   const paused = out.indexOf(pad("Approvals", "PAUSED — prompts stay in this terminal, your phone is never asked"));
   expect(paused).toBeGreaterThan(0);
   expect(out[paused + 1]).toBe(cont("→ run /nomo-cc:approvals on"));
@@ -61,7 +74,7 @@ spec("BS-TR-59", "Delivery, Approvals PAUSED with its fix, and a free pairing's 
   sb.write("last-send", "");
   await sb.run("cc-permission", { args: ["on"] });
   out = await status(sb, [], at(T));
-  expect(out).toContain(pad("Delivery", "nothing sent yet · watchdog idle (the next turn starts it)"));
+  expect(out).toContain(pad("Delivery", `nothing sent yet · ${WINDOWS ? HELPER_IDLE_WINDOWS : "watchdog idle (the next turn starts it)"}`));
   expect(out).toContain(pad("Approvals", "on — permission prompts are held and sent to your phone"));
 
   // A fresh free-mode marker: the Free plan rows, and approvals are off whatever no-hold says.
@@ -107,7 +120,7 @@ spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history 
   ].join("\n") + "\n");
   expect(lanRows(await status(sb, [], at(T)))).toEqual([
     pad("LAN", "listening on port 51234 (id abcdef12) since 5m ago"),
-    cont("phone last reached this Mac 30s ago (ping)"),
+    cont(`phone last reached ${MACHINE} 30s ago (ping)`),
     cont("address last advertised 2m ago (2 interfaces)"),
     cont("last request REFUSED 10s ago: decrypt"),
   ]);
@@ -120,15 +133,15 @@ spec("BS-TR-61", "the LAN rows are read back from the trace, and no LAN history 
   ].join("\n") + "\n");
   expect(lanRows(await status(sb, [], at(T)))).toEqual([
     pad("LAN", "NOT listening — bind failed 2h ago (EADDRINUSE)"),
-    cont("phone last reached this Mac 5s ago (frames)"),
+    cont(`phone last reached ${MACHINE} 5s ago (frames)`),
     cont("address NEVER advertised — it rides on watchdog POSTs, so this needs an active session"),
   ]);
 
-  // Advertised but never reached.
-  sb.write("session-trace.log", line(60_000, { result: "hint", hosts: 1 }) + "\n");
+  // Advertised but never reached: a hold's loopback answer-poll is this computer, not the phone.
+  sb.write("session-trace.log", [line(60_000, { result: "hint", hosts: 1 }), line(1_000, { result: "ok", op: "answer-poll" })].join("\n") + "\n");
   expect(lanRows(await status(sb, [], at(T)))).toEqual([
     pad("LAN", "not listening"),
-    cont("phone has NEVER reached this Mac — LAN has not worked yet on this machine"),
+    ...NEVER_REACHED.map(cont),
     cont("address last advertised 1m ago (1 interface)"),
   ]);
 });

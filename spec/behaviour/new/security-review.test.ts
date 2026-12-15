@@ -61,24 +61,35 @@ spec("BS-NEW-122", "D81: a junk flood at the helper's LAN listener is capped, ev
   const body = JSON.stringify({ p: "A".repeat(40) });
   const junk = `POST /v1/lan HTTP/1.1\r\nHost: x\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
 
-  // 150 idle connections first: before D81 every one was accepted and held (and kept alive by junk).
-  const conns = Array.from({ length: 150 }, () => {
+  // 120 idle connections first: before D81 every one was accepted and held (and kept alive by junk). 120 stays
+  // under the smallest listen backlog (128), so the kernel queues every one, in order, before the sentinel.
+  const open = (): { s: Socket; data: string; connected: boolean; closed: boolean } => {
     const s: Socket = connect(port, "127.0.0.1");
-    const c = { s, data: "", closed: false };
+    const c = { s, data: "", connected: false, closed: false };
+    s.on("connect", () => { c.connected = true; });
     s.on("data", (d) => { c.data += d.toString("latin1"); });
     s.on("error", () => { c.closed = true; });
     s.on("close", () => { c.closed = true; });
     return c;
-  });
-  await new Promise((r) => setTimeout(r, 1_000));
-  const held = conns.filter((c) => !c.closed);
-  expect(held.length).toBeGreaterThan(0);
-  expect(held.length).toBeLessThanOrEqual(64); // the loopback budget; the rest were closed unread
-  for (const c of conns.filter((c) => c.closed)) expect(c.data).toBe("");
-  // Junk on the held ones: one opaque 400 each, then the server closes it.
-  for (const c of held) c.s.write(junk);
-  await sb.waitFor(() => held.every((c) => c.closed) || null, { what: "every rejected connection to be closed by the server", timeoutMs: 4_000 });
-  for (const c of held) {
+  };
+  const conns = Array.from({ length: 120 }, open);
+  await sb.waitFor(() => conns.every((c) => c.connected || c.closed) || null, { what: "all 120 connections to reach the listener" });
+  // NOM-350: no clock. A slow runner's engine may not have accepted them all yet (they wait in the kernel's
+  // queue, open as far as a client can see). The sentinel, queued behind all 120, answered means the engine
+  // has admitted or evicted every one: from here its verdict is fixed.
+  const sentinel = open();
+  sentinel.s.write(junk);
+  await sb.waitFor(() => sentinel.closed || null, { what: "the sentinel's answer" });
+  expect(sentinel.data.startsWith("HTTP/1.1 400")).toBe(true);
+  // Junk on every one: a connection the engine holds answers one opaque 400 and is closed; one it evicted is
+  // never read again, so it ends with no byte. Every one ends, none held open.
+  for (const c of conns) if (!c.closed) c.s.write(junk);
+  await sb.waitFor(() => conns.every((c) => c.closed) || null, { what: "every connection to be closed by the server", timeoutMs: 4_000 });
+  const answered = conns.filter((c) => c.data !== "");
+  expect(answered.length).toBeGreaterThan(0);
+  // The loopback budget, 64, less the sentinel's own place (it was held with them); the rest were closed unread.
+  expect(answered.length).toBeLessThanOrEqual(63);
+  for (const c of answered) {
     expect(c.data.startsWith("HTTP/1.1 400")).toBe(true);
     expect(c.data.toLowerCase()).toContain("connection: close");
   }

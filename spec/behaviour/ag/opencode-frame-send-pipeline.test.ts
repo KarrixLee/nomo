@@ -43,38 +43,63 @@ spec("BS-AG-294", "a todo list renders as a markdown plan, is parked whole on th
   expect(whole).toContain("step 59");
 });
 
+// The reducer decides a frame when its event ARRIVES; whether the relay took the frame before it is known
+// only when that POST returns. So "the next event after the relay answered" is fenced, never slept for:
+// every send rides ONE chain (plugin.ts `enqueue`), so a frame for another session reaches the relay only
+// after every frame queued before it has fully returned (skip key retracted, record's done debt settled).
+const FENCE = "ses_fence";
+/** Relay-side: touch `marker` when the fence session's `op` frame arrives. */
+const fence = (sb: Sandbox, q: { json: any }, op: string, marker: string): void => {
+  if (q.json.sessionId === FENCE && q.json.op === op) sb.write(marker, "");
+};
+
 spec("BS-AG-288", "an update the relay refused is sent again on the next identical busy; a delivered one is not", async (sb) => {
   const S = "ses_288";
-  // Each next busy waits until the relay has answered the update before it (a marker file), so the plugin
-  // has seen the 500 / the 200 — not a race between back-to-back events and the POST.
-  const [refused, delivered] = [sb.path("~/refused"), sb.path("~/delivered")];
+  const [refusedSeen, deliveredSeen] = [sb.path("~/refused-seen"), sb.path("~/delivered-seen")];
+  let refused = false;
   sb.relay.on("POST /v1/cc/event", (q) => {
-    if (q.json.op !== "update") return undefined;
-    if (!sb.file(refused).exists) { sb.write(refused, ""); return { status: 500, json: { error: "boom" } }; }
-    sb.write(delivered, "");
-    return undefined;
+    fence(sb, q, "start", refusedSeen);
+    fence(sb, q, "done", deliveredSeen);
+    return q.json.sessionId === S && q.json.op === "update" && !refused ? ((refused = true), { status: 500, json: { error: "boom" } }) : undefined;
   });
-  const settle = (marker: string) => [{ waitFile: marker }, { sleep: 200 }];
-  await sb.opencode({ mode: "v1", steps: [...opened(S), ev("session.updated", { info: { id: S, title: "Renamed" } }), busy(S), ...settle(refused), busy(S), ...settle(delivered), busy(S), { sleep: 100 }] });
+  await sb.opencode({ mode: "v1", steps: [
+    ...opened(S), ev("session.updated", { info: { id: S, title: "Renamed" } }), busy(S),
+    ...opened(FENCE), { waitFile: refusedSeen }, busy(S), // the 500 is known: sent again
+    ev("session.idle", { sessionID: FENCE }), { waitFile: deliveredSeen }, busy(S), // the 200 is known: a repeat
+  ] });
   const sent = await Promise.all(sb.relay.find("POST /v1/cc/event").filter((q) => q.json.sessionId === S).map((q) => sb.relay.answered(q)));
   expect(sent.map((q) => [q.json.op, q.status])).toEqual([["start", 200], ["update", 500], ["update", 200], ["end", 200]]);
 });
 
-spec("BS-AG-289", "a done the relay refused is owed: the next idle sends it again, and once delivered the debt is cleared", async (sb) => {
+spec("BS-AG-289", "a done the relay refused stays owed: an idle after the refusal sends it again, and once delivered the debt is cleared", async (sb) => {
   const S = "ses_289";
+  const [refusedSeen, deliveredSeen] = [sb.path("~/refused-seen"), sb.path("~/delivered-seen")];
   let refused = false;
-  sb.relay.on("POST /v1/cc/event", (q) => (q.json.op === "done" && !refused ? ((refused = true), { status: 500, json: { error: "boom" } }) : undefined));
+  let owed: unknown;
+  sb.relay.on("POST /v1/cc/event", (q) => {
+    if (q.json.sessionId === FENCE && q.json.op === "start") owed = sb.file(`sessions/${S}.json`).json().donePending;
+    fence(sb, q, "start", refusedSeen);
+    fence(sb, q, "done", deliveredSeen);
+    return q.json.sessionId === S && q.json.op === "done" && !refused ? ((refused = true), { status: 500, json: { error: "boom" } }) : undefined;
+  });
   const go = join(sb.root, "tmp", "go");
   const idle = ev("session.status", { sessionID: S, status: { type: "idle" } });
-  const run = sb.opencode({ mode: "v1", steps: [...opened(S), ev("session.idle", { sessionID: S }), idle, idle, { sleep: 200 }, { waitFile: go }] });
-  await sb.relay.waitFor("POST /v1/cc/event", { count: 3 });
-  await Bun.sleep(300);
-  const rec = sb.file(`sessions/${S}.json`).json();
+  const run = sb.opencode({ mode: "v1", steps: [
+    // An idle reduced while the done is still in flight (OpenCode's twin turn-end signal, back to back) is a
+    // repeat whatever the relay answers; until a later idle, the record's donePending owes it (the helper's net).
+    ...opened(S), ev("session.idle", { sessionID: S }),
+    ...opened(FENCE), { waitFile: refusedSeen }, idle, // the 500 is known: sent again
+    ev("session.idle", { sessionID: FENCE }), { waitFile: deliveredSeen }, idle, // the 200 is known: a repeat
+    { waitFile: go },
+  ] });
+  await sb.relay.waitFor("POST /v1/cc/event", { count: 5 }); // the fence's done: the retry has fully returned
+  const rec = sb.file(`sessions/${S}.json`).json(); // before dispose's end deletes the record
   sb.write(go, "");
   await run;
 
   const sent = await Promise.all(sb.relay.find("POST /v1/cc/event").filter((q) => q.json.sessionId === S).map((q) => sb.relay.answered(q)));
   expect(sent.map((q) => [q.json.op, q.status])).toEqual([["start", 200], ["done", 500], ["done", 200], ["end", 200]]);
+  expect(owed).toBe(true);
   expect(rec.donePending).toBeUndefined();
 });
 

@@ -120,7 +120,7 @@ fn a_post_quantum_server_negotiates_x25519mlkem768_without_a_retry() {
 #[ignore = "live network; set NOMO_PQ_TRACE_URL to a Cloudflare host's /cdn-cgi/trace"]
 fn live_relay_edge_reports_x25519mlkem768() {
     use nomo::wire::relay::{Method, Request, send_blocking};
-    let url = std::env::var("NOMO_PQ_TRACE_URL").expect("NOMO_PQ_TRACE_URL");
+    let url = nomo::base::paths::process_env("NOMO_PQ_TRACE_URL").expect("NOMO_PQ_TRACE_URL");
     let response = send_blocking(&Request {
         method: Method::Get,
         url,

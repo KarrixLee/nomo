@@ -165,10 +165,11 @@ spec("BS-TR-135", "a courier upload to a relay that hangs is abandoned at 5 s: p
   const r = await sb.run("cc-status", { stdin: ev("s1", { hook_event_name: "UserPromptSubmit", prompt: "hi" }) });
   expect(r.exitCode).toBe(0);
   expect(r.ms).toBeLessThan(1_500); // nowhere near the 2 s direct budget: the network is off the hook's path
-  const sent = await sb.waitFor(() => hookPosts(sb)[1], { what: "the courier's upload" });
+  await sb.waitFor(() => hookPosts(sb)[1], { what: "the courier's upload" });
   const failed = await sb.waitFor(() => sb.trace("post-failed")[0], { what: "the courier's post-failed line", timeoutMs: 10_000 });
   expect(failed).toMatchObject({ sessionId: "s1", op: "update", by: "courier", error: "timeout" });
-  expect(Date.now() - sent.at).toBeGreaterThanOrEqual(4_900);
+  // The courier's own clock (`ms`, from the send to the abort). The upload's relay `at` is read after the
+  // timeout already started, so a gap measured from it could fall short of a full 5 s wait (NOM-366).
   expect(failed.ms).toBeGreaterThanOrEqual(4_900);
   expect(failed.ms).toBeLessThan(6_000);
   expect(sb.file("sessions/s1.json").json()).toMatchObject({ op: "update", updatePending: true });
