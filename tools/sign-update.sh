@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # sign-update.sh <version> — the owner signs Nomo Desktop's self-update files for a PUBLISHED release
-# (NOM-368 H2): Windows' always, and the Mac app's when the release shipped it (NOM-341 slice 8). Run it on the owner's Mac at go-live, from a checkout AT the tag (`git checkout v<version>`),
+# (NOM-368 H2): Windows' always, and the Mac app's when the release shipped it (NOM-341 slice 8). Run it on the owner's Mac at go-live, from a worktree AT the tag (`git worktree add <dir> v<version>`),
 # after the release is merged into main (a merge commit), tag v<version> is signed and pushed, and
 # nomo-ai@<version> is on npm (RELEASE.md, "Self-update file").
 #
