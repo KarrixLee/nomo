@@ -24,8 +24,8 @@ why that order, and the checklist before `npm publish`.
   `tools/check-publish.ts` enforces.
 - **One version for the plugin and the package.** `package.json` is one of the manifests `build.ts`
   cross-checks (README, "Releasing"), so every release publishes `nomo-ai@<version>`, and the publish guard
-  wants tag `v<version>` on origin. Plugin bug reports have a second number too: `build.ts` injects
-  `__NOMO_VERSION__` into every bundle and it goes out in the `x-cc-version` header.
+  wants tag `v<version>` on origin. Plugin bug reports have a second number too: the engine sends the plugin
+  version in `x-cc-version` (`engine/build.rs` bakes it in from `engine/VERSION`, written from `plugin.json`).
 - **Clone `main`, not a tag.** `claude plugin marketplace add KarrixLee/nomo` and
   `codex plugin marketplace add KarrixLee/nomo` take an owner/repo and read the default branch, with no tag
   argument, so pinning only the checkout legs would install different versions from one command. And
@@ -92,6 +92,7 @@ npm rm -g nomo-ai && rm nomo-ai-<v>.tgz
 
 # 5. Publish (Each release step 10); prepublishOnly runs tools/check-publish.ts (Publish order)
 npm whoami                                # not ENEEDAUTH
+npm publish --dry-run                     # runs prepublishOnly too
 npm publish
 ```
 
@@ -112,8 +113,8 @@ Notes on each:
 **Name: `nomo-ai`, public, unscoped.** `nomo` is taken on npm. Unscoped keeps `bunx nomo-ai` shorter than
 `bunx @karrixlee/nomo`, and a scoped package would need `--access public` on every publish.
 
-**npm, not bun, for publishing.** `npm publish` is the publish command (step 10). bun has no
-`dist-tag` command and no provenance flag. `npm pack --dry-run` is preferred over `bun pm pack` only because its
+**npm, not bun, for publishing.** `npm publish` is the publish command ([Each release](#each-release) step 10).
+bun has no provenance flag. `npm pack --dry-run` is preferred over `bun pm pack` only because its
 file listing is easier to read at a glance.
 
 ## Engine binaries
