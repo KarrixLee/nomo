@@ -27,7 +27,7 @@ three lines that link here.
 |---|---|
 | `nomo-ai` is free on npm | `registry.npmjs.org/nomo-ai` → 404. `nomo` → 200 (taken) |
 | No npm session on this machine | `npm whoami` → `ENEEDAUTH`; no `~/.npmrc` |
-| Tarball is 5 files / ~128 kB unpacked (2.5.8) | `bun pm pack --dry-run`: `LICENSE`, `README.md`, `bin/nomo-ai.mjs`, `package.json`, `plugin/bin/SHA256SUMS` |
+| Tarball is 6 files / ~128 kB unpacked (2.5.8, which ships the Mac app; 5 without it) | `bun pm pack --dry-run`: `LICENSE`, `README.md`, `bin/nomo-ai.mjs`, `package.json`, `plugin/bin/SHA256SUMS`, `plugin/bin/nomo-desktop-macos.sha256` |
 | `bin/nomo-ai.mjs` is mode `100755` | `git ls-tree HEAD bin/` |
 | All five manifests agree at `2.1.7` | grepped; `bun build.ts` enforces it |
 | **`main` is at `2.1.0` and has no OpenCode support at all** | `git show origin/main:.claude-plugin/marketplace.json`; `origin/main` has no `plugin/scripts/opencode-install.sh` and no `plugin/dist/opencode.js` |
@@ -70,8 +70,9 @@ two silently install seven patch versions of stale plugin.
 
 Only then does `latest` move. Publishing before step 2 cannot be walked back — see D5.
 
-That was the 2.1.7 plan. Now `main` takes changes only by PR (ruleset `protect-main`) and a pushed `v*` tag is
-final, so its direct push to `main` and early tag are refused. Follow [Each release](#each-release), steps 6 to 10.
+That was the 2.1.7 plan. Now `main` takes changes only by PR (ruleset `protect-main`), so its direct push is
+refused. A tag pushed early is accepted, but the `v*` tag ruleset then blocks moving or deleting it, so it can
+never reach the merge commit (2.5.8's trap). Follow [Each release](#each-release), steps 6 to 10.
 
 ### D2 — Version coupling. **Decouple.** Drop `package.json` from `VERSION_MANIFESTS`.
 
@@ -242,9 +243,10 @@ bun build.ts                              # refuses on manifest disagreement
 git diff --exit-code plugin/dist          # empty: committed dist/ == freshly built
 bun test
 
-# 3. Tarball: exactly 5 files, nothing else
+# 3. Tarball: exactly 6 files with the Mac app (5 without), nothing else (package.json "files")
 npm pack --dry-run                        # LICENSE, README.md, bin/nomo-ai.mjs, package.json,
-                                          # plugin/bin/SHA256SUMS
+                                          # plugin/bin/SHA256SUMS,
+                                          # plugin/bin/nomo-desktop-macos.sha256 (a release with the Mac app)
                                           # bun pm pack also works; npm's listing is clearer
 
 # 4. Run the ARTIFACT, not the working tree
@@ -444,9 +446,10 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    `codesign --verify --strict --verbose=2 nomo-darwin`. `tools/check-shipped-binaries.sh` runs the same
    check as CI.
    The binaries commit is pushed with the workflow's own token, and GitHub starts no workflow for such a
-   push, so the pull request shows no checks on it yet. Push one commit of your own on top (any change
-   outside `engine/` (tests aside), `rust-toolchain.toml` and `plugin/` (`bin/` aside), or an empty commit)
-   and the pull request's checks, `shipped-binaries` included, run on the signed files.
+   push. Opening the release pull request afterwards (step 6) runs its checks on that head. Only if the pull
+   request is already open does it show no checks on the new head: then push one commit of your own on top
+   (any change outside `engine/` (tests aside), `rust-toolchain.toml` and `plugin/` (`bin/` aside), or an empty
+   commit) and the pull request's checks, `shipped-binaries` included, run on the signed files.
 5. Check the Nomo app. No tag yet: the tag goes on `main`'s merge commit (step 8).
    The Nomo app for macOS (NOM-341, from 2.5.8) is not in git: the run's `nomo-desktop-macos` artifact holds
    the signed, notarised `nomo-desktop-macos.dmg` and `nomo-desktop-macos.zip` (kept 90 days). If the run
@@ -484,25 +487,26 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    gh pr merge <n> -R KarrixLee/nomo --merge --match-head-commit <sha> \
      --subject "Merge branch 'release/<version>' into main (plugin <version> release)"
    ```
-8. Tag the merge commit, annotated and SSH-signed (`tools/sign-update.sh` checks the signature), and push it:
+8. Tag the PR's merge commit (not `origin/main`, which may have moved), annotated and SSH-signed
+   (`tools/sign-update.sh` checks the signature); check the signature, then push it:
 
    ```
-   git fetch origin && git log -1 --format='%h %s' origin/main   # the merge commit
-   git tag -s v<version> origin/main -m "v<version> — <summary>" && git push origin v<version>
+   git fetch origin
+   git tag -s v<version> "$(gh pr view <n> -R KarrixLee/nomo --json mergeCommit -q .mergeCommit.oid)" -m "v<version> — <summary>"
+   git cat-file tag v<version> | grep -q 'BEGIN SSH SIGNATURE' && git push origin v<version>
    ```
 
-   A pushed `v*` tag is final (ruleset "v* tags: no move or delete"), so tag only a commit `origin/main` already
-   holds. If a tag went out early, push a branch `release/<version>-main` at the tagged commit and open the
+   A pushed `v*` tag is final (ruleset "v* tags: no move or delete": creating one is allowed, moving or deleting
+   it is not), so tag only a commit `origin/main` already holds. If a tag went out early, push a branch `release/<version>-main` at the tagged commit and open the
    step 6 PR from it instead (the `release/` prefix keeps the `plugin-bin-guard` skip). 2.5.8 did this: #225.
-9. Publish the draft. `--verify-tag` aborts if the tag is not on GitHub; without it GitHub would make an
-   unsigned lightweight `v<version>` at `release/<version>`, which the tag ruleset then keeps for good:
+9. Publish the draft, only once the signed tag is on GitHub. If it is not, publishing makes GitHub create an
+   unsigned lightweight `v<version>` at `release/<version>`, which the tag ruleset then keeps for good. `gh`
+   checks `--verify-tag` only when `--tag` is passed too, so check first and pass both:
 
    ```
-   gh release edit v<version> -R KarrixLee/nomo --verify-tag --draft=false --latest
+   git ls-remote --exit-code origin refs/tags/v<version>   # stop if this fails
+   gh release edit v<version> -R KarrixLee/nomo --tag v<version> --verify-tag --draft=false --latest
    ```
-
-   For a release that ships the Nomo app, then bump the redirects ([Publish the downloads](#publish-the-downloads),
-   step 4).
 10. Only now publish npm (the owner: 2FA needs a real terminal), from a fresh worktree at the tag, never a shared
     checkout ([Publish order](#publish-order-enforced); `tools/check-publish.ts` refuses until `origin/main`
     contains the tag):
@@ -533,6 +537,9 @@ Settings → Actions → General should show the PR box unticked; Settings → R
     A `release/<next>` branch cut from `dev` therefore has no binaries until its own release workflow run.
     If it reached `main` without that run, the merge would delete them from `main`: that is exactly what
     `shipped-binaries` turns red.
+13. Merge nomo-site's `website/<version>` PR into its `main` and deploy it (for a release that ships the Nomo app,
+    it carries the download redirect flip: [Publish the downloads](#publish-the-downloads), step 4). From its clean
+    `main`: `git pull && bun run build && bun run check && bun run deploy`.
 
 The jobs (review F2: building and signing never share a job, NOM-231):
 
@@ -688,10 +695,12 @@ In order:
    )
    ```
 
-3. After the tag is pushed ([Each release](#each-release) step 8), publish it:
-   `gh release edit v<version> -R KarrixLee/nomo --verify-tag --draft=false --latest`.
-4. Bump the redirects: in nomo-site, change `v<old>` to `v<version>` on all four lines of `website/_redirects`,
-   merge, and `bun run deploy`. Then `curl -sI https://nomo.gg/download/mac` shows
+3. After the tag is pushed ([Each release](#each-release) step 8), publish it as Each release step 9 says
+   (`git ls-remote --exit-code origin refs/tags/v<version>` first; `gh` checks `--verify-tag` only with `--tag`):
+   `gh release edit v<version> -R KarrixLee/nomo --tag v<version> --verify-tag --draft=false --latest`.
+4. Bump the redirects: change `v<old>` to `v<version>` on all four lines of nomo-site's `website/_redirects`.
+   The change rides on nomo-site's `website/<version>` PR, prepared before the Release press and merged and
+   deployed after npm, the self-update file and main → dev ([Each release](#each-release) step 13). Then `curl -sI https://nomo.gg/download/mac` shows
    `location: https://github.com/KarrixLee/nomo/releases/download/v<version>/nomo-desktop-macos.dmg`, and the file
    behind `https://nomo.gg/download/mac.sha256` matches the line you uploaded.
 
