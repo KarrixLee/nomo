@@ -69,7 +69,7 @@ jobs:
           zip="$RUNNER_TEMP/bun.zip"
           curl -fsSL --retry 3 -o "$zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip
           echo "cd2c0fccc78f3ede1f50ca827a15f063eda13d4d150a3d0674f4f6e323d864a5  $zip" | sha256sum -c -
-          unzip -q "$zip" -d "$RUNNER_TEMP"
+          "$SYSTEMROOT/System32/tar.exe" -xf "$zip" -C "$RUNNER_TEMP" # reads zip; Git Bash here has no unzip
           cp "$RUNNER_TEMP/bun-windows-x64/bun.exe" "$RUNNER_TEMP/bun-windows-x64/bunx.exe"
           cygpath -w "$RUNNER_TEMP/bun-windows-x64" >> "$GITHUB_PATH"
       - run: rustup show active-toolchain
