@@ -1,0 +1,51 @@
+# The pressure test (tools/pressure/README.md) on GitHub's runners, so it needs no quiet computer. Started by hand
+# only: push the commit to test to a branch named pressure/<anything> (`git push origin HEAD:pressure/x`), or, once
+# this file is on main, Actions → pressure → Run workflow.
+#
+# Sandbox data only: a temp HOME, a fake relay on 127.0.0.1 and a test pairing. No secrets, a read-only token.
+#
+# A shared runner is noisy. What counts from it: no lost event, no crash, memory and open files that do not keep
+# growing. A time, speed or processor limit that fails here alone is not a finding until a quiet computer agrees,
+# and wake-ups and energy are not measured here at all.
+name: pressure
+on:
+  workflow_dispatch:
+  push:
+    branches: ['pressure/**']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  pressure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.4
+      - run: rustup show active-toolchain # installs the toolchain rust-toolchain.toml pins
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+      - run: bun install --frozen-lockfile
+      - run: tools/dev-bin.sh
+      - name: the four rounds (about 75 minutes)
+        run: bun tools/pressure/run.ts --out "$RUNNER_TEMP/pressure" 2>&1 | tee "$RUNNER_TEMP/pressure.txt"; exit "${PIPESTATUS[0]}"
+        shell: bash
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pressure-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/pressure.txt
+            ${{ runner.temp }}/pressure/
+          retention-days: 14
