@@ -143,6 +143,8 @@ struct FileCx<'a> {
     skip: JsPrim<'a>,
     #[serde(borrow, default)]
     rec: JsObj<FileRecord<'a>>,
+    #[serde(default)]
+    total: LenientNumber,
 }
 
 #[derive(Deserialize, Default)]
@@ -209,6 +211,7 @@ pub fn parse_cursor(text: &str) -> Cursor {
                 fork: own(&cx.fork),
                 skip: cx.skip.truthy(),
                 rec: cx.rec.obj.and_then(FileRecord::into_record),
+                total: cx.total.0,
             })
         });
         cursor.insert(
@@ -515,9 +518,8 @@ fn scan_file_capped(
         let fed = checked.and_then(|_| {
             let entry = entry_for(cursor, path, fresh.as_mut());
             entry.offset = 0.0;
-            // Fed again from the top: a usage record still waiting for its row comes again with it.
             if let Some(cx) = entry.cx.as_mut() {
-                cx.rec = None;
+                cx.rewind();
             }
             let mut fed = |text: &str| on_line(text, &mut *entry);
             for_each_line(
@@ -1398,6 +1400,52 @@ mod tests {
         assert_eq!(input(&old), "1127", "from now on both kinds count");
         scan(&mut old, &mut Cursor::new());
         assert_eq!(input(&old), "1127");
+
+        // Codex moved the file and went on in it before the next scan: new requests and compactions count, the
+        // compaction an engine without records passed over still does not.
+        text += &(record("compaction-3", 300) + &count(127, 0) + &record("c", 3) + &count(130, 3));
+        text += &(record("compaction-4", 40) + &count(130, 0));
+        std::fs::write(&rollout, &text).unwrap();
+        scan(&mut old, &mut Cursor::new());
+        assert_eq!(input(&old), "1470");
+        scan(&mut old, &mut Cursor::new());
+        assert_eq!(input(&old), "1470");
+    }
+
+    /// The passed-over compaction can be the first thing in the file, before any row.
+    #[test]
+    fn a_compaction_an_older_engine_passed_over_stays_out_wherever_it_is() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = TestDir::new("scan-records-first");
+        let home = dir.path().to_string_lossy().into_owned();
+        std::fs::create_dir_all(format!("{home}/sessions")).unwrap();
+        let rollout = format!("{home}/sessions/rollout-1-{ID}.jsonl");
+        let at = "2026-01-01T01:00:00.000Z";
+        let record = format!(
+            r#"{{"timestamp":"{at}","type":"token_usage_record","payload":{{"thread_id":"{ID}","response_id":"r","usage":{{"input_tokens":5000,"output_tokens":0}}}}}}"#
+        );
+        let count = |total: u32, input: u32| {
+            format!(
+                r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":{total}}},"last_token_usage":{{"input_tokens":{input},"output_tokens":0}}}}}}}}"#
+            )
+        };
+        let roots = Roots {
+            codex: home,
+            ..Roots::default()
+        };
+        let zone = super::super::state::Zone::named("UTC").unwrap();
+        let mut state = super::super::state::State::empty(zone);
+        for text in [
+            format!("{}\n", count(100, 100)),
+            format!("{record}\n{}\n{}\n", count(0, 0), count(100, 100)),
+        ] {
+            std::fs::write(&rollout, text).unwrap();
+            let stop = AtomicBool::new(false);
+            let mut cursor = Cursor::new();
+            scan_all(&mut state, &mut cursor, &roots, 0.0, &stop, &mut |_, _| {});
+        }
+        let sums = state.rows().flat_map(|r| &r.u).map(|(_, m)| m.i);
+        assert_eq!(js_number_text(sums.sum()), "100");
     }
 
     /// A zstd frame holding `text` (256..65791 bytes) as one raw block: single segment, a 2-byte content

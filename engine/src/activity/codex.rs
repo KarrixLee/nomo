@@ -30,7 +30,7 @@ use super::scan::{
     Capped, Cursor, LineBuffers, Scan, for_each_line, list_files, scan_file, zstd_reader,
 };
 use super::sqlite::{ScanDb, SqlValue};
-use super::state::{h12, push_json_str};
+use super::state::{State, h12, push_json_str};
 use super::{Agent, Event, Kind, Timing, Tokens};
 use crate::agents::codex::rollout::is_import_turn;
 use crate::agents::title::parse_iso_ms;
@@ -55,6 +55,9 @@ pub struct CodexFileState {
     /// The last usage record, until its `token_count` row comes: a tool can run between the two for longer
     /// than the hour between two scans.
     pub rec: Option<UsageRecord>,
+    /// The running total of the last `token_count` with usage. Codex repeats that row, also after the next
+    /// request's record: only a new total is that request's row.
+    pub total: Option<f64>,
 }
 
 /// One model request from a `token_usage_record`, as its event will count it.
@@ -99,6 +102,12 @@ impl CodexFileState {
         }
     }
 
+    /// The file is fed again from its first line: what waits or is compared with its last lines starts over.
+    pub fn rewind(&mut self) {
+        self.rec = None;
+        self.total = None;
+    }
+
     /// The session its events count under: a subagent's is its parent's.
     fn session(&self) -> &str {
         if self.sub {
@@ -108,8 +117,9 @@ impl CodexFileState {
         }
     }
 
-    /// `{"sid", "fork"?, "skip"?:1, "sub"?:1, "parent"?, "m"?, "rec"?}`: the order TypeScript writes for a
-    /// rollout read from its first line (`session_meta` sets fork/skip then sub/parent, `turn_context` `m`).
+    /// `{"sid", "fork"?, "skip"?:1, "sub"?:1, "parent"?, "m"?, "rec"?, "total"?}`: the order TypeScript writes
+    /// for a rollout read from its first line (`session_meta` sets fork/skip then sub/parent, `turn_context`
+    /// `m`), then the keys it never had.
     pub fn push_json(&self, out: &mut String) {
         out.push_str("{\"sid\":");
         push_json_str(out, &self.sid);
@@ -134,6 +144,9 @@ impl CodexFileState {
         if let Some(rec) = &self.rec {
             out.push_str(",\"rec\":");
             rec.push_json(out);
+        }
+        if let Some(total) = self.total {
+            let _ = write!(out, ",\"total\":{}", js_number_text(total));
         }
         out.push('}');
     }
@@ -237,6 +250,15 @@ struct Total<'a> {
     total_tokens: JsPrim<'a>,
 }
 
+/// The longest response id or model name kept: both are copied into the cursor file, and real ones are far
+/// shorter.
+const NAME_MAX_BYTES: usize = 200;
+
+/// `name`, unless it is longer than any real one.
+fn short(name: &str) -> Option<&str> {
+    (name.len() <= NAME_MAX_BYTES).then_some(name)
+}
+
 const UNDEFINED: JsPrim<'static> = JsPrim::Undefined;
 
 /// `codexTokenKey(info)`: a `token_count` event's identity for fork matching, the cumulative total and this
@@ -310,7 +332,7 @@ pub fn parse_codex_line<'a, 'k>(
         }
         Some("turn_context") => {
             if let Some(m) = p.model.get() {
-                st.m = Some(m.to_owned());
+                st.m = short(m).map(str::to_owned);
             }
             return None;
         }
@@ -358,6 +380,8 @@ pub fn parse_codex_line<'a, 'k>(
             if !usage.is_some_and(Usage::any) {
                 return None;
             }
+            let repeated = st.total == Some(total);
+            st.total = Some(total);
             if st.skip {
                 let keys = st.fork.as_deref().and_then(fork_keys);
                 if keys.is_some_and(|keys| keys.contains(&token_key(info))) {
@@ -365,7 +389,8 @@ pub fn parse_codex_line<'a, 'k>(
                 }
                 st.skip = false;
             }
-            let recorded = st.rec.take();
+            // A repeat is the previous request's row: the waiting record's own is still to come.
+            let recorded = if repeated { None } else { st.rec.take() };
             let st: &'a CodexFileState = st;
             Some(Event {
                 ts,
@@ -407,7 +432,7 @@ pub fn unpaired_record(line: &str, st: &mut CodexFileState) -> Option<Event<'sta
             if p.thread_id.get() != Some(st.sid.as_str()) {
                 return None;
             }
-            let id = p.response_id.non_empty().map_or_else(
+            let id = p.response_id.non_empty().and_then(short).map_or_else(
                 || format!("cx:r:{}:{stamp}", st.sid),
                 |response| format!("cx:r:{response}"),
             );
@@ -415,7 +440,11 @@ pub fn unpaired_record(line: &str, st: &mut CodexFileState) -> Option<Event<'sta
             st.rec = Some(UsageRecord {
                 id,
                 ts,
-                m: p.model.get().map(str::to_owned).or_else(|| st.m.clone()),
+                m: p.model
+                    .get()
+                    .and_then(short)
+                    .map(str::to_owned)
+                    .or_else(|| st.m.clone()),
                 tokens: usage.tokens(),
             });
             before
@@ -441,21 +470,36 @@ pub fn unpaired_record(line: &str, st: &mut CodexFileState) -> Option<Event<'sta
     })
 }
 
-/// Whether the part of a rollout being read was counted before, told from its `token_count` rows: one that is
-/// a duplicate, and not of the row just before it (Codex repeats rows), was counted by an earlier read. A
-/// record without a row of its own that is new in such a part was passed over by an engine that did not know
-/// records; it stays out, so that a file Codex moves or compresses does not change days already sent.
+/// The requests without a row of their own (compactions) met while a rollout is read from the top, until it is
+/// known whether an earlier read passed over them. An engine that did not know records did, and they stay out:
+/// a file Codex moves or compresses must not change days already sent.
+///
+/// Each is decided by the next `token_count` row: when that row was counted before, the earlier read went past
+/// the record too; when it is new, the record is new as well.
+// ponytail: after the last row nothing tells. The record then goes with that row, so a compaction made since the
+// last scan, in a file moved before the next one and with no request after it, is not counted.
 #[derive(Default)]
-struct ReadBefore {
-    last: String,
-    yes: bool,
+struct Undecided {
+    waiting: Vec<Event<'static>>,
+    last_row: String,
+    read_before: bool,
 }
 
-impl ReadBefore {
-    fn row(&mut self, id: String, counted: bool) {
-        if id != self.last {
-            self.yes = !counted;
-            self.last = id;
+impl Undecided {
+    /// The next row, and whether it counted. A repeat of the row before it (Codex repeats rows) says nothing.
+    fn row(&mut self, id: String, counted: bool, state: &mut State) {
+        if id != self.last_row {
+            self.last_row = id;
+            self.read_before = !counted;
+            self.decide(state);
+        }
+    }
+
+    fn decide(&mut self, state: &mut State) {
+        for ev in self.waiting.drain(..) {
+            if !self.read_before {
+                state.add_event(&ev);
+            }
         }
     }
 }
@@ -614,15 +658,18 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
             .state
             .hot_holds(Agent::Codex, &h12(&format!("cx:th:{sid}")));
         let state = &mut *scan.state;
-        let mut before = ReadBefore::default();
+        let mut undecided = Undecided::default();
         let read = scan_file(f, cursor, &mut scan.bufs, &mut |line, e| {
             let cx = e.cx.get_or_insert_with(|| CodexFileState::new(sid));
-            // The offset is where this read began: only one from the top can meet rows counted before.
             if let Some(ev) = unpaired_record(line, cx)
                 && !backfilled
-                && !(before.yes && e.offset == 0.0)
             {
-                state.add_event(&ev);
+                // The offset is where this read began: only one from the top can meet rows counted before.
+                if e.offset == 0.0 {
+                    undecided.waiting.push(ev);
+                } else {
+                    state.add_event(&ev);
+                }
             }
             {
                 let lookup = |id: &str| parents.get(id).and_then(Option::as_ref);
@@ -631,7 +678,7 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
                 {
                     let counted = state.add_event(&ev);
                     if ev.kind == Kind::Assistant {
-                        before.row(ev.id, counted);
+                        undecided.row(ev.id, counted, state);
                     }
                 }
             }
@@ -643,6 +690,7 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
             }
         });
         if let Ok(n) = read {
+            undecided.decide(state);
             scan.progress(n, cursor);
         }
         scan.saw(f.clone());
@@ -985,12 +1033,56 @@ mod tests {
         );
     }
 
+    /// Codex repeats the last row after the next request's record too: the record waits on for its own row.
+    #[test]
+    fn a_repeated_row_does_not_take_the_next_requests_record() {
+        let mut st = CodexFileState::new(ID);
+        let turn = line("event_msg", r#"{"type":"task_started","turn_id":"t"}"#);
+        let lines = [
+            record("a", 20, 1),
+            count(21, 20, 1),
+            record("b", 40, 1),
+            count(21, 20, 1), // repeated
+            count(62, 39, 1), // b's row; the record's numbers count
+            record("cut-off", 60, 1),
+            count(62, 39, 1), // repeated
+            turn,
+        ];
+        let row = |total: u32| format!("cx:u:{ID}:{total}");
+        let want = [
+            (row(21), 20.0),
+            (row(21), 20.0), // the same id: a duplicate for the state
+            (row(62), 40.0),
+            (row(62), 39.0),
+            ("cx:r:cut-off".to_owned(), 60.0),
+            ("cx:t:t".to_owned(), 0.0),
+        ];
+        assert_eq!(events(&mut st, &lines), want);
+    }
+
+    /// An id or a model name longer than any real one is not kept: the cursor file holds both.
+    #[test]
+    fn overlong_names_never_reach_the_cursor() {
+        let long = "x".repeat(NAME_MAX_BYTES + 1);
+        let mut st = CodexFileState::new(ID);
+        let context = |model: &str| line("turn_context", &format!(r#"{{"model":"{model}"}}"#));
+        events(&mut st, &[context("gpt-5"), record(&long, 20, 1)]);
+        let rec = st.rec.as_ref().unwrap();
+        assert_eq!(rec.id, format!("cx:r:{ID}:2026-11-03T01:00:00.000Z"));
+        let renamed = record("a", 20, 1).replace("gpt-6", &long);
+        events(&mut st, &[renamed]);
+        assert_eq!(st.rec.as_ref().unwrap().m.as_deref(), Some("gpt-5"));
+        events(&mut st, &[context(&long)]);
+        assert_eq!(st.m, None);
+    }
+
     #[test]
     fn a_record_waits_for_its_row_across_two_scans() {
         use super::super::scan::{CursorEntry, parse_cursor, serialize_cursor};
         let mut st = CodexFileState::new(ID);
+        events(&mut st, &[count(1, 1, 0)]);
         assert!(events(&mut st, &[record("a", 20, 1)]).is_empty());
-        assert!(st.rec.is_some());
+        assert!(st.rec.is_some() && st.total == Some(1.0));
         let entry = CursorEntry {
             cx: Some(st),
             offset: 1.0,

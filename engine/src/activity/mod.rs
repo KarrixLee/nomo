@@ -209,6 +209,7 @@ mod vectors {
                 let got =
                     parse_codex_line(line, &mut st, &none).map_or(Value::Null, |e| event_json(&e));
                 assert!(same(&got, &row["expected"]["event"]), "{name}: {got}");
+                st.total = None; // TypeScript did not keep it
                 assert!(same(&cx_json(&st), &row["expected"]["state"]), "{name}");
             }
         }
