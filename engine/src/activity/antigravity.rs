@@ -13,9 +13,16 @@
 //! IDS: `ag:<uuid>:<gen idx>` / `ag:t:<uuid>:<step idx>`: stable, so a conversation present in two roots,
 //! or re-read after it grew, never counts twice. A db is re-opened only when its `.db` or `-wal`
 //! size/mtime changed. Any decode error skips that row, never the scan.
+//!
+//! FORKS: `/fork` and the app's fork copy the history into a new db. Its `parent_references` name the
+//! conversation it came from (`exa.cortex_pb.CortexTrajectoryReference`: 6 = conversation id, 1 = trajectory
+//! id). A turn or reply that the named conversation also has, at the same millisecond and with the same
+//! usage, is a copy and is not counted. This is read from agy's own schema; no forked db has been seen yet.
+//! When the original is gone, or a fork changes what is compared, the fork counts in full, as it always did.
+//! Copies counted before this rule stay in their rows.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::js::js_eq;
@@ -236,9 +243,60 @@ fn step_key(n: f64) -> u64 {
     }
 }
 
+/// What a fork's copy of a turn or reply has in common with the original: its time and its usage (none for a
+/// turn), as bits.
+type CopyKey = (u64, [u64; 5]);
+
+fn copy_key(ev: &Event<'_>) -> CopyKey {
+    let t = ev.tokens.unwrap_or_default();
+    (
+        ev.ts.to_bits(),
+        [t.i, t.o, t.cw, t.cr, t.r].map(f64::to_bits),
+    )
+}
+
+/// A conversation has one parent; a damaged db with more is not followed further than this.
+const MAX_PARENTS: usize = 8;
+
+/// The conversations this db says it came from. None without the table (an older agy).
+fn parents(db: &ScanDb, uuid: &str) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let _ = db.rows("select data from parent_references", f64::NAN, &mut |row| {
+        let [SqlValue::Blob(data)] = row else { return };
+        let Ok(f) = decode(data) else { return };
+        for id in [text(&f, 6.0), text(&f, 1.0)].into_iter().flatten() {
+            // A plain lowercase uuid only: it becomes a file name.
+            if id != uuid && ids.len() < MAX_PARENTS && is_uuid(&id) {
+                ids.insert(id);
+            }
+        }
+    });
+    ids
+}
+
+/// Every turn and reply of the conversations `db` was forked from, wherever under `gemini` they are.
+fn originals(db: &ScanDb, uuid: &str, gemini: &str) -> HashSet<CopyKey> {
+    let mut keys = HashSet::new();
+    for parent in parents(db, uuid) {
+        for app in AG_APPS {
+            let path = format!("{gemini}/{app}/conversations/{parent}.db");
+            if let Some(original) = ScanDb::open(&path) {
+                let _ = read_db(&original, &parent, &mut |ev| {
+                    keys.insert(copy_key(ev));
+                });
+            }
+        }
+    }
+    keys
+}
+
 /// `readAntigravityDb`: every event in one conversation db. A bad row is skipped; a missing `steps` or
 /// `gen_metadata` table is an error (the db is retried next scan).
-fn read_db(db: &ScanDb, uuid: &str, scan: &mut Scan<'_>) -> Result<(), rusqlite::Error> {
+fn read_db(
+    db: &ScanDb,
+    uuid: &str,
+    sink: &mut dyn FnMut(&Event<'_>),
+) -> Result<(), rusqlite::Error> {
     let mut step_ts: HashMap<u64, f64> = HashMap::new();
     db.rows(
         "select idx, step_type, metadata from steps",
@@ -255,7 +313,7 @@ fn read_db(db: &ScanDb, uuid: &str, scan: &mut Scan<'_>) -> Result<(), rusqlite:
             let Ok(Some(t)) = t else { return };
             step_ts.insert(step_key(idx.to_number()), t);
             if js_eq(step_type.to_number(), 14.0) {
-                scan.sink(&Event {
+                sink(&Event {
                     ts: t,
                     timing: Timing::Own,
                     agent: Agent::Antigravity,
@@ -291,7 +349,7 @@ fn read_db(db: &ScanDb, uuid: &str, scan: &mut Scan<'_>) -> Result<(), rusqlite:
     db.rows("select idx, data from gen_metadata", f64::NAN, &mut |row| {
         let [idx, data] = row else { return };
         if let Ok(Some(ev)) = generation(uuid, idx, data, &step_ts, traj) {
-            scan.sink(&ev);
+            sink(&ev);
         }
     })
 }
@@ -386,13 +444,15 @@ pub const AG_APPS: [&str; 3] = ["antigravity", "antigravity-cli", "antigravity-i
 
 /// `^<lowercase uuid>\.db$` → the uuid.
 pub(crate) fn conversation_uuid(name: &str) -> Option<&str> {
-    let id = name.strip_suffix(".db")?;
-    let shape = id.len() == 36
+    name.strip_suffix(".db").filter(|id| is_uuid(id))
+}
+
+fn is_uuid(id: &str) -> bool {
+    id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => b == b'-',
             _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
-        });
-    shape.then_some(id)
+        })
 }
 
 #[expect(
@@ -441,13 +501,13 @@ pub fn read_antigravity(gemini: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) 
                 continue;
             };
             let path = format!("{dir}/{name}");
-            read_one(&path, uuid, cursor, scan);
+            read_one(gemini, &path, uuid, cursor, scan);
             scan.saw(path);
         }
     }
 }
 
-fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
+fn read_one(gemini: &str, path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
     let Ok((st, ino)) = fsx::metadata_and_inode(Path::new(path)) else {
         return;
     };
@@ -467,7 +527,13 @@ fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
     let Some(db) = ScanDb::open(path) else {
         return;
     };
-    if read_db(&db, uuid, scan).is_ok() {
+    let originals = originals(&db, uuid, gemini);
+    let read = read_db(&db, uuid, &mut |ev| {
+        if originals.is_empty() || !originals.contains(&copy_key(ev)) {
+            scan.sink(ev);
+        }
+    });
+    if read.is_ok() {
         cursor.insert(
             path.to_owned(),
             CursorEntry {
@@ -580,6 +646,88 @@ mod tests {
         let model = msg(&[(4, Pb::Bytes(&usage)), (9, Pb::Bytes(&info))]);
         let timed = SqlValue::Blob(msg(&[(1, Pb::Bytes(&model))]));
         assert_eq!(read(&timed, Some(9000.0)), Some((5000.0, Timing::Own)));
+    }
+
+    /// One conversation db: turns at `(step, second)`, replies at `(step, second, input)`, and its parent.
+    fn conversation(
+        dir: &Path,
+        uuid: &str,
+        turns: &[(i64, u64)],
+        replies: &[(i64, u64, u64)],
+        parent: Option<&str>,
+    ) {
+        std::fs::create_dir_all(dir).unwrap();
+        let db = rusqlite::Connection::open(dir.join(format!("{uuid}.db"))).unwrap();
+        db.execute_batch(
+            "create table steps (idx integer, step_type integer, metadata blob);
+             create table gen_metadata (idx integer, data blob);
+             create table trajectory_metadata_blob (data blob);
+             create table parent_references (idx integer, data blob);",
+        )
+        .unwrap();
+        let step = |idx: i64, ty: i64, second: u64| {
+            let at = msg(&[(1, Pb::Int(second))]);
+            let metadata = msg(&[(1, Pb::Bytes(&at))]);
+            db.execute(
+                "insert into steps values (?, ?, ?)",
+                rusqlite::params![idx, ty, metadata],
+            )
+            .unwrap();
+        };
+        for (idx, second) in turns {
+            step(*idx, 14, *second);
+        }
+        for (idx, second, input) in replies {
+            step(*idx, 15, *second);
+            let usage = msg(&[(2, Pb::Int(*input))]);
+            let model = msg(&[(4, Pb::Bytes(&usage))]);
+            let steps = Pb::Int(u64::try_from(*idx).unwrap());
+            let data = msg(&[(1, Pb::Bytes(&model)), (2, steps)]);
+            db.execute(
+                "insert into gen_metadata values (?, ?)",
+                rusqlite::params![idx, data],
+            )
+            .unwrap();
+        }
+        if let Some(parent) = parent {
+            let data = msg(&[(2, Pb::Int(1)), (6, Pb::Bytes(parent.as_bytes()))]);
+            db.execute(
+                "insert into parent_references values (0, ?)",
+                rusqlite::params![data],
+            )
+            .unwrap();
+        }
+    }
+
+    /// A fork counts what came after it. Without its original here, or without a named one, it counts in full.
+    #[test]
+    fn a_fork_counts_only_what_its_original_does_not_have() {
+        use crate::activity::state::{State, Zone};
+        const ORIGINAL: &str = "11111111-1111-4111-8111-111111111111";
+        const FORK: &str = "22222222-2222-4222-8222-222222222222";
+        let counted = |original: bool, parent: Option<&str>| {
+            let dir = crate::base::fsx::testdir::TestDir::new("ag-fork");
+            let folder = |app: &str| dir.path().join(app).join("conversations");
+            if original {
+                // The original went on after the fork, and lives in the other app.
+                let (turns, replies) = ([(0, 100), (2, 300)], [(1, 101, 50), (3, 301, 9)]);
+                conversation(&folder("antigravity"), ORIGINAL, &turns, &replies, None);
+            }
+            let (turns, replies) = ([(0, 100), (2, 200)], [(1, 101, 50), (3, 201, 7)]);
+            conversation(&folder("antigravity-cli"), FORK, &turns, &replies, parent);
+            let mut state = State::empty(Zone::named("UTC").unwrap());
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let mut checkpoint = |_: &State, _: &Cursor| {};
+            let mut scan = Scan::new(&mut state, &stop, &mut checkpoint);
+            read_antigravity(dir.path().to_str().unwrap(), &mut Cursor::new(), &mut scan);
+            let turns: i64 = state.rows().map(|r| r.t).sum();
+            let input: f64 = state.rows().flat_map(|r| &r.u).map(|(_, m)| m.i).sum();
+            (turns, input)
+        };
+        assert_eq!(counted(true, Some(ORIGINAL)), (3, 66.0));
+        assert_eq!(counted(false, Some(ORIGINAL)), (2, 57.0));
+        assert_eq!(counted(true, None), (4, 116.0));
+        assert_eq!(counted(true, Some("../../escape")), (4, 116.0));
     }
 
     /// AD-106: the decoder's field rules (ag.act.test › decoder bounds…): a scalar is the LAST varint
