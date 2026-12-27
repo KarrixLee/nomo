@@ -107,3 +107,65 @@ spec("BS-HK-38b", "Claude Code's Interrupt says the turn was interrupted, in the
   expect(await last()).toMatchObject({ status: "done" });
   expect(await last()).not.toHaveProperty("outcome");
 });
+
+spec("BS-HK-38c", "a failed Claude turn says why with our own words only, in the frame and in the record", { ...opts, entries: ["cc-status"] }, async (sb) => {
+  const last = async () => sb.phone.open(sb.relay.events().at(-1)!.blob);
+  for (const [error, reason] of [
+    ["rate_limit", { outcomeReason: "Limit reached", stopCode: "limit" }],
+    ["authentication_failed", { outcomeReason: "Sign in again", stopCode: "signIn" }],
+    ["server_error", {}],
+  ] as const) {
+    sb.record("s1");
+    await claude(sb, hook("StopFailure", { error, error_details: "secret text", last_assistant_message: "secret text" }));
+    const blob = await last();
+    expect(blob).toMatchObject({ status: "done", outcome: "failed", ...reason });
+    if (error === "server_error") for (const key of ["outcomeReason", "stopCode"]) expect(blob).not.toHaveProperty(key);
+    expect(blob).not.toHaveProperty("resetAt"); // Claude Code does not say when
+    expect(JSON.stringify(blob)).not.toContain("secret");
+    expect(sb.file("sessions/s1.json").text).not.toContain("secret");
+    expect(sb.file("sessions/s1.json").json()).toMatchObject({ op: "done", outcome: "failed", ...reason });
+  }
+});
+
+/** A Claude turn that hit its limit long ago: the row the next event goes on from. */
+const stopped = (stopCode: string) => ({
+  sentDone: true, op: "done", prio: 0, lastEvent: "done", turnStartedAt: 1_000, outcome: "failed", stopCode,
+});
+
+spec("BS-HK-38d", "quota_auto_resume_fired: the turn goes on by itself with a new turnStartedAt, so its good end is not shown as Failed", { ...opts, entries: ["cc-status"] }, async (sb) => {
+  const last = async () => sb.phone.open(sb.relay.events().at(-1)!.blob);
+  sb.record("s1", stopped("limit"));
+  expect(await claude(sb, hook("Notification", { notification_type: "quota_auto_resume_fired", message: "allow" }))).toEqual({ op: "update", prio: 0, status: "working" });
+  const resumed = await last();
+  expect(resumed.turnStartedAt).toBeGreaterThan(1_000);
+  expect(resumed).not.toHaveProperty("outcome");
+  await claude(sb, hook("Stop"));
+  expect(await last()).toMatchObject({ status: "done", turnStartedAt: resumed.turnStartedAt });
+  expect(await last()).not.toHaveProperty("outcome");
+});
+
+spec("BS-HK-38e", "quota_auto_resume_stale: the row asks for Enter, and the turn after the Enter has a new turnStartedAt", { ...opts, entries: ["cc-status"] }, async (sb) => {
+  const last = async () => sb.phone.open(sb.relay.events().at(-1)!.blob);
+  for (const next of [hook("PreToolUse", { tool_name: "Bash", tool_input: {} }), hook("Stop")]) {
+    sb.record("s1", stopped("limit"));
+    expect(await claude(sb, hook("Notification", { notification_type: "quota_auto_resume_stale", message: "x" })))
+      .toEqual({ op: "update", prio: 1, status: "needsAttention", detail: "Limit reset, press Enter on your computer" });
+    expect(await last()).not.toHaveProperty("outcome");
+    await claude(sb, next);
+    expect((await last()).turnStartedAt).toBeGreaterThan(1_000);
+    expect(await last()).not.toHaveProperty("outcome");
+    expect(sb.file("sessions/s1.json").json()).not.toHaveProperty("outcome");
+  }
+  sb.record("s1");
+  expect(await claude(sb, hook("Notification", { notification_type: "quota_auto_resume_disabled", message: "allow" }))).toBeNull();
+});
+
+spec("BS-HK-38f", "a turn that goes on after a sign-in with no new prompt has a new turnStartedAt (Claude Code and Codex)", { ...opts, entries: ["cc-status", "codex-status"] }, async (sb) => {
+  for (const [entry, id, agent] of [["cc-status", "s1", undefined], ["codex-status", "c1", "codex"]] as const) {
+    sb.record(id, { ...stopped("signIn"), ...(agent ? { agent } : {}) });
+    await sb.run(entry, { stdin: { ...hook("PreToolUse", { tool_name: "Bash", tool_input: {} }), session_id: id } });
+    const blob = await sb.phone.open(sb.relay.events().at(-1)!.blob);
+    expect(blob).toMatchObject({ status: "working" });
+    expect(blob.turnStartedAt).toBeGreaterThan(1_000);
+  }
+});

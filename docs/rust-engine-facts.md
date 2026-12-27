@@ -1147,7 +1147,7 @@ Test vectors for a Rust port (src/core/cc-e2e-test-vectors.json): `hkdf` (qrSecr
 - Blob size budget: appendFittedPlanAndDebug (core/shared.ts:397) keeps the sealed blob ≤ `BLOB_FIT_CHARS = 3008` base64 chars; `dbg` dropped first, then `plan` truncated.
 
 Blob plaintext key orders built here (optional keys omitted when absent, never null/empty):
-- done (:322): `status, title, machine, label, agent, turnStartedAt, model, at, folderKey, branch, sid, pluginVersion, <opencode carried: controls, outcome, outcomeReason, bgAgents, replies>, surface, plan, dbg`
+- done (:322): `status, title, machine, label, agent, turnStartedAt, model, at, folderKey, branch, sid, pluginVersion, <the record's outcome, outcomeReason, stopCode, resetAt>, <opencode carried: controls, outcome, outcomeReason, stopCode, resetAt, bgAgents, replies>, surface, plan, dbg`
 - needsAttention (:381): `status, title, machine, label, detail, agent, turnStartedAt, model, at, folderKey, branch, sid, pluginVersion, <carried: controls, replies>, surface, plan, dbg`
 - working (:434): `status, title, machine, label, agent, turnStartedAt, model, at (always), folderKey, branch, sid, pluginVersion, <carried: controls, phase, retryAt, retryReason, replies>, surface, plan, dbg`
 - provisional (:1864): `status, title, machine, label, agent, at, folderKey, branch, sid, dbg`

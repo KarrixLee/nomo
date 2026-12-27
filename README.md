@@ -1113,7 +1113,10 @@ Hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notific
 the plugin. `Interrupt` tells the phone about an Esc at once and shows the turn as Interrupted; without it
 (older versions) the watchdog finds the Esc in the transcript a little later and shows Done. It sits in its
 own file, `plugin/hooks/interrupt-hooks.json`, because older versions reject a whole hooks file over one
-event name they do not know. Claude Code auto-updates
+event name they do not know. `StopFailure` shows the turn as Failed; its error code adds "Limit reached" or
+"Sign in again", our own words, sealed like the rest: the agent's error text is never read into a frame.
+When Claude Code's own wait for a limit is over, its `Notification` shows the row working again, or asks for
+Enter on the computer. Claude Code auto-updates
 third-party marketplaces only when their `autoUpdate` flag is on (off by default), so
 `claude plugin update nomo-cc@nomo` is what moves an install.
 

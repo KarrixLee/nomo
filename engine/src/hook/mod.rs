@@ -294,6 +294,9 @@ pub struct HookInput<'a> {
     pub notification_type: LenientStr<'a>,
     #[serde(borrow, default)]
     pub message: LenientStr<'a>,
+    /// Why a `StopFailure` ended the turn: a closed code (`rate_limit`), compared and never shown.
+    #[serde(borrow, default)]
+    pub error: LenientStr<'a>,
     #[serde(default)]
     pub is_interrupt: LenientTrue,
     #[serde(borrow, default)]

@@ -340,9 +340,26 @@ impl Record {
     pub fn pid_number(&self) -> Option<f64> {
         self.number("pid").filter(|n| n.is_finite())
     }
-    /// How the done this record describes ended ([`Track::outcome`]).
+    /// How the done this record describes ended ([`Track::outcome`]); `None` while it describes no done.
     pub fn outcome(&self) -> Option<Outcome> {
-        self.text("outcome").and_then(Outcome::parse)
+        Outcome::of(self).filter(|_| self.op() == Some(Op::Done))
+    }
+    /// Did the turn this record belongs to stop on a failure, whatever the row shows since? A "press Enter"
+    /// attention lands on a failed turn and keeps the fact, so the event that goes on opens a new turn.
+    pub fn turn_failed(&self) -> bool {
+        matches!(Outcome::of(self), Some(Outcome::Failed(_)))
+    }
+    /// Set how the done ended, replacing what the record said (the helper's corrective done).
+    pub fn set_outcome(&mut self, outcome: Option<Outcome>) {
+        self.patch(&[
+            ("outcome", FieldValue::Absent),
+            ("outcomeReason", FieldValue::Absent),
+            ("stopCode", FieldValue::Absent),
+            ("resetAt", FieldValue::Absent),
+        ]);
+        for (key, value) in outcome.map(Outcome::blob_extra).unwrap_or_default() {
+            self.set_value(&key, value);
+        }
     }
     /// The first creator's provenance, kept verbatim (it is an open object written by any version).
     /// `null` reads as absent (`record.origin ?? …`).
@@ -356,23 +373,65 @@ impl Record {
 pub enum Outcome {
     /// The user cut the turn off (Esc).
     Interrupted,
+    /// The request failed and the turn ended with it.
+    Failed(Failure),
+}
+
+/// Why a turn failed, as far as the agent names a documented code. The agent's error TEXT is never read into
+/// this: it can quote a prompt, a path or an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// A usage or rate limit, with the time it resets when the agent wrote one down.
+    Limit { reset_at: Option<UnixSeconds> },
+    /// The sign-in is no longer accepted.
+    SignIn,
+    /// Anything else (a server error, billing): the phone shows "Failed" and no reason.
+    Other,
 }
 
 impl Outcome {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Interrupted => "interrupted",
+    /// The outcome a record's own keys spell. An unknown `stopCode` is a failure without a reason.
+    fn of(record: &Record) -> Option<Self> {
+        match record.text("outcome")? {
+            "interrupted" => Some(Self::Interrupted),
+            "failed" => Some(Self::Failed(match record.text("stopCode") {
+                Some("limit") => Failure::Limit {
+                    reset_at: record.number("resetAt").and_then(UnixSeconds::from_js),
+                },
+                Some("signIn") => Failure::SignIn,
+                _ => Failure::Other,
+            })),
+            _ => None,
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
-        (s == Self::Interrupted.as_str()).then_some(Self::Interrupted)
-    }
-
-    /// The append-last blob key, as `BlobFields::extra`.
+    /// The append-last blob keys, as `BlobFields::extra`: `outcome, outcomeReason?, stopCode?, resetAt?`.
+    /// `outcomeReason` is one of two fixed sentences, for the apps that do not know `stopCode`.
     pub fn blob_extra(self) -> JsonObject {
         let mut extra = JsonObject::new();
-        extra.insert("outcome".to_owned(), self.as_str().into());
+        let mut put = |key: &str, value: serde_json::Value| {
+            extra.insert(key.to_owned(), value);
+        };
+        match self {
+            Self::Interrupted => put("outcome", "interrupted".into()),
+            Self::Failed(failure) => {
+                put("outcome", "failed".into());
+                match failure {
+                    Failure::Limit { reset_at } => {
+                        put("outcomeReason", "Limit reached".into());
+                        put("stopCode", "limit".into());
+                        if let Some(at) = reset_at {
+                            put("resetAt", at.0.into());
+                        }
+                    }
+                    Failure::SignIn => {
+                        put("outcomeReason", "Sign in again".into());
+                        put("stopCode", "signIn".into());
+                    }
+                    Failure::Other => {}
+                }
+            }
+        }
         extra
     }
 }
@@ -443,8 +502,8 @@ pub struct Track<'a> {
     pub awaiting_prompt: bool,
     /// The `ts` of the envelope this record goes with: the next hook's stamp must exceed it.
     pub last_env_ts: Option<UnixMillis>,
-    /// This done is a turn the user cut off (Claude Code's `Interrupt`): frames rebuilt from the record keep
-    /// saying so, until the next hook rebuilds the record without it.
+    /// How this turn ended when it did not simply finish: frames rebuilt from the record keep saying so,
+    /// until the next hook rebuilds the record without it.
     pub outcome: Option<Outcome>,
 }
 
@@ -576,8 +635,8 @@ impl Track<'_> {
         if let Some(v) = self.last_env_ts {
             put("lastEnvTs", v.0.into());
         }
-        if let Some(o) = self.outcome {
-            put("outcome", o.as_str().into());
+        for (key, value) in self.outcome.map(Outcome::blob_extra).unwrap_or_default() {
+            put(&key, value);
         }
         Ok(Record { obj })
     }
@@ -973,18 +1032,54 @@ mod tests {
                 ..track
             };
             assert!(track_session_at(&sessions, id, &own).is_ok(), "{op:?}");
-            // An outcome is read back from the record; a rewrite without one drops it.
-            let cut = Track {
-                outcome: Some(Outcome::Interrupted),
-                ..own
-            };
-            assert_eq!(
-                cut.build().unwrap().outcome(),
-                Some(Outcome::Interrupted),
-                "{op:?}"
-            );
-            assert_eq!(own.build().unwrap().outcome(), None, "{op:?}");
         }
+    }
+
+    #[test]
+    fn an_outcome_is_read_back_from_a_done_record() {
+        let reset = UnixSeconds(1_798_370_400);
+        for (outcome, text) in [
+            (Outcome::Interrupted, r#"{"outcome":"interrupted"}"#),
+            (Outcome::Failed(Failure::Other), r#"{"outcome":"failed"}"#),
+            (
+                Outcome::Failed(Failure::SignIn),
+                r#"{"outcome":"failed","outcomeReason":"Sign in again","stopCode":"signIn"}"#,
+            ),
+            (
+                Outcome::Failed(Failure::Limit { reset_at: None }),
+                r#"{"outcome":"failed","outcomeReason":"Limit reached","stopCode":"limit"}"#,
+            ),
+            (
+                Outcome::Failed(Failure::Limit {
+                    reset_at: Some(reset),
+                }),
+                r#"{"outcome":"failed","outcomeReason":"Limit reached","stopCode":"limit","resetAt":1798370400}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&outcome.blob_extra()).unwrap(), text);
+            let mut record = Record::parse(
+                r#"{"op":"done","outcome":"failed","outcomeReason":"Limit reached","stopCode":"limit","resetAt":1}"#,
+            )
+            .unwrap();
+            record.set_outcome(Some(outcome));
+            assert_eq!(record.outcome(), Some(outcome), "nothing old is left over");
+            assert_eq!(
+                record.turn_failed(),
+                outcome != Outcome::Interrupted,
+                "{text}"
+            );
+            // An attention over the failed turn is no failed done, and the turn has still failed.
+            record.patch(&[("op", FieldValue::Text("update"))]);
+            assert_eq!(record.outcome(), None);
+            assert_eq!(record.turn_failed(), outcome != Outcome::Interrupted);
+        }
+        let unknown = Record::parse(r#"{"op":"done","outcome":"failed","stopCode":"later"}"#);
+        assert_eq!(
+            unknown.unwrap().outcome(),
+            Some(Outcome::Failed(Failure::Other))
+        );
+        let foreign = Record::parse(r#"{"op":"done","outcome":"later"}"#).unwrap();
+        assert_eq!((foreign.outcome(), foreign.turn_failed()), (None, false));
     }
 
     #[test]

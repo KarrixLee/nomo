@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use super::guards::{self, SuppressTrace};
 use super::interrupt;
-use super::plan::{self, HookEvent, OpPlan};
+use super::plan::{self, HookEvent, LimitReset, OpPlan, PRESS_ENTER_DETAIL};
 use super::stash::{self, StashContext};
 use super::{HookEnv, HookInput, seal_frame, stamp_liveness, stands_down};
 use crate::agents::codex::discover::find_provisional_for_pid;
@@ -42,7 +42,7 @@ use crate::outbox::deliver::{self, SendEnv, SendMeta, SendResult};
 use crate::session::SessionId;
 use crate::session::marker::{InterruptFlag, clear_interrupt_flag, interrupt_flag_set};
 use crate::session::record::{
-    Origin, Outcome, Record, SessionOrigin, Track, record_path, track_session_at,
+    Failure, Origin, Outcome, Record, SessionOrigin, Track, record_path, track_session_at,
 };
 use crate::wire::blob::{
     DaemonDisposition, DaemonQuery, DebugActor, DebugMarker, PlanPickerDebug, Status,
@@ -550,6 +550,34 @@ fn reconcile_provisional(env: &HookEnv, config: &Config) {
     }
 }
 
+/// Does this event open a turn, so that its anchor (`turnStartedAt`) starts now?
+///
+/// A prompt does, and any `SessionStart` but a mid-turn compaction. So does ANYTHING that goes on after the
+/// turn failed: the phone keeps "Failed" for every later done with the same anchor, so a turn that recovers
+/// (Claude Code resumes after its limit, by itself or on Enter; work goes on after a new sign-in; a
+/// background agent wakes the session) would end as "Failed". No list of events: any of them can be first.
+fn opens_turn(input: &HookInput<'_>, plan: OpPlan, existing: Option<&Record>) -> bool {
+    match input.event() {
+        "UserPromptSubmit" => return true,
+        "SessionStart" => return input.source.get() != Some("compact"),
+        // The same failed turn ending once more is not a turn going on.
+        "StopFailure" | "Interrupt" | "SessionEnd" => return false,
+        _ => {}
+    }
+    if plan::limit_reset(input).is_some() {
+        return true;
+    }
+    existing.is_some_and(|record| {
+        // The "press Enter" row already has the new anchor. An answer with no tool call is its first event
+        // after that, and "done in 0 s" would be wrong.
+        let finishes_after_enter = plan.op == Op::Done && record.op() != Some(Op::Done);
+        // After an Esc only a new tool call proves that work goes on (a background agent woke the session);
+        // a tool that was already running still reports its end.
+        let woken = record.outcome() == Some(Outcome::Interrupted) && input.event() == "PreToolUse";
+        woken || (record.turn_failed() && !finishes_after_enter)
+    })
+}
+
 /// The `detail` of the needsAttention blob the record last sent, opened with the current key
 /// (`attentionDetailOf`): the plaintext never lands on disk a second time. Any failure: no detail.
 fn attention_detail_of(record: Option<&Record>, config: &Config) -> Option<String> {
@@ -912,14 +940,6 @@ fn run(
         .as_ref()
         .and_then(Record::session_started_at)
         .or_else(|| transcript_start_ms(lazy.prefix()));
-    // The turn anchor (epoch SECONDS): a prompt, or any SessionStart but a mid-turn compaction, re-stamps.
-    let turn_opener =
-        hook_name == "UserPromptSubmit" || (hook_name == "SessionStart" && source != "compact");
-    let turn_started_at = if turn_opener {
-        Some(clock.now().to_seconds())
-    } else {
-        existing.as_ref().and_then(Record::turn_started_at)
-    };
     // "Opened, no prompt yet": over no record (a fresh open), a done record (a resume at the idle prompt)
     // or a record already awaiting; never through the fork alias (a replay of ANOTHER session's row).
     let awaiting_prompt = hook_name == "SessionStart"
@@ -961,6 +981,13 @@ fn run(
         );
         return;
     }
+
+    // The turn anchor (epoch SECONDS), re-stamped by whatever opens a turn.
+    let turn_started_at = if opens_turn(&input, plan, existing.as_ref()) {
+        Some(clock.now().to_seconds())
+    } else {
+        existing.as_ref().and_then(Record::turn_started_at)
+    };
 
     // The Codex TUI may sit on its hookless Plan picker after the model turn completed (Stop only: an
     // interrupted turn never ends on a picker).
@@ -1028,13 +1055,25 @@ fn run(
     });
     // A permission Notification says nothing about WHAT is asked; keep the detail of the attention it
     // lands on (the computer-use app list, ~6-10 s earlier).
-    let kept_detail = (hook_name == "Notification" && plan.status == Status::NeedsAttention)
-        .then(|| attention_detail_of(existing.as_ref(), &config))
+    let awaits_enter = plan::limit_reset(&input) == Some(LimitReset::AwaitsEnter);
+    let kept_detail = if awaits_enter {
+        Some(PRESS_ENTER_DETAIL.to_owned())
+    } else {
+        (hook_name == "Notification" && plan.status == Status::NeedsAttention)
+            .then(|| attention_detail_of(existing.as_ref(), &config))
+            .flatten()
+    };
+    // Codex names its reason only in its rollout, which the helper reads (`helper/nets/interrupt.rs`).
+    let outcome = (agent == Agent::Claude && plan.op == Op::Done)
+        .then(|| plan::claude_outcome(event_input))
         .flatten();
-    // Claude Code's own word that the user cut the turn off (Esc). Its `Stop` never says so.
-    let outcome = (agent == Agent::Claude && hook_name == "Interrupt" && plan.op == Op::Done)
-        .then_some(Outcome::Interrupted);
     let extra = outcome.map(Outcome::blob_extra);
+    // "Press Enter" is not the turn going on yet: the record keeps that the turn failed, so whatever goes on
+    // opens a new turn ([`opens_turn`]). It is no done, so nothing shows it.
+    let record_outcome = outcome.or_else(|| {
+        (awaits_enter && existing.as_ref().is_some_and(Record::turn_failed))
+            .then_some(Outcome::Failed(Failure::Other))
+    });
     // Never at or below the last ts this session sealed (a clock that stepped back).
     let envelope_ts =
         next_envelope_ts(existing.as_ref().and_then(Record::last_env_ts), clock.now());
@@ -1141,7 +1180,7 @@ fn run(
             awaiting_prompt,
             // Written with the record, BEFORE the frame leaves, so the next hook's stamp sees it.
             last_env_ts: Some(envelope_ts),
-            outcome,
+            outcome: record_outcome,
         },
     );
     let cleared_picker_marker = !pending_plan_picker
@@ -1228,6 +1267,87 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Does the event open a turn over this record?
+    fn opens(event: &str, record: &str) -> bool {
+        let mut scratch = None;
+        let input = HookInput::parse(event, &mut scratch).unwrap();
+        let record = Record::parse(record).unwrap();
+        let plan = plan::plan_op(&input, record.sent_done()).unwrap();
+        opens_turn(&input, plan, Some(&record))
+    }
+
+    const BUSY: &str = r#"{"op":"update","lastEvent":"working"}"#;
+    const LIMITED: &str = r#"{"op":"done","sentDone":true,"outcome":"failed","stopCode":"limit"}"#;
+    const SIGNED_OUT: &str =
+        r#"{"op":"done","sentDone":true,"outcome":"failed","stopCode":"signIn"}"#;
+    const AWAITS_ENTER: &str = r#"{"op":"update","lastEvent":"needsAttention","outcome":"failed"}"#;
+    const TOOL: &str = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#;
+    const STOP: &str = r#"{"hook_event_name":"Stop"}"#;
+
+    #[test]
+    fn a_limit_claude_resumed_from_opens_a_new_turn() {
+        let fired =
+            r#"{"hook_event_name":"Notification","notification_type":"quota_auto_resume_fired"}"#;
+        for record in [LIMITED, BUSY] {
+            assert!(opens(fired, record), "{record}");
+        }
+    }
+
+    #[test]
+    fn a_limit_that_waits_for_enter_opens_a_new_turn_and_so_does_the_enter() {
+        let stale =
+            r#"{"hook_event_name":"Notification","notification_type":"quota_auto_resume_stale"}"#;
+        for record in [LIMITED, BUSY] {
+            assert!(opens(stale, record), "{record}");
+        }
+        assert!(opens(TOOL, AWAITS_ENTER), "the clock starts at the Enter");
+        assert!(
+            !opens(STOP, AWAITS_ENTER),
+            "an answer with no tool call keeps the anchor the waiting row got"
+        );
+    }
+
+    #[test]
+    fn a_failed_turn_that_goes_on_without_a_prompt_opens_a_new_turn() {
+        for record in [SIGNED_OUT, LIMITED, r#"{"op":"done","outcome":"failed"}"#] {
+            for event in [
+                TOOL,
+                STOP,
+                r#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#,
+                r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#,
+            ] {
+                assert!(opens(event, record), "{event} {record}");
+            }
+            // The same turn ending again.
+            for event in ["StopFailure", "Interrupt"] {
+                let event = format!(r#"{{"hook_event_name":"{event}"}}"#);
+                assert!(!opens(&event, record), "{event} {record}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_running_or_finished_turn_keeps_its_anchor() {
+        let done = r#"{"op":"done","sentDone":true}"#;
+        let interrupted = r#"{"op":"done","sentDone":true,"outcome":"interrupted"}"#;
+        for record in [BUSY, done] {
+            for event in [TOOL, STOP] {
+                assert!(!opens(event, record), "{event} {record}");
+            }
+        }
+        // After an Esc: a tool that starts is new work, one that ends was already running.
+        assert!(opens(TOOL, interrupted));
+        assert!(!opens(
+            r#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#,
+            interrupted
+        ));
+        assert!(opens(r#"{"hook_event_name":"UserPromptSubmit"}"#, BUSY));
+        assert!(!opens(
+            r#"{"hook_event_name":"SessionStart","source":"compact"}"#,
+            BUSY
+        ));
+    }
 
     #[test]
     fn start_times() {

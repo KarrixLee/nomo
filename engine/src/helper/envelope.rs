@@ -135,6 +135,8 @@ pub fn pick_carried_keys(carried: &JsonObject, status: &str) -> JsonObject {
     let done = same && status == "done";
     keep("outcome", done);
     keep("outcomeReason", done);
+    keep("stopCode", done);
+    keep("resetAt", done);
     keep("bgAgents", done);
     keep("replies", true);
     out
@@ -228,7 +230,9 @@ pub fn rebuilt_blob(
     if r.status == "done"
         && let Some(outcome) = record.outcome()
     {
-        crate::base::json::set_key(&mut obj, "outcome", outcome.as_str().into());
+        for (k, v) in outcome.blob_extra() {
+            crate::base::json::set_key(&mut obj, &k, v);
+        }
     }
     for (k, v) in carried_session_keys(record, key, r.status) {
         crate::base::json::set_key(&mut obj, &k, v);
@@ -617,29 +621,36 @@ mod tests {
     /// A Claude Code turn cut off with Esc stays "interrupted" when the helper re-sends its done or the LAN
     /// listener authors one, with the same text on both legs; a working frame never says it.
     #[test]
-    fn an_interrupted_done_stays_interrupted_when_rebuilt() {
+    fn a_done_keeps_how_it_ended_when_rebuilt() {
         use crate::session::state::build_state_plaintext;
         use crate::wire::blob::Status;
         let key = SymmetricKey::from_array([3; 32]);
-        let record = Record::parse(
-            r#"{"op":"done","title":"t","machine":"m","label":"l","ts":1000,"lastEvent":"done","pluginVersion":"1.0.0","outcome":"interrupted"}"#,
-        )
-        .unwrap();
-        let now = UnixMillis(1000);
-        let text_of = |envelope: JsonObject| {
-            let plain = crate::crypto::blob::open(&key, envelope["blob"].as_str().unwrap());
-            String::from_utf8(plain.unwrap()).unwrap()
-        };
-        let sent =
-            text_of(done(&id(), &record, "claude", now, &key, Some(1.0), None, false).unwrap());
-        assert!(sent.contains(r#""outcome":"interrupted""#), "{sent}");
-        let lan = build_state_plaintext(&record, Status::Done, now, None, Some("s1")).unwrap();
-        assert_eq!(lan, sent);
+        for outcome in [
+            r#""outcome":"interrupted""#,
+            r#""outcome":"failed""#,
+            r#""outcome":"failed","outcomeReason":"Limit reached","stopCode":"limit","resetAt":1798370400"#,
+        ] {
+            let record = Record::parse(&format!(
+                r#"{{"op":"done","title":"t","machine":"m","label":"l","ts":1000,"lastEvent":"done","pluginVersion":"1.0.0",{outcome}}}"#,
+            ))
+            .unwrap();
+            let now = UnixMillis(1000);
+            let text_of = |envelope: JsonObject| {
+                let plain = crate::crypto::blob::open(&key, envelope["blob"].as_str().unwrap());
+                String::from_utf8(plain.unwrap()).unwrap()
+            };
+            let sent =
+                text_of(done(&id(), &record, "claude", now, &key, Some(1.0), None, false).unwrap());
+            assert!(sent.contains(&format!(",{outcome}}}")), "{sent}");
+            let lan = build_state_plaintext(&record, Status::Done, now, None, Some("s1")).unwrap();
+            assert_eq!(lan, sent);
 
-        let busy = text_of(working(&id(), &record, "claude", now, &key, None, false).unwrap());
-        assert!(!busy.contains("outcome"), "{busy}");
-        let lan = build_state_plaintext(&record, Status::Working, now, None, Some("s1")).unwrap();
-        assert!(!lan.contains("outcome"), "{lan}");
+            let busy = text_of(working(&id(), &record, "claude", now, &key, None, false).unwrap());
+            assert!(!busy.contains("outcome"), "{busy}");
+            let lan =
+                build_state_plaintext(&record, Status::Working, now, None, Some("s1")).unwrap();
+            assert!(!lan.contains("outcome"), "{lan}");
+        }
     }
 
     /// AG-149: every frame the helper REBUILDS for a Cursor row (the corrective done, the working
