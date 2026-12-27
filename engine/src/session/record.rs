@@ -920,6 +920,22 @@ mod tests {
         v[key].as_str()
     }
 
+    /// A vector's `folder`: a bare label, or the whole identity.
+    fn vector_folder(folder: &serde_json::Value) -> FolderIdentity {
+        match folder {
+            serde_json::Value::String(label) => FolderIdentity {
+                label: label.clone(),
+                ..FolderIdentity::default()
+            },
+            f => FolderIdentity {
+                label: f["label"].as_str().unwrap().to_owned(),
+                folder_key: s(f, "folderKey").map(str::to_owned),
+                cwd: s(f, "cwd").map(str::to_owned),
+                git_dir: s(f, "gitDir").map(str::to_owned),
+            },
+        }
+    }
+
     #[test]
     fn track_vectors() {
         for r in rows("m2-record.json")
@@ -947,18 +963,7 @@ mod tests {
                 }
                 std::fs::write(record_path(&sessions, id), format!("{{{agent_key}}}")).unwrap();
             }
-            let folder = match &a["folder"] {
-                serde_json::Value::String(label) => FolderIdentity {
-                    label: label.clone(),
-                    ..FolderIdentity::default()
-                },
-                f => FolderIdentity {
-                    label: f["label"].as_str().unwrap().to_owned(),
-                    folder_key: s(f, "folderKey").map(str::to_owned),
-                    cwd: s(f, "cwd").map(str::to_owned),
-                    git_dir: s(f, "gitDir").map(str::to_owned),
-                },
-            };
+            let folder = vector_folder(&a["folder"]);
             let origin_json = &a["origin"];
             let origin = origin_json.is_object().then(|| {
                 Origin::New(SessionOrigin {
