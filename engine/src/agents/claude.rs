@@ -271,9 +271,10 @@ mod pending_tests {
 
 // ---- titles ------------------------------------------------------------------------------------
 //
-// The session's name is Claude Code's own generated summary when available (`{"type":"ai-title",
-// "aiTitle":"…"}` lines, re-emitted as the session evolves, so the freshest wins), else its first human
-// prompt. Command/UI artifacts are skipped so the fallback lands on the real first ask.
+// The session's name is the one given with `/rename` (`{"type":"custom-title","customTitle":"…"}` lines),
+// else Claude Code's own generated summary when available (`{"type":"ai-title","aiTitle":"…"}` lines). Both
+// are re-emitted as the session goes on, so the freshest wins. Else its first human prompt. Command/UI
+// artifacts are skipped so the fallback lands on the real first ask.
 
 /// How much of the transcript TAIL the title resolver reads (`TITLE_TAIL_BYTES`): on a long transcript
 /// the freshest ai-title sits near EOF, far outside the head window (observed: a 3.7 MB transcript whose
@@ -282,29 +283,48 @@ const TITLE_TAIL_BYTES: usize = 128 * 1024;
 /// How much of the transcript tail the model resolver reads (`MODEL_TAIL_BYTES`).
 const MODEL_TAIL_BYTES: usize = 64 * 1024;
 
-/// `aiTitleFromLines`: bottom-up, the first (freshest) `ai-title` row with a non-blank title, collapsed,
-/// trimmed and cut to 80 UTF-16 units. The literal `"ai-title"` must appear in the raw line (a cheap
-/// pre-filter before any parse).
-fn ai_title_from_lines<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> Option<String> {
+/// Which of Claude Code's two title rows to look for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TitleRow {
+    /// `custom-title`: the name given with `/rename`.
+    Custom,
+    /// `ai-title`: the generated summary.
+    Generated,
+}
+
+/// `aiTitleFromLines`, for either title row: bottom-up, the first (freshest) one with a non-blank title,
+/// collapsed, trimmed and cut to 80 UTF-16 units. The row's quoted type must appear in the raw line (a
+/// cheap pre-filter before any parse).
+fn title_from_rows(transcript: &str, wanted: TitleRow) -> Option<String> {
     #[derive(Deserialize)]
     struct Row<'a> {
         #[serde(rename = "type", borrow, default)]
         kind: LenientStr<'a>,
         #[serde(rename = "aiTitle", borrow, default)]
         ai_title: LenientStr<'a>,
+        #[serde(rename = "customTitle", borrow, default)]
+        custom_title: LenientStr<'a>,
     }
-    for line in lines.rev() {
-        if !line.contains("\"ai-title\"") {
+    let (kind, quoted_kind) = match wanted {
+        TitleRow::Custom => ("custom-title", "\"custom-title\""),
+        TitleRow::Generated => ("ai-title", "\"ai-title\""),
+    };
+    for line in transcript.split('\n').rev() {
+        if !line.contains(quoted_kind) {
             continue;
         }
         let mut scratch = None;
         let Some(row) = from_object_text::<Row<'_>>(line, &mut scratch) else {
             continue;
         };
-        if row.kind.get() != Some("ai-title") {
+        if row.kind.get() != Some(kind) {
             continue;
         }
-        let Some(title) = row.ai_title.get() else {
+        let title = match wanted {
+            TitleRow::Custom => &row.custom_title,
+            TitleRow::Generated => &row.ai_title,
+        };
+        let Some(title) = title.get() else {
             continue;
         };
         let collapsed = collapse_js_whitespace(title);
@@ -318,7 +338,12 @@ fn ai_title_from_lines<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> O
 
 /// `aiTitle`: the freshest ai-title in the text.
 pub fn ai_title(transcript: &str) -> Option<String> {
-    ai_title_from_lines(transcript.split('\n'))
+    title_from_rows(transcript, TitleRow::Generated)
+}
+
+/// The freshest `/rename` name in the text.
+pub fn custom_title(transcript: &str) -> Option<String> {
+    title_from_rows(transcript, TitleRow::Custom)
 }
 
 /// `firstUserPromptFromLines`: the first REAL user turn as a title. Skips `isMeta` rows, command/UI noise
@@ -393,25 +418,29 @@ pub fn first_user_prompt(transcript: &str) -> Option<String> {
     first_user_prompt_from_lines(transcript.split('\n'))
 }
 
-/// `sessionTitle`: ai-title, else the first user prompt, over one split of the text.
+/// `sessionTitle`: the `/rename` name, else the ai-title, else the first user prompt.
 pub fn session_title(transcript: &str) -> Option<String> {
-    ai_title_from_lines(transcript.split('\n')).or_else(|| first_user_prompt(transcript))
+    custom_title(transcript)
+        .or_else(|| ai_title(transcript))
+        .or_else(|| first_user_prompt(transcript))
 }
 
-/// `claudeSessionTitle`: the freshest ai-title from a bounded transcript TAIL, else the head prefix's
-/// ai-title / first prompt. A missing or unreadable transcript falls through to the prefix.
+/// `claudeSessionTitle`: the freshest `/rename` name from a bounded transcript TAIL, else from the head
+/// prefix; then the same two places for the ai-title; then the prefix's first prompt. A name the user gave
+/// wins wherever it sits, also over a newer generated title. A missing or unreadable transcript falls
+/// through to the prefix.
 pub fn session_title_from(prefix: &str, transcript_path: &str) -> Option<String> {
-    if !transcript_path.is_empty()
-        && let Ok(tail) = fsx::read_suffix(Path::new(transcript_path), TITLE_TAIL_BYTES)
-        && let Some(t) = ai_title(&tail)
-    {
-        return Some(t);
-    }
-    if prefix.is_empty() {
+    let tail = if transcript_path.is_empty() {
         None
     } else {
-        session_title(prefix)
-    }
+        fsx::read_suffix(Path::new(transcript_path), TITLE_TAIL_BYTES).ok()
+    };
+    let tail = tail.as_deref().unwrap_or("");
+    custom_title(tail)
+        .or_else(|| custom_title(prefix))
+        .or_else(|| ai_title(tail))
+        .or_else(|| ai_title(prefix))
+        .or_else(|| first_user_prompt(prefix))
 }
 
 /// The Claude adapter's title (`claudeAdapter.title`): the transcript, else — for a first prompt so large
@@ -1033,6 +1062,48 @@ mod tests {
             ))
             .map(|s| s.chars().count()),
             Some(80)
+        );
+    }
+
+    #[test]
+    fn a_renamed_session_keeps_the_users_name() {
+        let named = r#"{"type":"custom-title","customTitle":"  My   name ","sessionId":"s"}"#;
+        let generated = r#"{"type":"ai-title","aiTitle":"Generated"}"#;
+        let blank = r#"{"type":"custom-title","customTitle":"  ","sessionId":"s"}"#;
+        let quoted = r#"{"type":"user","message":{"content":"say \"custom-title\" twice"}}"#;
+        let t = [named, generated, blank, quoted].join("\n");
+        assert_eq!(session_title(&t).as_deref(), Some("My name"));
+        assert_eq!(ai_title(&t).as_deref(), Some("Generated"));
+        let long = format!(
+            r#"{{"type":"custom-title","customTitle":"{}"}}"#,
+            "é".repeat(90)
+        );
+        assert_eq!(custom_title(&long).map(|s| s.chars().count()), Some(80));
+
+        let dir = crate::base::fsx::testdir::TestDir::new("custom-title");
+        let path = dir.path().join("t.jsonl");
+        let path_text = path.to_str().unwrap();
+        // The name only in the head, the generated title only in the tail: the name still wins.
+        std::fs::write(&path, generated).unwrap();
+        assert_eq!(
+            session_title_from(named, path_text).as_deref(),
+            Some("My name")
+        );
+        // A newer name in the tail beats the head's.
+        std::fs::write(
+            &path,
+            r#"{"type":"custom-title","customTitle":"Newer name"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            session_title_from(named, path_text).as_deref(),
+            Some("Newer name")
+        );
+        // No name anywhere: the generated title, as before.
+        std::fs::write(&path, generated).unwrap();
+        assert_eq!(
+            session_title_from(quoted, path_text).as_deref(),
+            Some("Generated")
         );
     }
 
