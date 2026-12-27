@@ -200,7 +200,7 @@ describe("NOM-249: main never ships without the engine binaries (tools/check-shi
       const r = check(d);
       expect([what, r.code, r.out.includes(says)]).toEqual([what, 1, true]);
     }
-  });
+  }, 30_000); // five repositories in turn, hundreds of process starts and no wait: 2 s alone, over bun's 5 s on a busy machine
 });
 
 describe("NOM-266: the binaries belong to the source beside them, and nothing else ships in plugin/bin", () => {
