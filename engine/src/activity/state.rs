@@ -639,6 +639,8 @@ pub struct State {
     pub next_upload_sec: f64,
     pub tz: Zone,
     rows: IndexMap<String, Row>,
+    /// Saves write the first quarter hour (`kq`) only of replies from here on ([`State::scan_started`]).
+    first_quarters_from: i32,
 }
 
 /// The upload payload's exact text and the hash of its `days` (`payloadHash`).
@@ -674,6 +676,7 @@ impl State {
             last_version: String::new(),
             next_upload_sec: UPLOAD_EVERY_SEC,
             tz,
+            first_quarters_from: i32::MIN,
             rows: IndexMap::new(),
         }
     }
@@ -800,6 +803,12 @@ impl State {
         true
     }
 
+    /// A scan at `now` begins: its checkpoint saves leave out where older replies began, as `freeze` does at
+    /// its end. A first scan would otherwise write that for every reply of the hot days into each save.
+    pub fn scan_started(&mut self, now: f64) {
+        self.first_quarters_from = first_quarters_kept_from(now);
+    }
+
     /// `freeze`: drop dedupe state and quarter hours from rows older than [`HOT_DAYS`] (they accept nothing
     /// more) and delete rows past [`MAX_DAYS`]. Also forgets where replies too old to grow began.
     pub fn freeze(&mut self, now: f64) {
@@ -810,7 +819,7 @@ impl State {
             return;
         };
         let (hot, keep) = (hot.to_string(), keep.to_string());
-        let oldest = quarter_at(now).map_or(i32::MIN, |q| q.saturating_sub(FIRST_QUARTER_KEPT));
+        let oldest = first_quarters_kept_from(now);
         self.rows.retain(|_, row| {
             if row.d < keep {
                 return false;
@@ -879,7 +888,7 @@ impl State {
                 }
                 out.push('}');
                 push_quarters(&mut out, &hot.q);
-                push_first_quarters(&mut out, &hot.ko);
+                push_first_quarters(&mut out, &hot.ko, self.first_quarters_from);
             }
             out.push('}');
         }
@@ -1130,13 +1139,18 @@ fn push_quarters(out: &mut String, q: &Quarters) {
     out.push(']');
 }
 
+/// The oldest first quarter hour still remembered at `now`.
+fn first_quarters_kept_from(now: f64) -> i32 {
+    quarter_at(now).map_or(i32::MIN, |q| q.saturating_sub(FIRST_QUARTER_KEPT))
+}
+
 /// `,"kq":{"<ko key>": quarter, …}`: the first quarter hour of the replies that may still grow.
-fn push_first_quarters(out: &mut String, ko: &IndexMap<Key, Ko>) {
+fn push_first_quarters(out: &mut String, ko: &IndexMap<Key, Ko>, from: i32) {
     let known = ko.iter().filter_map(|(key, ko)| match ko {
         Ko::Pair {
             quarter: Some(quarter),
             ..
-        } => Some((key, quarter)),
+        } => (*quarter >= from).then_some((key, quarter)),
         _ => None,
     });
     let mut any = false;
@@ -1907,6 +1921,13 @@ mod tests {
         let mut two_scans = one_scan.clone();
         assert!(one_scan.add_event(&later));
         assert_eq!(quarters(&one_scan), want);
+
+        // A checkpoint in the middle of a scan leaves the old ones out as `freeze` does.
+        let mut long_after = two_scans.clone();
+        long_after.scan_started(DAY + 4.0 * 3_600_000.0);
+        assert!(!long_after.serialize().contains("\"kq\""));
+        long_after.scan_started(DAY + 900_000.0);
+        assert!(long_after.serialize().contains("\"kq\""));
 
         two_scans.freeze(DAY + 900_000.0);
         let text = two_scans.serialize();

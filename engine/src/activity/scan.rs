@@ -372,6 +372,7 @@ pub fn scan_all(
     stop: &AtomicBool,
     checkpoint: &mut dyn FnMut(&State, &Cursor),
 ) {
+    state.scan_started(now);
     let mut scan = Scan::new(state, stop, checkpoint);
     let since = |scan: &Scan<'_>, agent: Agent| {
         if scan.state.has_agent(agent) {
