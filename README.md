@@ -716,8 +716,9 @@ real installs never set it, and anything that can set your agent's environment c
   says `"agentMode": "auto"`, the hook sends no card and answers "no opinion": `agy` runs what its Auto
   mode allows and asks **on the computer** about the rest, so nothing it would ask is approved by Nomo,
   and nothing waits for the phone. A pending Stop from the phone still answers `deny`, and a write into
-  Nomo's own checkout or state folder still asks your phone. Anything unclear keeps the card: no saved
-  mode, an unreadable file, any other value, `"toolPermission": "strict"`, a conversation not known to be
+  Nomo's own checkout or state folder, also through a link or in another letter case, still asks your phone. Anything unclear keeps the card: no saved
+  mode, an unreadable file, any other value, a `toolPermission` other than `request-review`,
+  `always-proceed` or `proceed-in-sandbox`, a conversation not known to be
   the CLI's, the desktop app. The hook is not told the mode a session really runs in, so Nomo **cannot
   see** a mode switched with Shift+Tab or given with `--mode`: with Auto saved, a session you switch to a
   stricter mode, or one where `agy` can't offer Auto, asks on the computer only; without it saved, one you switch to Auto (or that starts in
@@ -1122,7 +1123,7 @@ Hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notific
 `PermissionRequest`, `Stop`, `SessionEnd`, `StopFailure`, `PostToolUseFailure`, `PreCompact`,
 `PostCompact`, `Elicitation`, `ElicitationResult`, and on Claude Code **≥ 2.1.335** `Interrupt` — wired by
 the plugin. `Interrupt` tells the phone about an Esc at once and shows the turn as Interrupted; without it
-(older versions) the watchdog finds the Esc in the transcript a little later and shows Done. It sits in its
+(older versions) the watchdog finds the Esc in the transcript a little later and shows the same. It sits in its
 own file, `plugin/hooks/interrupt-hooks.json`, because older versions reject a whole hooks file over one
 event name they do not know. `StopFailure` shows the turn as Failed; its error code adds "Limit reached" or
 "Sign in again", our own words, sealed like the rest: the agent's error text is never read into a frame.
@@ -1135,7 +1136,8 @@ third-party marketplaces only when their `autoUpdate` flag is on (off by default
 
 Codex **≥ 0.142** native plugin `nomo`, sharing `plugin/` with the Claude manifest. Hooks:
 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`,
-`SessionEnd`, `PreCompact`, `PostCompact`, `Interrupt`. A request that fails fires no hook, so the watchdog
+`SessionEnd`, `PreCompact`, `PostCompact`, `Interrupt` (an Esc shows as Interrupted; the watchdog finds
+one no hook told about in the session file). A request that fails fires no hook, so the watchdog
 reads the end of the session file and closes the row as Failed, with "Limit reached" (and the reset time when
 the file has one) or "Sign in again"; it reads the error's code, never its text. In a turn Codex reviews
 by itself ("Approve for me") every frame says so (`approvals: "auto"`), from the turn's first tool call on:

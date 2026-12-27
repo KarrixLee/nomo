@@ -24,7 +24,7 @@
 //! `allow_always` anyway gets a plain `auto_approve`.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -109,9 +109,13 @@ fn settings(dir: &str) -> Option<JsonObject> {
     parse_object(&text)
 }
 
+/// The `toolPermission` values under which Auto decides by itself. agy documents one more, `strict`, which it
+/// ranks above Auto; a value it adds later may do so too.
+const LENIENT_PERMISSIONS: [&str; 3] = ["request-review", "always-proceed", "proceed-in-sandbox"];
+
 /// Does agy's own settings.json say it runs this conversation in Auto mode? Only a plain `"agentMode":
-/// "auto"`, for a conversation of the CLI (the desktop app keeps its mode elsewhere), and not under
-/// `"toolPermission": "strict"`, which agy ranks above Auto. Anything else, a file that cannot be read and a
+/// "auto"`, for a conversation of the CLI (the desktop app keeps its mode elsewhere), with no
+/// `toolPermission` or one of [`LENIENT_PERMISSIONS`]. Anything else, a file that cannot be read and a
 /// setting of an unknown shape included, is "no": the card is shown.
 pub fn auto_mode_saved(transcript_path: Option<&str>, env: &impl EnvLookup) -> bool {
     let [_, cli] = crate::activity::sqlite::antigravity_data_dirs(env);
@@ -125,7 +129,7 @@ pub fn auto_mode_saved(transcript_path: Option<&str>, env: &impl EnvLookup) -> b
     };
     let lenient = match settings.get("toolPermission") {
         None => true,
-        Some(Value::String(policy)) => policy != "strict",
+        Some(Value::String(policy)) => LENIENT_PERMISSIONS.contains(&policy.as_str()),
         Some(_) => false,
     };
     lenient && settings.get("agentMode").and_then(Value::as_str) == Some("auto")
@@ -481,6 +485,55 @@ impl ToolCall {
     }
 }
 
+/// How many links to missing targets one path is followed through (a loop has no end).
+const MAX_DANGLING_LINKS: usize = 16;
+
+/// The file a write to `path` would really land in: the nearest part that exists, resolved through links, and
+/// the missing rest as named. A link whose target is missing is followed too, because the write creates it.
+fn real_target(path: &Path) -> PathBuf {
+    let mut path = path.to_path_buf();
+    for _ in 0..MAX_DANGLING_LINKS {
+        let Some((found, real)) = path.ancestors().find_map(|part| {
+            std::fs::canonicalize(part)
+                .or_else(|_| {
+                    let link = std::fs::read_link(part)?;
+                    Ok::<_, std::io::Error>(part.parent().unwrap_or(part).join(link))
+                })
+                .ok()
+                .map(|real| (part, real))
+        }) else {
+            break;
+        };
+        let rest = path.strip_prefix(found).unwrap_or(Path::new(""));
+        let next = real.join(rest);
+        if next == path {
+            break;
+        }
+        path = next;
+    }
+    path
+}
+
+/// Is `path` this folder or in it? The file systems of macOS and Windows ignore case.
+fn is_in(path: &Path, dir: &Path) -> bool {
+    if cfg!(any(target_os = "macos", windows)) {
+        let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        fold(path).starts_with(fold(dir))
+    } else {
+        path.starts_with(dir)
+    }
+}
+
+/// Would a write to `target` land in one of the `protected` dirs, by its name or through a link?
+fn writes_into(target: &str, protected: &[&str]) -> bool {
+    let named = PathBuf::from(node::resolve(".", target));
+    let real = real_target(&named);
+    protected.iter().any(|dir| {
+        let dir = PathBuf::from(node::resolve("/", dir));
+        is_in(&named, &dir) || is_in(&real, &real_target(&dir))
+    })
+}
+
 /// The phone request for one `PreToolUse` payload, or `None` = not ours to hold (answer the fallback at
 /// once): an unknown tool, no conversation id, no command/path, or a call the user's own rules decide.
 /// `protected` are the dirs whose writes always go to the phone, even under an allow rule (the plugin
@@ -529,15 +582,7 @@ pub fn approval_request<'a>(
     if hit(&rules.deny, false) {
         return None;
     }
-    let is_protected = action == "write_file"
-        && protected.iter().any(|d| {
-            let r = node::resolve("/", d);
-            let resolved = node::resolve(".", &target);
-            *target == *r
-                || resolved
-                    .strip_prefix(r.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
-        });
+    let is_protected = action == "write_file" && writes_into(&target, protected);
     if !is_protected && !hit(&rules.ask, false) && hit(&rules.allow, true) {
         return None;
     }
@@ -1122,6 +1167,39 @@ mod tests {
         );
     }
 
+    /// Another case (where the file system ignores it) and any link reach the same folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_into_a_protected_dir_is_seen_through_links_and_case() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::base::fsx::testdir::TestDir::new("agyprotected");
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir_all(at("Nomo/state")).unwrap();
+        symlink(at("Nomo"), at("alias")).unwrap();
+        symlink(at("Nomo/state/new.json"), at("dangling")).unwrap();
+        symlink("loop", at("loop")).unwrap();
+        let state = at("Nomo/state");
+        let hit = |target: &str| writes_into(&at(target), &[state.as_str()]);
+        for target in [
+            "Nomo/state",
+            "Nomo/state/config.json",
+            "Nomo/state/not/there/yet",
+            "alias/state/config.json",
+            "dangling",
+        ] {
+            assert!(hit(target), "{target}");
+        }
+        for target in ["Nomo/state2/x", "Nomo/x", "loop/x", "elsewhere/state/x"] {
+            assert!(!hit(target), "{target}");
+        }
+        // The protected dir itself can be named through the link.
+        assert!(writes_into(
+            &at("Nomo/state/x"),
+            &[at("alias/state").as_str()]
+        ));
+        assert_eq!(hit("nomo/STATE/x"), cfg!(target_os = "macos"));
+    }
+
     #[cfg(unix)] // Windows: the transcript folders are Unix paths, not built yet
     #[test]
     fn only_a_plainly_saved_auto_mode_counts() {
@@ -1144,7 +1222,14 @@ mod tests {
                 r#"{"agentMode":"auto","toolPermission":"request-review"}"#,
                 true,
             ),
+            (
+                r#"{"agentMode":"auto","toolPermission":"always-proceed"}"#,
+                true,
+            ),
             (r#"{"agentMode":"auto","toolPermission":"strict"}"#, false),
+            (r#"{"agentMode":"auto","toolPermission":"Strict"}"#, false),
+            (r#"{"agentMode":"auto","toolPermission":"later"}"#, false),
+            (r#"{"agentMode":"auto","toolPermission":null}"#, false),
             (r#"{"agentMode":"auto","toolPermission":1}"#, false),
             (r#"{"agentMode":""}"#, false),
             (r#"{"agentMode":"accept-edits"}"#, false),
