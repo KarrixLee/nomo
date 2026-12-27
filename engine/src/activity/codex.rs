@@ -1081,7 +1081,7 @@ mod tests {
         use super::super::scan::{CursorEntry, parse_cursor, serialize_cursor};
         let mut st = CodexFileState::new(ID);
         events(&mut st, &[count(1, 1, 0)]);
-        assert!(events(&mut st, &[record("a", 20, 1)]).is_empty());
+        assert_eq!(events(&mut st, &[record("a", 20, 1)]).len(), 0);
         assert!(st.rec.is_some() && st.total == Some(1.0));
         let entry = CursorEntry {
             cx: Some(st),

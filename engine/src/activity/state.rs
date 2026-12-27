@@ -987,6 +987,7 @@ impl State {
 
     /// This state as an engine without quarter hours would hold it.
     #[cfg(test)]
+    #[must_use]
     pub fn without_quarters(&self) -> State {
         let mut state = self.clone();
         for hot in state.rows.values_mut().filter_map(|r| r.hot.as_mut()) {
@@ -1291,17 +1292,17 @@ struct FileRow<'a> {
 impl FileRow<'_> {
     /// A row as `parseState` builds it; `None` for a row with a non-string day or agent (D50).
     fn into_row(self) -> Option<Row> {
-        let (JsPrim::Str(d), JsPrim::Str(a)) = (self.d, self.a) else {
+        let (JsPrim::Str(day), JsPrim::Str(agent)) = (self.d, self.a) else {
             return None;
         };
         let mut bits = [0u8; BITS_LEN];
         // D50: a bitmap that is not a string reads as empty.
-        let b = self.b.as_str().unwrap_or("");
-        for (dst, src) in bits.iter_mut().zip(node_base64_decode(b)) {
+        let bitmap = self.b.as_str().unwrap_or("");
+        for (dst, src) in bits.iter_mut().zip(node_base64_decode(bitmap)) {
             *dst = src;
         }
-        let u = self.u.map_or_else(Vec::new, |raw| parse_models(raw.get()));
-        let near = quarters_near(&d).unwrap_or_default();
+        let models = self.u.map_or_else(Vec::new, |raw| parse_models(raw.get()));
+        let near = quarters_near(&day).unwrap_or_default();
         let hot = self.k.and_then(|raw| parse_keys(raw.get())).map(|k| {
             let ss = self
                 .ss
@@ -1313,18 +1314,23 @@ impl FileRow<'_> {
             if let Some(raw) = self.kq {
                 read_first_quarters(&mut ko, raw.get(), &near);
             }
-            let q = self.q.map_or_else(Quarters::new, |raw| {
-                parse_quarters(raw.get(), &near, u.len())
+            let quarters = self.q.map_or_else(Quarters::new, |raw| {
+                parse_quarters(raw.get(), &near, models.len())
             });
-            Box::new(Hot { k, ss, ko, q })
+            Box::new(Hot {
+                k,
+                ss,
+                ko,
+                q: quarters,
+            })
         });
         Some(Row {
-            d: d.into_owned(),
-            a: a.into_owned(),
+            d: day.into_owned(),
+            a: agent.into_owned(),
             s: to_int32(&self.s),
             t: to_int32(&self.t),
             bits,
-            u,
+            u: models,
             hot,
         })
     }
@@ -1944,7 +1950,7 @@ mod tests {
         guessed.timing = Timing::Guessed;
         guessed.agent = Agent::Codex;
         assert!(st.add_event(&guessed));
-        assert!(quarters(&st).is_empty());
+        assert_eq!(quarters(&st).len(), 0);
         assert_eq!(st.rows().next().unwrap().u[0].1.i, 7.0);
         assert!(!st.rows().all(Row::quarters_add_up));
         assert!(!st.build_payload(0.0, None).text.contains("\"q\""));

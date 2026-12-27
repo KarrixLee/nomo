@@ -370,7 +370,7 @@ impl Record {
             ("stopCode", FieldValue::Absent),
             ("resetAt", FieldValue::Absent),
         ]);
-        for (key, value) in outcome.map(Outcome::blob_extra).unwrap_or_default() {
+        for (key, value) in outcome.map_or_default(Outcome::blob_extra) {
             self.set_value(&key, value);
         }
     }
@@ -407,7 +407,7 @@ impl Approvals {
 /// The append-last blob keys of one turn, in their sealed order: how a done ended, then `approvals`. The ONE
 /// builder for the hook's frame, the helper's rebuilt ones and the LAN's, whose texts must be identical.
 pub fn turn_keys(outcome: Option<Outcome>, approvals: Option<Approvals>) -> JsonObject {
-    let mut keys = outcome.map(Outcome::blob_extra).unwrap_or_default();
+    let mut keys = outcome.map_or_default(Outcome::blob_extra);
     if approvals == Some(Approvals::Auto) {
         keys.insert("approvals".to_owned(), Approvals::Auto.as_str().into());
     }
@@ -683,7 +683,7 @@ impl Track<'_> {
         if let Some(v) = self.last_env_ts {
             put("lastEnvTs", v.0.into());
         }
-        for (key, value) in self.outcome.map(Outcome::blob_extra).unwrap_or_default() {
+        for (key, value) in self.outcome.map_or_default(Outcome::blob_extra) {
             put(&key, value);
         }
         if let Some(a) = self.approvals {

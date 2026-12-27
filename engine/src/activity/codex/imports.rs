@@ -36,13 +36,23 @@ fn import_turn(n: u32) -> Key {
 }
 
 /// What the rollouts say about one hot row.
-#[derive(Default)]
 struct Day {
     /// The row's ids that are a real event of this day in some rollout.
     known: HashSet<Key>,
     /// The slots of those events, and the slots of imports.
     real: [u8; BITS_LEN],
     imported: [u8; BITS_LEN],
+}
+
+/// Written out: the standard library has no default for an array this long.
+impl Default for Day {
+    fn default() -> Self {
+        Self {
+            known: HashSet::new(),
+            real: [0; BITS_LEN],
+            imported: [0; BITS_LEN],
+        }
+    }
 }
 
 /// What the rollouts say about the hot rows.
