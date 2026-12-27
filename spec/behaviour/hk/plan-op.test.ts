@@ -92,20 +92,22 @@ spec("BS-HK-38", "Stop finishes (or stays working for a running subagent), StopF
   expect(await frameFor(sb, "codex-status", { ...hook("Interrupt"), session_id: "c1", turn_id: "t1" })).toMatchObject({ op: "done", prio: 0, status: "done" });
 });
 
-spec("BS-HK-2654", "Claude Code's Interrupt says the turn was interrupted, in the frame and in the record, until the next prompt; Codex's stays a plain done", { ...opts, entries: ["cc-status", "codex-status"] }, async (sb) => {
+spec("BS-HK-2654", "Interrupt says the turn was interrupted, in the frame and in the record, until the next prompt (Claude Code and Codex)", { ...opts, entries: ["cc-status", "codex-status"] }, async (sb) => {
   const last = async () => sb.phone.open(sb.relay.events().at(-1)!.blob);
-  sb.record("s1");
-  expect(await claude(sb, hook("Interrupt", { source: "user", reason: "stop" }))).toEqual({ op: "done", prio: 0, status: "done" });
-  expect(await last()).toMatchObject({ status: "done", outcome: "interrupted" });
-  expect(sb.file("sessions/s1.json").json()).toMatchObject({ op: "done", outcome: "interrupted" });
-  expect(await claude(sb, hook("UserPromptSubmit", { prompt: "again" }))).toMatchObject({ status: "working" });
-  expect(await last()).not.toHaveProperty("outcome");
-  expect(sb.file("sessions/s1.json").json()).not.toHaveProperty("outcome");
-
-  sb.record("c1", { agent: "codex" });
-  await sb.run("codex-status", { stdin: { ...hook("Interrupt"), session_id: "c1", turn_id: "t1" } });
-  expect(await last()).toMatchObject({ status: "done" });
-  expect(await last()).not.toHaveProperty("outcome");
+  for (const [entry, id, agent] of [["cc-status", "s1", undefined], ["codex-status", "c1", "codex"]] as const) {
+    const send = async (event: Record<string, unknown>, turn_id: string) => {
+      await sb.run(entry, { stdin: { ...event, session_id: id, ...(agent ? { turn_id } : {}) } });
+      return last();
+    };
+    sb.record(id, agent ? { agent } : {});
+    expect(await send(hook("Interrupt", { source: "user", reason: "stop" }), "t1")).toMatchObject({ status: "done", outcome: "interrupted" });
+    expect(sb.relay.events().at(-1)).toMatchObject({ op: "done", prio: 0 });
+    expect(sb.file(`sessions/${id}.json`).json()).toMatchObject({ op: "done", outcome: "interrupted" });
+    const again = await send(hook("UserPromptSubmit", { prompt: "again" }), "t2");
+    expect(again).toMatchObject({ status: "working" });
+    expect(again).not.toHaveProperty("outcome");
+    expect(sb.file(`sessions/${id}.json`).json()).not.toHaveProperty("outcome");
+  }
 });
 
 spec("BS-HK-2655", "a failed Claude turn says why with our own words only, in the frame and in the record", { ...opts, entries: ["cc-status"] }, async (sb) => {
@@ -188,5 +190,8 @@ spec("BS-HK-2659", "a turn Codex reviews by itself says approvals:auto on each o
   // The next turn's prompt comes before its context: not known, so nothing is said (nor carried over).
   expect(await approvals("t9", "UserPromptSubmit")).toBeUndefined();
   expect(sb.file("sessions/c1.json").json()).not.toHaveProperty("approvals");
+  // At its first tool call the rollout still does not say: written down, so no later hook searches it again.
+  expect(await approvals("t9", "PreToolUse")).toBeUndefined();
+  expect(sb.file("sessions/c1.json").json().approvals).toBe("unknown");
   for (const turn of ["t2", "t3"]) expect(await approvals(turn, "PreToolUse")).toBeUndefined();
 });

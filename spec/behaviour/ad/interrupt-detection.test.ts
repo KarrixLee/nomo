@@ -53,5 +53,5 @@ spec("BS-AD-09", "a Codex turn whose last lifecycle event is turn_aborted is clo
 
   const events = sb.relay.events();
   expect(events.map((e) => `${e.sessionId}:${e.op}/${e.prio}`)).toEqual(["c1:done/0"]);
-  expect(await sb.phone.open(events[0].blob)).toMatchObject({ status: "done", title: "T", agent: "codex" });
+  expect(await sb.phone.open(events[0].blob)).toMatchObject({ status: "done", title: "T", agent: "codex", outcome: "interrupted" });
 });

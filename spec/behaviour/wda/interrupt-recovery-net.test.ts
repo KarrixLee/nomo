@@ -17,7 +17,7 @@ const attentionRow = (transcript: string) => ({
 });
 const eventsFor = (sb: { relay: { events(): any[] } }, id: string) => sb.relay.events().filter((e) => e.sessionId === id);
 
-spec("BS-WDA-23", "an interrupt in the transcript tail is closed with one done, and the record is pinned done", async (sb) => {
+spec("BS-WDA-23", "an interrupt in the transcript tail is closed with one done that says Interrupted, and the record is pinned so", async (sb) => {
   sb.record("s1", attentionRow(sb.claudeTranscript(interrupted)));
   for (const id of ["s1"]) sb.relay.sessions.set(id, { lastTs: 1, ended: false }); // rows the relay holds (D78)
   const t0 = Date.now();
@@ -27,11 +27,11 @@ spec("BS-WDA-23", "an interrupt in the transcript tail is closed with one done, 
   expect(more).toEqual([]);
   expectJson(done, { v: 2, sessionId: "s1", op: "done", prio: 0, ts: expect.any(Number), blob: expect.any(String) });
   const blob = await sb.phone.open(done.blob);
-  expectJson(blob, { status: "done", title: "T", machine: "m", label: "l", at: expect.any(Number), sid: "s1" });
+  expectJson(blob, { status: "done", title: "T", machine: "m", label: "l", at: expect.any(Number), sid: "s1", outcome: "interrupted" });
   expect(blob.at).toBeGreaterThanOrEqual(Math.floor(t0 / 1000));
   expect(blob.at).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
   const rec = sb.file("sessions/s1.json").json();
-  expect(rec).toMatchObject({ lastEvent: "done", op: "done", prio: 0, sentDone: true });
+  expect(rec).toMatchObject({ lastEvent: "done", op: "done", prio: 0, sentDone: true, outcome: "interrupted" });
   expect(rec).not.toHaveProperty("doneAttempts");
   expect(sb.trace("interrupt")).toContainEqual(expect.objectContaining({ sessionId: "s1", outcome: "delivered", attempts: 0, delivered: true }));
 
@@ -127,7 +127,7 @@ spec("BS-WDA-36", "a Devin tool rejected at Devin's own prompt (sessions.db chai
   const [done, ...more] = eventsFor(sb, "dv1");
   expect(more).toEqual([]);
   expect(done).toMatchObject({ op: "done", prio: 0 });
-  expect(await sb.phone.open(done.blob)).toMatchObject({ status: "done", agent: "devin", title: "T" });
+  expect(await sb.phone.open(done.blob)).toMatchObject({ status: "done", agent: "devin", title: "T", outcome: "interrupted" });
   expect(sb.trace("interrupt")).toContainEqual(expect.objectContaining({ sessionId: "dv1", outcome: "delivered" }));
 });
 

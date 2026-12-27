@@ -35,7 +35,7 @@ spec("BS-WDA-37", "a rebuilt Codex done keeps the hook's key order and ends in d
   expectJson(blob, {
     status: "done", title: "T", machine: TEST_PAIRING.machineName, label: "proj", agent: "codex", turnStartedAt: 1700000000,
     model: "gpt-5-codex", at: expect.any(Number), folderKey: "0123456789ab", branch: "main", sid: "cx", pluginVersion: PLUGIN_VERSION,
-    dbg: expect.any(String),
+    outcome: "interrupted", dbg: expect.any(String),
   });
   expect(blob.dbg.startsWith(`${PLUGIN_VERSION} `)).toBe(true);
   expect(blob.dbg).toContain("ev:done cls:done");

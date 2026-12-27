@@ -86,9 +86,9 @@ pub fn limit_reset(input: &HookInput<'_>) -> Option<LimitReset> {
     }
 }
 
-/// How a Claude Code event says its turn ended. The `error` of a `StopFailure` is a closed code; its text
-/// (`error_details`, the last message) is not read.
-pub fn claude_outcome(input: &HookInput<'_>) -> Option<Outcome> {
+/// How a Claude Code or Codex event says its turn ended. The `error` of a `StopFailure` (Claude Code only) is
+/// a closed code; its text (`error_details`, the last message) is not read.
+pub fn turn_outcome(input: &HookInput<'_>) -> Option<Outcome> {
     match input.event() {
         // Its own word that the user cut the turn off (Esc). `Stop` never says so.
         "Interrupt" => Some(Outcome::Interrupted),
@@ -390,7 +390,7 @@ mod tests {
             let mut scratch = None;
             let input = HookInput::parse(text, &mut scratch).unwrap();
             (
-                claude_outcome(&input),
+                turn_outcome(&input),
                 limit_reset(&input),
                 plan_op(&input, true),
             )

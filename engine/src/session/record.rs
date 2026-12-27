@@ -349,6 +349,7 @@ impl Record {
         match self.text("approvals")? {
             "auto" => Some(Approvals::Auto),
             "other" => Some(Approvals::Other),
+            "unknown" => Some(Approvals::Unknown),
             _ => None,
         }
     }
@@ -380,7 +381,7 @@ impl Record {
     }
 }
 
-/// Who reviews this Codex turn's approvals, once its rollout said so.
+/// Who reviews this Codex turn's approvals, once its rollout was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approvals {
     /// Codex's own reviewer: sealed as `approvals:"auto"` on every frame of the turn.
@@ -388,6 +389,9 @@ pub enum Approvals {
     /// Known, and not that one (the user, or no approvals at all). Never sealed: it is written down so the
     /// turn's later hooks do not read the rollout again.
     Other,
+    /// The rollout did not say, though the turn was already running. Never sealed, and written down for the
+    /// same reason.
+    Unknown,
 }
 
 impl Approvals {
@@ -395,6 +399,7 @@ impl Approvals {
         match self {
             Self::Auto => "auto",
             Self::Other => "other",
+            Self::Unknown => "unknown",
         }
     }
 }

@@ -5,13 +5,12 @@
 //! An Esc-interrupt or a denied permission fires NO hook (on either agent), so the phone sticks on "needs
 //! you"/"working" with no corrective event ever `POSTed`. This net tails the session transcript and asks the
 //! agent's classifier (`agents/tails.rs`) whether its last turn was aborted; if so it POSTs a corrective
-//! op:done (the worker's done-is-terminal semantics finish the session and drop repeats). Devin keeps no
-//! transcript: its sessions.db says whether the turn ended on a rejected tool (`agents/devin/reject.rs`).
+//! op:done that says the turn was interrupted (the worker's done-is-terminal semantics finish the session and
+//! drop repeats). Devin keeps no transcript: its sessions.db says whether the turn ended on a rejected tool (`agents/devin/reject.rs`).
 //!
 //! A Codex request that FAILS (a usage limit, a dead sign-in) fires no hook either: the same tail says so, and
 //! the same corrective done then says why the turn stopped.
 
-use std::borrow::Cow;
 use std::path::Path;
 
 use serde::Serialize;
@@ -24,7 +23,6 @@ use crate::base::fsx;
 use crate::base::paths::process_env;
 use crate::session::SessionId;
 use crate::session::record::{Failure, FieldValue, Outcome, Record};
-use crate::wire::envelope::Op;
 
 use super::Fix;
 use super::hold_prune::decision_hold_is_live;
@@ -93,10 +91,6 @@ pub fn should_interrupt_check(record: &Record, now: UnixMillis) -> bool {
 /// and the retention clock agree.
 fn done_settled(record: &Record, settled_at: UnixMillis) -> Record {
     let mut pinned = record.clone();
-    if record.op() != Some(Op::Done) {
-        // What the record says of a failed turn belongs to an earlier done, not to this one.
-        pinned.set_outcome(None);
-    }
     pinned.patch(&[
         ("ts", FieldValue::Int(settled_at.0)),
         ("lastEvent", FieldValue::Text("done")),
@@ -183,18 +177,16 @@ fn confirmed_ending(
         .map(Ending::Failed)
 }
 
-/// The record the corrective done is built and pinned from: for a failed turn, already saying so, so this
-/// done, every later rebuild of it and the LAN row all give the same reason.
-fn ended_record(record: &Record, ending: Ending) -> Cow<'_, Record> {
-    match ending {
-        Ending::Aborted => Cow::Borrowed(record),
-        Ending::Failed(failure) => {
-            let mut ended = record.clone();
-            ended.patch(&[("op", FieldValue::Text("done"))]);
-            ended.set_outcome(Some(Outcome::Failed(failure)));
-            Cow::Owned(ended)
-        }
-    }
+/// The record the corrective done is built and pinned from, already saying how the turn ended, so this done,
+/// every later rebuild of it and the LAN row all say the same.
+fn ended_record(record: &Record, ending: Ending) -> Record {
+    let mut ended = record.clone();
+    ended.patch(&[("op", FieldValue::Text("done"))]);
+    ended.set_outcome(Some(match ending {
+        Ending::Aborted => Outcome::Interrupted,
+        Ending::Failed(failure) => Outcome::Failed(failure),
+    }));
+    ended
 }
 
 /// `correctInterrupt`: once the interrupt is confirmed the session is DECIDED done — the only remaining
@@ -336,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_codex_turn_is_pinned_with_its_reason() {
+    fn the_settled_done_says_how_the_turn_ended() {
         let record = Record::parse(
             r#"{"agent":"codex","op":"update","prio":0,"lastEvent":"working","title":"t"}"#,
         )
@@ -346,13 +338,15 @@ mod tests {
         let pinned = done_settled(&ended, UnixMillis(42));
         assert_eq!(pinned.outcome(), Some(Outcome::Failed(reason)));
         assert_eq!(pinned.last_event(), Some("done"));
-        // An Esc says nothing about a reason, also over a row that waited for Enter after a limit.
+        // An Esc is Interrupted, without a reason, also over a row that waited for Enter after a limit.
         let waiting = Record::parse(
-            r#"{"op":"update","prio":1,"lastEvent":"needsAttention","outcome":"failed"}"#,
+            r#"{"op":"update","prio":1,"lastEvent":"needsAttention","outcome":"failed","stopCode":"limit"}"#,
         )
         .unwrap();
         let ended = ended_record(&waiting, Ending::Aborted);
-        assert_eq!(done_settled(&ended, UnixMillis(42)).outcome(), None);
+        let pinned = done_settled(&ended, UnixMillis(42));
+        assert_eq!(pinned.outcome(), Some(Outcome::Interrupted));
+        assert_eq!(pinned.text_field("stopCode"), None);
     }
 
     #[test]

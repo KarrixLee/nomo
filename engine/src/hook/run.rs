@@ -43,8 +43,8 @@ use crate::outbox::deliver::{self, SendEnv, SendMeta, SendResult};
 use crate::session::SessionId;
 use crate::session::marker::{InterruptFlag, clear_interrupt_flag, interrupt_flag_set};
 use crate::session::record::{
-    Failure, Origin, Outcome, Record, SessionOrigin, Track, record_path, track_session_at,
-    turn_keys,
+    Approvals, Failure, Origin, Outcome, Record, SessionOrigin, Track, record_path,
+    track_session_at, turn_keys,
 };
 use crate::wire::blob::{
     DaemonDisposition, DaemonQuery, DebugActor, DebugMarker, PlanPickerDebug, Status,
@@ -580,6 +580,25 @@ fn opens_turn(input: &HookInput<'_>, plan: OpPlan, existing: Option<&Record>) ->
     })
 }
 
+/// Who reviews this Codex turn. Only its rollout says so, and `read` searches the end of that file: once per
+/// turn, then the answer is kept on the record, "it does not say" included. Not at the prompt, where the turn's
+/// context is not written yet.
+fn turn_approvals(
+    event: &str,
+    turn_id: Option<&str>,
+    existing: Option<&Record>,
+    read: impl FnOnce(&str) -> Option<Approvals>,
+) -> Option<Approvals> {
+    let turn = turn_id.filter(|t| !t.is_empty())?;
+    existing
+        .filter(|r| r.turn_id() == Some(turn))
+        .and_then(Record::approvals)
+        .or_else(|| {
+            let opening = matches!(event, "SessionStart" | "UserPromptSubmit");
+            (!opening).then(|| read(turn).unwrap_or(Approvals::Unknown))
+        })
+}
+
 /// The `detail` of the needsAttention blob the record last sent, opened with the current key
 /// (`attentionDetailOf`): the plaintext never lands on disk a second time. Any failure: no detail.
 fn attention_detail_of(record: Option<&Record>, config: &Config) -> Option<String> {
@@ -1065,25 +1084,14 @@ fn run(
             .then(|| attention_detail_of(existing.as_ref(), &config))
             .flatten()
     };
-    // Codex names its reason only in its rollout, which the helper reads (`helper/nets/interrupt.rs`).
-    let outcome = (agent == Agent::Claude && plan.op == Op::Done)
-        .then(|| plan::claude_outcome(event_input))
+    // A failed Codex request fires no hook: the helper reads it in the rollout (`helper/nets/interrupt.rs`).
+    let outcome = (matches!(agent, Agent::Claude | Agent::Codex) && plan.op == Op::Done)
+        .then(|| plan::turn_outcome(event_input))
         .flatten();
-    // Codex says who reviews a turn only in its rollout: read once per turn, then kept on the record. Not
-    // known at the prompt itself (the context is not written yet), so from the turn's first tool call.
     let approvals = if agent == Agent::Codex {
-        existing
-            .as_ref()
-            .filter(|r| turn_id.is_some() && r.turn_id() == turn_id)
-            .and_then(Record::approvals)
-            .or_else(|| {
-                turn_reviewer(
-                    transcript_path,
-                    turn_id.unwrap_or(""),
-                    session_id.as_str(),
-                    lazy.prefix(),
-                )
-            })
+        turn_approvals(hook_name, turn_id, existing.as_ref(), |turn| {
+            turn_reviewer(transcript_path, turn, session_id.as_str(), lazy.prefix())
+        })
     } else {
         None
     };
@@ -1346,6 +1354,28 @@ mod tests {
                 assert!(!opens(&event, record), "{event} {record}");
             }
         }
+    }
+
+    /// The rollout is searched once per Codex turn, also when it does not say, and never at the prompt.
+    #[test]
+    fn a_codex_turn_is_asked_once_who_reviews_it() {
+        let ask = |event: &str, turn: Option<&str>, record: Option<&str>, says| {
+            let record = record.and_then(Record::parse);
+            let mut reads = 0;
+            let got = turn_approvals(event, turn, record.as_ref(), |_| {
+                reads += 1;
+                says
+            });
+            (got, reads)
+        };
+        let (auto, unknown) = (Some(Approvals::Auto), Some(Approvals::Unknown));
+        assert_eq!(ask("UserPromptSubmit", Some("t1"), None, auto), (None, 0));
+        assert_eq!(ask("PreToolUse", Some("t1"), None, auto), (auto, 1));
+        assert_eq!(ask("PreToolUse", Some("t1"), None, None), (unknown, 1));
+        assert_eq!(ask("PreToolUse", None, None, auto), (None, 0));
+        let asked = Some(r#"{"turnId":"t1","approvals":"unknown"}"#);
+        assert_eq!(ask("PostToolUse", Some("t1"), asked, auto), (unknown, 0));
+        assert_eq!(ask("PostToolUse", Some("t2"), asked, auto), (auto, 1));
     }
 
     #[test]
