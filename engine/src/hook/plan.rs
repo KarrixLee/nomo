@@ -229,11 +229,11 @@ pub fn compose_frame(e: &HookEvent<'_>) -> Result<Option<HookFrame>, JsonError> 
     let folder = folder_identity(input.cwd.get(), e.pin);
     // The branch is LIVE: re-read from the pinned paths on every event.
     let branch = session_branch(folder.cwd.as_deref(), folder.git_dir.as_deref());
-    // A Stop that stays working waits on a background subagent: the Task tool's label.
+    // A Stop that stays working waits on a background subagent: the sub-agent tool's label.
     let detail = match e.detail_override {
         Some(d) => Some(d.to_owned()),
         None if hook_name == "Stop" && has_running_background_agent(input) => {
-            claude::tool_detail("Task").map(str::to_owned)
+            claude::tool_detail("Agent").map(str::to_owned)
         }
         None => detail_for_hook(hook_name, input.tool_name.get(), input.tool_input),
     };

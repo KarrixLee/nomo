@@ -21,7 +21,8 @@ pub fn tool_detail(tool_name: &str) -> Option<&'static str> {
         "Read" => "reading",
         "Grep" | "Glob" => "searching",
         "WebFetch" | "WebSearch" => "web",
-        "Task" => "delegating",
+        // The sub-agent tool: `Agent` since Claude Code 2.1.63, `Task` before.
+        "Agent" | "Task" => "delegating",
         "TodoWrite" => "planning",
         _ => return None,
     })
@@ -1002,6 +1003,13 @@ mod nomo_plugin_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sub_agent_tool_is_delegating_under_both_its_names() {
+        assert_eq!(tool_detail("Agent"), Some("delegating"));
+        assert_eq!(tool_detail("Task"), Some("delegating"));
+        assert_eq!(tool_detail("AgentX"), None);
+    }
 
     #[test]
     fn titles_from_transcripts() {
