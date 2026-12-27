@@ -14,12 +14,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use indexmap::IndexMap;
 use serde::Deserialize;
 
-use super::codex::CodexFileState;
-use super::js::{JsObj, JsPrim, js_eq};
+use super::codex::{CodexFileState, UsageRecord};
+use super::js::{JsObj, JsPrim, js_eq, num};
 use super::state::{State, push_json_str};
-use super::{Agent, Event, Roots};
+use super::{Agent, Event, Roots, Tokens};
 use crate::base::fsx;
-use crate::base::json::{LenientStr, from_object_text, js_number_text};
+use crate::base::json::{LenientNumber, LenientStr, from_object_text, js_number_text};
 use crate::base::jsstr::js_exact_integer;
 
 /// Read size of one chunk of a transcript (TypeScript read 2 MiB at a time; the size changes nothing
@@ -141,6 +141,46 @@ struct FileCx<'a> {
     fork: LenientStr<'a>,
     #[serde(borrow, default)]
     skip: JsPrim<'a>,
+    #[serde(borrow, default)]
+    rec: JsObj<FileRecord<'a>>,
+}
+
+#[derive(Deserialize, Default)]
+struct FileRecord<'a> {
+    #[serde(borrow, default)]
+    id: LenientStr<'a>,
+    #[serde(borrow, default)]
+    m: LenientStr<'a>,
+    #[serde(default)]
+    ts: LenientNumber,
+    #[serde(default)]
+    i: LenientNumber,
+    #[serde(default)]
+    o: LenientNumber,
+    #[serde(default)]
+    cw: LenientNumber,
+    #[serde(default)]
+    cr: LenientNumber,
+    #[serde(default)]
+    r: LenientNumber,
+}
+
+impl FileRecord<'_> {
+    /// `None` without an id or a time.
+    fn into_record(self) -> Option<UsageRecord> {
+        Some(UsageRecord {
+            id: self.id.non_empty()?.to_owned(),
+            ts: self.ts.0?,
+            m: self.m.get().map(str::to_owned),
+            tokens: Tokens {
+                i: num(self.i),
+                o: num(self.o),
+                cw: num(self.cw),
+                cr: num(self.cr),
+                r: num(self.r),
+            },
+        })
+    }
 }
 
 /// `JSON.parse(text) ?? {}`; anything unreadable is the empty cursor (D50: so is a non-object one, and
@@ -168,6 +208,7 @@ pub fn parse_cursor(text: &str) -> Cursor {
                 parent: own(&cx.parent),
                 fork: own(&cx.fork),
                 skip: cx.skip.truthy(),
+                rec: cx.rec.obj.and_then(FileRecord::into_record),
             })
         });
         cursor.insert(
@@ -474,6 +515,10 @@ fn scan_file_capped(
         let fed = checked.and_then(|_| {
             let entry = entry_for(cursor, path, fresh.as_mut());
             entry.offset = 0.0;
+            // Fed again from the top: a usage record still waiting for its row comes again with it.
+            if let Some(cx) = entry.cx.as_mut() {
+                cx.rec = None;
+            }
             let mut fed = |text: &str| on_line(text, &mut *entry);
             for_each_line(
                 Capped::new(zstd_reader(&mut file, zstd), zst_cap),
@@ -1282,6 +1327,77 @@ mod tests {
         let state = scan();
         let days: Vec<_> = state.rows().map(|r| (r.s, r.t)).collect();
         assert_eq!(days, [(1, 1)], "one session with one turn of its own");
+    }
+
+    /// A compaction's request is only in its usage record. It counts once; what an engine without records
+    /// counted stays as it is when the file is read again from the top, and new requests count from there.
+    #[test]
+    fn codex_usage_records_add_the_compactions_and_never_count_twice() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = TestDir::new("scan-records");
+        let home = dir.path().to_string_lossy().into_owned();
+        std::fs::create_dir_all(format!("{home}/sessions")).unwrap();
+        let rollout = format!("{home}/sessions/rollout-1-{ID}.jsonl");
+        let roots = Roots {
+            codex: home,
+            ..Roots::default()
+        };
+        let line = |ty: &str, payload: &str| {
+            format!(
+                "{{\"timestamp\":\"2026-01-01T01:00:00.000Z\",\"type\":\"{ty}\",\"payload\":{payload}}}\n"
+            )
+        };
+        let record = |response: &str, input: u32| {
+            let payload = format!(
+                r#"{{"thread_id":"{ID}","response_id":"{response}","usage":{{"input_tokens":{input},"output_tokens":0}}}}"#
+            );
+            line("token_usage_record", &payload)
+        };
+        let count = |total: u32, input: u32| {
+            let payload = format!(
+                r#"{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":{total}}},"last_token_usage":{{"input_tokens":{input},"output_tokens":0}}}}}}"#
+            );
+            line("event_msg", &payload)
+        };
+        let scan = |state: &mut super::super::state::State, cursor: &mut Cursor| {
+            let stop = AtomicBool::new(false);
+            scan_all(state, cursor, &roots, 0.0, &stop, &mut |_, _| {});
+        };
+        let empty = || {
+            let zone = super::super::state::Zone::named("UTC").unwrap();
+            super::super::state::State::empty(zone)
+        };
+        let input = |state: &super::super::state::State| {
+            assert!(state.rows().all(super::super::state::Row::quarters_add_up));
+            let sums = state.rows().flat_map(|r| &r.u).map(|(_, m)| m.i);
+            js_number_text(sums.sum())
+        };
+
+        let rows = count(100, 100) + &count(120, 20);
+        let mut text = count(100, 100) + &record("a", 20) + &count(120, 20);
+        text += &(record("compaction", 5000) + &count(120, 0));
+        // As an engine without records left it: the two rows, read to the end of the file.
+        std::fs::write(&rollout, &rows).unwrap();
+        let (mut old, mut old_cursor) = (empty(), Cursor::new());
+        scan(&mut old, &mut old_cursor);
+        assert_eq!(input(&old), "120");
+        std::fs::write(&rollout, &text).unwrap();
+        old_cursor[0].offset = js_num(u64::try_from(text.len()).unwrap());
+
+        let (mut new, mut cursor) = (empty(), Cursor::new());
+        scan(&mut new, &mut cursor);
+        assert_eq!(input(&new), "5120");
+        scan(&mut new, &mut Cursor::new());
+        assert_eq!(input(&new), "5120", "read again from the top");
+
+        scan(&mut old, &mut Cursor::new());
+        assert_eq!(input(&old), "120", "what was counted stays");
+        text += &(record("b", 7) + &count(127, 7) + &record("compaction-2", 1000) + &count(127, 0));
+        std::fs::write(&rollout, &text).unwrap();
+        scan(&mut old, &mut old_cursor);
+        assert_eq!(input(&old), "1127", "from now on both kinds count");
+        scan(&mut old, &mut Cursor::new());
+        assert_eq!(input(&old), "1127");
     }
 
     /// A zstd frame holding `text` (256..65791 bytes) as one raw block: single segment, a 2-byte content
