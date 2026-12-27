@@ -38,11 +38,13 @@ use crate::base::tier;
 use crate::base::version::{PLUGIN_VERSION, PluginVersion};
 use crate::crypto::blob;
 use crate::helper::ownership::{HelperStatus, ensure_helper};
+use crate::hold::codex_policy::turn_reviewer;
 use crate::outbox::deliver::{self, SendEnv, SendMeta, SendResult};
 use crate::session::SessionId;
 use crate::session::marker::{InterruptFlag, clear_interrupt_flag, interrupt_flag_set};
 use crate::session::record::{
     Failure, Origin, Outcome, Record, SessionOrigin, Track, record_path, track_session_at,
+    turn_keys,
 };
 use crate::wire::blob::{
     DaemonDisposition, DaemonQuery, DebugActor, DebugMarker, PlanPickerDebug, Status,
@@ -1067,7 +1069,25 @@ fn run(
     let outcome = (agent == Agent::Claude && plan.op == Op::Done)
         .then(|| plan::claude_outcome(event_input))
         .flatten();
-    let extra = outcome.map(Outcome::blob_extra);
+    // Codex says who reviews a turn only in its rollout: read once per turn, then kept on the record. Not
+    // known at the prompt itself (the context is not written yet), so from the turn's first tool call.
+    let approvals = if agent == Agent::Codex {
+        existing
+            .as_ref()
+            .filter(|r| turn_id.is_some() && r.turn_id() == turn_id)
+            .and_then(Record::approvals)
+            .or_else(|| {
+                turn_reviewer(
+                    transcript_path,
+                    turn_id.unwrap_or(""),
+                    session_id.as_str(),
+                    lazy.prefix(),
+                )
+            })
+    } else {
+        None
+    };
+    let extra = turn_keys(outcome, approvals);
     // "Press Enter" is not the turn going on yet: the record keeps that the turn failed, so whatever goes on
     // opens a new turn ([`opens_turn`]). It is no done, so nothing shows it.
     let record_outcome = outcome.or_else(|| {
@@ -1094,7 +1114,7 @@ fn run(
         proposed_plan: proposed_plan.as_deref(),
         dbg_override: dbg.as_deref(),
         detail_override: kept_detail.as_deref(),
-        extra: extra.as_ref(),
+        extra: Some(&extra),
     };
     let Ok(Some(sealed)) = seal_frame(&event, &config.e2e_key) else {
         return;
@@ -1181,6 +1201,7 @@ fn run(
             // Written with the record, BEFORE the frame leaves, so the next hook's stamp sees it.
             last_env_ts: Some(envelope_ts),
             outcome: record_outcome,
+            approvals,
         },
     );
     let cleared_picker_marker = !pending_plan_picker

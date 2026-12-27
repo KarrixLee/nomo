@@ -1126,9 +1126,11 @@ Codex **≥ 0.142** native plugin `nomo`, sharing `plugin/` with the Claude mani
 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`,
 `SessionEnd`, `PreCompact`, `PostCompact`, `Interrupt`. A request that fails fires no hook, so the watchdog
 reads the end of the session file and closes the row as Failed, with "Limit reached" (and the reset time when
-the file has one) or "Sign in again"; it reads the error's code, never its text. Its blob is tagged
-`agent: "codex"` inside the seal. `request_user_input` questions need the Codex task and the Nomo watchdog to share one app-server
-process. Codex has no plugin update verb: with a `local` marketplace (`source_type` in
+the file has one) or "Sign in again"; it reads the error's code, never its text. In a turn Codex reviews
+by itself ("Approve for me") every frame says so (`approvals: "auto"`), from the turn's first tool call on:
+most prompts then never reach the phone, but questions and MCP tools still do. Its blob is tagged
+`agent: "codex"` inside the seal. `request_user_input` questions need the Codex task and the Nomo watchdog
+to share one app-server process. Codex has no plugin update verb: with a `local` marketplace (`source_type` in
 `~/.codex/config.toml`, the common case) Codex reads the plugin live from the path; with `git`,
 `codex plugin marketplace upgrade <marketplace>` refreshes the snapshot.
 

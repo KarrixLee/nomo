@@ -47,6 +47,7 @@ use crate::session::SessionId;
 use crate::session::marker::{DecisionHold, clear_decision_hold, write_decision_hold};
 use crate::session::record::{
     FieldValue, PermissionFull, Record, settle_decision_hold_record_at, stamp_permission_full_at,
+    turn_keys,
 };
 use crate::wire::blob::{Status, format_decision_hold_debug, record_full_text_is_complete};
 use crate::wire::envelope::{Op, Prio};
@@ -872,6 +873,15 @@ impl<'h, 'c> Hold<'h, 'c> {
         let now = self.now();
         let record = Record::read(&env.paths.sessions_dir(), &session);
         let machine = crate::hook::machine(&env.seams, config.machine_name.as_deref());
+        // Codex's questions and MCP tools reach the phone in a turn it reviews by itself too.
+        let turn_id = input.turn_id.non_empty();
+        let extra = turn_keys(
+            None,
+            record
+                .as_ref()
+                .filter(|r| agent == Agent::Codex && turn_id.is_some() && r.turn_id() == turn_id)
+                .and_then(Record::approvals),
+        );
         let frame = compose_frame(&HookEvent {
             input: &input,
             agent,
@@ -892,7 +902,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             proposed_plan: None,
             dbg_override: None,
             detail_override: None,
-            extra: None,
+            extra: Some(&extra),
         })?
         .ok_or(HoldError::Json)?;
         let base = parse_object(&frame.blob.text).ok_or(HoldError::Json)?;

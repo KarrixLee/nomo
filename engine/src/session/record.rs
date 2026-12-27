@@ -344,6 +344,18 @@ impl Record {
     pub fn outcome(&self) -> Option<Outcome> {
         Outcome::of(self).filter(|_| self.op() == Some(Op::Done))
     }
+    /// Who reviews the record's own turn ([`Track::approvals`]).
+    pub fn approvals(&self) -> Option<Approvals> {
+        match self.text("approvals")? {
+            "auto" => Some(Approvals::Auto),
+            "other" => Some(Approvals::Other),
+            _ => None,
+        }
+    }
+    /// [`turn_keys`] for a frame rebuilt from this record; how it ended only on a `done` one.
+    pub fn turn_keys(&self, done: bool) -> JsonObject {
+        turn_keys(self.outcome().filter(|_| done), self.approvals())
+    }
     /// Did the turn this record belongs to stop on a failure, whatever the row shows since? A "press Enter"
     /// attention lands on a failed turn and keeps the fact, so the event that goes on opens a new turn.
     pub fn turn_failed(&self) -> bool {
@@ -366,6 +378,35 @@ impl Record {
     pub fn origin(&self) -> Option<&serde_json::Value> {
         self.obj.get("origin").filter(|v| !v.is_null())
     }
+}
+
+/// Who reviews this Codex turn's approvals, once its rollout said so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approvals {
+    /// Codex's own reviewer: sealed as `approvals:"auto"` on every frame of the turn.
+    Auto,
+    /// Known, and not that one (the user, or no approvals at all). Never sealed: it is written down so the
+    /// turn's later hooks do not read the rollout again.
+    Other,
+}
+
+impl Approvals {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The append-last blob keys of one turn, in their sealed order: how a done ended, then `approvals`. The ONE
+/// builder for the hook's frame, the helper's rebuilt ones and the LAN's, whose texts must be identical.
+pub fn turn_keys(outcome: Option<Outcome>, approvals: Option<Approvals>) -> JsonObject {
+    let mut keys = outcome.map(Outcome::blob_extra).unwrap_or_default();
+    if approvals == Some(Approvals::Auto) {
+        keys.insert("approvals".to_owned(), Approvals::Auto.as_str().into());
+    }
+    keys
 }
 
 /// How a done ended, when it was not a plain finish: the sealed `outcome` key, which phones since 2.5.3 show.
@@ -505,6 +546,8 @@ pub struct Track<'a> {
     /// How this turn ended when it did not simply finish: frames rebuilt from the record keep saying so,
     /// until the next hook rebuilds the record without it.
     pub outcome: Option<Outcome>,
+    /// Codex only: who reviews this turn's approvals. Belongs to `turn_id`; a new turn starts without it.
+    pub approvals: Option<Approvals>,
 }
 
 /// JavaScript truthiness of a JSON value (`if (origin)`).
@@ -637,6 +680,9 @@ impl Track<'_> {
         }
         for (key, value) in self.outcome.map(Outcome::blob_extra).unwrap_or_default() {
             put(&key, value);
+        }
+        if let Some(a) = self.approvals {
+            put("approvals", a.as_str().into());
         }
         Ok(Record { obj })
     }
@@ -961,6 +1007,7 @@ mod tests {
                 awaiting_prompt: a["awaitingPrompt"] == true,
                 last_env_ts: a["lastEnvTs"].as_i64().map(UnixMillis),
                 outcome: None,
+                approvals: None,
             };
             track_session_at(&sessions, id, &track).unwrap();
             let text = std::fs::read_to_string(record_path(&sessions, id)).ok();
@@ -1018,6 +1065,7 @@ mod tests {
                 awaiting_prompt: false,
                 last_env_ts: None,
                 outcome: None,
+                approvals: None,
             };
             let refused = track_session_at(&sessions, id, &track).map_err(|e| e.kind());
             assert_eq!(refused, Err(std::io::ErrorKind::PermissionDenied), "{op:?}");
@@ -1032,6 +1080,26 @@ mod tests {
                 ..track
             };
             assert!(track_session_at(&sessions, id, &own).is_ok(), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn only_codex_reviewing_by_itself_is_sealed() {
+        let text = |approvals: &str, op: &str, done| {
+            let record = Record::parse(&format!(
+                r#"{{"op":"{op}","outcome":"failed","approvals":"{approvals}"}}"#
+            ));
+            serde_json::to_string(&record.unwrap().turn_keys(done)).unwrap()
+        };
+        for op in ["update", "done"] {
+            assert_eq!(text("auto", op, false), r#"{"approvals":"auto"}"#);
+        }
+        assert_eq!(
+            text("auto", "done", true),
+            r#"{"outcome":"failed","approvals":"auto"}"#
+        );
+        for unknown in ["other", "later", ""] {
+            assert_eq!(text(unknown, "update", false), "{}");
         }
     }
 

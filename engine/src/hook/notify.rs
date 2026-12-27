@@ -33,7 +33,9 @@ use crate::base::tier;
 use crate::base::version::{PLUGIN_VERSION, PluginVersion};
 use crate::helper::ownership::ensure_helper;
 use crate::session::SessionId;
-use crate::session::record::{Origin, Record, Track, mark_done_delivered_at, track_session_at};
+use crate::session::record::{
+    Origin, Record, Track, mark_done_delivered_at, track_session_at, turn_keys,
+};
 use crate::wire::blob::{
     DaemonDisposition, DaemonQuery, DebugActor, DebugMarker, PlanPickerDebug, Status,
     format_plan_picker_debug, full_text_for_record,
@@ -223,6 +225,12 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
     } else {
         None
     };
+    // The turn's own hooks read the rollout; the backstop only repeats what they found.
+    let approvals = record
+        .as_ref()
+        .filter(|r| payload_turn_id.is_some() && r.turn_id() == payload_turn_id)
+        .and_then(Record::approvals);
+    let extra = turn_keys(None, approvals);
     let event = HookEvent {
         input: &input,
         agent: Agent::Codex,
@@ -240,7 +248,7 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
         proposed_plan,
         dbg_override: Some(&dbg),
         detail_override: None,
-        extra: None,
+        extra: Some(&extra),
     };
     let Ok(Some(sealed)) = seal_frame(&event, &config.e2e_key) else {
         return;
@@ -287,6 +295,7 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
             // No stamp of its own: the record's `lastEnvTs` is carried through.
             last_env_ts: None,
             outcome: None,
+            approvals,
         },
     );
     let cleared = !pending

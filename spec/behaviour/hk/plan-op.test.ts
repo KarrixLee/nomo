@@ -169,3 +169,24 @@ spec("BS-HK-38f", "a turn that goes on after a sign-in with no new prompt has a 
     expect(blob.turnStartedAt).toBeGreaterThan(1_000);
   }
 });
+
+spec("BS-HK-38g", "a turn Codex reviews by itself says approvals:auto on each of its frames, and only such a turn", { ...opts, entries: ["codex-status"] }, async (sb) => {
+  const context = (turn_id: string, policy: Record<string, unknown>) => ({ type: "turn_context", payload: { turn_id, ...policy } });
+  const transcript_path = sb.codexRollout("c1", [
+    { type: "session_meta", payload: { id: "c1", cwd: "/tmp/p" } },
+    context("t1", { approval_policy: "on-request", approvals_reviewer: "auto_review" }),
+    context("t2", { approval_policy: "on-request", approvals_reviewer: "user" }),
+    context("t3", { approval_policy: "never", approvals_reviewer: "auto_review" }),
+  ]);
+  const approvals = async (turn_id: string, event: string) => {
+    await sb.run("codex-status", { stdin: { ...hook(event, { tool_name: "shell", prompt: "hi" }), session_id: "c1", turn_id, transcript_path } });
+    return (await sb.phone.open(sb.relay.events().at(-1)!.blob)).approvals;
+  };
+  sb.record("c1", { agent: "codex" });
+  for (const event of ["PreToolUse", "PostToolUse", "Stop"]) expect(await approvals("t1", event)).toBe("auto");
+  expect(sb.file("sessions/c1.json").json().approvals).toBe("auto");
+  // The next turn's prompt comes before its context: not known, so nothing is said (nor carried over).
+  expect(await approvals("t9", "UserPromptSubmit")).toBeUndefined();
+  expect(sb.file("sessions/c1.json").json()).not.toHaveProperty("approvals");
+  for (const turn of ["t2", "t3"]) expect(await approvals(turn, "PreToolUse")).toBeUndefined();
+});

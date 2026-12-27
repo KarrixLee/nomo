@@ -249,6 +249,7 @@ fn record<'a>(
         last_env_ts: None,
         // OpenCode sends its own outcome, sealed in the blob the record keeps.
         outcome: None,
+        approvals: None,
     }
 }
 

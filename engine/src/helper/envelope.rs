@@ -227,12 +227,8 @@ pub fn rebuilt_blob(
     if let Some(version) = record.plugin_version().filter(|v| !v.is_empty()) {
         obj.insert("pluginVersion".to_owned(), version.into());
     }
-    if r.status == "done"
-        && let Some(outcome) = record.outcome()
-    {
-        for (k, v) in outcome.blob_extra() {
-            crate::base::json::set_key(&mut obj, &k, v);
-        }
+    for (k, v) in record.turn_keys(r.status == "done") {
+        crate::base::json::set_key(&mut obj, &k, v);
     }
     for (k, v) in carried_session_keys(record, key, r.status) {
         crate::base::json::set_key(&mut obj, &k, v);
@@ -651,6 +647,47 @@ mod tests {
                 build_state_plaintext(&record, Status::Working, now, None, Some("s1")).unwrap();
             assert!(!lan.contains("outcome"), "{lan}");
         }
+    }
+
+    #[test]
+    fn rebuilt_frames_say_that_codex_reviews_by_itself() {
+        let key = SymmetricKey::from_array([3; 32]);
+        let keys_of = |approvals: &str| -> Vec<Option<String>> {
+            let record = Record::parse(&format!(
+                r#"{{"agent":"codex","op":"done","title":"t","ts":1000,"lastEvent":"done","outcome":"failed","approvals":"{approvals}"}}"#
+            ))
+            .unwrap();
+            let now = UnixMillis(1000);
+            [
+                done(&id(), &record, "codex", now, &key, None, None, false),
+                working(&id(), &record, "codex", now, &key, None, false),
+                needs_attention(
+                    &id(),
+                    &record,
+                    "codex",
+                    now,
+                    &key,
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    false,
+                ),
+                title_repair(&id(), &record, "codex", "N", now, &key, None, false, false),
+            ]
+            .into_iter()
+            .map(|envelope| {
+                let envelope = envelope.unwrap();
+                let sealed = envelope["blob"].as_str().unwrap();
+                let plain = crate::crypto::blob::open(&key, sealed).unwrap();
+                let blob: Value = serde_json::from_slice(&plain).unwrap();
+                blob["approvals"].as_str().map(str::to_owned)
+            })
+            .collect()
+        };
+        assert_eq!(keys_of("auto"), vec![Some("auto".to_owned()); 4]);
+        assert_eq!(keys_of("other"), vec![None; 4]);
     }
 
     /// AG-149: every frame the helper REBUILDS for a Cursor row (the corrective done, the working
