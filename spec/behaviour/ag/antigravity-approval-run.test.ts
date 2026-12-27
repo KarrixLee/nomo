@@ -230,7 +230,7 @@ spec("BS-AG-204", "an unanswered hold ends with the fallback at its deadline; th
   expect(sb.relay.find("GET /v1/cc/decision/:id").length).toBeGreaterThan(polls); // the cap cut a live hold
 });
 
-spec("BS-AG-205b", "with Auto saved in agy's settings a call gets no card and no opinion; a phone Stop still denies, Nomo's own folder and any doubt still ask", { entries: ["antigravity-approve"] }, async (sb) => {
+spec("BS-AG-833", "with Auto saved in agy's settings a call gets no card and no opinion; a phone Stop still denies, Nomo's own folder and any doubt still ask", { entries: ["antigravity-approve"] }, async (sb) => {
   established(sb);
   const transcriptPath = sb.path("~/.gemini/antigravity-cli/brain/x/transcript_full.jsonl");
   const run = { ...RUN, transcriptPath };

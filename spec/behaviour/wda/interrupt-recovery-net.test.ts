@@ -131,7 +131,7 @@ spec("BS-WDA-36", "a Devin tool rejected at Devin's own prompt (sessions.db chai
   expect(sb.trace("interrupt")).toContainEqual(expect.objectContaining({ sessionId: "dv1", outcome: "delivered" }));
 });
 
-spec("BS-WDA-23b", "a Codex request that failed fires no hook: the rollout's code closes the turn with its reason and reset time, never its text", async (sb) => {
+spec("BS-WDA-2652", "a Codex request that failed fires no hook: the rollout's code closes the turn with its reason and reset time, never its text", async (sb) => {
   const event = (payload: Record<string, unknown>) => ({ type: "event_msg", payload });
   const failing = (id: string, codex_error_info: unknown, turn_id = "t1") => sb.codexRollout(id, [
     { type: "session_meta", payload: { id } },

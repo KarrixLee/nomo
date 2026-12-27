@@ -92,7 +92,7 @@ spec("BS-HK-38", "Stop finishes (or stays working for a running subagent), StopF
   expect(await frameFor(sb, "codex-status", { ...hook("Interrupt"), session_id: "c1", turn_id: "t1" })).toMatchObject({ op: "done", prio: 0, status: "done" });
 });
 
-spec("BS-HK-38b", "Claude Code's Interrupt says the turn was interrupted, in the frame and in the record, until the next prompt; Codex's stays a plain done", { ...opts, entries: ["cc-status", "codex-status"] }, async (sb) => {
+spec("BS-HK-2654", "Claude Code's Interrupt says the turn was interrupted, in the frame and in the record, until the next prompt; Codex's stays a plain done", { ...opts, entries: ["cc-status", "codex-status"] }, async (sb) => {
   const last = async () => sb.phone.open(sb.relay.events().at(-1)!.blob);
   sb.record("s1");
   expect(await claude(sb, hook("Interrupt", { source: "user", reason: "stop" }))).toEqual({ op: "done", prio: 0, status: "done" });
@@ -108,7 +108,7 @@ spec("BS-HK-38b", "Claude Code's Interrupt says the turn was interrupted, in the
   expect(await last()).not.toHaveProperty("outcome");
 });
 
-spec("BS-HK-38c", "a failed Claude turn says why with our own words only, in the frame and in the record", { ...opts, entries: ["cc-status"] }, async (sb) => {
+spec("BS-HK-2655", "a failed Claude turn says why with our own words only, in the frame and in the record", { ...opts, entries: ["cc-status"] }, async (sb) => {
   const last = async () => sb.phone.open(sb.relay.events().at(-1)!.blob);
   for (const [error, reason] of [
     ["rate_limit", { outcomeReason: "Limit reached", stopCode: "limit" }],
@@ -132,7 +132,7 @@ const stopped = (stopCode: string) => ({
   sentDone: true, op: "done", prio: 0, lastEvent: "done", turnStartedAt: 1_000, outcome: "failed", stopCode,
 });
 
-spec("BS-HK-38d", "quota_auto_resume_fired: the turn goes on by itself with a new turnStartedAt, so its good end is not shown as Failed", { ...opts, entries: ["cc-status"] }, async (sb) => {
+spec("BS-HK-2656", "quota_auto_resume_fired: the turn goes on by itself with a new turnStartedAt, so its good end is not shown as Failed", { ...opts, entries: ["cc-status"] }, async (sb) => {
   const last = async () => sb.phone.open(sb.relay.events().at(-1)!.blob);
   sb.record("s1", stopped("limit"));
   expect(await claude(sb, hook("Notification", { notification_type: "quota_auto_resume_fired", message: "allow" }))).toEqual({ op: "update", prio: 0, status: "working" });
@@ -144,7 +144,7 @@ spec("BS-HK-38d", "quota_auto_resume_fired: the turn goes on by itself with a ne
   expect(await last()).not.toHaveProperty("outcome");
 });
 
-spec("BS-HK-38e", "quota_auto_resume_stale: the row asks for Enter, and the turn after the Enter has a new turnStartedAt", { ...opts, entries: ["cc-status"] }, async (sb) => {
+spec("BS-HK-2657", "quota_auto_resume_stale: the row asks for Enter, and the turn after the Enter has a new turnStartedAt", { ...opts, entries: ["cc-status"] }, async (sb) => {
   const last = async () => sb.phone.open(sb.relay.events().at(-1)!.blob);
   for (const next of [hook("PreToolUse", { tool_name: "Bash", tool_input: {} }), hook("Stop")]) {
     sb.record("s1", stopped("limit"));
@@ -160,7 +160,7 @@ spec("BS-HK-38e", "quota_auto_resume_stale: the row asks for Enter, and the turn
   expect(await claude(sb, hook("Notification", { notification_type: "quota_auto_resume_disabled", message: "allow" }))).toBeNull();
 });
 
-spec("BS-HK-38f", "a turn that goes on after a sign-in with no new prompt has a new turnStartedAt (Claude Code and Codex)", { ...opts, entries: ["cc-status", "codex-status"] }, async (sb) => {
+spec("BS-HK-2658", "a turn that goes on after a sign-in with no new prompt has a new turnStartedAt (Claude Code and Codex)", { ...opts, entries: ["cc-status", "codex-status"] }, async (sb) => {
   for (const [entry, id, agent] of [["cc-status", "s1", undefined], ["codex-status", "c1", "codex"]] as const) {
     sb.record(id, { ...stopped("signIn"), ...(agent ? { agent } : {}) });
     await sb.run(entry, { stdin: { ...hook("PreToolUse", { tool_name: "Bash", tool_input: {} }), session_id: id } });
@@ -170,7 +170,7 @@ spec("BS-HK-38f", "a turn that goes on after a sign-in with no new prompt has a 
   }
 });
 
-spec("BS-HK-38g", "a turn Codex reviews by itself says approvals:auto on each of its frames, and only such a turn", { ...opts, entries: ["codex-status"] }, async (sb) => {
+spec("BS-HK-2659", "a turn Codex reviews by itself says approvals:auto on each of its frames, and only such a turn", { ...opts, entries: ["codex-status"] }, async (sb) => {
   const context = (turn_id: string, policy: Record<string, unknown>) => ({ type: "turn_context", payload: { turn_id, ...policy } });
   const transcript_path = sb.codexRollout("c1", [
     { type: "session_meta", payload: { id: "c1", cwd: "/tmp/p" } },
