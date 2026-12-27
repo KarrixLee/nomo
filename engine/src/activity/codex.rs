@@ -9,8 +9,11 @@
 //! and their zero-usage token events are no Codex work and never count. The file itself is not skipped,
 //! because a person can go on with an imported chat.
 
+mod imports;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::io;
 
 use serde::Deserialize;
 
@@ -310,12 +313,31 @@ pub fn parse_codex_line<'a, 'k>(
     }
 }
 
+/// Feed every line of one rollout to `take`, STREAMED: never the whole file in memory, never more than
+/// `max_bytes` of decompressed text (then an error, after the lines before it).
 #[expect(
     clippy::case_sensitive_file_extension_comparisons,
     reason = "TypeScript's `.endsWith(\".zst\")` was case-sensitive"
 )]
-/// `readForkKeys`: the token-key set of one rollout, STREAMED (never the whole file in memory, never more
-/// than `max_bytes` of decompressed text), or `None` when it cannot be read in full.
+fn each_rollout_line(
+    path: &str,
+    max_bytes: u64,
+    bufs: &mut ForkBuffers,
+    take: &mut dyn FnMut(&str),
+) -> io::Result<()> {
+    let file = std::fs::File::open(path)?;
+    let ForkBuffers { lines, zstd } = bufs;
+    if path.ends_with(".zst") {
+        let text = Capped::new(zstd_reader(file, zstd), max_bytes);
+        for_each_line(text, true, lines, take)?;
+    } else {
+        for_each_line(Capped::new(file, max_bytes), true, lines, take)?;
+    }
+    Ok(())
+}
+
+/// `readForkKeys`: the token-key set of one rollout ([`each_rollout_line`]), or `None` when it cannot be read
+/// in full.
 pub fn read_fork_keys(
     path: &str,
     max_bytes: u64,
@@ -333,7 +355,6 @@ pub fn read_fork_keys(
         #[serde(borrow, default)]
         info: JsObj<Info<'a>>,
     }
-    let file = std::fs::File::open(path).ok()?;
     let mut keys = HashSet::new();
     let mut take = |line: &str| {
         if !line.contains("\"token_count\"") {
@@ -348,22 +369,12 @@ pub fn read_fork_keys(
             keys.insert(token_key(p.info.get()));
         }
     };
-    let ForkBuffers { lines, zstd } = bufs;
-    let read = if path.ends_with(".zst") {
-        for_each_line(
-            Capped::new(zstd_reader(file, zstd), max_bytes),
-            true,
-            lines,
-            &mut take,
-        )
-    } else {
-        for_each_line(Capped::new(file, max_bytes), true, lines, &mut take)
-    };
-    read.ok().map(|_| keys)
+    each_rollout_line(path, max_bytes, bufs, &mut take).ok()?;
+    Some(keys)
 }
 
-/// The buffers fork-parent reads reuse: their own, because a parent is read while the fork's own file is
-/// mid-read with the scan's.
+/// The buffers fork-parent reads (and the import clean-up) reuse: their own, because a parent is read while
+/// the fork's own file is mid-read with the scan's.
 pub struct ForkBuffers {
     lines: LineBuffers,
     zstd: ruzstd::decoding::FrameDecoder,
@@ -418,6 +429,7 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
         &format!("{home}/archived_sessions"),
         is_rollout_name,
     ));
+    imports::clean(&files, scan);
     let by_id: HashMap<&str, &str> = files
         .iter()
         .filter_map(|f| rollout_uuid(f).map(|id| (id, f.as_str())))

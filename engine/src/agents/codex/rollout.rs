@@ -34,7 +34,7 @@ pub const CONFIG_TOML_READ_LIMIT: usize = 4 * 1024 * 1024;
 
 /// The turn ids Codex gives a chat it imported from another agent (`external-import-turn-<n>`,
 /// `external-agent-migration/src/sessions/export.rs`).
-const IMPORT_TURN_PREFIX: &str = "external-import-turn-";
+pub const IMPORT_TURN_PREFIX: &str = "external-import-turn-";
 
 /// Is this a turn of an imported chat, which nobody ran in Codex? Judged per turn, never per file: a person
 /// can go on with an imported chat, and those turns have ids of their own.

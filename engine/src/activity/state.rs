@@ -57,7 +57,7 @@ const QUARTERS_PER_DAY: i32 = 96;
 /// there. A reply's lines are minutes apart at most.
 const FIRST_QUARTER_KEPT: i32 = 8;
 /// The 5-minute bitmap: 288 slots, MSB first.
-const BITS_LEN: usize = 36;
+pub(super) const BITS_LEN: usize = 36;
 
 // ── hashes ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -512,6 +512,26 @@ impl Row {
         self.u.get_mut(at).map(|(_, m)| (at, m))
     }
 
+    /// Drop the models that counted no token. The quarter hours of the models behind one move up with them;
+    /// it has none of its own.
+    pub(super) fn drop_empty_models(&mut self) {
+        let mut at = 0;
+        while let Some((_, m)) = self.u.get(at) {
+            let sums = [m.i, m.o, m.cw, m.cr, m.r.unwrap_or(0.0)];
+            if sums.iter().any(|n| *n != 0.0) {
+                at += 1;
+                continue;
+            }
+            self.u.remove(at);
+            if let Some(hot) = self.hot.as_mut() {
+                hot.q = std::mem::take(&mut hot.q)
+                    .into_iter()
+                    .map(|((quarter, m), t)| ((quarter, if m > at { m - 1 } else { m }), t))
+                    .collect();
+            }
+        }
+    }
+
     /// Add `t` to the quarter hour's entry for the model at `at` in `u`. Nothing without a known quarter
     /// hour, or with no tokens.
     fn count_quarter(&mut self, quarter: Option<i32>, at: usize, t: &Tokens) {
@@ -553,6 +573,15 @@ impl Row {
             };
             day == q
         })
+    }
+}
+
+/// Mark the 5 minutes that hold `minute` of the day: slots 0..287, MSB first in each byte. A slot past the
+/// end is ignored, as a typed array ignores it.
+pub(super) fn set_slot(bits: &mut [u8; BITS_LEN], minute: u32) {
+    let slot = minute / 5;
+    if let Some(byte) = bits.get_mut(usize::try_from(slot >> 3).unwrap_or(usize::MAX)) {
+        *byte |= 0x80 >> (slot & 7);
     }
 }
 
@@ -602,7 +631,8 @@ pub struct State {
     pub last_hash: String,
     /// The pairing the last upload went to (the relay keeps the blob per pairing).
     pub last_pairing: String,
-    /// The plugin version that made the last upload (`""` in older files = a different version).
+    /// The plugin version that made the last upload (`""` in older files = a different version; also set to
+    /// `""` when rows were cleaned, so they go out without the wait).
     pub last_version: String,
     /// Seconds until the next upload, as the relay's last answer asked (`nextUploadSec`,
     /// [`upload_every_sec`]). In the file only while it is not the usual [`UPLOAD_EVERY_SEC`].
@@ -650,6 +680,19 @@ impl State {
 
     pub fn rows(&self) -> impl Iterator<Item = &Row> {
         self.rows.values()
+    }
+
+    pub(super) fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row> {
+        self.rows.values_mut()
+    }
+
+    /// Delete `agent`'s hot rows in which nothing is counted any more.
+    pub(super) fn drop_empty_rows(&mut self, agent: Agent) {
+        self.rows.retain(|_, r| {
+            let empty = r.s == 0 && r.t == 0 && r.u.is_empty();
+            let no_ids = r.hot.as_ref().is_some_and(|h| h.k.is_empty());
+            !(r.a == agent.as_str() && empty && no_ids)
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -753,14 +796,7 @@ impl State {
                 row.count_quarter(quarter, at, t);
             }
         }
-        // 0..287, MSB-first in each byte; a slot past the end is ignored, as a typed array ignores it.
-        let slot = minute / 5;
-        if let Some(byte) = row
-            .bits
-            .get_mut(usize::try_from(slot >> 3).unwrap_or(usize::MAX))
-        {
-            *byte |= 0x80 >> (slot & 7);
-        }
+        set_slot(&mut row.bits, minute);
         true
     }
 
