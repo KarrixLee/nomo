@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::js::{JsObj, JsPrim, num};
 use super::scan::Scan;
 use super::sqlite::{ScanDb, SqlValue};
-use super::{Agent, Event, Kind, Tokens};
+use super::{Agent, Event, Kind, Timing, Tokens};
 use crate::base::json::{LenientNumber, LenientStr, from_json_text};
 
 #[derive(Deserialize, Default)]
@@ -117,6 +117,7 @@ pub fn message_event<'v>(
     if role == Some("user") && !parent_truthy {
         return Some(Event {
             ts,
+            timing: Timing::Own,
             agent: Agent::Opencode,
             session_id,
             kind: Kind::Turn,
@@ -141,6 +142,7 @@ pub fn message_event<'v>(
     };
     Some(Event {
         ts,
+        timing: Timing::Own,
         agent: Agent::Opencode,
         session_id,
         kind: Kind::Assistant,

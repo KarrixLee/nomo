@@ -5,24 +5,35 @@
 //! The loop runs once at start, then hourly. An upload needs changed rows AND ≥ 6 h since the last one,
 //! except the first upload to a NEW pairing (a re-pair: the new pairing has no blob yet), which goes out
 //! within a minute, and the first changed rows after a plugin update, which skip the 6 h wait once.
-//! Unchanged rows are re-sent every 7 days so the relay's 35-day copy never expires. `reset` forces one.
+//! Unchanged rows are re-sent every 7 days so the relay's 35-day copy never expires. `reset` and the phone's
+//! `activity-refresh` force one, and a helper about to stop because it is idle sends changed rows without the
+//! wait ([`Gate`]).
+//!
+//! THE RELAY'S HINT: the answer to an upload may carry `nextUploadSec` ([`upload_every_sec`]). While that is
+//! under 6 h, every upload that is due goes out even with unchanged rows, so the payload's `gen` tells the
+//! phone how far this computer's numbers reach.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use serde::Deserialize;
 
 use super::Roots;
 use super::scan::{Cursor, parse_cursor, scan_all, serialize_cursor};
 use super::state::{Payload, State, Zone, push_json_str};
 use crate::base::config::Config;
 use crate::base::fsx::{MODE_OWNER_ONLY, ReadError, atomic_write, read_limited};
+use crate::base::json::{LenientNumber, from_object_text};
 use crate::base::jsstr::js_trim;
 use crate::base::paths::StatePaths;
 use crate::base::version::{PLUGIN_VERSION, PluginVersion};
 use crate::wire::relay::{Auth, RelayError, Request, Response, full_text_request};
 
 const HOUR_MS: f64 = 3_600_000.0;
-pub const UPLOAD_EVERY_MS: f64 = 6.0 * HOUR_MS;
+/// The wait between two uploads, in seconds: the usual one, and the shortest the relay may ask for.
+pub const UPLOAD_EVERY_SEC: f64 = 6.0 * 3600.0;
+const UPLOAD_EVERY_MIN_SEC: f64 = 3600.0;
 /// Re-send unchanged rows this often: the relay drops the blob after 35 days.
 pub const REFRESH_EVERY_MS: f64 = 7.0 * 24.0 * HOUR_MS;
 /// The upload's whole-exchange timeout.
@@ -81,6 +92,38 @@ pub fn load_machine_id(path: &Path) -> Option<String> {
 
 // ── the upload ──────────────────────────────────────────────────────────────────────────────────
 
+/// `nextUploadSec` as this computer follows it: 1 to 6 hours; missing or not a number, 6 hours.
+pub fn upload_every_sec(asked: Option<f64>) -> f64 {
+    asked
+        .filter(|s| s.is_finite())
+        .map_or(UPLOAD_EVERY_SEC, |s| {
+            s.clamp(UPLOAD_EVERY_MIN_SEC, UPLOAD_EVERY_SEC)
+        })
+}
+
+/// The wait the relay's answer to an upload asks for.
+fn next_upload_sec(answer: &str) -> f64 {
+    #[derive(Deserialize)]
+    struct Answer {
+        #[serde(default, rename = "nextUploadSec")]
+        next_upload_sec: LenientNumber,
+    }
+    let mut scratch = None;
+    let asked = from_object_text::<Answer>(answer, &mut scratch).and_then(|a| a.next_upload_sec.0);
+    upload_every_sec(asked)
+}
+
+/// What lets a cycle upload before its time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    /// Nothing: the hourly loop.
+    Due,
+    /// Changed rows go out whatever the wait: the helper is about to stop.
+    Changed,
+    /// Everything goes out, changed or not: `reset` and the phone's refresh.
+    Force,
+}
+
 /// How a request reaches the relay: the helper's warm client, `reset`'s blocking one, or a test's fake.
 pub type Send<'a> = dyn FnMut(&Request) -> Result<Response, RelayError> + 'a;
 
@@ -92,16 +135,26 @@ pub fn maybe_upload(
     now: f64,
     send: &mut Send<'_>,
     mid: Option<&str>,
-    force: bool,
+    gate: Gate,
 ) -> bool {
-    let due = force || config.pairing_id.as_str() != state.last_pairing;
+    let forced = gate == Gate::Force || config.pairing_id.as_str() != state.last_pairing;
+    let hinted = state.next_upload_sec < UPLOAD_EVERY_SEC;
+    let every = state.next_upload_sec * 1000.0;
+    // Only the hourly kick asks, and a scan a second quicker than the last one would find a one-hour wait
+    // not over and leave it to the next kick, an hour on. So a hinted upload goes with the kick NEAREST its time.
+    let wait = if hinted {
+        every - KICK_EVERY_MS / 2.0
+    } else {
+        every
+    };
+    let since = now - state.last_upload;
     let time_due =
-        due || state.last_version != PLUGIN_VERSION || now - state.last_upload >= UPLOAD_EVERY_MS;
+        forced || gate == Gate::Changed || state.last_version != PLUGIN_VERSION || since >= wait;
     if state.is_empty() || !time_due {
         return false;
     }
     let Payload { text, hash } = state.build_payload(now, mid);
-    if !due && hash == state.last_hash && now - state.last_upload < REFRESH_EVERY_MS {
+    if !forced && !hinted && hash == state.last_hash && since < REFRESH_EVERY_MS {
         return false;
     }
     let Ok(blob) = crate::crypto::blob::seal(&config.e2e_key, text.as_bytes()) else {
@@ -117,10 +170,11 @@ pub fn maybe_upload(
     };
     let mut request = full_text_request(&config.url, auth, &PluginVersion::current(), body);
     request.timeout = UPLOAD_TIMEOUT;
-    match send(&request) {
-        Ok(r) if (200..=299).contains(&r.status) => {}
+    let answer = match send(&request) {
+        Ok(r) if (200..=299).contains(&r.status) => r,
         _ => return false,
-    }
+    };
+    state.next_upload_sec = next_upload_sec(&answer.body_text());
     state.last_upload = now;
     state.last_hash = hash;
     config
@@ -159,8 +213,7 @@ pub struct Cycle<'a> {
     pub now: &'a dyn Fn() -> f64,
     /// `false`: upload the rows already on disk, no history scan (the re-pair fast path).
     pub scan: bool,
-    /// Upload even inside the 6 h gate or with unchanged rows (`reset` only).
-    pub force: bool,
+    pub gate: Gate,
     /// Set when the helper is stopping: the scan ends at the next file, what it read is saved, and
     /// nothing is uploaded.
     pub stop: &'a AtomicBool,
@@ -170,7 +223,7 @@ impl std::fmt::Debug for Cycle<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Cycle")
             .field("scan", &self.scan)
-            .field("force", &self.force)
+            .field("gate", &self.gate)
             .finish_non_exhaustive()
     }
 }
@@ -227,7 +280,7 @@ pub fn run_cycle(c: &Cycle<'_>, send: &mut Send<'_>) -> Outcome {
         };
     }
     let mid = load_machine_id(&c.paths.machine_id());
-    let uploaded = maybe_upload(&mut state, config, (c.now)(), send, mid.as_deref(), c.force);
+    let uploaded = maybe_upload(&mut state, config, (c.now)(), send, mid.as_deref(), c.gate);
     if (c.scan || uploaded) && save(c.paths, &state, &cursor).is_err() {
         return Outcome::Failed;
     }
@@ -253,7 +306,7 @@ pub fn run_reset_cycle(paths: &StatePaths, config: &Config, now: &dyn Fn() -> f6
         zone: &Zone::system,
         now,
         scan: true,
-        force: true,
+        gate: Gate::Force,
         stop: &never,
     };
     run_cycle(&cycle, &mut crate::wire::relay::send_blocking)
@@ -347,5 +400,133 @@ mod tests {
         assert_ne!(second, first);
         std::fs::write(&path, format!("  {second}\n")).unwrap();
         assert_eq!(load_machine_id(&path), Some(second));
+    }
+
+    const T0: f64 = 1_728_000_000_000.0;
+    const MIN: f64 = 60_000.0;
+
+    fn config(pairing: &str) -> Config {
+        Config {
+            url: "http://127.0.0.1:9".to_owned(),
+            pairing_id: crate::base::config::PairingId::parse(pairing).unwrap(),
+            pc_secret: crate::base::config::PcSecret::new("secret"),
+            e2e_key: crate::crypto::SymmetricKey::from_slice(&[7; 32]).unwrap(),
+            machine_name: None,
+        }
+    }
+
+    fn a_turn(id: &str) -> crate::activity::Event<'static> {
+        crate::activity::Event {
+            ts: T0,
+            timing: crate::activity::Timing::Own,
+            agent: crate::activity::Agent::Claude,
+            session_id: std::borrow::Cow::Borrowed("s"),
+            kind: crate::activity::Kind::Turn,
+            id: id.to_owned(),
+            model: None,
+            tokens: None,
+        }
+    }
+
+    /// One relay that answers every upload with 200 and `answer`.
+    fn upload(state: &mut State, config: &Config, now: f64, gate: Gate, answer: &str) -> bool {
+        let mut send = |_: &Request| {
+            Ok(Response {
+                status: 200,
+                body: answer.as_bytes().to_vec(),
+            })
+        };
+        maybe_upload(state, config, now, &mut send, None, gate)
+    }
+
+    #[test]
+    fn the_wait_the_relay_asks_for_is_one_to_six_hours() {
+        for (answer, want) in [
+            (r#"{"ok":true,"nextUploadSec":7200}"#, 7200.0),
+            (r#"{"nextUploadSec":3600}"#, 3600.0),
+            (r#"{"nextUploadSec":1}"#, 3600.0),
+            (r#"{"nextUploadSec":-5}"#, 3600.0),
+            (r#"{"nextUploadSec":1e300}"#, UPLOAD_EVERY_SEC),
+            (r#"{"nextUploadSec":"3600"}"#, UPLOAD_EVERY_SEC),
+            (r#"{"nextUploadSec":null}"#, UPLOAD_EVERY_SEC),
+            (r#"{"ok":true}"#, UPLOAD_EVERY_SEC),
+            ("[3600]", UPLOAD_EVERY_SEC),
+            ("", UPLOAD_EVERY_SEC),
+            ("not json", UPLOAD_EVERY_SEC),
+        ] {
+            assert_eq!(next_upload_sec(answer), want, "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_hinted_wait_uploads_unchanged_rows_every_hour_and_never_every_other() {
+        let config = config("0123456789abcdef0123456789abcdef");
+        let mut st = State::empty(crate::activity::state::Zone::named("UTC").unwrap());
+        st.add_event(&a_turn("a"));
+        let hourly = r#"{"nextUploadSec":3600}"#;
+        assert!(
+            upload(&mut st, &config, T0, Gate::Due, hourly),
+            "a new pairing"
+        );
+        // The kick's scan was two seconds quicker than the last one: this is still its hour.
+        let mut at = T0 + 60.0 * MIN - 2000.0;
+        assert!(upload(&mut st, &config, at, Gate::Due, hourly));
+        assert!(!upload(
+            &mut st,
+            &config,
+            at + 20.0 * MIN,
+            Gate::Due,
+            hourly
+        ));
+        at += 60.0 * MIN;
+        assert!(
+            upload(&mut st, &config, at, Gate::Due, "{}"),
+            "the last hinted one"
+        );
+        // No hint any more: six hours, and only what changed.
+        assert!(!upload(&mut st, &config, at + 60.0 * MIN, Gate::Due, "{}"));
+        assert!(!upload(&mut st, &config, at + 361.0 * MIN, Gate::Due, "{}"));
+        st.add_event(&a_turn("b"));
+        assert!(!upload(&mut st, &config, at + 359.0 * MIN, Gate::Due, "{}"));
+        assert!(upload(&mut st, &config, at + 361.0 * MIN, Gate::Due, "{}"));
+    }
+
+    #[test]
+    fn a_stopping_helper_sends_what_changed_and_a_refresh_sends_everything() {
+        let config = config("0123456789abcdef0123456789abcdef");
+        let mut st = State::empty(crate::activity::state::Zone::named("UTC").unwrap());
+        assert!(!upload(&mut st, &config, T0, Gate::Force, "{}"), "no rows");
+        st.add_event(&a_turn("a"));
+        assert!(upload(&mut st, &config, T0, Gate::Changed, "{}"));
+        assert!(!upload(&mut st, &config, T0 + MIN, Gate::Changed, "{}"));
+        assert!(upload(&mut st, &config, T0 + MIN, Gate::Force, "{}"));
+        st.add_event(&a_turn("b"));
+        assert!(!upload(&mut st, &config, T0 + 2.0 * MIN, Gate::Due, "{}"));
+        assert!(upload(
+            &mut st,
+            &config,
+            T0 + 2.0 * MIN,
+            Gate::Changed,
+            "{}"
+        ));
+        // A refusal changes nothing: the next cycle tries again.
+        st.add_event(&a_turn("c"));
+        let before = st.serialize();
+        let mut refuse = |_: &Request| {
+            Ok(Response {
+                status: 429,
+                body: br#"{"nextUploadSec":3600}"#.to_vec(),
+            })
+        };
+        let at = T0 + 3.0 * MIN;
+        assert!(!maybe_upload(
+            &mut st,
+            &config,
+            at,
+            &mut refuse,
+            None,
+            Gate::Force
+        ));
+        assert_eq!(st.serialize(), before);
     }
 }

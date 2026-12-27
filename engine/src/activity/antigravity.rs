@@ -21,7 +21,7 @@ use std::path::Path;
 use super::js::js_eq;
 use super::scan::{Cursor, CursorEntry, Ino, Scan};
 use super::sqlite::{ScanDb, SqlValue};
-use super::{Agent, Event, Kind, Tokens};
+use super::{Agent, Event, Kind, Timing, Tokens};
 use crate::base::fsx;
 use crate::base::json::js_number_text;
 use crate::base::jsstr::{is_js_whitespace, js_trim};
@@ -257,6 +257,7 @@ fn read_db(db: &ScanDb, uuid: &str, scan: &mut Scan<'_>) -> Result<(), rusqlite:
             if js_eq(step_type.to_number(), 14.0) {
                 scan.sink(&Event {
                     ts: t,
+                    timing: Timing::Own,
                     agent: Agent::Antigravity,
                     session_id: Cow::Borrowed(uuid),
                     kind: Kind::Turn,
@@ -362,11 +363,14 @@ pub fn generation<'u, S: std::hash::BuildHasher>(
             }
         }
     }
-    let Some(ts) = ts.or(traj) else {
-        return Ok(None);
+    let (ts, timing) = match (ts, traj) {
+        (Some(ts), _) => (ts, Timing::Own),
+        (None, Some(started)) => (started, Timing::Guessed), // only the conversation's start
+        (None, None) => return Ok(None),
     };
     Ok(Some(Event {
         ts,
+        timing,
         agent: Agent::Antigravity,
         session_id: Cow::Borrowed(uuid),
         kind: Kind::Assistant,
@@ -554,6 +558,28 @@ mod tests {
             }
         }
         out
+    }
+
+    /// A generation's own time is its time; without one only the conversation's start is known.
+    #[test]
+    fn a_generation_dated_by_its_conversation_is_a_guess() {
+        let usage = msg(&[(2, Pb::Int(5))]);
+        let model = msg(&[(4, Pb::Bytes(&usage))]);
+        let blob = SqlValue::Blob(msg(&[(1, Pb::Bytes(&model))]));
+        let steps: HashMap<u64, f64> = HashMap::new();
+        let read = |blob: &SqlValue, started: Option<f64>| {
+            generation("u", &SqlValue::Integer(1), blob, &steps, started)
+                .unwrap()
+                .map(|e| (e.ts, e.timing))
+        };
+        assert_eq!(read(&blob, Some(9000.0)), Some((9000.0, Timing::Guessed)));
+        assert_eq!(read(&blob, None), None);
+
+        let at = msg(&[(1, Pb::Int(5))]);
+        let info = msg(&[(4, Pb::Bytes(&at))]);
+        let model = msg(&[(4, Pb::Bytes(&usage)), (9, Pb::Bytes(&info))]);
+        let timed = SqlValue::Blob(msg(&[(1, Pb::Bytes(&model))]));
+        assert_eq!(read(&timed, Some(9000.0)), Some((5000.0, Timing::Own)));
     }
 
     /// AD-106: the decoder's field rules (ag.act.test › decoder bounds…): a scalar is the LAST varint

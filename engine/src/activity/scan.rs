@@ -1153,6 +1153,76 @@ mod tests {
         assert_eq!(cursor.len(), 1, "{cursor:?}");
     }
 
+    /// On a fresh scan every row's quarter hours add up to its day, but for the thread whose transcript is
+    /// gone: only its start and one lifetime total are known.
+    #[test]
+    fn a_fresh_scan_has_every_quarter_except_of_guessed_times() {
+        let dir = TestDir::new("scan-quarters");
+        let home = dir.path().join("home").to_string_lossy().into_owned();
+        let write = |folder: &str, name: &str, lines: &[String]| {
+            let folder = format!("{home}/{folder}");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(format!("{folder}/{name}"), lines.join("\n") + "\n").unwrap();
+        };
+        let reply = |at: &str, id: &str, out: u32| {
+            format!(
+                r#"{{"type":"assistant","sessionId":"s","requestId":"r","timestamp":"2026-01-01T{at}.000Z","message":{{"id":"{id}","model":"m","usage":{{"input_tokens":3,"output_tokens":{out},"cache_read_input_tokens":7}}}}}}"#
+            )
+        };
+        write(
+            ".claude/projects/p",
+            "s.jsonl",
+            &[
+                reply("00:14:59", "a", 5),
+                reply("00:15:01", "a", 9),
+                reply("09:00:00", "b", 1),
+            ],
+        );
+        let used = |at: &str, total: u32| {
+            format!(
+                r#"{{"timestamp":"2026-01-01T{at}.000Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":{total}}},"last_token_usage":{{"input_tokens":100,"cached_input_tokens":40,"output_tokens":30,"reasoning_output_tokens":10}}}}}}}}"#
+            )
+        };
+        write(
+            ".codex/sessions/2026/01/01",
+            "rollout-2026-01-01T00-00-00-11111111-1111-4111-8111-111111111111.jsonl",
+            &[used("01:00:00", 130), used("02:00:00", 260)],
+        );
+        let env = |name: &str| (name == "HOME" || name == "USERPROFILE").then(|| home.clone());
+        let roots = Roots::from_env(&env);
+        let scan = || {
+            let zone = super::super::state::Zone::named("UTC").unwrap();
+            let mut state = super::super::state::State::empty(zone);
+            scan_all(
+                &mut state,
+                &mut Cursor::new(),
+                &roots,
+                0.0,
+                &AtomicBool::new(false),
+                &mut |_, _| {},
+            );
+            state
+        };
+        let state = scan();
+        assert!(state.has_agent(Agent::Claude) && state.has_agent(Agent::Codex));
+        for row in state.rows() {
+            assert!(row.quarters_add_up(), "{row:?}");
+            assert_eq!(row.hot.as_ref().unwrap().q.len(), 2, "{row:?}");
+        }
+
+        let db = rusqlite::Connection::open(format!("{home}/.codex/state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "create table threads (id text, rollout_path text, created_at integer, tokens_used integer, model text, source text);
+             insert into threads values ('gone', '/nowhere/rollout.jsonl', 1767268800, 500, 'm', 'cli');",
+        )
+        .unwrap();
+        drop(db);
+        let state = scan();
+        for row in state.rows() {
+            assert_eq!(row.quarters_add_up(), row.a == "claude", "{row:?}");
+        }
+    }
+
     /// A zstd frame holding `text` (256..65791 bytes) as one raw block: single segment, a 2-byte content
     /// size (stored as size - 256), no checksum.
     fn raw_zst(text: &str) -> (String, Vec<u8>) {

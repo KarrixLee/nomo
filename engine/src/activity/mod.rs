@@ -26,8 +26,8 @@
 //!
 //! PRIVACY: an event carries a timestamp, a session id, a kind, a model id and token counts, never prompt
 //! or reply text (a user line's text is looked at only to tell a real prompt from a tool echo). What
-//! leaves the computer: per day and agent session/turn counts, a 5-minute activity bitmap and per-model
-//! token sums, sealed with the pairing's key.
+//! leaves the computer: per day and agent session/turn counts, a 5-minute activity bitmap, per-model token
+//! sums and the same sums per quarter hour, sealed with the pairing's key.
 
 use std::borrow::Cow;
 
@@ -83,11 +83,22 @@ pub struct Tokens {
     pub r: f64,
 }
 
+/// Where an event's `ts` comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timing {
+    /// The event's own time.
+    Own,
+    /// Only the start of the thread or conversation it belongs to: good enough for its day, never for its
+    /// quarter hour ([`state`], `q`).
+    Guessed,
+}
+
 /// One event a reader found. `id` is stable across reads (the dedupe identity, hashed on the way in).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event<'a> {
     /// Epoch milliseconds.
     pub ts: f64,
+    pub timing: Timing,
     pub agent: Agent,
     /// Empty when the event belongs to no counted session (a Codex subagent without a parent).
     pub session_id: Cow<'a, str>,
@@ -213,6 +224,7 @@ mod vectors {
         };
         Event {
             ts: v["ts"].as_f64().unwrap(),
+            timing: Timing::Own,
             agent,
             session_id: std::borrow::Cow::Owned(v["sessionId"].as_str().unwrap_or("").to_owned()),
             kind: if v["kind"] == "turn" {
@@ -267,8 +279,9 @@ mod vectors {
                 }
             }
             assert_eq!(Value::Array(results), expected["results"], "{name}");
+            // TypeScript never wrote the quarter hours: everything else is still its exact text.
             assert_eq!(
-                st.serialize(),
+                st.without_quarters().serialize(),
                 crate::base::json::to_js_json(&expected["state"]).unwrap(),
                 "{name}"
             );

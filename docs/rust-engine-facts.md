@@ -214,10 +214,11 @@ Known-answer tests (KATs):
   - `ts` may be in ms or s: values ≥ 1e11 are read as ms. It must be ≤ 24 h old, and the wire `lanHintAt` must also be ≤ 24 h old;
   - lenient per-field `try?` decode (`Shared/CCLanClient.swift:77-143,436-451`);
   - the server accepts a url-safe alphabet for the hint (`S/pairing.ts:693`), but the phone opens only standard padded base64.
-- **Activity summary** (`sessionId:"activity"`, `what:"activity"`): `{v?, gen? (ms), tz?, days:[{d:"YYYY-MM-DD", a, s?, t?, b?, u?:[{m, i?, o?, cw?, cr?, r?}]}], mid?}`.
+- **Activity summary** (`sessionId:"activity"`, `what:"activity"`): `{v?, gen? (ms), tz?, days:[{d:"YYYY-MM-DD", a, s?, t?, b?, u?:[{m, i?, o?, cw?, cr?, r?}], q?:[[quarter, model, i, o, cw, cr, r]]}], mid?}`.
   - `days` is REQUIRED (an empty array is fine). It is what tells a summary apart from a substituted plan.
   - Each day needs `d` and `a`. Bad elements are dropped one at a time; wrong-typed optionals read as nil.
   - `b` = standard base64 of a 36-byte bitmap (288 five-minute slots). Only the popcount is used.
+  - `q` (plugin 2.6.0) = the row's tokens per UTC quarter hour: `quarter` = floor(Unix seconds / 900), `model` = position in the same row's `u`. A row is complete when its `q` adds up to its `u` per model; older apps ignore the key.
   - Counts are clamped to [0, 1e13] (`Shared/ActivityStore.swift:13-16,56-107,198-204,249`).
 - **Full text** (`plan` / `permission-detail` via `/cc/full`): JSON `{sessionId, what, requestId?, content, complete}`.
   - `sessionId` and `what` must equal the request's values.
@@ -753,7 +754,7 @@ Paths relative to /Users/karrix/nomo-rust-engine. `CC_DIR` = `$NOMO_CC_DIR` or `
 
 | File | Format | Mode | Writer | Readers / lifetime |
 |---|---|---|---|---|
-| `activity-days.json` | JSON, key order: `{"v":1,"lastUpload":<ms>,"lastHash":"<sha1 hex>","lastPairing":"<pairingId>","lastVersion":"<PLUGIN_VERSION>","tz":"<IANA>","days":[…]}`; each day `{"d":"YYYY-MM-DD","a":"claude|codex|opencode|devin|antigravity","s":<int>,"t":<int>,"b":"<base64 of 36 bytes = 48 chars>","u":{"<model>":{"i","o","cw","cr","r"?}}, then ONLY for hot rows "k":[h12…],"ss":[h12…],"ko":{"<h12>":[o,r] or o}}` | 0600 | serializeState activity.ts:192, saved activity.ts:664-667 (days FIRST, then cursor) | parseState activity.ts:200. Rows > 400 days deleted, < 40 days frozen (k/ss/ko dropped) by freeze activity.ts:183. Never deleted as a whole. |
+| `activity-days.json` | JSON, key order: `{"v":1,"lastUpload":<ms>,"lastHash":"<sha1 hex>","lastPairing":"<pairingId>","lastVersion":"<PLUGIN_VERSION>","tz":"<IANA>","days":[…]}`; each day `{"d":"YYYY-MM-DD","a":"claude|codex|opencode|devin|antigravity","s":<int>,"t":<int>,"b":"<base64 of 36 bytes = 48 chars>","u":{"<model>":{"i","o","cw","cr","r"?}}, then ONLY for hot rows "k":[h12…],"ss":[h12…],"ko":{"<h12>":[o,r] or o}}`. Rust 2.6.0 adds, each only when it has something: header `"nextUploadSec":<3600..21599>` after `lastVersion`; per hot row `"q":[[quarter,model,i,o,cw,cr,r],…]` (sorted) and `"kq":{"<h12>":<quarter>}` (a Claude reply's first quarter hour, kept about 2 h). Older engines ignore and drop them. | 0600 | serializeState activity.ts:192, saved activity.ts:664-667 (days FIRST, then cursor) | parseState activity.ts:200. Rows > 400 days deleted, < 40 days frozen (k/ss/ko/q/kq dropped) by freeze activity.ts:183. Never deleted as a whole. |
 | `activity-cursor.json` | JSON object `{ "<abs path>": {"ino":<num>,"offset":<bytes>,"cx"?:{"sid":"<uuid>","m"?:"<model>","sub"?:1,"parent"?:"<id>","fork"?:"<id>","skip"?:1}} }`; antigravity entries `{"ino":<num>,"offset":0,"fp":"<size>:<mtimeMs>:<walSize|0>:<walMtimeMs|0>"}` | 0600 | runActivityCycle save activity.ts:666 | Entries for paths not seen in a scan are deleted (activity.ts:599). Corrupt → `{}`. Correctness never depends on it (dedupe). |
 | `machine-id` (next to activity-days.json: `${dirname(daysPath)}/machine-id`) | bare lowercase v4 UUID text, no newline | 0600 | loadMachineId activity.ts:72 | Re-generated when missing/invalid. Survives unpair/re-pair. |
 | `free-mode` | epoch-ms text | default (atomicWrite without mode) | markFreeMode shared.ts:269 called from presence.ts:137; cleared (unlink) presence.ts:138 | other slices (isFreeMode, TTL 15 min). |
@@ -783,12 +784,15 @@ Paths relative to /Users/karrix/nomo-rust-engine. `CC_DIR` = `$NOMO_CC_DIR` or `
 5. Event ids: `cc:<message.id>:<requestId>` | `cc:<sessionId>:<timestamp>` | `cc:u:<uuid>` | `cc:u:<sid>:<timestamp>` | `cx:t:<turn_id>` | `cx:t:<sid>:<timestamp>` | `cx:u:<sid>:<total_tokens>` | `cx:th:<thread id>` | `oc:<message id>` | `dv:<request_id>` | `dv:u:<message_id>` | `dv:u:<sid>:<row_id>` | `ag:<uuid>:<gen idx>` | `ag:t:<uuid>:<step idx>`. Session ids are hashed with h12 into `ss`.
 6. SQLite readers re-query with `since = now − 40 d` once any row exists for that agent, else 0 (full history). Codex/Devin compare against SECONDS, OpenCode against MILLISECONDS; Antigravity is fingerprint-gated, not time-bounded.
 7. Every 256 MiB read → save (days then cursor). End: prune cursor of unseen paths; freeze; upload; save.
+   Quarter hours (Rust 2.6.0): the same event also adds its tokens to `q` at its UTC quarter hour; a Claude reply's growth goes to its FIRST line's quarter (`kq`), or the growing line's when unknown. None for a guessed time: `cx:th:` (the thread's start) and an `ag:` generation dated by its conversation's start. `u` is never computed from `q`.
 8. Day bucketing: zone = `state.tz` (pinned at first state creation; old files without tz adopt current zone once). 5-minute slot index = floor(minuteOfDay/5), 288 bits MSB-first in 36 bytes.
 
 ### Network
 
 - **Activity upload** (activity.ts:621-631): `POST ${config.url}/v1/cc/full`; headers exactly `content-type: application/json`, `x-cc-pairing: <config.pairingId>`, `x-cc-auth: <config.pcSecret>`, `x-cc-version: <PLUGIN_VERSION>`; body `JSON.stringify({v:2, sessionId:"activity", what:"activity", blob})`; `AbortSignal.timeout(15000)`. `res.ok` → success; anything else / throw → not sent, state untouched. No tier/free-mode handling on this route.
   - Plaintext payload (activity.ts:222-232): `{"v":1,"gen":<now ms>,"tz":"<IANA>","days":[{"d","a","s","t","b","u":[{"m","i","o","cw","cr","r"?}]}],"mid"?}` — days sorted by `d` then `a`; `u` entries in object insertion order of models; trimmed oldest-first while `JSON.stringify(days).length > 900000`.
+  - Rust 2.6.0: a hot day also carries `q` after `u`. `q` gets the room the day rows leave and never less than 300 000 characters, newest rows first, a row whole or not at all; then the oldest days are dropped as above.
+  - Rust 2.6.0: a 2xx answer may carry `nextUploadSec`: clamped to 3600..21600, anything else = 21600, stored. Under 6 h an upload goes with the hourly kick nearest that time, also with unchanged rows.
 - **Presence** (presence.ts:110-121): `POST ${config.url}/v1/cc/presence`; same four headers; body `{"coding":[…],"waiting":<bool>}` plus `"agent","pluginVersion"` (appended after) unless refused; `AbortSignal.timeout(5000)`. Status handling: 2xx → `tier` from JSON body ("free"/"pro"/other→null); 400 when version keys were sent → refuse version keys for 6 h (module-level variable, in-memory) and resend once immediately without them; 403 + body contains `entitlement suspended` → "free"; 410 → "gone"; 404 with JSON `{"error":"not found"}` → "gone"; 404 otherwise, 409, 429, 5xx, network → null.
 - No sockets in this slice.
 
@@ -819,7 +823,7 @@ Paths relative to /Users/karrix/nomo-rust-engine. `CC_DIR` = `$NOMO_CC_DIR` or `
 
 - Activity blob: `encryptBlob(config.e2eKey, payload)` (crypto.ts:152): AES-256-GCM, random 12-byte IV, plaintext = `JSON.stringify(payload)` (key order matters for the phone only via field names, but the hash below depends on bytes), output `base64(iv || ciphertext || 16-byte tag)`.
 - `h12(s)` = `sha1(s)` → standard base64 (`+/`, padded) → first 12 chars (activity.ts:97). Stored ids in `k`/`ss`/`ko` keys depend on this exact encoding.
-- `payloadHash` = sha1 hex of `JSON.stringify(payload.days)` after trimming (activity.ts:604); compared with `lastHash` from the file, so a port must serialize days byte-identically (key order `d,a,s,t,b,u` and `m,i,o,cw,cr[,r]`, JS number formatting) or it will re-upload once (harmless but breaks "unchanged rows skip").
+- `payloadHash` = sha1 hex of `JSON.stringify(payload.days)` after trimming (activity.ts:604); compared with `lastHash` from the file, so a port must serialize days byte-identically (key order `d,a,s,t,b,u[,q]` and `m,i,o,cw,cr[,r]`, JS number formatting) or it will re-upload once (harmless but breaks "unchanged rows skip").
 - Machine id: `crypto.randomUUID()` v4.
 
 ### Timers and constants
@@ -840,9 +844,10 @@ Paths relative to /Users/karrix/nomo-rust-engine. `CC_DIR` = `$NOMO_CC_DIR` or `
 | model caps (cursor/antigravity/devin) | 80 | adapter.ts:2584, :2721, :2905 |
 | antigravity first-prompt head | 16 384 B | adapter.ts:2843 |
 | HOT_DAYS / MAX_DAYS | 40 / 400 | activity.ts:51-52 |
-| UPLOAD_EVERY_MS / REFRESH_EVERY_MS | 6 h / 7 d | activity.ts:54, :56 |
+| UPLOAD_EVERY_MS (Rust: UPLOAD_EVERY_SEC, 1 h to 6 h as the relay asks) / REFRESH_EVERY_MS | 6 h / 7 d | activity.ts:54, :56 |
 | CHUNK / SAVE_EVERY_BYTES | 2 MiB / 256 MiB | activity.ts:57-58 |
 | MAX_PAYLOAD_CHARS | 900 000 | activity.ts:59 |
+| QUARTERS_SHARE_CHARS (`q`'s least share of it) | 300 000 | Rust 2.6.0, activity/state.rs |
 | scan yield | 5 ms per chunk | activity.ts:339 |
 | zone cache cap | 50 000 entries | activity.ts:114 |
 | activity loop | kick hourly, re-pair tick 60 s | activity.ts:699 |
@@ -863,7 +868,7 @@ Paths relative to /Users/karrix/nomo-rust-engine. `CC_DIR` = `$NOMO_CC_DIR` or `
 ### Traps for a rewrite
 
 1. **ID strings and h12 are on-disk identity.** Every event id format (facts §5) and `h12` = base64(sha1)[0:12] must be byte-identical, or the first Rust scan double-counts every hot day already in activity-days.json.
-2. **`ko` has three historical shapes**: absent (2.3.6), bare number (2.4.x–2.5.1, output only), `[o, r]` (current). grow() treats absent/number as "this line is the baseline" (activity.ts:169-174). Neighbour-day lookup (±1 calendar day) must stay or midnight-straddling messages double count.
+2. **`ko` has three historical shapes**: absent (2.3.6), bare number (2.4.x–2.5.1, output only), `[o, r]` (current; never longer, older engines read any other length as no baseline, which is why `kq` is its own key). grow() treats absent/number as "this line is the baseline" (activity.ts:169-174). Neighbour-day lookup (±1 calendar day) must stay or midnight-straddling messages double count.
 3. **Pinned tz, not the current zone**: days bucket in `state.tz`; a file without tz adopts the current zone once; an unknown zone string is ignored. JS uses Intl/ICU — Rust needs an IANA tz db (chrono-tz) with identical DST rules; the quarter-hour cache relies on all offsets being multiples of 15 min.
 4. **JSON serialization bytes**: `payloadHash` hashes `JSON.stringify(days)`; JS emits object keys in insertion order except integer-like keys first (a model literally named "123" would sort first). Numbers: JS prints integers without `.0`; float token counts never occur but `mtimeMs` in antigravity `fp` is a float formatted by JS (mismatch only costs a re-read).
 5. **Inode precision**: `ino` is a JS double; inodes > 2^53 are already rounded in old cursor files. A u64 equality check would see "changed" every scan (full re-read, deduped but slow). Compare as f64 or accept.
@@ -1405,7 +1410,7 @@ Module-level mutable state (all reset only by process restart): `heartbeatAt` (:
 11. teardown → `removeRevokedConfig()`, `courier.dropAll()`, return (:4760-4767).
 12. retry or revoked → sleep 5 s, continue (:4768-4772).
 13. Unpaired: no pending → return; expired → removePendingConfig, return; selfHeal stop → return; cleanup → remove, return; else sleep 5 s, continue (:4774-4799).
-14. `outboxPending = courier.pending()`; activity refresh (:4803-4804); if nothing for ≥ IDLE_GRACE_MS → `releaseSingleInstance()`, `await courier.drainForExit()`, `idleExit = true`, return (:4805-4821).
+14. `outboxPending = courier.pending()`; activity refresh (:4803-4804); if nothing for ≥ IDLE_GRACE_MS → `releaseSingleInstance()`, `await courier.drainForExit()`, `idleExit = true`, return (:4805-4821). Rust 2.6.0: before the release, one last activity scan and an upload of what changed; the loop keeps running while it does (at most 2 min).
 15. `await sleep(POLL_MS)` (:4822).
 
 #### Timers outside the loop

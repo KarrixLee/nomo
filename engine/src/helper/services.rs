@@ -15,7 +15,7 @@
 //! talks back to the loop only through the channels in [`ServiceSinks`] and through these methods, never
 //! through a shared lock.
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::base::config::{Config, PairingId};
 use crate::base::paths::StatePaths;
@@ -263,6 +263,25 @@ impl Services {
         self.usage.refresh()
     }
 
+    /// The phone's `activity-refresh`: a scan and an upload now, changed or not. `false` when the activity loop
+    /// is off (`NOMO_NO_SERVICES=activity`). A refresh already waiting absorbs this one.
+    pub fn activity_refresh(&self) -> bool {
+        self.activity.refresh()
+    }
+
+    /// The idle grace is up: is the activity loop still busy with the last scan and upload before the helper
+    /// stops? The first call starts it; the loop then goes on, sweeping, and asks again until this says no
+    /// (at most [`ACTIVITY_LAST_WAIT`]). Without it the work since the last upload waits for the next session
+    /// to start a helper. Waits at most [`ACTIVITY_LAST_POLL`] itself, so a quick one ends the helper at once.
+    pub async fn last_activity_upload_runs(&mut self) -> bool {
+        self.activity.last_cycle_runs().await
+    }
+
+    /// The helper is in use again: its next idle stop gets a last upload of its own.
+    pub fn not_stopping(&mut self) {
+        self.activity.last = None;
+    }
+
     /// The pairing appeared or changed: the usage collector works out its wait again at once. An unpaired
     /// collector sleeps its whole 15-minute wake, so without this the first reading after pairing waited
     /// up to that long. Forces nothing: the read gap and cadences hold, and a new pairing's upload is due
@@ -506,7 +525,38 @@ struct ActivityService {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Wakes the loop out of its wait between cycles on stop (a stored permit if it is mid-cycle).
     wake: std::rc::Rc<tokio::sync::Notify>,
+    /// The phone's refresh, one waiting at most.
+    refresh: Option<mpsc::Sender<()>>,
+    /// Asks for the last cycle before an idle stop; the loop answers when it is over.
+    ask_last: Option<mpsc::Sender<oneshot::Sender<()>>>,
+    /// That last cycle, once asked for; `None` while the helper is in use.
+    last: Option<LastCycle>,
 }
+
+/// The last cycle before an idle stop.
+#[derive(Debug)]
+enum LastCycle {
+    Running {
+        /// Answered (or dropped) by the loop when the cycle is over.
+        over: oneshot::Receiver<()>,
+        /// Not waited for past this.
+        until: tokio::time::Instant,
+    },
+    Over,
+}
+
+/// What the activity loop is asked for from outside its own timers.
+#[derive(Debug)]
+struct ActivityAsks {
+    refresh: mpsc::Receiver<()>,
+    last: mpsc::Receiver<oneshot::Sender<()>>,
+}
+
+/// How long an idle helper stays for its last cycle. It holds nothing up meanwhile: a signal or a new session
+/// is served as ever. Past it the stop's own wait ([`ACTIVITY_STOP_WAIT`]) ends the cycle.
+const ACTIVITY_LAST_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long one look at it waits.
+const ACTIVITY_LAST_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long a stopping helper waits for the activity cycle in flight: its scan ends at the next file (the
 /// stop flag) and saves; an upload already sent gets its whole timeout. Past it the loop is aborted and the
@@ -524,11 +574,49 @@ impl ActivityService {
             let (paths, seams) = (env.paths.clone(), env.seams.clone());
             let stop = std::sync::Arc::clone(&service.stop);
             let wake = std::rc::Rc::clone(&service.wake);
+            let (refresh_tx, refresh) = mpsc::channel(1);
+            let (last_tx, last) = mpsc::channel(1);
+            service.refresh = Some(refresh_tx);
+            service.ask_last = Some(last_tx);
+            let asks = ActivityAsks { refresh, last };
             service.task = Some(tokio::task::spawn_local(activity_loop(
-                paths, seams, stop, wake,
+                paths, seams, stop, wake, asks,
             )));
         }
         service
+    }
+
+    fn refresh(&self) -> bool {
+        nudge(self.refresh.as_ref())
+    }
+
+    /// [`Services::last_activity_upload_runs`].
+    async fn last_cycle_runs(&mut self) -> bool {
+        use tokio::time::{Instant, timeout_at};
+        if self.last.is_none() {
+            let (answer, over) = oneshot::channel();
+            let asked = self
+                .ask_last
+                .as_ref()
+                .is_some_and(|tx| tx.try_send(answer).is_ok());
+            self.last = Some(if asked {
+                LastCycle::Running {
+                    over,
+                    until: Instant::now() + ACTIVITY_LAST_WAIT,
+                }
+            } else {
+                LastCycle::Over
+            });
+        }
+        let Some(LastCycle::Running { over, until }) = self.last.as_mut() else {
+            return false;
+        };
+        let look = (Instant::now() + ACTIVITY_LAST_POLL).min(*until);
+        if timeout_at(look, over).await.is_err() && Instant::now() < *until {
+            return true;
+        }
+        self.last = Some(LastCycle::Over);
+        false
     }
 
     async fn stop(&mut self) {
@@ -544,6 +632,19 @@ impl ActivityService {
     }
 }
 
+/// What a cycle of the activity loop does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivityRun {
+    /// Scan, upload when due.
+    Full,
+    /// A re-pair: send the rows on disk, no scan.
+    Resend,
+    /// The phone asked: scan, upload whatever changed or not.
+    Refresh,
+    /// The helper is about to stop: scan, upload what changed.
+    Last,
+}
+
 /// The loop of [`ActivityService`]: the timers, the [`crate::activity::upload::LoopState`] decisions,
 /// one cycle at a time.
 async fn activity_loop(
@@ -551,6 +652,7 @@ async fn activity_loop(
     seams: Seams,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     wake: std::rc::Rc<tokio::sync::Notify>,
+    mut asks: ActivityAsks,
 ) {
     use crate::activity::upload::{KICK_EVERY_MS, LoopState, TICK_EVERY_MS};
     use crate::base::seams::scaled;
@@ -569,25 +671,45 @@ async fn activity_loop(
     let (mut kick_at, mut repair_at) = (start, start + repair_every);
     let stopping = || stop.load(std::sync::atomic::Ordering::Relaxed);
     while !stopping() {
+        let mut asked = None;
+        // Dropped when this turn is over, whatever came of it: that is the answer.
+        let mut last_answer = None;
         tokio::select! {
             () = tokio::time::sleep_until(kick_at.min(repair_at)) => {}
             () = wake.notified() => continue,
+            Some(()) = asks.refresh.recv() => asked = Some(ActivityRun::Refresh),
+            Some(answer) = asks.last.recv() => {
+                asked = Some(ActivityRun::Last);
+                last_answer = Some(answer);
+            }
         }
         let now = tokio::time::Instant::now();
-        let run = if now >= kick_at {
-            kick_at += kick_every;
+        let run = if let Some(run) = asked {
             decide
                 .kick()
-                .then(|| (crate::base::config::load_config(&paths), true))
+                .then(|| (crate::base::config::load_config(&paths), run))
+        } else if now >= kick_at {
+            kick_at += kick_every;
+            decide.kick().then(|| {
+                let config = crate::base::config::load_config(&paths);
+                (config, ActivityRun::Full)
+            })
         } else {
             repair_at += repair_every;
             let config = crate::base::config::load_config(&paths);
             decide
                 .tick(config.as_ref().map(|c| c.pairing_id.as_str()))
-                .map(|scan| (config, scan))
+                .map(|scan| {
+                    let run = if scan {
+                        ActivityRun::Full
+                    } else {
+                        ActivityRun::Resend
+                    };
+                    (config, run)
+                })
         };
-        let Some((config, scan)) = run else { continue };
-        let pairing = spawn_cycle(&paths, &seams, config, scan, &stop)
+        let Some((config, run)) = run else { continue };
+        let pairing = spawn_cycle(&paths, &seams, config, run, &stop)
             .await
             .ok()
             .flatten();
@@ -595,12 +717,16 @@ async fn activity_loop(
         // A timer that fired while the cycle ran found the loop busy and was skipped, as TypeScript's
         // interval callbacks were: the next one is at its own next period.
         let now = tokio::time::Instant::now();
+        if asked.is_some() {
+            kick_at = now + kick_every; // it was a full scan: the next is an hour on
+        }
         while kick_at <= now {
             kick_at += kick_every;
         }
         while repair_at <= now {
             repair_at += repair_every;
         }
+        drop(last_answer);
     }
 }
 
@@ -609,10 +735,10 @@ fn spawn_cycle(
     paths: &StatePaths,
     seams: &Seams,
     config: Option<Config>,
-    scan: bool,
+    run: ActivityRun,
     stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> tokio::task::JoinHandle<Option<String>> {
-    use crate::activity::upload::{Cycle, run_cycle};
+    use crate::activity::upload::{Cycle, Gate, run_cycle};
     // Moved to the blocking thread: its own handles on the paths, the clock, the flag and the test gate.
     let (paths, clock) = (paths.clone(), seams.clock);
     let gates = seams.activity_gates.clone();
@@ -631,8 +757,12 @@ fn spawn_cycle(
             roots: &roots,
             zone: &crate::activity::state::Zone::system,
             now: &now,
-            scan,
-            force: false,
+            scan: run != ActivityRun::Resend,
+            gate: match run {
+                ActivityRun::Full | ActivityRun::Resend => Gate::Due,
+                ActivityRun::Refresh => Gate::Force,
+                ActivityRun::Last => Gate::Changed,
+            },
             stop: &stop,
         };
         run_cycle(&cycle, &mut crate::wire::relay::send_blocking);
@@ -717,7 +847,7 @@ impl UsageService {
     }
 }
 
-/// Wake the collector through `tx`'s one slot: `false` only when it is off (no sender, or the task ended).
+/// Wake a service's loop through `tx`'s one slot: `false` only when it is off (no sender, or the task ended).
 /// A full slot is a wake already waiting, which this one joins.
 fn nudge(tx: Option<&mpsc::Sender<()>>) -> bool {
     tx.is_some_and(|tx| !matches!(tx.try_send(()), Err(mpsc::error::TrySendError::Closed(()))))
@@ -794,5 +924,38 @@ mod tests {
             );
         }
         bridge.shutdown();
+    }
+
+    /// The last cycle before an idle stop is asked for once and waited for; a refresh reaches the loop. The
+    /// test folder is unpaired, so no cycle scans or sends anything.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_activity_loop_answers_the_last_cycle_and_takes_refreshes() {
+        let dir = TestDir::new("activity-last");
+        let paths = StatePaths::at(dir.path());
+        let seams = Seams::from_env(&|_: &str| None);
+        let env = ServiceEnv {
+            paths: &paths,
+            seams: &seams,
+        };
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let mut off = ActivityService::start(env, true);
+                assert!(!off.last_cycle_runs().await, "nothing to wait for");
+                assert!(!off.refresh());
+
+                let mut on = ActivityService::start(env, false);
+                assert!(on.refresh());
+                assert!(on.refresh(), "one waiting absorbs the next");
+                // Two short looks at most: an unpaired cycle ends at once.
+                if on.last_cycle_runs().await {
+                    assert!(!on.last_cycle_runs().await);
+                }
+                assert!(matches!(on.last, Some(LastCycle::Over)));
+                assert!(!on.last_cycle_runs().await, "asked for once");
+                on.stop().await;
+                assert!(!on.refresh(), "the loop is gone");
+            })
+            .await;
     }
 }

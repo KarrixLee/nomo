@@ -16,7 +16,7 @@ use super::scan::{
 };
 use super::sqlite::{ScanDb, SqlValue};
 use super::state::{h12, push_json_str};
-use super::{Agent, Event, Kind, Tokens};
+use super::{Agent, Event, Kind, Timing, Tokens};
 use crate::agents::title::parse_iso_ms;
 use crate::base::json::{LenientNumber, LenientStr, from_object_text, js_number_text};
 
@@ -242,6 +242,7 @@ pub fn parse_codex_line<'a, 'k>(
             };
             Some(Event {
                 ts,
+                timing: Timing::Own,
                 agent: Agent::Codex,
                 session_id: Cow::Borrowed(&st.sid),
                 kind: Kind::Turn,
@@ -281,6 +282,7 @@ pub fn parse_codex_line<'a, 'k>(
             let r = usage.map_or(0.0, |u| num(u.reasoning_output_tokens));
             Some(Event {
                 ts,
+                timing: Timing::Own,
                 agent: Agent::Codex,
                 session_id,
                 kind: Kind::Assistant,
@@ -510,6 +512,7 @@ fn backfill(home: &str, scan: &mut Scan<'_>, since_ms: f64) {
             }
             scan.sink(&Event {
                 ts: created_at.to_number() * 1000.0,
+                timing: Timing::Guessed, // the thread's start; its tokens are one lifetime total
                 agent: Agent::Codex,
                 session_id: if sub { Cow::Borrowed("") } else { id.as_session() },
                 kind: Kind::Assistant,
@@ -541,6 +544,7 @@ fn backfill(home: &str, scan: &mut Scan<'_>, since_ms: f64) {
             }
             scan.sink(&Event {
                 ts: started_at.to_number() * 1000.0,
+                timing: Timing::Own,
                 agent: Agent::Codex,
                 session_id: thread_id.as_session(),
                 kind: Kind::Turn,
