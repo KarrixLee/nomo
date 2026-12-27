@@ -1223,6 +1223,67 @@ mod tests {
         }
     }
 
+    /// Chats the Codex app imported from another agent leave no trace in the day table, whether their
+    /// rollout is there or only their database rows are; a turn added to one in Codex counts.
+    #[test]
+    fn imported_codex_chats_are_not_activity() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = TestDir::new("scan-imports");
+        let home = dir.path().join("home").to_string_lossy().into_owned();
+        let folder = format!("{home}/.codex/sessions/2026/01/01");
+        std::fs::create_dir_all(&folder).unwrap();
+        let rollout = format!("{folder}/rollout-2026-01-01T00-00-00-{ID}.jsonl");
+        let row = |payload: &str| {
+            format!(
+                "{{\"timestamp\":\"2026-01-01T01:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{payload}}}\n"
+            )
+        };
+        let mut text = row(r#"{"type":"task_started","turn_id":"external-import-turn-1"}"#);
+        text += &row(
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":900},"last_token_usage":{"input_tokens":0,"output_tokens":0}}}"#,
+        );
+        std::fs::write(&rollout, &text).unwrap();
+        let db = |name: &str, sql: &str| {
+            rusqlite::Connection::open(format!("{home}/.codex/{name}"))
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
+        };
+        // An imported thread whose rollout is gone.
+        db(
+            "state_5.sqlite",
+            "create table threads (id text, rollout_path text, created_at integer, tokens_used integer, model text, source text);
+             insert into threads values ('gone', '/nowhere/rollout.jsonl', 1767268800, 0, null, 'vscode');",
+        );
+        db(
+            "thread_history_1.sqlite",
+            "create table thread_turns (thread_id text, turn_id text, started_at integer);
+             insert into thread_turns values ('gone', 'external-import-turn-1', 1767268800);",
+        );
+        let env = |name: &str| (name == "HOME" || name == "USERPROFILE").then(|| home.clone());
+        let roots = Roots::from_env(&env);
+        let scan = || {
+            let zone = super::super::state::Zone::named("UTC").unwrap();
+            let mut state = super::super::state::State::empty(zone);
+            scan_all(
+                &mut state,
+                &mut Cursor::new(),
+                &roots,
+                0.0,
+                &AtomicBool::new(false),
+                &mut |_, _| {},
+            );
+            state
+        };
+        assert!(!scan().has_agent(Agent::Codex), "imports only");
+
+        text += &row(r#"{"type":"task_started","turn_id":"own-turn"}"#);
+        std::fs::write(&rollout, &text).unwrap();
+        let state = scan();
+        let days: Vec<_> = state.rows().map(|r| (r.s, r.t)).collect();
+        assert_eq!(days, [(1, 1)], "one session with one turn of its own");
+    }
+
     /// A zstd frame holding `text` (256..65791 bytes) as one raw block: single segment, a 2-byte content
     /// size (stored as size - 256), no checksum.
     fn raw_zst(text: &str) -> (String, Vec<u8>) {

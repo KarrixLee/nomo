@@ -31,6 +31,16 @@ const MODEL_TAIL_BYTES: usize = 64 * 1024;
 /// `config.toml` is a few KB; a giant one is not read on the hook path (plan 5.6 D27).
 pub const CONFIG_TOML_READ_LIMIT: usize = 4 * 1024 * 1024;
 
+/// The turn ids Codex gives a chat it imported from another agent (`external-import-turn-<n>`,
+/// `external-agent-migration/src/sessions/export.rs`).
+const IMPORT_TURN_PREFIX: &str = "external-import-turn-";
+
+/// Is this a turn of an imported chat, which nobody ran in Codex? Judged per turn, never per file: a person
+/// can go on with an imported chat, and those turns have ids of their own.
+pub fn is_import_turn(turn_id: &str) -> bool {
+    turn_id.starts_with(IMPORT_TURN_PREFIX)
+}
+
 /// `$CODEX_HOME/sessions` as Node's `join` builds it.
 fn sessions_root(codex_home: &str) -> String {
     node::join(codex_home, "sessions")

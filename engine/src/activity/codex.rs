@@ -4,6 +4,10 @@
 //! A forked rollout starts with a copy of its parent's token events under its own session id: those are
 //! skipped while they match the parent's (`fork`/`skip` below). A subagent's tokens count under its
 //! parent's session and its "turns" are not the person's.
+//!
+//! The Codex app also imports other agents' chats as rollouts, stamped with the import's time: their turns
+//! and their zero-usage token events are no Codex work and never count. The file itself is not skipped,
+//! because a person can go on with an imported chat.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -17,6 +21,7 @@ use super::scan::{
 use super::sqlite::{ScanDb, SqlValue};
 use super::state::{h12, push_json_str};
 use super::{Agent, Event, Kind, Timing, Tokens};
+use crate::agents::codex::rollout::is_import_turn;
 use crate::agents::title::parse_iso_ms;
 use crate::base::json::{LenientNumber, LenientStr, from_object_text, js_number_text};
 
@@ -193,8 +198,9 @@ fn session_meta(p: &Payload<'_>, st: &mut CodexFileState) {
 }
 
 /// `parseCodexLine`. `fork_keys(id)` is the token-key set of thread `id`'s rollout, or `None` when it
-/// cannot be read (the fork then counts in full). While `skip` lasts, a token event matching the parent,
-/// or carrying no usage, is dropped; the first one that does neither ends the skip for good.
+/// cannot be read (the fork then counts in full). A token event with no input and no output is no work and
+/// is always dropped. While `skip` lasts, so is one matching the parent; the first that does not ends the
+/// skip for good.
 #[expect(clippy::implicit_hasher, reason = "one caller, the std hasher")]
 pub fn parse_codex_line<'a, 'k>(
     line: &'a str,
@@ -233,7 +239,7 @@ pub fn parse_codex_line<'a, 'k>(
     )]
     let ts = parse_iso_ms(stamp)? as f64;
     match p.ty.get() {
-        Some("task_started") if !st.sub => {
+        Some("task_started") if !st.sub && !p.turn_id.as_str().is_some_and(is_import_turn) => {
             let st: &'a CodexFileState = st;
             let id = if p.turn_id.is_nullish() {
                 format!("cx:t:{}:{stamp}", st.sid)
@@ -263,11 +269,14 @@ pub fn parse_codex_line<'a, 'k>(
             let usage = last.get();
             let input = usage.map_or(0.0, |u| u.input_tokens.num());
             let output = usage.map_or(0.0, |u| u.output_tokens.num());
+            // An imported chat carries one such event, with only a running total: it would mark a session
+            // and active time at the moment of the import.
+            if input + output == 0.0 {
+                return None;
+            }
             if st.skip {
                 let keys = st.fork.as_deref().and_then(fork_keys);
-                if let Some(keys) = keys
-                    && (keys.contains(&token_key(info)) || input + output == 0.0)
-                {
+                if keys.is_some_and(|keys| keys.contains(&token_key(info))) {
                     return None;
                 }
                 st.skip = false;
@@ -475,7 +484,8 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
 /// (`tokens_used` is a lifetime total, filed under input, the only split the table keeps) plus its turns
 /// (`cx:t` ids, shared with the rollout path, so dedupe covers them). A rollout read EARLIER and gone now
 /// already counted its tokens under `cx:u` ids; `tokens_used` equals its last cumulative total, so a hot
-/// row holding `cx:u:<id>:<tokens_used>` means it is counted.
+/// row holding `cx:u:<id>:<tokens_used>` means it is counted. A thread that used no tokens (an imported chat
+/// nobody went on with) adds no event of its own, and imported turns never count.
 // ponytail: a rollout read only PART-way before it became unreadable still double-counts that part.
 fn backfill(home: &str, scan: &mut Scan<'_>, since_ms: f64) {
     let Some(state_db) = ScanDb::open(&format!("{home}/state_5.sqlite")) else {
@@ -502,6 +512,9 @@ fn backfill(home: &str, scan: &mut Scan<'_>, since_ms: f64) {
             let sub = !source.is_nullish() && source.template().contains("subagent");
             if let Some(key) = SqlKey::of(id) {
                 orphans.insert(key, sub);
+            }
+            if tokens_used.num() == 0.0 {
+                return;
             }
             let id_text = id.template();
             if scan
@@ -542,13 +555,17 @@ fn backfill(home: &str, scan: &mut Scan<'_>, since_ms: f64) {
             if SqlKey::of(thread_id).and_then(|k| orphans.get(&k)) != Some(&false) {
                 return;
             }
+            let turn = turn_id.template();
+            if is_import_turn(&turn) {
+                return;
+            }
             scan.sink(&Event {
                 ts: started_at.to_number() * 1000.0,
                 timing: Timing::Own,
                 agent: Agent::Codex,
                 session_id: thread_id.as_session(),
                 kind: Kind::Turn,
-                id: format!("cx:t:{}", turn_id.template()),
+                id: format!("cx:t:{turn}"),
                 model: None,
                 tokens: None,
             });
@@ -686,15 +703,46 @@ mod tests {
         );
         let tc = line(
             "event_msg",
-            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":5},"last_token_usage":5}}"#,
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":5},"last_token_usage":{"input_tokens":4,"output_tokens":1}}}"#,
         );
         let ev = parse_codex_line(&tc, &mut st, &none).unwrap();
         assert_eq!(ev.session_id, "P");
-        assert_eq!(
-            ev.tokens,
-            Some(Tokens::default()),
+        let not_an_object = line(
+            "event_msg",
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":6},"last_token_usage":5}}"#,
+        );
+        assert!(
+            parse_codex_line(&not_an_object, &mut st, &none).is_none(),
             "a truthy non-object usage has no counts"
         );
+    }
+
+    /// A chat the Codex app imported from another agent: its turns and its zero-usage token event count for
+    /// nothing, and what the person then does in the same file counts.
+    #[test]
+    fn an_imported_chat_counts_only_what_was_added_in_codex() {
+        let mut st = CodexFileState::new(ID);
+        let none = |_: &str| None;
+        for payload in [
+            r#"{"type":"task_started","turn_id":"external-import-turn-1"}"#,
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":900},"last_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":900}}}"#,
+        ] {
+            let imported = line("event_msg", payload);
+            assert!(
+                parse_codex_line(&imported, &mut st, &none).is_none(),
+                "{payload}"
+            );
+        }
+        for payload in [
+            r#"{"type":"task_started","turn_id":"own-turn"}"#,
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":930},"last_token_usage":{"input_tokens":20,"output_tokens":10}}}"#,
+        ] {
+            let own = line("event_msg", payload);
+            assert!(
+                parse_codex_line(&own, &mut st, &none).is_some(),
+                "{payload}"
+            );
+        }
     }
 
     #[test]
