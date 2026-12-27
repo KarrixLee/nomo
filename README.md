@@ -557,7 +557,9 @@ real installs never set it, and anything that can set your agent's environment c
   with the session. It never widens the suggestion: the whole-tool rule (e.g. plain `Read`) is used only
   when nothing was suggested; if everything suggested was dropped, the tap is a one-time allow.
 - Inside Devin (which also runs `~/.claude` hooks), Nomo's Claude Code hooks stand down, so a Devin
-  session is never a Claude Code row and never answered by them.
+  session is never a Claude Code row and never answered by them. The same inside Grok's CLI, which loads
+  Claude Code plugins: they stand down when `GROK_SESSION_ID` is set and the event has Grok's own
+  `sessionId` field. A `claude` you start from inside Devin or Grok is reported as usual.
 
 ### Codex hooks
 

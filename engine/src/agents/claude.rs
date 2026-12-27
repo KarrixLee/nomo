@@ -28,6 +28,20 @@ pub fn tool_detail(tool_name: &str) -> Option<&'static str> {
     })
 }
 
+/// Is this hook running INSIDE GROK's CLI rather than Claude Code? Grok loads installed Claude Code plugins
+/// and runs their hooks with its own payloads, which since its September 2026 source also carry Claude's
+/// `session_id` and `transcript_path`: without this check they would make Claude rows.
+///
+/// `GROK_SESSION_ID` is set for every Grok hook, but since 1.0.4 also for everything a Grok tool runs, a real
+/// `claude` included. So the payload decides as well: Grok's always has the camelCase `sessionId` key, Claude
+/// Code's never does.
+pub fn grok_invocation(
+    payload_has_camel_session_id: bool,
+    env: &impl crate::base::paths::EnvLookup,
+) -> bool {
+    payload_has_camel_session_id && env("GROK_SESSION_ID").is_some()
+}
+
 /// Claude Code's computer-use access tool. Its "Computer Use wants to control these apps" dialog answers
 /// itself in-process (the tool is pre-allowed), so no hook can answer it; the phone only says what is
 /// asked.

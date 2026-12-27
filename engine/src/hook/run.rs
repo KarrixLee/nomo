@@ -598,7 +598,7 @@ fn run(
     let Some(input) = HookInput::parse(raw, &mut scratch) else {
         return;
     };
-    // Cursor and Devin run Claude-shaped hooks with their own payloads: FIRST, before the stamp.
+    // Cursor, Devin and Grok run Claude-shaped hooks with their own payloads: FIRST, before the stamp.
     if stands_down(env, entry_agent, &input, raw) {
         return;
     }

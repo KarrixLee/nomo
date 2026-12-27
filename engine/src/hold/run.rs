@@ -381,6 +381,9 @@ struct PermissionFields<'a> {
     /// As `cursor_version`: `!("transcript_path" in input)` is the Devin check.
     #[serde(default)]
     transcript_path: Present,
+    /// As `cursor_version`: `"sessionId" in input` is the Grok check.
+    #[serde(default, rename = "sessionId")]
+    camel_session_id: Present,
 }
 
 /// Why the hold ended with an error (traced by class, never by message).
@@ -741,6 +744,11 @@ impl<'h, 'c> Hold<'h, 'c> {
             && !fields.transcript_path.0
         {
             return Ok(Step::Done); // a Devin payload: Devin's own prompt
+        }
+        if agent == Agent::Claude
+            && crate::agents::claude::grok_invocation(fields.camel_session_id.0, &env.env)
+        {
+            return Ok(Step::Done); // a Grok payload: Grok's own prompt
         }
         // D14: a session id that is not a safe file name is no session id.
         let Some(session) = input.session_id.non_empty().and_then(SessionId::parse) else {

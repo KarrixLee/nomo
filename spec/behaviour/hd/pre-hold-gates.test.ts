@@ -91,14 +91,16 @@ spec("BS-HD-07", "under Cursor the Claude hook exits before reading stdin; a cur
   expect(sb.relay.requests).toEqual([]);
 });
 
-spec("BS-HD-08", "under Devin a payload without transcript_path is left to Devin's own prompt", async (sb) => {
+spec("BS-HD-08", "under Devin a payload without transcript_path, under Grok one with sessionId, is left to that agent's own prompt", async (sb) => {
   const devin = { DEVIN_PROJECT_DIR: "/x" };
   const { transcript_path: _, ...noTranscript } = bashInput(sb);
   await quiet(sb, "cc-permission", noTranscript, devin);
+  const grok = { GROK_SESSION_ID: "g1" };
+  await quiet(sb, "cc-permission", bashInput(sb, { sessionId: "s1" }), grok);
   expect(sb.relay.requests).toEqual([]);
 
-  askOnce(sb);
-  await quiet(sb, "cc-permission", bashInput(sb), devin);
+  askOnce(sb); // a real claude started inside either one inherits the variable
+  await quiet(sb, "cc-permission", bashInput(sb), { ...devin, ...grok });
   expect(decisionPosts(sb)).toBe(1);
 });
 
