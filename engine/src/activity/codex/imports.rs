@@ -1,4 +1,4 @@
-//! Takes out of the hot Codex rows what engines before 2.6.0 counted for imported chats. The Codex app
+//! Takes out of the hot Codex rows what older engines counted for imported chats. The Codex app
 //! writes another agent's chats as rollouts stamped with the import's time, so importing a few hundred
 //! chats looked like a few hundred sessions that day.
 //!
@@ -99,7 +99,7 @@ fn written_since(file: &str, day: &str, state: &State) -> bool {
 }
 
 impl Found {
-    /// Take in one rollout. The ids are the ones engines before 2.6.0 counted, zero-usage events included.
+    /// Take in one rollout. The ids are the ones older engines counted, zero-usage events included.
     fn read(&mut self, file: &str, state: &State, bufs: &mut ForkBuffers) {
         let sid = rollout_uuid(file).unwrap_or(file);
         let ids: HashMap<&str, _> = hot_ids(state).collect();
@@ -258,7 +258,7 @@ mod tests {
         std::fs::write(path, lines.join("\n") + "\n").unwrap();
     }
 
-    /// Fold in one event as engines before 2.6.0 did, imports included.
+    /// Fold in one event as older engines did, imports included.
     fn old(state: &mut State, at: &str, sid: &str, id: &str, input: Option<f64>) {
         #[expect(clippy::cast_precision_loss, reason = "a test's epoch milliseconds")]
         let ts = parse_iso_ms(at).unwrap() as f64;

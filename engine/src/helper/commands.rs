@@ -93,7 +93,7 @@ pub const USAGE_REFRESH_KIND: &str = "usage-refresh";
 /// At most one usage refresh per this window: each one runs the provider's tool (`agy usage`, about 5 s and
 /// 0.4 s of CPU), so a buggy or compromised phone or worker must not keep it running.
 pub const USAGE_REFRESH_GAP_MS: i64 = 60_000;
-/// The phone's "scan and upload the activity summary now" (plugin 2.6.0).
+/// The phone's "scan and upload the activity summary now".
 pub const ACTIVITY_REFRESH_KIND: &str = "activity-refresh";
 /// At most one activity refresh per this window: each one scans the agents' history.
 pub const ACTIVITY_REFRESH_GAP_MS: i64 = 60_000;

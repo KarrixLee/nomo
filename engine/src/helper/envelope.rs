@@ -622,7 +622,7 @@ mod tests {
         use crate::wire::blob::Status;
         let key = SymmetricKey::from_array([3; 32]);
         let record = Record::parse(
-            r#"{"op":"done","title":"t","machine":"m","label":"l","ts":1000,"lastEvent":"done","pluginVersion":"2.6.0","outcome":"interrupted"}"#,
+            r#"{"op":"done","title":"t","machine":"m","label":"l","ts":1000,"lastEvent":"done","pluginVersion":"1.0.0","outcome":"interrupted"}"#,
         )
         .unwrap();
         let now = UnixMillis(1000);

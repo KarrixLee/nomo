@@ -437,7 +437,7 @@ pub enum Ko {
         o: f64,
         r: f64,
         /// The quarter hour of the line seen first, where later growth counts too. In the file it is under
-        /// `kq`, never in the `[o, r]` pair: engines before 2.6.0 read a pair of any other length as "no
+        /// `kq`, never in the `[o, r]` pair: older engines read a pair of any other length as "no
         /// baseline". `None`: not known, or forgotten ([`FIRST_QUARTER_KEPT`]).
         quarter: Option<i32>,
     },

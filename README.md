@@ -67,7 +67,7 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   The connection test's `ping` command does nothing but acknowledge: it names no session, and the
   watchdog only answers it with a sealed receipt (at most 10 a minute). The usage `usage-refresh`
   command (2.5.8) names no session either: it only asks for one fresh usage reading, at most once a minute.
-  `activity-refresh` (2.6.0) is the same for the daily activity summary: one scan and one upload, at most
+  `activity-refresh` is the same for the daily activity summary: one scan and one upload, at most
   once a minute and 8 an hour.
 - **Usage limits come from the tool itself, sealed.** Since 2.5.8 the watchdog (never a hook) runs
   Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and seals the
@@ -299,7 +299,7 @@ history read-only — Claude Code transcripts (`~/.claude/projects`, and Claude 
 `.claude/projects` folders, found without following links and at most three folders deep), Codex rollouts and its
 `state_5.sqlite` / `thread_history_1.sqlite`, OpenCode's `opencode.db` — and builds one row per day per
 agent: session count, prompt count, which 5-minute slots had activity, and token totals per model.
-Since 2.6.0 the last 40 days also carry those token totals per 15 minutes, so the summary says how many
+The last 40 days also carry those token totals per 15 minutes, so the summary says how many
 tokens each agent and model used in each quarter hour; like the rest it is numbers only and sealed end to
 end, so only your phone can read it. The
 folders under those roots are listed without following a link (a link inside is skipped, never walked
@@ -309,7 +309,7 @@ counts nothing), and the scan runs off the watchdog's main loop, so it never hol
 `~/.config/cc-status/activity-days.json` (at most 400 days) and, at most every 6 hours and only when
 changed, sealed and uploaded to `/v1/cc/full` (`what: "activity"`); right after pairing a new phone the
 existing rows go up once within about a minute, and after a plugin update new rows go up at the next
-scan instead of waiting the 6 hours. Since 2.6.0 the watchdog also sends changed rows once before it stops
+scan instead of waiting the 6 hours. The watchdog also sends changed rows once before it stops
 for being idle, the relay's answer to an upload may ask for the next one sooner (every 1 to 6 hours, then
 also when nothing changed), and your phone can ask for one with its sealed `activity-refresh`. To send it
 right away, run `nomo reset` (or reset inside your

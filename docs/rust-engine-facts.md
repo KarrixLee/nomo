@@ -218,7 +218,7 @@ Known-answer tests (KATs):
   - `days` is REQUIRED (an empty array is fine). It is what tells a summary apart from a substituted plan.
   - Each day needs `d` and `a`. Bad elements are dropped one at a time; wrong-typed optionals read as nil.
   - `b` = standard base64 of a 36-byte bitmap (288 five-minute slots). Only the popcount is used.
-  - `q` (plugin 2.6.0) = the row's tokens per UTC quarter hour: `quarter` = floor(Unix seconds / 900), `model` = position in the same row's `u`. A row is complete when its `q` adds up to its `u` per model; older apps ignore the key.
+  - `q` = the row's tokens per UTC quarter hour: `quarter` = floor(Unix seconds / 900), `model` = position in the same row's `u`. A row is complete when its `q` adds up to its `u` per model; older apps ignore the key.
   - Counts are clamped to [0, 1e13] (`Shared/ActivityStore.swift:13-16,56-107,198-204,249`).
 - **Full text** (`plan` / `permission-detail` via `/cc/full`): JSON `{sessionId, what, requestId?, content, complete}`.
   - `sessionId` and `what` must equal the request's values.
@@ -754,7 +754,7 @@ Paths relative to /Users/karrix/nomo-rust-engine. `CC_DIR` = `$NOMO_CC_DIR` or `
 
 | File | Format | Mode | Writer | Readers / lifetime |
 |---|---|---|---|---|
-| `activity-days.json` | JSON, key order: `{"v":1,"lastUpload":<ms>,"lastHash":"<sha1 hex>","lastPairing":"<pairingId>","lastVersion":"<PLUGIN_VERSION>","tz":"<IANA>","days":[…]}`; each day `{"d":"YYYY-MM-DD","a":"claude|codex|opencode|devin|antigravity","s":<int>,"t":<int>,"b":"<base64 of 36 bytes = 48 chars>","u":{"<model>":{"i","o","cw","cr","r"?}}, then ONLY for hot rows "k":[h12…],"ss":[h12…],"ko":{"<h12>":[o,r] or o}}`. Rust 2.6.0 adds, each only when it has something: header `"nextUploadSec":<3600..21599>` after `lastVersion`; per hot row `"q":[[quarter,model,i,o,cw,cr,r],…]` (sorted) and `"kq":{"<h12>":<quarter>}` (a Claude reply's first quarter hour, kept about 2 h). Older engines ignore and drop them. | 0600 | serializeState activity.ts:192, saved activity.ts:664-667 (days FIRST, then cursor) | parseState activity.ts:200. Rows > 400 days deleted, < 40 days frozen (k/ss/ko/q/kq dropped) by freeze activity.ts:183. Never deleted as a whole. |
+| `activity-days.json` | JSON, key order: `{"v":1,"lastUpload":<ms>,"lastHash":"<sha1 hex>","lastPairing":"<pairingId>","lastVersion":"<PLUGIN_VERSION>","tz":"<IANA>","days":[…]}`; each day `{"d":"YYYY-MM-DD","a":"claude|codex|opencode|devin|antigravity","s":<int>,"t":<int>,"b":"<base64 of 36 bytes = 48 chars>","u":{"<model>":{"i","o","cw","cr","r"?}}, then ONLY for hot rows "k":[h12…],"ss":[h12…],"ko":{"<h12>":[o,r] or o}}`. The Rust engine adds, each only when it has something: header `"nextUploadSec":<3600..21599>` after `lastVersion`; per hot row `"q":[[quarter,model,i,o,cw,cr,r],…]` (sorted) and `"kq":{"<h12>":<quarter>}` (a Claude reply's first quarter hour, kept about 2 h). Older engines ignore and drop them. | 0600 | serializeState activity.ts:192, saved activity.ts:664-667 (days FIRST, then cursor) | parseState activity.ts:200. Rows > 400 days deleted, < 40 days frozen (k/ss/ko/q/kq dropped) by freeze activity.ts:183. Never deleted as a whole. |
 | `activity-cursor.json` | JSON object `{ "<abs path>": {"ino":<num>,"offset":<bytes>,"cx"?:{"sid":"<uuid>","m"?:"<model>","sub"?:1,"parent"?:"<id>","fork"?:"<id>","skip"?:1}} }`; antigravity entries `{"ino":<num>,"offset":0,"fp":"<size>:<mtimeMs>:<walSize|0>:<walMtimeMs|0>"}` | 0600 | runActivityCycle save activity.ts:666 | Entries for paths not seen in a scan are deleted (activity.ts:599). Corrupt → `{}`. Correctness never depends on it (dedupe). |
 | `machine-id` (next to activity-days.json: `${dirname(daysPath)}/machine-id`) | bare lowercase v4 UUID text, no newline | 0600 | loadMachineId activity.ts:72 | Re-generated when missing/invalid. Survives unpair/re-pair. |
 | `free-mode` | epoch-ms text | default (atomicWrite without mode) | markFreeMode shared.ts:269 called from presence.ts:137; cleared (unlink) presence.ts:138 | other slices (isFreeMode, TTL 15 min). |
@@ -784,15 +784,15 @@ Paths relative to /Users/karrix/nomo-rust-engine. `CC_DIR` = `$NOMO_CC_DIR` or `
 5. Event ids: `cc:<message.id>:<requestId>` | `cc:<sessionId>:<timestamp>` | `cc:u:<uuid>` | `cc:u:<sid>:<timestamp>` | `cx:t:<turn_id>` | `cx:t:<sid>:<timestamp>` | `cx:u:<sid>:<total_tokens>` | `cx:th:<thread id>` | `oc:<message id>` | `dv:<request_id>` | `dv:u:<message_id>` | `dv:u:<sid>:<row_id>` | `ag:<uuid>:<gen idx>` | `ag:t:<uuid>:<step idx>`. Session ids are hashed with h12 into `ss`.
 6. SQLite readers re-query with `since = now − 40 d` once any row exists for that agent, else 0 (full history). Codex/Devin compare against SECONDS, OpenCode against MILLISECONDS; Antigravity is fingerprint-gated, not time-bounded.
 7. Every 256 MiB read → save (days then cursor). End: prune cursor of unseen paths; freeze; upload; save.
-   Quarter hours (Rust 2.6.0): the same event also adds its tokens to `q` at its UTC quarter hour; a Claude reply's growth goes to its FIRST line's quarter (`kq`), or the growing line's when unknown. None for a guessed time: `cx:th:` (the thread's start) and an `ag:` generation dated by its conversation's start. `u` is never computed from `q`.
+   Quarter hours (Rust engine only): the same event also adds its tokens to `q` at its UTC quarter hour; a Claude reply's growth goes to its FIRST line's quarter (`kq`), or the growing line's when unknown. None for a guessed time: `cx:th:` (the thread's start) and an `ag:` generation dated by its conversation's start. `u` is never computed from `q`.
 8. Day bucketing: zone = `state.tz` (pinned at first state creation; old files without tz adopt current zone once). 5-minute slot index = floor(minuteOfDay/5), 288 bits MSB-first in 36 bytes.
 
 ### Network
 
 - **Activity upload** (activity.ts:621-631): `POST ${config.url}/v1/cc/full`; headers exactly `content-type: application/json`, `x-cc-pairing: <config.pairingId>`, `x-cc-auth: <config.pcSecret>`, `x-cc-version: <PLUGIN_VERSION>`; body `JSON.stringify({v:2, sessionId:"activity", what:"activity", blob})`; `AbortSignal.timeout(15000)`. `res.ok` → success; anything else / throw → not sent, state untouched. No tier/free-mode handling on this route.
   - Plaintext payload (activity.ts:222-232): `{"v":1,"gen":<now ms>,"tz":"<IANA>","days":[{"d","a","s","t","b","u":[{"m","i","o","cw","cr","r"?}]}],"mid"?}` — days sorted by `d` then `a`; `u` entries in object insertion order of models; trimmed oldest-first while `JSON.stringify(days).length > 900000`.
-  - Rust 2.6.0: a hot day also carries `q` after `u`. `q` gets the room the day rows leave and never less than 300 000 characters, newest rows first, a row whole or not at all; then the oldest days are dropped as above.
-  - Rust 2.6.0: a 2xx answer may carry `nextUploadSec`: clamped to 3600..21600, anything else = 21600, stored. Under 6 h an upload goes with the hourly kick nearest that time, also with unchanged rows.
+  - Rust engine: a hot day also carries `q` after `u`. `q` gets the room the day rows leave and never less than 300 000 characters, newest rows first, a row whole or not at all; then the oldest days are dropped as above.
+  - Rust engine: a 2xx answer may carry `nextUploadSec`: clamped to 3600..21600, anything else = 21600, stored. Under 6 h an upload goes with the hourly kick nearest that time, also with unchanged rows.
 - **Presence** (presence.ts:110-121): `POST ${config.url}/v1/cc/presence`; same four headers; body `{"coding":[…],"waiting":<bool>}` plus `"agent","pluginVersion"` (appended after) unless refused; `AbortSignal.timeout(5000)`. Status handling: 2xx → `tier` from JSON body ("free"/"pro"/other→null); 400 when version keys were sent → refuse version keys for 6 h (module-level variable, in-memory) and resend once immediately without them; 403 + body contains `entitlement suspended` → "free"; 410 → "gone"; 404 with JSON `{"error":"not found"}` → "gone"; 404 otherwise, 409, 429, 5xx, network → null.
 - No sockets in this slice.
 
@@ -847,7 +847,7 @@ Paths relative to /Users/karrix/nomo-rust-engine. `CC_DIR` = `$NOMO_CC_DIR` or `
 | UPLOAD_EVERY_MS (Rust: UPLOAD_EVERY_SEC, 1 h to 6 h as the relay asks) / REFRESH_EVERY_MS | 6 h / 7 d | activity.ts:54, :56 |
 | CHUNK / SAVE_EVERY_BYTES | 2 MiB / 256 MiB | activity.ts:57-58 |
 | MAX_PAYLOAD_CHARS | 900 000 | activity.ts:59 |
-| QUARTERS_SHARE_CHARS (`q`'s least share of it) | 300 000 | Rust 2.6.0, activity/state.rs |
+| QUARTERS_SHARE_CHARS (`q`'s least share of it) | 300 000 | Rust engine, activity/state.rs |
 | scan yield | 5 ms per chunk | activity.ts:339 |
 | zone cache cap | 50 000 entries | activity.ts:114 |
 | activity loop | kick hourly, re-pair tick 60 s | activity.ts:699 |
@@ -1410,7 +1410,7 @@ Module-level mutable state (all reset only by process restart): `heartbeatAt` (:
 11. teardown → `removeRevokedConfig()`, `courier.dropAll()`, return (:4760-4767).
 12. retry or revoked → sleep 5 s, continue (:4768-4772).
 13. Unpaired: no pending → return; expired → removePendingConfig, return; selfHeal stop → return; cleanup → remove, return; else sleep 5 s, continue (:4774-4799).
-14. `outboxPending = courier.pending()`; activity refresh (:4803-4804); if nothing for ≥ IDLE_GRACE_MS → `releaseSingleInstance()`, `await courier.drainForExit()`, `idleExit = true`, return (:4805-4821). Rust 2.6.0: before the release, one last activity scan and an upload of what changed; the loop keeps running while it does (at most 2 min).
+14. `outboxPending = courier.pending()`; activity refresh (:4803-4804); if nothing for ≥ IDLE_GRACE_MS → `releaseSingleInstance()`, `await courier.drainForExit()`, `idleExit = true`, return (:4805-4821). Rust engine: before the release, one last activity scan and an upload of what changed; the loop keeps running while it does (at most 2 min).
 15. `await sleep(POLL_MS)` (:4822).
 
 #### Timers outside the loop
