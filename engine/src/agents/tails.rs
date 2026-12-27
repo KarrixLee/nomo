@@ -159,6 +159,13 @@ enum CodexDecisive {
     Resolved,
 }
 
+/// Is this `item_completed` payload the user's own message? Codex writes that message either so or as
+/// `user_message`; the other items (tool calls, answers) say nothing about a pending question.
+fn is_user_item(payload: &Map<String, Value>) -> bool {
+    let item = payload.get("item").and_then(Value::as_object);
+    item.and_then(|i| str_of(i, "type")) == Some(super::codex::rollout::USER_ITEM)
+}
+
 fn codex_decisive(tail: &str) -> Option<CodexDecisive> {
     rows_newest_first(tail, |line| {
         line.contains("event_msg") || line.contains("response_item")
@@ -170,7 +177,10 @@ fn codex_decisive(tail: &str) -> Option<CodexDecisive> {
             Some("event_msg") if CODEX_APPROVAL_REQUEST_EVENTS.contains(&kind) => {
                 Some(CodexDecisive::ApprovalRequest)
             }
-            Some("event_msg") if CODEX_APPROVAL_RESOLUTION_EVENTS.contains(&kind) => {
+            Some("event_msg")
+                if CODEX_APPROVAL_RESOLUTION_EVENTS.contains(&kind)
+                    || (kind == "item_completed" && is_user_item(payload)) =>
+            {
                 Some(CodexDecisive::Resolved)
             }
             Some("response_item")
@@ -360,6 +370,21 @@ mod tests {
             Some(PendingUserInput { detail: None }),
             "the kind survives unreadable arguments"
         );
+        // The user's own message answers it, in either form; another finished item does not.
+        let item = |ty: &str| {
+            format!(
+                r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{{"type":"{ty}"}}}}}}"#
+            )
+        };
+        for (row, pending) in [
+            (ev("user_message"), false),
+            (item("UserMessage"), false),
+            (item("AgentMessage"), true),
+            (ev("item_completed"), true),
+        ] {
+            let tail = format!("{ask}\n{row}");
+            assert_eq!(codex_tail_pending_approval(&tail), pending, "{row}");
+        }
         assert_eq!(ApprovalTail::of("cursor"), None);
     }
 }

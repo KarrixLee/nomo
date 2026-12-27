@@ -257,7 +257,7 @@ struct EventItem<'a> {
 }
 
 /// The item type of the user's own message.
-const USER_ITEM: &str = "UserMessage";
+pub const USER_ITEM: &str = "UserMessage";
 
 /// May this rollout line hold the user's message? A cheap filter before any parse.
 pub(super) fn may_hold_user_message(line: &str) -> bool {
