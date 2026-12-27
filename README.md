@@ -691,8 +691,9 @@ real installs never set it, and anything that can set your agent's environment c
   Nomo never signals the `agy` process.
 - **The approval hook can only defer, approve what you approved, or deny what you denied or
   interrupted.** One `PreToolUse` entry, matched only to `run_command`, `write_file`, `write_to_file`,
-  `edit_file`, `replace_file_content`, `multi_replace_file_content`. Antigravity treats a failing
-  `PreToolUse` hook as a block, so `antigravity-approve.sh` passes through only Nomo's three replies
+  `edit_file`, `replace_file_content`, `multi_replace_file_content`. Antigravity up to 1.5.24 treats a
+  failing `PreToolUse` hook as a block (later versions carry on with their own checks), so
+  `antigravity-approve.sh` passes through only Nomo's three replies
   (`allow`, `auto_approve`, `deny` with a reason) and answers `{"decision":"allow"}` — "no opinion":
   Antigravity's own settings and prompt — for anything else (crash, no engine for this system, malformed output,
   missing script, or a hold outliving its internal kill guard, which fires before the 24 h timeout). A
@@ -700,6 +701,16 @@ real installs never set it, and anything that can set your agent's environment c
   for an Allow sealed by your paired phone for that exact request id. Nomo never sends
   `permissionOverrides`, `overwrite` or a changed tool input. An interrupt flag makes it answer `deny`
   ("Stopped from phone").
+- **In Auto mode Antigravity decides, not your phone.** When `~/.gemini/antigravity-cli/settings.json`
+  says `"agentMode": "auto"`, the hook sends no card and answers "no opinion": `agy` runs what its Auto
+  mode allows and asks **on the computer** about the rest, so nothing it would ask is approved by Nomo,
+  and nothing waits for the phone. A pending Stop from the phone still answers `deny`, and a write into
+  Nomo's own checkout or state folder still asks your phone. Anything unclear keeps the card: no saved
+  mode, an unreadable file, any other value, `"toolPermission": "strict"`, a conversation not known to be
+  the CLI's, the desktop app. The hook is not told the mode a session really runs in, so Nomo **cannot
+  see** a mode switched with Shift+Tab or given with `--mode`: with Auto saved, a session you switch to a
+  stricter mode, or one where `agy` can't offer Auto, asks on the computer only; without it saved, one you switch to Auto (or that starts in
+  Auto, `agy`'s default since 1.5.7) still sends cards.
 - **Your `permissions` rules come first** (`settings.json` in that conversation's Antigravity data dir;
   both CLI and desktop dirs when unclear; read-only), in Antigravity's order Deny > Ask > Allow. Deny
   and ask rules are read **loosely**: a command rule matches when its command appears anywhere as

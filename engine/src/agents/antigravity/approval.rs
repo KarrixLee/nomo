@@ -5,14 +5,20 @@
 //!
 //! THE WIRE (verified against agy 1.4.8, 2026-10-27): `{"decision":"auto_approve"}` runs the tool where the
 //! default policy would prompt; `{"decision":"deny","reason":"…"}` blocks it; `{"decision":"allow"}` is no
-//! opinion (Antigravity's own policy). FAIL-CLOSED: `{}`, a non-zero exit, garbage or the hook timeout all
-//! BLOCK the tool, so every path without a phone answer answers [`FALLBACK_LINE`], and the shell wrapper
-//! re-validates whatever is printed against exactly these bytes.
+//! opinion (Antigravity's own policy). What a bad answer means changed: up to agy 1.5.24 `{}`, a non-zero
+//! exit, garbage or the hook timeout BLOCKED the tool; since 1.5.25 (an empty answer: 1.5.30) the call goes on
+//! to agy's own policy. So every path without a phone answer answers [`FALLBACK_LINE`], which means the same
+//! on all of them, and the shell wrapper re-validates whatever is printed against exactly these bytes.
 //!
 //! WHAT GOES TO THE PHONE: the installer's matcher limits the hook to [`CARD_TOOLS`] (shell + file writes),
 //! and a call the user's own settings.json `permissions` decide passes untouched: anything a `deny` rule may
 //! match (Deny > Ask > Allow: the phone never overrides a local deny), or a plain-prefix `allow` no `ask`
 //! rule touches. Workspace writes are NOT exempt (agy 1.4.8 prompted for one in the spike).
+//!
+//! AUTO MODE: when agy's settings.json saves `"agentMode": "auto"`, agy decides itself and asks on the
+//! computer about what it finds risky, so no card is made ([`auto_mode_saved`]). A phone Stop still denies,
+//! and a write into Nomo's own folders still goes to the phone. The hook is not told the mode: one chosen
+//! with Shift+Tab or `--mode` is invisible, and so is Auto as agy's default when none is saved.
 //!
 //! "ALWAYS ALLOW" IS NOT OFFERED: `permissionOverrides` persistence is undocumented. A phone that sends
 //! `allow_always` anyway gets a plain `auto_approve`.
@@ -28,7 +34,7 @@ use super::hook::{AgyInput, STOP_REASON};
 use crate::agents::Agent;
 use crate::base::clock::UnixMillis;
 use crate::base::config::load_config;
-use crate::base::json::{js_number_text, parse_object, to_js_json};
+use crate::base::json::{JsonObject, js_number_text, parse_object, to_js_json};
 use crate::base::jsstr::{is_js_whitespace, js_to_number, js_trim};
 use crate::base::paths::{EnvLookup, node};
 use crate::hold::run::{HoldCall, HoldEnv, Stdin, Stop, run_hold, trace_exit_event};
@@ -95,6 +101,36 @@ pub struct Rules {
 /// A settings.json is a few KB; anything far larger is not read.
 const SETTINGS_READ_LIMIT: usize = 4 * 1024 * 1024;
 
+/// The settings.json of one Antigravity data dir; `None` when absent, unreadable or not an object. Read-only.
+fn settings(dir: &str) -> Option<JsonObject> {
+    let path = format!("{dir}/settings.json");
+    let text =
+        crate::base::fsx::read_limited_following(Path::new(&path), SETTINGS_READ_LIMIT).ok()?;
+    parse_object(&text)
+}
+
+/// Does agy's own settings.json say it runs this conversation in Auto mode? Only a plain `"agentMode":
+/// "auto"`, for a conversation of the CLI (the desktop app keeps its mode elsewhere), and not under
+/// `"toolPermission": "strict"`, which agy ranks above Auto. Anything else, a file that cannot be read and a
+/// setting of an unknown shape included, is "no": the card is shown.
+pub fn auto_mode_saved(transcript_path: Option<&str>, env: &impl EnvLookup) -> bool {
+    let [_, cli] = crate::activity::sqlite::antigravity_data_dirs(env);
+    if crate::activity::sqlite::antigravity_data_dir_for(transcript_path, env).as_ref()
+        != Some(&cli)
+    {
+        return false;
+    }
+    let Some(settings) = settings(&cli) else {
+        return false;
+    };
+    let lenient = match settings.get("toolPermission") {
+        None => true,
+        Some(Value::String(policy)) => policy != "strict",
+        Some(_) => false,
+    };
+    lenient && settings.get("agentMode").and_then(Value::as_str) == Some("auto")
+}
+
 /// The rules from the settings.json beside this conversation's data dir (the CLI keeps them in
 /// `~/.gemini/antigravity-cli/settings.json`; the desktop app in its UI), or, when the transcript does not
 /// say which, the union of both dirs, which is safe: every rule only ever makes us answer "no opinion".
@@ -106,14 +142,7 @@ pub fn load_rules(transcript_path: Option<&str>, env: &impl EnvLookup) -> Rules 
         None => crate::activity::sqlite::antigravity_data_dirs(env).to_vec(),
     };
     for dir in dirs {
-        let Ok(text) = crate::base::fsx::read_limited_following(
-            Path::new(&format!("{dir}/settings.json")),
-            SETTINGS_READ_LIMIT,
-        ) else {
-            continue;
-        };
-        // A non-object root has no `permissions` (`null.permissions` threw): no rules from this dir.
-        let Some(root) = parse_object(&text) else {
+        let Some(root) = settings(&dir) else {
             continue;
         };
         let Some(permissions) = root.get("permissions").filter(|p| !p.is_null()) else {
@@ -395,6 +424,9 @@ pub struct ApprovalRequest<'a> {
     /// The card name the phone sees.
     pub tool_name: CardTool,
     pub tool_input: CardInput<'a>,
+    /// A write into one of the protected dirs: always the phone's to decide.
+    #[serde(skip)]
+    pub protected: bool,
 }
 
 fn serialize_session<S: serde::Serializer>(id: &SessionId, s: S) -> Result<S::Ok, S::Error> {
@@ -516,6 +548,7 @@ pub fn approval_request<'a>(
         agy_tool,
         tool_name,
         tool_input,
+        protected: is_protected,
     })
 }
 
@@ -854,6 +887,9 @@ pub fn run_approval(
     {
         return Cow::Borrowed(AUTO_APPROVE_LINE);
     }
+    if !request.protected && auto_mode_saved(request.transcript_path, &lookup) {
+        return Cow::Borrowed(FALLBACK_LINE);
+    }
     let Ok(stdin) = to_js_json(&request.stdin()) else {
         return Cow::Borrowed(FALLBACK_LINE);
     };
@@ -1084,6 +1120,49 @@ mod tests {
                 deny: vec![]
             }
         );
+    }
+
+    #[cfg(unix)] // Windows: the transcript folders are Unix paths, not built yet
+    #[test]
+    fn only_a_plainly_saved_auto_mode_counts() {
+        let dir = crate::base::fsx::testdir::TestDir::new("agymode");
+        let home = dir.path().to_string_lossy().into_owned();
+        let transcript = |app: &str| format!("{home}/.gemini/{app}/brain/x/t.jsonl");
+        let env = |k: &str| (k == "HOME").then(|| home.clone());
+        let cli = transcript("antigravity-cli");
+        assert!(!auto_mode_saved(Some(&cli), &env), "no settings file");
+        for app in ["antigravity", "antigravity-cli"] {
+            std::fs::create_dir_all(dir.path().join(".gemini").join(app)).unwrap();
+        }
+        let save = |app: &str, body: &str| {
+            let path = dir.path().join(".gemini").join(app).join("settings.json");
+            std::fs::write(path, body).unwrap();
+        };
+        for (body, auto) in [
+            (r#"{"agentMode":"auto"}"#, true),
+            (
+                r#"{"agentMode":"auto","toolPermission":"request-review"}"#,
+                true,
+            ),
+            (r#"{"agentMode":"auto","toolPermission":"strict"}"#, false),
+            (r#"{"agentMode":"auto","toolPermission":1}"#, false),
+            (r#"{"agentMode":""}"#, false),
+            (r#"{"agentMode":"accept-edits"}"#, false),
+            (r#"{"agentMode":"Auto"}"#, false),
+            (r#"{"agentMode":["auto"]}"#, false),
+            ("{}", false),
+            (r#"{"agentMode":"auto""#, false),
+            (r#"["auto"]"#, false),
+        ] {
+            save("antigravity-cli", body);
+            assert_eq!(auto_mode_saved(Some(&cli), &env), auto, "{body}");
+        }
+        save("antigravity-cli", r#"{"agentMode":"auto"}"#);
+        save("antigravity", r#"{"agentMode":"auto"}"#);
+        let desktop = transcript("antigravity");
+        for other in [None, Some("/nowhere/t.jsonl"), Some(desktop.as_str())] {
+            assert!(!auto_mode_saved(other, &env), "{other:?}");
+        }
     }
 
     #[test]

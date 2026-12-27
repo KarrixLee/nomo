@@ -3,9 +3,9 @@
 # for the tools in its matcher: shell commands and file writes/edits). It asks the phone through
 # the antigravity-approve entry and prints EXACTLY ONE decision line, then exits 0.
 #
-# Antigravity's PreToolUse is FAIL-CLOSED: `{}`, a non-zero exit, garbage, or overrunning the hook
-# timeout all BLOCK the tool. So the bundle's output is captured, checked against the three shapes Nomo
-# ever sends, and replaced by `{"decision":"allow"}` (= no opinion: Antigravity's own prompt) when it is
+# Up to agy 1.5.24 a bad PreToolUse answer (`{}`, a non-zero exit, garbage, overrunning the hook timeout)
+# BLOCKS the tool; later versions go on to agy's own policy. So the bundle's output is captured, checked
+# against the three shapes Nomo ever sends, and replaced by `{"decision":"allow"}` (= no opinion: Antigravity's own prompt) when it is
 # anything else — a crash, a missing runtime, nothing at all. A kill guard ends the bundle well inside
 # the registered timeout (see APPROVAL_TIMEOUT_S in engine/src/agents/antigravity/approval.rs).
 # (`sleep 1` per guard second: a fork a second only while a hold is actually waiting on the phone.)
