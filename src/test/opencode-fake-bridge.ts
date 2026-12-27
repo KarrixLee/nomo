@@ -4,11 +4,11 @@
 //
 //   NOMO_FAKE_BRIDGE      JSON { paired?: false, hold?: boolean (granted, default false; granted with no
 //                                answer = pending until the bridge exits), answer?: verb,
-//                                answerMessage?: string, gateFirstSend?: true, holdDelayMs?: number,
+//                                answerMessage?: string, answers?: {[question]: picks} (verb "answer"), gateFirstSend?: true, holdDelayMs?: number,
 //                                waiting?: {[sessionId]: {interrupt, replies}} — what `take` hands over, once }
 //   NOMO_FAKE_BRIDGE_LOG  file it appends one line per request to:
 //                           send <op> <status> · keys <op> <extra json> · hold <tool> grant=<json> ·
-//                           holdextra <cardExtra json> · resolve · receipt <sid> <mid> <state> · take <sid> ·
+//                           holdquestions <questions json> · holdextra <cardExtra json> · resolve · receipt <sid> <mid> <state> · take <sid> ·
 //                           trace <event>
 //   <log>.events          JSON lines it emits as bridge events, in order, as they appear (polled)
 //   <log>.release         its creation releases a parked first `send` (gateFirstSend)
@@ -18,7 +18,7 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 const script = JSON.parse(process.env.NOMO_FAKE_BRIDGE ?? "{}") as {
-  paired?: boolean; hold?: boolean; answer?: string; answerMessage?: string; gateFirstSend?: boolean; holdDelayMs?: number;
+  paired?: boolean; hold?: boolean; answer?: string; answerMessage?: string; answers?: Record<string, string>; gateFirstSend?: boolean; holdDelayMs?: number;
   waiting?: Record<string, { interrupt: boolean; replies: { mid: string; text: string }[] }>;
 };
 const log = process.env.NOMO_FAKE_BRIDGE_LOG ?? "/dev/null";
@@ -32,6 +32,7 @@ function decisionLine(verb: string | undefined): string | null {
     case "allow": return wrap({ behavior: "allow" });
     case "allow_always": return wrap({ behavior: "allow", updatedPermissions: [{ type: "addRules", rules: [], behavior: "allow", destination: "session" }] });
     case "deny": return wrap({ behavior: "deny", message: script.answerMessage ?? "Denied from phone" });
+    case "answer": return wrap({ behavior: "allow", updatedInput: { answers: script.answers ?? {} } });
     default: return null;
   }
 }
@@ -55,8 +56,9 @@ async function handle(m: Record<string, unknown>): Promise<void> {
       return;
     }
     case "hold": {
-      const input = JSON.parse(String(m.input)) as { tool_name?: string };
+      const input = JSON.parse(String(m.input)) as { tool_name?: string; tool_input?: { questions?: unknown } };
       note(`hold ${String(input.tool_name)} grant=${JSON.stringify(m.grant ?? null)}`);
+      if (input.tool_input?.questions) note(`holdquestions ${JSON.stringify(input.tool_input.questions)}`);
       if (m.cardExtra) note(`holdextra ${JSON.stringify(m.cardExtra)}`);
       const granted = script.hold === true;
       // A granted hold the phone never answers stays open, like the real one, until the bridge goes away.

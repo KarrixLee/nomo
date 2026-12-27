@@ -94,6 +94,8 @@ export interface OcDecisionRequest {
   /** OpenCode's own `questions` array, kept verbatim so the answers round-trip can re-find each
    *  question's original option labels. Questions only. */
   questions?: unknown[];
+  /** OpenCode 2.x: a form the phone cannot answer (see v2.ts ocForm). Shown as waiting, never held. */
+  onComputer?: true;
 }
 
 /** What to send back to OpenCode. `body` absent = a bodyless POST (the question reject route). */
@@ -194,6 +196,7 @@ export function ocDecisionRequest(event: unknown): OcDecisionRequest | null {
     return {
       kind: "question", id, sessionID, toolName: OPENCODE_QUESTION_TOOL,
       toolInput: { questions: questions.map(cardQuestion) }, questions,
+      ...(properties.onComputer === true ? { onComputer: true as const } : {}),
     };
   }
 
@@ -434,6 +437,9 @@ export interface OcApprovalResult {
   /** The local no-hold switch (or a free pairing) stepped the hold aside: the row is the caller's to
    *  paint as plain needsAttention, and OpenCode's own dialog takes the prompt. */
   delegated: boolean;
+  /** The phone decided, but OpenCode did not take it (refused, or the call failed): its prompt may still
+   *  be up, though the hold left the row working. */
+  lost?: true;
 }
 
 /** The card's 2.x tail: `permissionProjectGrant` (omitted when the request saves nothing) + `cardExtra`.
@@ -475,12 +481,16 @@ export async function runOcApproval(request: OcDecisionRequest, o: OcApprovalOpt
   const { granted, delegated } = held;
   const line = held.line ?? undefined;
   const reply = ocReplyFor(request, line);
-  if (!reply) { trace({ event: "oc-no-reply", kind: request.kind, id: request.id }); return { answered: line !== undefined, granted, delegated }; }
+  if (!reply) {
+    trace({ event: "oc-no-reply", kind: request.kind, id: request.id });
+    return { answered: line !== undefined, granted, delegated, ...(line !== undefined ? { lost: true as const } : {}) };
+  }
   const post = ocPost(o.client, o.serverUrl, o.postFn);
-  if (!post) { trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, status: 0, via: "none", error: "NoTransport" }); return { answered: true, granted, delegated }; }
+  if (!post) { trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, status: 0, via: "none", error: "NoTransport" }); return { answered: true, granted, delegated, lost: true }; }
   try {
     const { status } = await post(reply);
     trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, via: post.via, status });
+    if (status >= 400) return { answered: true, granted, delegated, lost: true };
   } catch (e) {
     // The answer is lost and OpenCode is still blocked — but its own dialog never went away, so the
     // user can still answer at the Mac. Silence is the contract; never surface into the editor.
@@ -489,8 +499,10 @@ export async function runOcApproval(request: OcDecisionRequest, o: OcApprovalOpt
       event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, status: 0,
       via: post.via,
       error: (e as { name?: string })?.name ?? "Error",
-      message: String((e as { message?: unknown })?.message ?? "").slice(0, 200),
+      // A question's error can quote the answer or the options: its name is enough.
+      ...(request.kind === "question" ? {} : { message: String((e as { message?: unknown })?.message ?? "").slice(0, 200) }),
     });
+    return { answered: true, granted, delegated, lost: true };
   }
   return { answered: true, granted, delegated };
 }

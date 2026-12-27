@@ -95,6 +95,14 @@ Exactly the existing command: `interrupt-session` `{kind, sessionId, ts, nonce}`
   `CCAgent.denyRejectsSiblingPermissions` wording should say "from the same step" for 2.x rows
   (`controls` present).
 
+### Questions
+
+The question tool's form (`metadata.kind: "question"`) is the same card and the same answer as an
+OpenCode 1.x question: `permissionToolName: "question"`, `permissionQuestions`, and `answers` with one
+entry per question, several picks joined with `", "`. The plugin maps it to `session.form.reply`
+(`{q0: "A", q1: ["X", "Y"]}`) and a Deny to `session.form.cancel`. It is sent only when the plugin can
+check every answer against the question's own options (`src/opencode/v2.ts`, `ocForm`).
+
 ## 6. Honest states
 
 | Key | Type | Frames | Meaning |
@@ -139,6 +147,7 @@ Base keys, then `controls`, `phase`, `retryAt`, `retryReason`, `outcome`, `outco
 
 ## Not possible on OpenCode 2.x (unchanged)
 
-- Answering questions (2.x forms): plugins have no route to answer a form. Questions stay
-  "answer on your Mac".
+- Questions before OpenCode 2.4.5 (no `ctx.session.form`), and forms from MCP servers or other plugins:
+  they stay "answer on your Mac".
+- A typed answer to a question ("Other"), as on 1.x.
 - Open on Mac: desktop app only, as before.

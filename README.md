@@ -589,8 +589,19 @@ real installs never set it, and anything that can set your agent's environment c
   OpenCode label says "until OpenCode restarts", keeps hiding Always. A note rides on the reject as
   OpenCode's `message`: the model reads it and keeps working (a plain Deny ends the step). A Deny
   rejects that request and every other one OpenCode raised in the same step (the same assistant
-  message). Questions are 2.x forms, which plugins have no way to answer: the phone shows the session
-  as waiting and you answer on the computer.
+  message).
+- **OpenCode 2.x questions.** From OpenCode 2.4.5 the phone can answer the question tool, through
+  OpenCode's in-process `ctx.session.form.reply` (a Deny is `form.cancel`, which ends the step). This puts
+  your phone's answer into the session, so the plugin checks it again after the usual seal and request
+  checks: the question must still be open and be one it sent to your phone itself; it is answered once;
+  every question needs an answer; and each pick must be, word for word, one of that question's own options
+  (one, or several different ones where the question allows it). OpenCode would take any text there as your
+  own words, so text that is not an option is never passed on. A refused, late or expired answer changes
+  nothing: the question stays open on the computer. If you answer there first, the card goes away and a
+  phone answer still on its way is dropped. Forms from MCP servers or other plugins, a question with
+  anything the card cannot show (a condition, a limit, a link, two equal options), and every question
+  before 2.4.5 are never sent: the phone shows the session as waiting and you answer on the computer. No
+  answer, question or option is written to a log.
 - **OpenCode 2.x remote control — Reply and Interrupt.** These are new powers for your phone: **Reply**
   types a message into a session (as if you typed it in OpenCode), and **Interrupt** stops its running
   turn. Both arrive only as commands sealed by your paired phone and pass the watchdog's usual gates

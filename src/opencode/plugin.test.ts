@@ -17,6 +17,7 @@ const driver = join(import.meta.dir, "../test/opencode-plugin-driver.ts");
 async function replay(scenario: {
   hold: boolean; gateFirstEvent?: boolean; steps: unknown[]; v2?: boolean; answer?: string; answerMessage?: string;
   sessions?: Record<string, unknown>; waiting?: Record<string, unknown>;
+  form?: "ok" | "settled"; answers?: Record<string, string>; holdDelayMs?: number;
 }): Promise<string[]> {
   const home = await mkdtemp(join(tmpdir(), "oc-plugin-"));
   try {
@@ -236,7 +237,96 @@ describe("OpenCode 2.x through setup()", () => {
     expect(log).toContain(`reply ${S} per_2 reject`);
   }, 30000);
 
-  test("a question form is never held: the row asks to answer at the Mac, then goes back to working", async () => {
+  // Questions, answered through `ctx.session.form`. The phone's answer here is the engine's decision line.
+  const field = (key: string, description: string, labels: string[], more: Record<string, unknown> = {}) => ({
+    key, title: "Head", description, type: "string", custom: true,
+    options: labels.map((label) => ({ value: label, label, description: `about ${label}` })), ...more,
+  });
+  const form2 = (over: Record<string, unknown> = {}) => v2("form.created", { form: {
+    id: "frm_1", sessionID: S, title: "Questions", metadata: { kind: "question", tool: { messageID: "m", id: "c" } },
+    fields: [field("q0", "Which one?", ["A", "B"]), field("q1", "Which parts?", ["X", "Y", "Z"], { type: "multiselect" })],
+    ...over,
+  } });
+  const picks = { "Which one?": "A", "Which parts?": "X, Z" };
+  const open2 = [created2, started2, waitFor("send start")];
+  const formCalls = (log: string[]) => log.filter((entry) => entry.startsWith("form."));
+
+  test("a question goes to the phone in the 1.x card's shape, and its answer to ctx.session.form.reply, once", async () => {
+    const log = await replay({
+      v2: true, hold: true, form: "ok", answer: "answer", answers: picks,
+      steps: [...open2, form2(), form2(), waitFor("trace"), { sleep: 200 }], // delivered twice: still one card
+    });
+    expect(timeouts(log)).toEqual([]);
+    expect(log).toContain("hold question grant=null");
+    const card = JSON.parse(log.find((entry) => entry.startsWith("holdquestions "))!.slice("holdquestions ".length));
+    const option = (label: string) => ({ label, description: `about ${label}` });
+    expect(card).toEqual([
+      { question: "Which one?", header: "Head", options: ["A", "B"].map(option) },
+      { question: "Which parts?", header: "Head", options: ["X", "Y", "Z"].map(option), multiple: true, multiSelect: true },
+    ]);
+    expect(log.filter((entry) => entry.startsWith("hold "))).toHaveLength(1);
+    expect(formCalls(log)).toEqual([`form.reply ${S} frm_1 {"q0":"A","q1":["X","Z"]}`]);
+  }, 30000);
+
+  test("a deny cancels the form with no message", async () => {
+    const log = await replay({ v2: true, hold: true, form: "ok", answer: "deny", steps: [...open2, form2(), waitFor("trace")] });
+    expect(formCalls(log)).toEqual([`form.cancel ${S} frm_1`]);
+  }, 30000);
+
+  test("an answer that is not the question's own options never reaches the session, and the row waits again", async () => {
+    for (const answers of <Record<string, string>[]>[
+      { ...picks, "Which one?": "rm -rf /" }, { ...picks, "Which one?": "A, B" }, { ...picks, "Which parts?": "X, W" },
+      { "Which one?": "A" }, { "Another question?": "A" }, {},
+    ]) {
+      const log = await replay({
+        v2: true, hold: true, form: "ok", answer: "answer", answers,
+        steps: [...open2, form2(), waitFor("trace"), waitFor("send update needsAttention")],
+      });
+      expect([answers, timeouts(log), formCalls(log)]).toEqual([answers, [], []]);
+    }
+  }, 60000);
+
+  test("answered on the computer first: the card is taken down and a late phone answer goes nowhere", async () => {
+    for (const over of [
+      v2("form.replied", { id: "frm_1", sessionID: S, answer: { q0: "B", q1: ["Y"] } }, false),
+      v2("form.cancelled", { id: "frm_1", sessionID: S }, false),
+      v2("session.deleted", { sessionID: S }),
+    ]) {
+      const log = await replay({
+        v2: true, hold: true, form: "ok", answer: "answer", answers: picks, holdDelayMs: 600,
+        steps: [...open2, form2(), waitFor("hold question"), over, waitFor("trace")],
+      });
+      expect(timeouts(log)).toEqual([]);
+      expect(formCalls(log)).toEqual([]);
+      expect(log.find((entry) => entry.startsWith("trace"))).toContain('"status":404');
+    }
+  }, 60000);
+
+  test("OpenCode saying it is already over is only a trace line, without the error's words", async () => {
+    const log = await replay({
+      v2: true, hold: true, form: "settled", answer: "answer", answers: picks, steps: [...open2, form2(), waitFor("trace")],
+    });
+    expect(formCalls(log)).toHaveLength(1);
+    const trace = log.find((entry) => entry.startsWith("trace"))!;
+    expect(trace).toContain("Form.AlreadySettledError");
+    expect(trace).not.toContain("secret words");
+  }, 30000);
+
+  test("no card for a hold that ended without an answer, another form, or an OpenCode without the form route", async () => {
+    const onlyWaiting = async (scenario: Partial<Parameters<typeof replay>[0]>, form: { ev: unknown }) => {
+      const log = await replay({
+        v2: true, hold: true, form: "ok", answer: "answer", answers: picks,
+        steps: [...open2, form, waitFor("send update needsAttention"), { sleep: 100 }], ...scenario,
+      });
+      expect(timeouts(log)).toEqual([]);
+      return [log.some((entry) => entry.startsWith("hold ")), formCalls(log).length];
+    };
+    expect(await onlyWaiting({}, form2({ metadata: { kind: "mcp" } }))).toEqual([false, 0]);
+    expect(await onlyWaiting({ form: undefined }, form2())).toEqual([false, 0]);
+    expect(await onlyWaiting({ hold: false }, form2())).toEqual([true, 0]);
+  }, 60000);
+
+  test("a form that is no plain question is never held: the row asks to answer at the Mac, then goes back to working", async () => {
     const log = await replay({
       v2: true, hold: true,
       steps: [

@@ -5,12 +5,12 @@
 // It imports the BUILT plugin (scenario.dist), plays OpenCode — 1.x `server()` + `hooks.event()` fired
 // without awaiting, or 2.x `setup(ctx)` with a scripted `ctx.event.subscribe` stream — and appends every
 // call the plugin makes on its host to scenario.log as JSON lines: {call: "post"|"get"|"prompt"|
-// "interrupt"|"reply"|"subscribe"|"aborted"|"init"|"listeners"|"sigint"|"exit", …}.
+// "interrupt"|"reply"|"form.reply"|"form.cancel"|"subscribe"|"aborted"|"init"|"listeners"|"sigint"|"exit", …}.
 //
 // Scenario: { dist, log, mode: "import"|"v1"|"v2", directory?, steps: Step[],
 //   v1:  client?: {status?: number}  (a fake `_client.post`; omitted = no client), serverUrl?
 //   v2:  setupArg?: "empty"|"undefined", ctx?: { get?: false | {[sid]: info | "throw"}, wrap?: true (get → {data}),
-//        prompt?: false|"ok"|"conflict"|"error", interrupt?: boolean, reply?: boolean, subscribe?: "ok"|"throwFirst" } }
+//        prompt?: false|"ok"|"conflict"|"error", interrupt?: boolean, reply?: boolean, form?: true (2.4.5+), subscribe?: "ok"|"throwFirst" } }
 // Steps: {ev} · {sleep: ms} · {waitCall: name, count?} (until the log has that many) · {waitFile: path}
 //        · {waitText: [path, text]} (until the file contains text, e.g. a trace line the plugin writes)
 //        · {touch: path} (create the file: tells the case the steps before it were delivered)
@@ -86,6 +86,12 @@ function v2ctx(directory) {
     };
   }
   if (c.interrupt !== false) ctx.session.interrupt = async (input) => { log({ call: "interrupt", input }); return { interrupted: true }; };
+  if (c.form === true) {
+    ctx.session.form = {
+      reply: async (input) => { log({ call: "form.reply", input }); },
+      cancel: async (input) => { log({ call: "form.cancel", input }); },
+    };
+  }
   if (c.reply !== false) ctx.permission.reply = async (input) => { log({ call: "reply", input }); };
   return ctx;
 }

@@ -3,7 +3,7 @@ import { ocDecisionRequest, ocReplyFor, ocResolvedRequestId } from "./approvals"
 import plugin from "./plugin";
 import { newOcState, ocPromptAsked, ocPromptsEndedBy, reduceOcEvent } from "./state";
 import type { OcFrame, OcState } from "./state";
-import { OC_V2_EVENT_TYPES, ocClientCount, ocV1Backfill, ocV1Events, ocV2Client, ocV2Scope, ocErrorReason, ocWatchClients } from "./v2";
+import { OC_V2_EVENT_TYPES, ocClientCount, type OcForm, ocForm, ocFormAnswer, ocV1Backfill, ocV1Events, ocV2Client, ocV2Scope, ocErrorReason, ocWatchClients } from "./v2";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -278,6 +278,68 @@ describe("forms (questions)", () => {
     expect(ocDecisionRequest(v1)).toMatchObject({ kind: "question", id: "frm_20ad7c103001cxI4msbDqYy2b0", sessionID: S, toolName: "question" });
     expect((v1 as { properties: { tool: unknown } }).properties.tool).toEqual({ messageID: "msg_q", callID: "call_q" });
   });
+  test("only the question tool's own form, whole and answerable by label, is for the phone", () => {
+    const base = formCreated.data.form as Record<string, any>;
+    const field = base.fields[0];
+    const withField = (over: Record<string, unknown>) => ({ ...base, fields: [{ ...field, ...over }] });
+    expect(ocForm(base)).toBeDefined();
+    expect(ocForm(withField({ required: true }))).toBeDefined();
+    const never: Record<string, unknown> = {
+      "an MCP form": { ...base, metadata: { kind: "mcp" } },
+      "no metadata": { ...base, metadata: undefined },
+      "no session of its own": { ...base, sessionID: "global" },
+      "a key we did not expect": withField({ key: "q1" }),
+      "a number": withField({ type: "number" }),
+      "a link": withField({ type: "external" }),
+      "a condition": withField({ when: [{ key: "q9" }] }),
+      "a limit the card cannot show": withField({ maxItems: 1 }),
+      "a hidden field": withField({ hidden: true }),
+      "no text": withField({ description: "" }),
+      "no options": withField({ options: [] }),
+      "options missing": withField({ options: undefined }),
+      "a value that is not its label": withField({ options: [{ value: "1", label: "Red" }] }),
+      "two equal labels": withField({ options: [field.options[0], field.options[0]] }),
+      "a comma in a multi-pick label": withField({ type: "multiselect", options: [{ value: "a, b", label: "a, b" }] }),
+      "two equal questions": { ...base, fields: [field, { ...field, key: "q1" }] },
+      "a second field that is no question": { ...base, fields: [field, { key: "q1", type: "boolean" }] },
+      "no fields": { ...base, fields: "q0" },
+      nothing: null,
+    };
+    for (const [what, form] of Object.entries(never)) expect([what, ocForm(form)]).toEqual([what, undefined]);
+    expect(ocDecisionRequest(ocV1Events(ev("form.created", { form: never["an MCP form"] }))[0])).toMatchObject({ onComputer: true });
+    expect(ocDecisionRequest(ocV1Events(formCreated)[0])!.onComputer).toBeUndefined();
+  });
+
+  test("an answer is one label per question, or different ones for a multi-pick; anything else is refused", () => {
+    const form: OcForm = { sessionID: S, questions: [
+      { key: "q0", multi: false, labels: new Set(["A", "B"]) }, { key: "q1", multi: true, labels: new Set(["X", "Y"]) },
+    ] };
+    expect(ocFormAnswer(form, [["A"], ["X", "Y"]])).toEqual({ q0: "A", q1: ["X", "Y"] });
+    expect(ocFormAnswer(form, [["B"], ["Y"]])).toEqual({ q0: "B", q1: ["Y"] });
+    for (const bad of [
+      [["A"]], [["A"], ["X"], ["X"]], [[], ["X"]], [["A"], []], [["A", "B"], ["X"]], [["A"], ["X", "X"]], [["C"], ["X"]],
+      [["a"], ["X"]], [["A"], ["X", "Z"]], ["A", "X"], [[0], ["X"]], [[["A"]], ["X"]], { 0: ["A"], 1: ["X"], length: 2 }, null, "A",
+    ]) expect(ocFormAnswer(form, bad)).toBeUndefined();
+  });
+
+  test("the reply seam answers an open form once, and no other", async () => {
+    const calls: unknown[] = [];
+    const forms = new Map<string, OcForm>([["frm_1", ocForm(formCreated.data.form)!]]);
+    const client = ocV2Client(async () => {}, () => undefined, {
+      reply: async (i) => { calls.push(i); }, cancel: async (i) => { calls.push(i); },
+      take: (id) => { const open = forms.get(id); forms.delete(id); return open; },
+    });
+    const post = async (url: string, body?: unknown) => (await client._client.post({ url, body })).response.status;
+    const answers = { answers: [["Red"]] };
+    expect(await post("/question/frm_other/reply", answers)).toBe(404);
+    expect(await post("/question/frm_1/reply", answers)).toBe(204);
+    expect(await post("/question/frm_1/reply", answers)).toBe(404);
+    expect(await post("/question/frm_1/reject")).toBe(404);
+    expect(calls).toEqual([{ sessionID: S, formID: "frm_1", answer: { q0: "Red" } }]);
+    // Without the form route nothing is answered at all.
+    expect((await ocV2Client(async () => {}, () => S)._client.post({ url: "/question/frm_1/reply", body: answers })).response.status).toBe(404);
+  });
+
   test("replied and cancelled resolve it", () => {
     expect(ocResolvedRequestId(ocV1Events(ev("form.replied", { id: "frm_1", sessionID: S, answer: { q0: "Red" } }))[0])).toBe("frm_1");
     expect(ocResolvedRequestId(ocV1Events(ev("form.cancelled", { id: "frm_1", sessionID: S }))[0])).toBe("frm_1");
