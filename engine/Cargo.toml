@@ -284,7 +284,7 @@ winreg = { version = "=0.56.0", default-features = false }
 # NOM-328: one call, `SetHandleInformation`, in the audited `base/no_inherit.rs` (RUST-STYLE section 4): a
 # child std starts gets every inheritable handle of ours, so a helper would keep a caller's output pipe open
 # and the caller would hang. The windows-sys 0.61 that tokio/mio/winreg already link: no new crate, one
-# feature they enable already. Goes with `Command::inherit_handles(false)` at the Rust 1.101 bump.
+# feature they enable already. std's `Command::inherit_handles(false)` does not replace it (see the module).
 # NOM-374: the one-pid process read in the audited `base/procs/windows_direct.rs` (`OpenProcess`,
 # `NtQueryInformationProcess`, `GetProcessTimes`, `OpenProcessToken`, `GetTokenInformation`): the declarations
 # behind four more features of the same crate. Their DLLs (kernel32, ntdll, advapi32) are already static imports.
@@ -341,7 +341,7 @@ rustix = { version = "=1.1.6", default-features = false, features = ["pty"] }
 [lints.rust]
 # No unsafe in our code, with FOUR audited exceptions: the `sysctl(KERN_PROCARGS2)` call in
 # base/procs/macos_argv.rs (owner decision, NOM-227), the Windows `SetHandleInformation` call in
-# base/no_inherit.rs (NOM-328, until Rust 1.101's `Command::inherit_handles`), the Windows process
+# base/no_inherit.rs (NOM-328), the Windows process
 # FFI in base/procs/windows_direct.rs (owner decision 2026-12-11, NOM-374; its process list and hard stop, AV audit
 # item 1; its own-token elevation read; its job spawn, AV audit item 4) and Nomo Desktop's first-launch balloon,
 # `Shell_NotifyIconW` in bin/nomo-desktop/tray/windows_balloon.rs (NOM-398); RUST-STYLE section 4. `deny`, not
