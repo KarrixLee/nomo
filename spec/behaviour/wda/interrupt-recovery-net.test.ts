@@ -130,3 +130,41 @@ spec("BS-WDA-36", "a Devin tool rejected at Devin's own prompt (sessions.db chai
   expect(await sb.phone.open(done.blob)).toMatchObject({ status: "done", agent: "devin", title: "T" });
   expect(sb.trace("interrupt")).toContainEqual(expect.objectContaining({ sessionId: "dv1", outcome: "delivered" }));
 });
+
+spec("BS-WDA-23b", "a Codex request that failed fires no hook: the rollout's code closes the turn with its reason and reset time, never its text", async (sb) => {
+  const event = (payload: Record<string, unknown>) => ({ type: "event_msg", payload });
+  const failing = (id: string, codex_error_info: unknown, turn_id = "t1") => sb.codexRollout(id, [
+    { type: "session_meta", payload: { id } },
+    event({ type: "task_started", turn_id }),
+    event({ type: "token_count", rate_limits: { primary: { used_percent: 100, window_minutes: 300, resets_at: 1_798_370_400 }, secondary: { used_percent: 20, resets_at: 1_798_900_000 } } }),
+    event({ type: "task_complete", turn_id, last_agent_message: null, error: { message: "secret text", codex_error_info } }),
+  ]);
+  const row = (transcript: string) => ({
+    agent: "codex", ts: Date.now() - 30_000, lastEvent: "working", op: "update", prio: 0, turnId: "t1",
+    title: "T", machine: "m", label: "l", transcript,
+  });
+  const cases = {
+    c1: [failing("c1", "usage_limit_exceeded"), { outcomeReason: "Limit reached", stopCode: "limit", resetAt: 1_798_370_400 }],
+    c2: [failing("c2", "unauthorized"), { outcomeReason: "Sign in again", stopCode: "signIn" }],
+    c3: [failing("c3", { http_connection_failed: { http_status_code: 502 } }), {}],
+    c4: [failing("c4", "usage_limit_exceeded", "t0"), null], // an older turn's failure
+  } as const;
+  for (const [id, [transcript]] of Object.entries(cases)) {
+    sb.record(id, row(transcript));
+    sb.relay.sessions.set(id, { lastTs: 1, ended: false });
+  }
+  await sb.helper.sweepOnce({ env: quiet });
+  for (const [id, [, reason]] of Object.entries(cases)) {
+    const dones = eventsFor(sb, id).filter((e) => e.op === "done");
+    if (!reason) {
+      expect(dones).toEqual([]);
+      continue;
+    }
+    expect(dones).toHaveLength(1);
+    const blob = await sb.phone.open(dones[0].blob);
+    const { outcome, outcomeReason, stopCode, resetAt } = blob;
+    expect(JSON.parse(JSON.stringify({ outcome, outcomeReason, stopCode, resetAt }))).toEqual({ outcome: "failed", ...reason });
+    expect(sb.file(`sessions/${id}.json`).json()).toMatchObject({ op: "done", sentDone: true, outcome: "failed", ...reason });
+    expect(JSON.stringify(blob) + sb.file(`sessions/${id}.json`).text).not.toContain("secret");
+  }
+});
