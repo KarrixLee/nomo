@@ -548,8 +548,8 @@ pub(crate) fn spawn_in_job(
     // ponytail: from here to the `drop` after `CreateProcessW` returns, which spans the whole call
     // (milliseconds, longer while an antivirus scans the new image), a std spawn on another thread (no handle
     // list) would inherit them too, and that child would hold our pipes until it exits: the read then ends
-    // after DRAIN_GRACE with `Note::PipesHeld`. std's own spawn lock is private; at Rust 1.101
-    // `Command::inherit_handles(false)` (NOM-361) closes this for every std spawn of ours.
+    // after DRAIN_GRACE with `Note::PipesHeld`. std's own spawn lock is private, and its
+    // `Command::inherit_handles(false)` cannot be used for a child that is given stdio.
     let ends = [
         child_stdin.as_handle(),
         child_stdout.as_handle(),

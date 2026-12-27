@@ -9,8 +9,10 @@
 //!
 //! The SECOND audited `unsafe` in the engine (RUST-STYLE section 4; `tests/supply_chain.rs` counts it): one
 //! FFI call that clears a flag on a handle value, reading and writing no memory of ours. No vetted crate in
-//! the tree exposes it safely, and std's own answer, `CommandExt::inherit_handles(false)`, is stable only
-//! from Rust 1.101.0 (beta while 2.5.8 ships on the pinned 1.100.1).
+//! the tree exposes it safely. std's `CommandExt::inherit_handles(false)` (stable from Rust 1.101) is not used
+//! in its place: it turns inheritance off for the whole `CreateProcess` call, while std still passes its
+//! `Stdio::null()` handles in `STARTUPINFO`, which Windows allows only with inheritance on, so the child would
+//! start with standard handle values that name nothing (or, later, whatever it opens).
 //!
 //! A child that SHOULD share our console still gets it: std passes `Stdio::inherit()` as a fresh inheritable
 //! duplicate of the handle, never the handle itself.
@@ -25,9 +27,8 @@ use windows_sys::Win32::Foundation::{
 /// any thread or child exists. Idempotent and best-effort: a missing handle (a GUI program started with none)
 /// is skipped, and a refused call changes nothing.
 // ponytail: std handles only; any OTHER inheritable handle a parent passed us (through the C runtime's hidden
-// table, or any handle it simply had marked inheritable) would still go along to our children.
-// `Command::inherit_handles(false)` (Rust 1.101.0) closes that: replace this module with it at the toolchain
-// bump (NOM-361), with a test, since it also changes how std's own `Stdio::null()` handles are passed.
+// table, or any handle it simply had marked inheritable) would still go along to our children. A handle list
+// (as in `procs::windows_direct`) for our detached starts would close that.
 #[expect(unsafe_code, reason = "the audited call, NOM-328")]
 pub fn keep_std_handles_from_children() {
     let handles = [

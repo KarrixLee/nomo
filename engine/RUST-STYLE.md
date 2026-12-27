@@ -68,8 +68,8 @@ enforces the mechanical half (see `[lints]` in `Cargo.toml`).
   carrying `#[expect(unsafe_code, reason = ..)]` (a public function, called first thing in both
   binaries' `main`), whose one block calls `SetHandleInformation` to clear the inherit flag on our three
   standard handles, with a written `SAFETY` argument. Without it every child inherits a caller's output
-  pipes and a long-lived one makes the caller hang; std's fix (`Command::inherit_handles`) is stable only
-  from Rust 1.101, and the module is deleted at that toolchain bump (NOM-361). The third (owner decision
+  pipes and a long-lived one makes the caller hang. std's `Command::inherit_handles(false)` does not replace it:
+  the child would get standard handle values it never inherited (NOM-361; `base/no_inherit.rs` says why). The third (owner decision
   2026-12-11, NOM-374) is Windows only too: `engine/src/base/procs/windows_direct.rs`, one `fn read` carrying
   `#[expect(unsafe_code, reason = ..)]`, which opens ONE process by its pid with
   `PROCESS_QUERY_LIMITED_INFORMATION` and asks the kernel for its pid and parent, start time, owner SID and

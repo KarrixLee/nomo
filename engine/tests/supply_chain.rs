@@ -111,7 +111,7 @@ fn no_http2_in_the_dependency_tree() {
 
 /// The engine's only `unsafe` lives in four audited places, each with its lint opt-ins counted here:
 /// - `base/procs/macos_argv.rs` (owner decision, NOM-227): one opt-in, one block (`sysctl(KERN_PROCARGS2)`).
-/// - `base/no_inherit.rs` (NOM-328, until `Command::inherit_handles` at Rust 1.101): one opt-in, one block
+/// - `base/no_inherit.rs` (NOM-328): one opt-in, one block
 ///   (`SetHandleInformation`).
 /// - `base/procs/windows_direct.rs` (owner decision 2026-12-11, NOM-374; AV audit items 1 and 4; NOM-347):
 ///   thirteen opt-ins (twelve functions and one measuring test), thirty-six blocks, one block per FFI call, and
