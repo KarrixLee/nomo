@@ -189,15 +189,32 @@ export function ocDecisionRequest(event: unknown): OcDecisionRequest | null {
     // a prettified label, `question.asked`, or the question text itself would drop the card back to the
     // ordinary Allow/Deny matrix: no answer options, and no turn-ending Dismiss warning.
     //
-    // OpenCode's QuestionInfo is {question, options:[{label, description}]} — field for field what
-    // `usableQuestions` / `answerLine` parse — so the plugin side needs no shape translation either;
-    // permission.ts's `isAnswerTool` simply names this spelling alongside Claude's.
+    // OpenCode's QuestionInfo is {question, header, options:[{label, description}], multiple} — what the
+    // engine's `usable_questions` / `answer_line` parse, but for the name of the last one.
     return {
-      kind: "question", id, sessionID, toolName: OPENCODE_QUESTION_TOOL, toolInput: { questions }, questions,
+      kind: "question", id, sessionID, toolName: OPENCODE_QUESTION_TOOL,
+      toolInput: { questions: questions.map(cardQuestion) }, questions,
     };
   }
 
   return null;
+}
+
+/** A question's option labels, as OpenCode sent them. */
+function labelsOf(question: Record<string, unknown> | undefined): string[] {
+  return (Array.isArray(question?.options) ? question.options : [])
+    .map((o) => asString(asRecord(o)?.label))
+    .filter((l): l is string => l !== undefined);
+}
+
+/** One OpenCode question as the card reads it: `multiple` is the engine's `multiSelect`. The phone joins its
+ *  picks with ", ", so a label with a comma in it cannot be told apart in a joined answer: such a question
+ *  stays single-pick on the phone, where one pick is still a true answer. */
+function cardQuestion(raw: unknown): unknown {
+  const question = asRecord(raw);
+  return question?.multiple === true && !labelsOf(question).some((label) => label.includes(","))
+    ? { ...question, multiSelect: true }
+    : raw;
 }
 
 /** "*" alone → every request of that permission. */
@@ -238,20 +255,23 @@ export function ocResolvedRequestId(event: unknown): string | null {
  *  right when `usableQuestions` skipped an entry (no text, or no usable option).
  *
  *  The whole value is tried as ONE label first, exactly like resolveAnswer: an option label may itself
- *  contain ", ", and splitting it would send OpenCode two labels that never existed. */
-export function ocAnswers(questions: unknown[], map: Record<string, unknown>): string[][] {
-  return questions.map((raw) => {
+ *  contain ", ", and splitting it would send OpenCode two labels that never existed.
+ *
+ *  Null when any pick is not one of that question's own options, or a single-pick question got several:
+ *  OpenCode would take any text as the user's words, so nothing but its own labels may pass here. */
+export function ocAnswers(questions: unknown[], map: Record<string, unknown>): string[][] | null {
+  const answers: string[][] = [];
+  for (const raw of questions) {
     const question = asRecord(raw);
     const text = asString(question?.question);
-    const picked = text === undefined ? undefined : asString(map[text]);
-    if (picked === undefined) return [];
-    const labels = (Array.isArray(question?.options) ? question.options : [])
-      .map((o) => asString(asRecord(o)?.label))
-      .filter((l): l is string => l !== undefined);
-    if (labels.includes(picked)) return [picked];
-    const pieces = picked.split(", ").filter((p) => labels.includes(p));
-    return pieces.length > 0 ? pieces : [picked];
-  });
+    const picked = text !== undefined && Object.hasOwn(map, text) ? asString(map[text]) : undefined;
+    const labels = labelsOf(question);
+    const picks = picked === undefined ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
+    if (!picks.every((pick) => labels.includes(pick)) || new Set(picks).size !== picks.length) return null;
+    if (picks.length > 1 && question?.multiple !== true) return null;
+    answers.push(picks);
+  }
+  return answers;
 }
 
 /** The message permission.ts's plain-Deny line always carries (DENY_HSO). Not a note. */
@@ -287,7 +307,8 @@ export function ocReplyFor(request: OcDecisionRequest, line: string | undefined)
     if (decision.behavior === "deny") return { path: `question/${request.id}/reject` };
     const answers = asRecord(asRecord(decision.updatedInput)?.answers);
     if (decision.behavior === "allow" && answers) {
-      return { path: `question/${request.id}/reply`, body: { answers: ocAnswers(request.questions ?? [], answers) } };
+      const picks = ocAnswers(request.questions ?? [], answers);
+      return picks && { path: `question/${request.id}/reply`, body: { answers: picks } };
     }
     return null; // a bare allow on a question never reaches here (emitDecision releases it) — belt and braces
   }

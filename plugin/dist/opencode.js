@@ -83,11 +83,18 @@ function ocDecisionRequest(event) {
       id,
       sessionID,
       toolName: OPENCODE_QUESTION_TOOL,
-      toolInput: { questions },
+      toolInput: { questions: questions.map(cardQuestion) },
       questions
     };
   }
   return null;
+}
+function labelsOf(question) {
+  return (Array.isArray(question?.options) ? question.options : []).map((o) => asString(asRecord(o)?.label)).filter((l) => l !== undefined);
+}
+function cardQuestion(raw) {
+  const question = asRecord(raw);
+  return question?.multiple === true && !labelsOf(question).some((label) => label.includes(",")) ? { ...question, multiSelect: true } : raw;
 }
 var OC_ALL = {
   edit: "edits",
@@ -115,18 +122,20 @@ function ocResolvedRequestId(event) {
   return asString(asRecord(e?.properties)?.requestID) ?? null;
 }
 function ocAnswers(questions, map) {
-  return questions.map((raw) => {
+  const answers = [];
+  for (const raw of questions) {
     const question = asRecord(raw);
     const text = asString(question?.question);
-    const picked = text === undefined ? undefined : asString(map[text]);
-    if (picked === undefined)
-      return [];
-    const labels = (Array.isArray(question?.options) ? question.options : []).map((o) => asString(asRecord(o)?.label)).filter((l) => l !== undefined);
-    if (labels.includes(picked))
-      return [picked];
-    const pieces = picked.split(", ").filter((p) => labels.includes(p));
-    return pieces.length > 0 ? pieces : [picked];
-  });
+    const picked = text !== undefined && Object.hasOwn(map, text) ? asString(map[text]) : undefined;
+    const labels = labelsOf(question);
+    const picks = picked === undefined ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
+    if (!picks.every((pick) => labels.includes(pick)) || new Set(picks).size !== picks.length)
+      return null;
+    if (picks.length > 1 && question?.multiple !== true)
+      return null;
+    answers.push(picks);
+  }
+  return answers;
 }
 var OC_PLAIN_DENY_MESSAGE = "Denied from phone";
 function ocReplyFor(request, line) {
@@ -146,7 +155,8 @@ function ocReplyFor(request, line) {
       return { path: `question/${request.id}/reject` };
     const answers = asRecord(asRecord(decision.updatedInput)?.answers);
     if (decision.behavior === "allow" && answers) {
-      return { path: `question/${request.id}/reply`, body: { answers: ocAnswers(request.questions ?? [], answers) } };
+      const picks = ocAnswers(request.questions ?? [], answers);
+      return picks && { path: `question/${request.id}/reply`, body: { answers: picks } };
     }
     return null;
   }

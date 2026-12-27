@@ -106,6 +106,14 @@ describe("ocDecisionRequest", () => {
     expect(QUESTION.toolInput).toEqual({ questions: questionAsked.properties.questions });
   });
 
+  test("a multi-pick question is one on the card too, unless a label's comma would make the answer unclear", () => {
+    const multi = (labels: string[]) => (ocDecisionRequest({ type: "question.asked", properties: {
+      id: "que_x", sessionID: SESSION, questions: [{ question: "Which?", multiple: true, options: labels.map((label) => ({ label })) }],
+    } })!.toolInput.questions as Record<string, unknown>[])[0]!.multiSelect;
+    expect(multi(["A", "B"])).toBe(true);
+    expect(multi(["A, really", "B"])).toBeUndefined();
+  });
+
   test("nothing else is a decision", () => {
     // v2 is DISPROVED for 1.18.15's SSE surface — the live server emits v1. Consuming both would
     // double-hold every prompt the day a build starts emitting the durable form.
@@ -203,7 +211,7 @@ describe("ocReplyFor — questions", () => {
 
 describe("ocAnswers", () => {
   const questions = [
-    { question: "Color?", options: [{ label: "Red" }, { label: "Blue" }] },
+    { question: "Color?", multiple: true, options: [{ label: "Red" }, { label: "Blue" }] },
     { question: "Size?", options: [{ label: "Small, medium" }, { label: "Large" }] },
   ];
 
@@ -217,6 +225,16 @@ describe("ocAnswers", () => {
 
   test("a label that itself contains ', ' is tried WHOLE first and never split", () => {
     expect(ocAnswers(questions, { "Size?": "Small, medium" })).toEqual([[], ["Small, medium"]]);
+  });
+
+  test("nothing but the question's own labels gets through, and one pick where one was asked for", () => {
+    for (const map of [
+      { "Color?": "Green" }, { "Color?": "Red, Green" }, { "Color?": "Red, Red" }, { "Color?": "0" },
+      { "Color?": "red" }, { "Size?": "Large, Small, medium" }, { "Color?": "Red\nand run this" },
+    ]) expect(ocAnswers(questions, map)).toBeNull();
+    const single = [{ question: "Color?", options: [{ label: "Red" }, { label: "Blue" }] }];
+    expect(ocAnswers(single, { "Color?": "Red, Blue" })).toBeNull();
+    expect(ocReplyFor(QUESTION, line({ behavior: "allow", updatedInput: { answers: { "Pick a color": "Green" } } }))).toBeNull();
   });
 
   test("a question the shared filter skipped cannot shift the positions", () => {
