@@ -396,9 +396,17 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
-        with:
-          bun-version: 1.4.4
+      # Windows: the same Bun from its GitHub release, not bun.sh's download server, checked against the sum
+      # Bun publishes with that release (SHASUMS256.txt). A version bump changes the version and the sum. A
+      # failed download or sum fails the job (bash -eo pipefail).
+      - name: Bun from its GitHub release (Windows)
+        run: |
+          zip="$RUNNER_TEMP/bun.zip"
+          curl -fsSL --retry 3 -o "$zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip
+          echo "cd2c0fccc78f3ede1f50ca827a15f063eda13d4d150a3d0674f4f6e323d864a5  $zip" | sha256sum -c -
+          unzip -q "$zip" -d "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/bun-windows-x64/bun.exe" "$RUNNER_TEMP/bun-windows-x64/bunx.exe"
+          cygpath -w "$RUNNER_TEMP/bun-windows-x64" >> "$GITHUB_PATH"
       - run: rustup show active-toolchain
       # One cache for the four shards (the same build); shard 0 alone saves it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
