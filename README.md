@@ -1126,8 +1126,8 @@ Codex **≥ 0.142** native plugin `nomo`, sharing `plugin/` with the Claude mani
 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`,
 `SessionEnd`, `PreCompact`, `PostCompact`, `Interrupt`. A request that fails fires no hook, so the watchdog
 reads the end of the session file and closes the row as Failed, with "Limit reached" (and the reset time when
-the file has one) or "Sign in again"; it reads the error's code, never its text. Its blob is tagged `agent: "codex"` inside the
-seal. `request_user_input` questions need the Codex task and the Nomo watchdog to share one app-server
+the file has one) or "Sign in again"; it reads the error's code, never its text. Its blob is tagged
+`agent: "codex"` inside the seal. `request_user_input` questions need the Codex task and the Nomo watchdog to share one app-server
 process. Codex has no plugin update verb: with a `local` marketplace (`source_type` in
 `~/.codex/config.toml`, the common case) Codex reads the plugin live from the path; with `git`,
 `codex plugin marketplace upgrade <marketplace>` refreshes the snapshot.
@@ -1171,7 +1171,8 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   way, and a running turn is left alone. A background subagent can still be running after the parent's
   turn shows done; the done frame counts them (`bgAgents`). Other 2.x states ride sealed too: a retry's
   next attempt time and whether it is rate limiting (`retryAt`, `retryReason`), compaction (`phase`), and
-  a failed or interrupted turn (`outcome`); see
+  a failed or interrupted turn (`outcome`, and for a used-up limit or a refused sign-in `stopCode` with the
+  time the limit resets, `resetAt`); see
   [docs/opencode-2x-remote-contract.md](docs/opencode-2x-remote-contract.md). 2.x only produces todos when its `todo` flag is on (`OPENCODE_FLAGS=todo` or
   `experimental.todo: true`).
 

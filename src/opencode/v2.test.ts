@@ -511,6 +511,43 @@ describe("failed turns carry a short reason", () => {
     expect(interrupted).toMatchObject({ outcome: "interrupted" });
     expect(interrupted.outcomeReason).toBeUndefined();
   });
+  test("a used-up limit and a refused sign-in carry their code; a limit its reset time when OpenCode knows it", () => {
+    const failed = (error: Record<string, unknown>, at: unknown = 1_798_370_000_100) => {
+      const state = newOcState(true);
+      fold(state, created(), started());
+      const event = { ...ev("session.execution.failed", { sessionID: S, error: { message: "m", ...error } }, null), created: at };
+      const [done] = fold(state, event);
+      return { stopCode: done.stopCode, resetAt: done.resetAt };
+    };
+    const none = undefined;
+    for (const name of ["quota", "rate-limit", "go-limit", "free-limit", "budget-limit", "model-budget-limit", "chatgpt-limit", "chatgpt-workspace-limit"]) {
+      expect(failed({ type: `provider.${name}`, retryAfterMs: 60_000 })).toEqual({ stopCode: "limit", resetAt: 1_798_370_061 });
+    }
+    expect(failed({ type: "provider.quota" })).toEqual({ stopCode: "limit", resetAt: none });
+    for (const retryAfterMs of [0, -1, "60", Number.NaN, Number.MAX_VALUE]) {
+      expect(failed({ type: "provider.quota", retryAfterMs })).toEqual({ stopCode: "limit", resetAt: none });
+    }
+    expect(failed({ type: "provider.quota", retryAfterMs: 60_000 }, "later")).toEqual({ stopCode: "limit", resetAt: none });
+    expect(failed({ type: "provider.auth", retryAfterMs: 60_000 })).toEqual({ stopCode: "signIn", resetAt: none });
+    // About the plan or the chosen model, an error of our own naming, and no type at all.
+    for (const type of ["provider.go-access", "provider.go-active", "quota", undefined]) {
+      expect(failed({ type, retryAfterMs: 60_000 })).toEqual({ stopCode: none, resetAt: none });
+    }
+  });
+
+  test("a failed turn that goes on with no new prompt (a background agent wakes the session, or after a sign-in) has a new anchor", () => {
+    const state = newOcState(true);
+    const at = (event: unknown, now: number) => ocV1Events(event).map((e) => reduceOcEvent(state, e, now)).filter((f) => f !== null);
+    at(created(), 1_000_000);
+    const [first] = at(started(), 1_000_000);
+    const [failed] = at(ev("session.execution.failed", { sessionID: S, error: { type: "provider.auth", message: "m" } }, null), 1_005_000);
+    const [resumed] = at(started(), 1_060_000);
+    const [done] = at(succeeded(), 1_070_000);
+    expect([first, failed, resumed, done].map((f) => [f.status, f.turnStartedAt, f.outcome])).toEqual([
+      ["working", 1_000, undefined], ["done", 1_000, "failed"], ["working", 1_060, undefined], ["done", 1_060, undefined],
+    ]);
+  });
+
   test("ocErrorReason: message else type, one line, capped", () => {
     expect(ocErrorReason({ type: "T", message: " a\n\tb " })).toBe("a b");
     expect(ocErrorReason({ type: "OnlyType" })).toBe("OnlyType");

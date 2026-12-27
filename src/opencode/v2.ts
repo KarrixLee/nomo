@@ -54,6 +54,25 @@ export function ocErrorReason(error: unknown): string | undefined {
   return clean.length <= 160 ? clean : `${clean.slice(0, 159)}…`;
 }
 
+/** The `SessionError.type`s of a used-up limit (packages/core/src/session/to-session-error.ts, v2.6.7).
+ *  `provider.go-access` and `provider.go-active` are about the plan or the chosen model, not a limit. */
+const OC_LIMIT_ERRORS: ReadonlySet<string> = new Set([
+  "quota", "rate-limit", "go-limit", "free-limit", "budget-limit", "model-budget-limit", "chatgpt-limit", "chatgpt-workspace-limit",
+].map((name) => `provider.${name}`));
+
+/** Why a turn failed, as the closed code the phone acts on, and when a limit resets: `retryAfterMs` counts
+ *  from when the failure was recorded, which is the event's `created` (epoch ms). Without either, no time. */
+function ocStop(error: unknown, created: unknown): { stopCode?: "limit" | "signIn"; resetAt?: number } {
+  const e = asRecord(error);
+  const type = asString(e?.type) ?? "";
+  if (type === "provider.auth") return { stopCode: "signIn" };
+  if (!OC_LIMIT_ERRORS.has(type)) return {};
+  const wait = e?.retryAfterMs;
+  const known = typeof created === "number" && created > 0 && typeof wait === "number" && wait > 0;
+  const resetAt = known ? Math.ceil((created + wait) / 1000) : NaN;
+  return { stopCode: "limit", ...(Number.isSafeInteger(resetAt) ? { resetAt } : {}) };
+}
+
 /** Every 2.x type the translator reads — the subscription filter, so OpenCode never encodes the rest. */
 export const OC_V2_EVENT_TYPES = [
   "session.created", "session.renamed", "session.agent.selected", "session.step.started",
@@ -183,10 +202,13 @@ export function ocV1Events(event: unknown): unknown[] {
     case "session.execution.failed":
     case "session.execution.interrupted": {
       if (!sessionID) return [];
-      const reason = type === "session.execution.failed" ? ocErrorReason(d.error) : undefined;
+      if (type === "session.execution.interrupted") {
+        return [v1("session.status", { sessionID, status: { type: "idle" }, nomo: { outcome: "interrupted" } })];
+      }
+      const reason = ocErrorReason(d.error);
       return [v1("session.status", {
         sessionID, status: { type: "idle" },
-        nomo: { outcome: type === "session.execution.failed" ? "failed" : "interrupted", ...(reason ? { reason } : {}) },
+        nomo: { outcome: "failed", ...(reason ? { reason } : {}), ...ocStop(d.error, e?.created) },
       })];
     }
     case "session.retry.scheduled": {

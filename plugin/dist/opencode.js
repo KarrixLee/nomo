@@ -840,6 +840,10 @@ function finishTurn(state, sessionId, entry, now, hints) {
     done.outcome = hints.outcome;
   if (done.outcome === "failed" && typeof hints?.reason === "string" && hints.reason)
     done.outcomeReason = hints.reason;
+  if (done.outcome === "failed" && (hints?.stopCode === "limit" || hints?.stopCode === "signIn"))
+    done.stopCode = hints.stopCode;
+  if (done.stopCode === "limit" && typeof hints?.resetAt === "number")
+    done.resetAt = hints.resetAt;
   if (state.v2) {
     let bg = 0;
     for (const child of state.running)
@@ -1042,6 +1046,28 @@ function ocErrorReason(error) {
     return;
   return clean.length <= 160 ? clean : `${clean.slice(0, 159)}…`;
 }
+var OC_LIMIT_ERRORS = new Set([
+  "quota",
+  "rate-limit",
+  "go-limit",
+  "free-limit",
+  "budget-limit",
+  "model-budget-limit",
+  "chatgpt-limit",
+  "chatgpt-workspace-limit"
+].map((name) => `provider.${name}`));
+function ocStop(error, created) {
+  const e = asRecord3(error);
+  const type = asString3(e?.type) ?? "";
+  if (type === "provider.auth")
+    return { stopCode: "signIn" };
+  if (!OC_LIMIT_ERRORS.has(type))
+    return {};
+  const wait = e?.retryAfterMs;
+  const known = typeof created === "number" && created > 0 && typeof wait === "number" && wait > 0;
+  const resetAt = known ? Math.ceil((created + wait) / 1000) : NaN;
+  return { stopCode: "limit", ...Number.isSafeInteger(resetAt) ? { resetAt } : {} };
+}
 var OC_V2_EVENT_TYPES = [
   "session.created",
   "session.renamed",
@@ -1165,11 +1191,14 @@ function ocV1Events(event) {
     case "session.execution.interrupted": {
       if (!sessionID)
         return [];
-      const reason = type === "session.execution.failed" ? ocErrorReason(d.error) : undefined;
+      if (type === "session.execution.interrupted") {
+        return [v1("session.status", { sessionID, status: { type: "idle" }, nomo: { outcome: "interrupted" } })];
+      }
+      const reason = ocErrorReason(d.error);
       return [v1("session.status", {
         sessionID,
         status: { type: "idle" },
-        nomo: { outcome: type === "session.execution.failed" ? "failed" : "interrupted", ...reason ? { reason } : {} }
+        nomo: { outcome: "failed", ...reason ? { reason } : {}, ...ocStop(d.error, e?.created) }
       })];
     }
     case "session.retry.scheduled": {
@@ -1333,11 +1362,13 @@ function ocExtraFields(ctx, frame) {
     ...frame.retryReason ? { retryReason: frame.retryReason } : {},
     ...frame.outcome ? { outcome: frame.outcome } : {},
     ...frame.outcomeReason ? { outcomeReason: frame.outcomeReason } : {},
+    ...frame.stopCode ? { stopCode: frame.stopCode } : {},
+    ...frame.resetAt !== undefined ? { resetAt: frame.resetAt } : {},
     ...frame.bgAgents ? { bgAgents: frame.bgAgents } : {}
   };
 }
 async function send(ctx, frame) {
-  const { phase: _p, retryAt: _r, retryReason: _rr, outcome: _o, outcomeReason: _or, bgAgents: _b, ...wire } = frame;
+  const { phase: _p, retryAt: _r, retryReason: _rr, outcome: _o, outcomeReason: _or, stopCode: _s, resetAt: _ra, bgAgents: _b, ...wire } = frame;
   const reply = await ctx.bridge.send(ctx.dir, wire, ocExtraFields(ctx, frame));
   if (!reply?.delivered)
     ocForgetStatusFrame(ctx.state, frame.sessionId);

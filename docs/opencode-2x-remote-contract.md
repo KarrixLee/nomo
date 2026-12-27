@@ -104,6 +104,8 @@ Exactly the existing command: `interrupt-session` `{kind, sessionId, ts, nonce}`
 | `phase` | `"compacting"` | `working` | OpenCode is summarizing the context ("Compacting") |
 | `outcome` | `"failed"` \| `"interrupted"` | `done` | the turn did not succeed ("Failed" / "Interrupted"); absent = succeeded |
 | `outcomeReason` | String, one line, ≤ 160 chars | `done` with `outcome: "failed"` | the provider's error message, when OpenCode gives one (e.g. "Insufficient balance…") |
+| `stopCode` | `"limit"` \| `"signIn"` | `done` with `outcome: "failed"` | a used-up limit, or a sign-in the provider refused; absent = any other error |
+| `resetAt` | number, epoch **seconds** | with `stopCode: "limit"` | when the limit resets, only when the provider said how long to wait |
 | `bgAgents` | Int > 0 | `done` | background subagents of this session still running ("Idle · 2 subagents running") |
 
 - `detail` is unchanged (`"retrying"` still renders "Reconnecting…" on older apps), and no new
@@ -120,7 +122,7 @@ watchdog's heartbeat (the record's blob verbatim), the watchdog's correctives (d
 working / title repair, rebuilt from the record), the LAN state frame (done rows are rebuilt from the
 record), and the hold card with its plain fallback. All of them now carry the same keys:
 - `controls` and `replies` on every frame of the session.
-- `outcome`, `outcomeReason` and `bgAgents` on done frames.
+- `outcome`, `outcomeReason`, `stopCode`, `resetAt` and `bgAgents` on done frames.
 - `phase`, `retryAt` and `retryReason` on working frames.
 - `permissionProjectGrant` on the card.
 
@@ -131,8 +133,8 @@ island flips between "Interrupted" and "Done" (the two-frame-source trap).
 
 ## 8. Key order (sealed blob)
 
-Base keys, then `controls`, `phase`, `retryAt`, `retryReason`, `outcome`, `outcomeReason`, `bgAgents`,
-`replies`, then the fitted `plan`. On the card: the existing permission tail, `permissionGrant`, then
+Base keys, then `controls`, `phase`, `retryAt`, `retryReason`, `outcome`, `outcomeReason`, `stopCode`,
+`resetAt`, `bgAgents`, `replies`, then the fitted `plan`. On the card: the existing permission tail, `permissionGrant`, then
 `permissionProjectGrant`, `controls`.
 
 ## Not possible on OpenCode 2.x (unchanged)

@@ -34,7 +34,8 @@
 //!   the reply/interrupt watch and the idle guard.
 //! - `send.frame` is `{sessionId, op, prio, status, detail?, title?, model?, plan?, startedAt, turnStartedAt?}`
 //!   (`startedAt` epoch ms, `turnStartedAt` epoch s). `extra` (2.x only) is the append-last blob keys
-//!   `{controls?, phase?, retryAt?, retryReason?, outcome?, outcomeReason?, bgAgents?}`; the bridge appends
+//!   `{controls?, phase?, retryAt?, retryReason?, outcome?, outcomeReason?, stopCode?,
+//!   resetAt?, bgAgents?}`; the bridge appends
 //!   the session's reply receipts as `replies`. `dir` is the plugin instance's pinned directory.
 //! - `hold.input` is the synthesized hook stdin, as text. `requestId` is the plugin's v4 UUID (the card's
 //!   decision id, so it can `resolve` it later). `cardExtra` is `{permissionProjectGrant?, controls?}`.
@@ -161,6 +162,10 @@ pub struct Extra {
     pub outcome: Option<&'static str>,
     #[serde(rename = "outcomeReason", skip_serializing_if = "Option::is_none")]
     pub outcome_reason: Option<String>,
+    #[serde(rename = "stopCode", skip_serializing_if = "Option::is_none")]
+    pub stop_code: Option<&'static str>,
+    #[serde(rename = "resetAt", skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<i64>,
     #[serde(rename = "bgAgents", skip_serializing_if = "Option::is_none")]
     pub bg_agents: Option<u32>,
 }
@@ -317,6 +322,10 @@ struct WireExtra {
     outcome: Option<String>,
     #[serde(rename = "outcomeReason", default)]
     outcome_reason: Option<String>,
+    #[serde(rename = "stopCode", default)]
+    stop_code: Option<String>,
+    #[serde(rename = "resetAt", default)]
+    reset_at: Option<f64>,
     #[serde(rename = "bgAgents", default)]
     bg_agents: Option<u32>,
 }
@@ -556,6 +565,7 @@ fn one_of(v: Option<String>, allowed: &[&'static str]) -> Result<Option<&'static
 }
 
 fn validate_extra(e: WireExtra) -> Result<Extra, Refused> {
+    let stop_code = one_of(e.stop_code, &["limit", "signIn"])?;
     Ok(Extra {
         controls: e.controls.map(control_names),
         phase: one_of(e.phase, &["compacting"])?,
@@ -566,6 +576,12 @@ fn validate_extra(e: WireExtra) -> Result<Extra, Refused> {
             Some(r) if r.len() > TRACE_TEXT_MAX => return Err(Refused),
             other => other,
         },
+        stop_code,
+        reset_at: e
+            .reset_at
+            .filter(|_| stop_code == Some("limit"))
+            .map(whole)
+            .transpose()?,
         bg_agents: e.bg_agents,
     })
 }
@@ -709,7 +725,7 @@ mod tests {
     #[test]
     fn send_parses_the_frame_and_types_the_extra_keys() {
         let Request::Send(_, s) = req(
-            r#"{"type":"send","id":2,"dir":"/w/api","frame":{"sessionId":"ses_1","op":"done","prio":0,"status":"done","title":"T","startedAt":1700000000000.5,"turnStartedAt":1700000001},"extra":{"controls":["reply","bogus"],"outcome":"failed","outcomeReason":"bad key","bgAgents":2,"unknown":1}}"#,
+            r#"{"type":"send","id":2,"dir":"/w/api","frame":{"sessionId":"ses_1","op":"done","prio":0,"status":"done","title":"T","startedAt":1700000000000.5,"turnStartedAt":1700000001},"extra":{"controls":["reply","bogus"],"outcome":"failed","outcomeReason":"bad key","stopCode":"limit","resetAt":1798370400,"bgAgents":2,"unknown":1}}"#,
         ) else {
             panic!()
         };
@@ -720,7 +736,7 @@ mod tests {
         let extra = s.extra.unwrap();
         assert_eq!(
             serde_json::to_string(&extra).unwrap(),
-            r#"{"controls":["reply"],"outcome":"failed","outcomeReason":"bad key","bgAgents":2}"#
+            r#"{"controls":["reply"],"outcome":"failed","outcomeReason":"bad key","stopCode":"limit","resetAt":1798370400,"bgAgents":2}"#
         );
     }
 
@@ -732,6 +748,7 @@ mod tests {
             r#"{"type":"send","id":5,"frame":{"sessionId":"s","op":"start","prio":2,"status":"working","startedAt":1}}"#,
             r#"{"type":"send","id":5,"frame":{"sessionId":"s","op":"start","prio":0,"status":"working","startedAt":-1}}"#,
             r#"{"type":"send","id":5,"frame":{"sessionId":"s","op":"start","prio":0,"status":"working","startedAt":1},"extra":{"phase":"other"}}"#,
+            r#"{"type":"send","id":5,"frame":{"sessionId":"s","op":"done","prio":0,"status":"done","startedAt":1},"extra":{"stopCode":"other"}}"#,
             r#"{"type":"hold","id":5,"requestId":"not-a-uuid","input":"{}"}"#,
             r#"{"type":"hold","id":5,"requestId":"0F8FAD5B-D9CB-469F-A165-70867728950E","input":"{}"}"#,
             r#"{"type":"receipt","id":5,"sessionId":"ses_1","mid":"short","state":"d"}"#,

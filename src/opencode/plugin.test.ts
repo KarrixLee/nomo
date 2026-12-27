@@ -167,11 +167,11 @@ describe("OpenCode 2.x through setup()", () => {
       v2: true, hold: true,
       steps: [
         created2, started2, waitFor("send start"),
-        v2("session.execution.failed", { sessionID: S, error: { type: "APIError", message: "bad key" } }, false),
+        v2("session.execution.failed", { sessionID: S, error: { type: "provider.quota", message: "bad key", retryAfterMs: 60_000 } }, false),
         waitFor("send done"),
       ],
     });
-    expect(log).toContain('keys done {"controls":["reply","interrupt","denyNote"],"outcome":"failed","outcomeReason":"bad key"}');
+    expect(log).toContain('keys done {"controls":["reply","interrupt","denyNote"],"outcome":"failed","outcomeReason":"bad key","stopCode":"limit","resetAt":1795478196}');
   }, 30000);
 
   test("a phone reply the bridge hands over is prompted into the session (steer, idempotent id), receipted, and repainted", async () => {

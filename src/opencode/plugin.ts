@@ -120,6 +120,8 @@ function ocExtraFields(ctx: OcContext, frame: OcFrame): Record<string, unknown> 
     ...(frame.retryReason ? { retryReason: frame.retryReason } : {}),
     ...(frame.outcome ? { outcome: frame.outcome } : {}),
     ...(frame.outcomeReason ? { outcomeReason: frame.outcomeReason } : {}),
+    ...(frame.stopCode ? { stopCode: frame.stopCode } : {}),
+    ...(frame.resetAt !== undefined ? { resetAt: frame.resetAt } : {}),
     ...(frame.bgAgents ? { bgAgents: frame.bgAgents } : {}),
   };
 }
@@ -133,7 +135,7 @@ function ocExtraFields(ctx: OcContext, frame: OcFrame): Record<string, unknown> 
  *  NOT delivered (refused, timed out, unsealable, or no bridge) → the phone never saw this frame, so the
  *  reducer must stop believing it did (ocForgetStatusFrame). */
 async function send(ctx: OcContext, frame: OcFrame): Promise<void> {
-  const { phase: _p, retryAt: _r, retryReason: _rr, outcome: _o, outcomeReason: _or, bgAgents: _b, ...wire } = frame;
+  const { phase: _p, retryAt: _r, retryReason: _rr, outcome: _o, outcomeReason: _or, stopCode: _s, resetAt: _ra, bgAgents: _b, ...wire } = frame;
   const reply = await ctx.bridge.send(ctx.dir, wire, ocExtraFields(ctx, frame));
   if (!reply?.delivered) ocForgetStatusFrame(ctx.state, frame.sessionId);
 }

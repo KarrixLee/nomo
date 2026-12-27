@@ -51,6 +51,10 @@ export interface OcFrame {
   bgAgents?: number;
   /** With `outcome: "failed"`: the provider's error message, one line, ≤ 160 chars (when known). */
   outcomeReason?: string;
+  /** With `outcome: "failed"`: a used-up limit, or a sign-in the provider refused. */
+  stopCode?: "limit" | "signIn";
+  /** With `stopCode: "limit"`: epoch SECONDS when it resets (when known). */
+  resetAt?: number;
 }
 
 export interface OcSessionState {
@@ -116,7 +120,7 @@ export function newOcState(v2 = false): OcState {
 
 /** The honest-state hints v2.ts attaches to a translated 1.x event as `properties.nomo`. Read only
  *  when `state.v2`. */
-interface OcHints { retryAt?: unknown; retryReason?: unknown; outcome?: unknown; phase?: unknown; reason?: unknown }
+interface OcHints { retryAt?: unknown; retryReason?: unknown; outcome?: unknown; phase?: unknown; reason?: unknown; stopCode?: unknown; resetAt?: unknown }
 
 /** The row a session's events belong to: itself, or the top of its subagent chain. */
 export function ocRootSession(state: OcState, sessionId: string): string {
@@ -401,6 +405,8 @@ function finishTurn(
   const done = frame(sessionId, entry, "done", "done", now);
   if (hints?.outcome === "failed" || hints?.outcome === "interrupted") done.outcome = hints.outcome;
   if (done.outcome === "failed" && typeof hints?.reason === "string" && hints.reason) done.outcomeReason = hints.reason;
+  if (done.outcome === "failed" && (hints?.stopCode === "limit" || hints?.stopCode === "signIn")) done.stopCode = hints.stopCode;
+  if (done.stopCode === "limit" && typeof hints?.resetAt === "number") done.resetAt = hints.resetAt;
   if (state.v2) {
     // ponytail: a snapshot at turn end. OpenCode wakes the parent when its subagents report back, and
     // that turn's done re-counts; no separate update is sent when one finishes in between.

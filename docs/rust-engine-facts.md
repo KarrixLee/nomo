@@ -1717,7 +1717,7 @@ Paths relative to /Users/karrix/nomo-rust-engine (branch feat/2.5.4-rust-engine)
 #### OpenCode
 
 - No crypto in the slice itself. Blobs are sealed by core `buildEnvelope` → `encryptBlob(config.e2eKey, plaintext)` (src/core/hook.ts:460-498, called at src/opencode/plugin.ts:208-214).
-- Byte-affecting inputs the plugin controls: the order of the 2.x extra keys (controls, phase, retryAt, retryReason, outcome, outcomeReason, bgAgents, replies — src/opencode/plugin.ts:179-188; doc docs/opencode-2x-remote-contract.md:132-136), sealed after base keys and before the fitted plan; card tail `permissionProjectGrant` then `controls` (src/opencode/approvals.ts:416-418). On 1.x `extraFields`/`cardExtra` are undefined so blobs are byte-identical to pre-2.5.3.
+- Byte-affecting inputs the plugin controls: the order of the 2.x extra keys (controls, phase, retryAt, retryReason, outcome, outcomeReason, stopCode, resetAt, bgAgents, replies — src/opencode/plugin.ts:179-188; doc docs/opencode-2x-remote-contract.md:132-136), sealed after base keys and before the fitted plan; card tail `permissionProjectGrant` then `controls` (src/opencode/approvals.ts:416-418). On 1.x `extraFields`/`cardExtra` are undefined so blobs are byte-identical to pre-2.5.3.
 - Decision id: `crypto.randomUUID()` (global WebCrypto) (src/opencode/plugin.ts:335).
 
 ### Timers and constants
