@@ -574,7 +574,9 @@ describe("failed turns carry a short reason", () => {
     expect(interrupted.outcomeReason).toBeUndefined();
   });
   test("a used-up limit and a refused sign-in carry their code; a limit its reset time when OpenCode knows it", () => {
-    const failed = (error: Record<string, unknown>, at: unknown = 1_798_370_000_100) => {
+    const failedAt = Date.now();
+    const day = 24 * 60 * 60_000;
+    const failed = (error: Record<string, unknown>, at: unknown = failedAt) => {
       const state = newOcState(true);
       fold(state, created(), started());
       const event = { ...ev("session.execution.failed", { sessionID: S, error: { message: "m", ...error } }, null), created: at };
@@ -583,12 +585,16 @@ describe("failed turns carry a short reason", () => {
     };
     const none = undefined;
     for (const name of ["quota", "rate-limit", "go-limit", "free-limit", "budget-limit", "model-budget-limit", "chatgpt-limit", "chatgpt-workspace-limit"]) {
-      expect(failed({ type: `provider.${name}`, retryAfterMs: 60_000 })).toEqual({ stopCode: "limit", resetAt: 1_798_370_061 });
+      expect(failed({ type: `provider.${name}`, retryAfterMs: 60_000 })).toEqual({ stopCode: "limit", resetAt: Math.ceil((failedAt + 60_000) / 1000) });
     }
     expect(failed({ type: "provider.quota" })).toEqual({ stopCode: "limit", resetAt: none });
     for (const retryAfterMs of [0, -1, "60", Number.NaN, Number.MAX_VALUE]) {
       expect(failed({ type: "provider.quota", retryAfterMs })).toEqual({ stopCode: "limit", resetAt: none });
     }
+    // A time that is over, or further ahead than any limit's window.
+    expect(failed({ type: "provider.quota", retryAfterMs: 60_000 }, failedAt - 120_000)).toEqual({ stopCode: "limit", resetAt: none });
+    expect(failed({ type: "provider.quota", retryAfterMs: 61 * day })).toEqual({ stopCode: "limit", resetAt: none });
+    expect(failed({ type: "provider.quota", retryAfterMs: 59 * day })).toEqual({ stopCode: "limit", resetAt: Math.ceil((failedAt + 59 * day) / 1000) });
     expect(failed({ type: "provider.quota", retryAfterMs: 60_000 }, "later")).toEqual({ stopCode: "limit", resetAt: none });
     expect(failed({ type: "provider.auth", retryAfterMs: 60_000 })).toEqual({ stopCode: "signIn", resetAt: none });
     // About the plan or the chosen model, an error of our own naming, and no type at all.

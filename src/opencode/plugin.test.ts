@@ -164,15 +164,17 @@ describe("OpenCode 2.x through setup()", () => {
   }, 30000);
 
   test("a failed turn ends with outcome:failed on its done frame", async () => {
+    const failedAt = Date.now();
+    const failed2 = v2("session.execution.failed", { sessionID: S, error: { type: "provider.quota", message: "bad key", retryAfterMs: 3_600_000 } }, false);
     const log = await replay({
       v2: true, hold: true,
       steps: [
         created2, started2, waitFor("send start"),
-        v2("session.execution.failed", { sessionID: S, error: { type: "provider.quota", message: "bad key", retryAfterMs: 60_000 } }, false),
+        { ev: { ...failed2.ev, created: failedAt } },
         waitFor("send done"),
       ],
     });
-    expect(log).toContain('keys done {"controls":["reply","interrupt","denyNote"],"outcome":"failed","outcomeReason":"bad key","stopCode":"limit","resetAt":1795478196}');
+    expect(log).toContain('keys done {"controls":["reply","interrupt","denyNote"],"outcome":"failed","outcomeReason":"bad key","stopCode":"limit","resetAt":' + `${Math.ceil((failedAt + 3_600_000) / 1000)}}`);
   }, 30000);
 
   test("a phone reply the bridge hands over is prompted into the session (steer, idempotent id), receipted, and repainted", async () => {

@@ -133,10 +133,11 @@ spec("BS-WDA-36", "a Devin tool rejected at Devin's own prompt (sessions.db chai
 
 spec("BS-WDA-2652", "a Codex request that failed fires no hook: the rollout's code closes the turn with its reason and reset time, never its text", async (sb) => {
   const event = (payload: Record<string, unknown>) => ({ type: "event_msg", payload });
+  const resetAt = Math.floor(Date.now() / 1000) + 3600;
   const failing = (id: string, codex_error_info: unknown, turn_id = "t1") => sb.codexRollout(id, [
     { type: "session_meta", payload: { id } },
     event({ type: "task_started", turn_id }),
-    event({ type: "token_count", rate_limits: { primary: { used_percent: 100, window_minutes: 300, resets_at: 1_798_370_400 }, secondary: { used_percent: 20, resets_at: 1_798_900_000 } } }),
+    event({ type: "token_count", rate_limits: { primary: { used_percent: 100, window_minutes: 300, resets_at: resetAt }, secondary: { used_percent: 20, resets_at: resetAt + 86_400 } } }),
     event({ type: "task_complete", turn_id, last_agent_message: null, error: { message: "secret text", codex_error_info } }),
   ]);
   const row = (transcript: string) => ({
@@ -144,7 +145,7 @@ spec("BS-WDA-2652", "a Codex request that failed fires no hook: the rollout's co
     title: "T", machine: "m", label: "l", transcript,
   });
   const cases = {
-    c1: [failing("c1", "usage_limit_exceeded"), { outcomeReason: "Limit reached", stopCode: "limit", resetAt: 1_798_370_400 }],
+    c1: [failing("c1", "usage_limit_exceeded"), { outcomeReason: "Limit reached", stopCode: "limit", resetAt }],
     c2: [failing("c2", "unauthorized"), { outcomeReason: "Sign in again", stopCode: "signIn" }],
     c3: [failing("c3", { http_connection_failed: { http_status_code: 502 } }), {}],
     c4: [failing("c4", "usage_limit_exceeded", "t0"), null], // an older turn's failure

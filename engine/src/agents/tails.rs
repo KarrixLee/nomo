@@ -113,7 +113,9 @@ pub fn codex_last_turn_event(text: &str) -> Option<&'static str> {
 ///
 /// Only the closed code (`codex_error_info`) is read. `error.message` can quote the account or a path, and
 /// neither leaves this Mac nor reaches a log.
-pub fn codex_turn_failure(tail: &str, turn_id: Option<&str>) -> Option<Failure> {
+///
+/// `now` is what a limit's reset time is checked against ([`codex_limit_reset`]).
+pub fn codex_turn_failure(tail: &str, turn_id: Option<&str>, now: UnixSeconds) -> Option<Failure> {
     let (_, row) =
         rows_newest_first(tail, |line| line.contains("event_msg")).find(|(_, row)| {
             codex_event(row).is_some_and(|(kind, _)| CODEX_TURN_EVENTS.contains(&kind))
@@ -138,10 +140,10 @@ pub fn codex_turn_failure(tail: &str, turn_id: Option<&str>) -> Option<Failure> 
         "active_turn_not_steerable" | "thread_rollback_failed" => None,
         "unauthorized" => Some(Failure::SignIn),
         "usage_limit_exceeded" | "rate_limit_exceeded" => Some(Failure::Limit {
-            reset_at: codex_limit_reset(tail),
+            reset_at: codex_limit_reset(tail, now),
         }),
         code if code.ends_with("_spend_limit_exceeded") => Some(Failure::Limit {
-            reset_at: codex_limit_reset(tail),
+            reset_at: codex_limit_reset(tail, now),
         }),
         _ => Some(Failure::Other),
     }
@@ -156,9 +158,13 @@ fn codex_event(row: &Map<String, Value>) -> Option<(&str, &Map<String, Value>)> 
     Some((str_of(payload, "type")?, payload))
 }
 
+/// No limit resets later than this from now (the longest window is a month): a time further ahead is wrong.
+const RESET_MAX_AHEAD_S: i64 = 60 * 24 * 60 * 60;
+
 /// When the limit that is used up resets: `resets_at` of a full window in the tail's newest rate-limit
-/// snapshot, the later one when both are full. `None` when no window is full (the limit is another one).
-fn codex_limit_reset(tail: &str) -> Option<UnixSeconds> {
+/// snapshot, the later one when both are full. `None` when no window is full (the limit is another one). A time
+/// that is over, or more than [`RESET_MAX_AHEAD_S`] ahead, is no reset time.
+fn codex_limit_reset(tail: &str, now: UnixSeconds) -> Option<UnixSeconds> {
     rows_newest_first(tail, |line| line.contains("rate_limits"))
         .find_map(|(_, row)| {
             let (_, payload) = codex_event(&row).filter(|(kind, _)| *kind == "token_count")?;
@@ -175,6 +181,7 @@ fn codex_limit_reset(tail: &str) -> Option<UnixSeconds> {
                         .is_some_and(|used| used >= 100.0)
                 })
                 .filter_map(|window| UnixSeconds::from_js(window.get("resets_at")?.as_f64()?))
+                .filter(|at| (1..=RESET_MAX_AHEAD_S).contains(&at.0.saturating_sub(now.0)))
                 .max()
         })
 }
@@ -375,6 +382,7 @@ mod tests {
 
     #[test]
     fn a_failed_codex_turn_names_its_code_and_the_reset_of_a_full_window() {
+        const NOW: UnixSeconds = UnixSeconds(1000);
         let complete = |error: &str| {
             format!(
                 r#"{{"type":"event_msg","payload":{{"type":"task_complete","turn_id":"t1","error":{error}}}}}"#
@@ -413,7 +421,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                codex_turn_failure(&coded(error), Some("t1")),
+                codex_turn_failure(&coded(error), Some("t1"), NOW),
                 failure,
                 "{error}"
             );
@@ -422,11 +430,16 @@ mod tests {
         let full = r#"{"used_percent":100.0,"resets_at":2000}"#;
         let over = r#"{"used_percent":104,"resets_at":3000}"#;
         let free = r#"{"used_percent":40,"resets_at":9000}"#;
+        let at = |at: i64| format!(r#"{{"used_percent":100,"resets_at":{at}}}"#);
+        let last = NOW.0 + RESET_MAX_AHEAD_S;
         for (limits, reset) in [
             (snapshot(full, free), Some(2000)),
             (snapshot(full, over), Some(3000)),
             (snapshot(free, "null"), None),
             (snapshot(r#"{"used_percent":100}"#, "null"), None),
+            (snapshot(&at(NOW.0), "null"), None),
+            (snapshot(&at(last), "null"), Some(last)),
+            (snapshot(&at(last + 1), full), Some(2000)),
             // The newest snapshot decides.
             (
                 [snapshot(full, free), snapshot(free, free)].join("\n"),
@@ -434,17 +447,17 @@ mod tests {
             ),
         ] {
             let tail = [limits, used_up.clone()].join("\n");
-            assert_eq!(codex_turn_failure(&tail, None), limit(reset), "{tail}");
+            assert_eq!(codex_turn_failure(&tail, None, NOW), limit(reset), "{tail}");
         }
         // Another turn's failure, a turn that ended well, one that was aborted, and one already begun.
-        assert_eq!(codex_turn_failure(&used_up, Some("t2")), None);
-        assert_eq!(codex_turn_failure(&complete("null"), Some("t1")), None);
+        assert_eq!(codex_turn_failure(&used_up, Some("t2"), NOW), None);
+        assert_eq!(codex_turn_failure(&complete("null"), Some("t1"), NOW), None);
         for next in ["task_started", "turn_aborted"] {
             let later = format!(r#"{{"type":"event_msg","payload":{{"type":"{next}"}}}}"#);
             let tail = [used_up.clone(), later].join("\n");
-            assert_eq!(codex_turn_failure(&tail, Some("t1")), None, "{next}");
+            assert_eq!(codex_turn_failure(&tail, Some("t1"), NOW), None, "{next}");
         }
-        assert_eq!(codex_turn_failure("not json", None), None);
+        assert_eq!(codex_turn_failure("not json", None, NOW), None);
     }
 
     #[test]

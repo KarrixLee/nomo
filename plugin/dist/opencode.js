@@ -1070,6 +1070,7 @@ var OC_LIMIT_ERRORS = new Set([
   "chatgpt-limit",
   "chatgpt-workspace-limit"
 ].map((name) => `provider.${name}`));
+var RESET_MAX_AHEAD_MS = 60 * 24 * 60 * 60000;
 function ocStop(error, created) {
   const e = asRecord3(error);
   const type = asString3(e?.type) ?? "";
@@ -1078,9 +1079,9 @@ function ocStop(error, created) {
   if (!OC_LIMIT_ERRORS.has(type))
     return {};
   const wait = e?.retryAfterMs;
-  const known = typeof created === "number" && created > 0 && typeof wait === "number" && wait > 0;
-  const resetAt = known ? Math.ceil((created + wait) / 1000) : NaN;
-  return { stopCode: "limit", ...Number.isSafeInteger(resetAt) ? { resetAt } : {} };
+  const reset = typeof created === "number" && created > 0 && typeof wait === "number" && wait > 0 ? created + wait : NaN;
+  const ahead = reset - Date.now();
+  return { stopCode: "limit", ...ahead > 0 && ahead <= RESET_MAX_AHEAD_MS ? { resetAt: Math.ceil(reset / 1000) } : {} };
 }
 var OC_V2_EVENT_TYPES = [
   "session.created",

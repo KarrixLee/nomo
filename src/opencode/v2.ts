@@ -60,17 +60,21 @@ const OC_LIMIT_ERRORS: ReadonlySet<string> = new Set([
   "quota", "rate-limit", "go-limit", "free-limit", "budget-limit", "model-budget-limit", "chatgpt-limit", "chatgpt-workspace-limit",
 ].map((name) => `provider.${name}`));
 
+/** No limit resets later than this from now (the longest window is a month): a time further ahead is wrong. */
+const RESET_MAX_AHEAD_MS = 60 * 24 * 60 * 60_000;
+
 /** Why a turn failed, as the closed code the phone acts on, and when a limit resets: `retryAfterMs` counts
- *  from when the failure was recorded, which is the event's `created` (epoch ms). Without either, no time. */
+ *  from when the failure was recorded, which is the event's `created` (epoch ms). Without either, or when that
+ *  time is over or more than `RESET_MAX_AHEAD_MS` ahead, no time. */
 function ocStop(error: unknown, created: unknown): { stopCode?: "limit" | "signIn"; resetAt?: number } {
   const e = asRecord(error);
   const type = asString(e?.type) ?? "";
   if (type === "provider.auth") return { stopCode: "signIn" };
   if (!OC_LIMIT_ERRORS.has(type)) return {};
   const wait = e?.retryAfterMs;
-  const known = typeof created === "number" && created > 0 && typeof wait === "number" && wait > 0;
-  const resetAt = known ? Math.ceil((created + wait) / 1000) : NaN;
-  return { stopCode: "limit", ...(Number.isSafeInteger(resetAt) ? { resetAt } : {}) };
+  const reset = typeof created === "number" && created > 0 && typeof wait === "number" && wait > 0 ? created + wait : NaN;
+  const ahead = reset - Date.now();
+  return { stopCode: "limit", ...(ahead > 0 && ahead <= RESET_MAX_AHEAD_MS ? { resetAt: Math.ceil(reset / 1000) } : {}) };
 }
 
 /** Every 2.x type the translator reads — the subscription filter, so OpenCode never encodes the rest. */

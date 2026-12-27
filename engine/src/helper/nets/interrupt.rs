@@ -172,7 +172,13 @@ fn confirmed_ending(
         return Some(Ending::Aborted);
     }
     (agent == "codex")
-        .then(|| codex_turn_failure(&tail, record.turn_id().filter(|t| !t.is_empty())))
+        .then(|| {
+            codex_turn_failure(
+                &tail,
+                record.turn_id().filter(|t| !t.is_empty()),
+                now.to_seconds(),
+            )
+        })
         .flatten()
         .map(Ending::Failed)
 }
