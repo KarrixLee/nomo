@@ -222,7 +222,8 @@ check_app() {
   "$REPO/tools/check-release-binary.sh" "$c/MacOS/nomo" "$c/MacOS/nomo-desktop"
   # Every hook starts nomo: it links no framework (NOM-244, NOM-338), in the app as in the plugin.
   if otool -L "$c/MacOS/nomo" | tail -n +2 | grep '\.framework/'; then echo "$c/MacOS/nomo links a framework" >&2; exit 1; fi
-  for f in AppIcon.icns Assets.car plugin/.claude-plugin/plugin.json plugin/hooks/hooks.json; do
+  for f in AppIcon.icns Assets.car plugin/.claude-plugin/plugin.json plugin/hooks/hooks.json \
+    plugin/hooks/interrupt-hooks.json; do
     [ -s "$c/Resources/$f" ] || { echo "$c/Resources/$f is missing" >&2; exit 1; }
   done
   [ ! -e "$c/Resources/plugin/bin" ] || { echo "$c/Resources/plugin/bin exists: the programs belong in Contents/MacOS" >&2; exit 1; }

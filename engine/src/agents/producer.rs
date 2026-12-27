@@ -197,6 +197,7 @@ pub fn emit(
             plan_full: None,
             awaiting_prompt: false,
             last_env_ts: Some(envelope_ts),
+            outcome: None,
         },
     );
     after_record();

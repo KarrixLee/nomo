@@ -105,6 +105,18 @@ describe("Claude Code hook manifest (NOM-67 coverage)", () => {
     expect(deciders).toEqual(["PermissionRequest"]);
   });
 
+  // `Interrupt` is new in Claude Code 2.1.335. Up to at least 2.1.200 an event name Claude Code does not know
+  // fails the WHOLE hooks file, so in hooks.json it would switch off every Nomo hook there. Claude Code loads
+  // each file the manifest names on its own, next to hooks/hooks.json: an older one loses only this file.
+  test("Interrupt has a file of its own, and Codex still reads only its own manifest", async () => {
+    expect((await manifestVersion("plugin/.claude-plugin/plugin.json")).hooks).toBe("./hooks/interrupt-hooks.json");
+    expect(await manifestVersion("plugin/hooks/interrupt-hooks.json")).toEqual({
+      hooks: { Interrupt: [{ hooks: [{ type: "command", command: "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", args: ["cc-status"] }] }] },
+    });
+    expect((await manifestVersion("plugin/hooks/hooks.json")).hooks).not.toHaveProperty("Interrupt");
+    expect((await manifestVersion("plugin/.codex-plugin/plugin.json")).hooks).toBe("./hooks/codex-hooks.json");
+  });
+
   // NOM-170. Since CC 2.1.314 a hook that meets a Monitor call ONLY through Bash (matcher "Bash") is
   // marked throughFamilyOnly and its allow is dropped (deny/ask only) — a phone Allow that does nothing.
   // A match-all matcher meets "Monitor" by its own name, so the phone's Allow stays real. Narrowing these

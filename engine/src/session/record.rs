@@ -340,10 +340,40 @@ impl Record {
     pub fn pid_number(&self) -> Option<f64> {
         self.number("pid").filter(|n| n.is_finite())
     }
+    /// How the done this record describes ended ([`Track::outcome`]).
+    pub fn outcome(&self) -> Option<Outcome> {
+        self.text("outcome").and_then(Outcome::parse)
+    }
     /// The first creator's provenance, kept verbatim (it is an open object written by any version).
     /// `null` reads as absent (`record.origin ?? …`).
     pub fn origin(&self) -> Option<&serde_json::Value> {
         self.obj.get("origin").filter(|v| !v.is_null())
+    }
+}
+
+/// How a done ended, when it was not a plain finish: the sealed `outcome` key, which phones since 2.5.3 show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The user cut the turn off (Esc).
+    Interrupted,
+}
+
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        (s == Self::Interrupted.as_str()).then_some(Self::Interrupted)
+    }
+
+    /// The append-last blob key, as `BlobFields::extra`.
+    pub fn blob_extra(self) -> JsonObject {
+        let mut extra = JsonObject::new();
+        extra.insert("outcome".to_owned(), self.as_str().into());
+        extra
     }
 }
 
@@ -413,6 +443,9 @@ pub struct Track<'a> {
     pub awaiting_prompt: bool,
     /// The `ts` of the envelope this record goes with: the next hook's stamp must exceed it.
     pub last_env_ts: Option<UnixMillis>,
+    /// This done is a turn the user cut off (Claude Code's `Interrupt`): frames rebuilt from the record keep
+    /// saying so, until the next hook rebuilds the record without it.
+    pub outcome: Option<Outcome>,
 }
 
 /// JavaScript truthiness of a JSON value (`if (origin)`).
@@ -542,6 +575,9 @@ impl Track<'_> {
         }
         if let Some(v) = self.last_env_ts {
             put("lastEnvTs", v.0.into());
+        }
+        if let Some(o) = self.outcome {
+            put("outcome", o.as_str().into());
         }
         Ok(Record { obj })
     }
@@ -865,6 +901,7 @@ mod tests {
                 plan_full: s(a, "planFull"),
                 awaiting_prompt: a["awaitingPrompt"] == true,
                 last_env_ts: a["lastEnvTs"].as_i64().map(UnixMillis),
+                outcome: None,
             };
             track_session_at(&sessions, id, &track).unwrap();
             let text = std::fs::read_to_string(record_path(&sessions, id)).ok();
@@ -921,6 +958,7 @@ mod tests {
                 plan_full: None,
                 awaiting_prompt: false,
                 last_env_ts: None,
+                outcome: None,
             };
             let refused = track_session_at(&sessions, id, &track).map_err(|e| e.kind());
             assert_eq!(refused, Err(std::io::ErrorKind::PermissionDenied), "{op:?}");
@@ -935,6 +973,17 @@ mod tests {
                 ..track
             };
             assert!(track_session_at(&sessions, id, &own).is_ok(), "{op:?}");
+            // An outcome is read back from the record; a rewrite without one drops it.
+            let cut = Track {
+                outcome: Some(Outcome::Interrupted),
+                ..own
+            };
+            assert_eq!(
+                cut.build().unwrap().outcome(),
+                Some(Outcome::Interrupted),
+                "{op:?}"
+            );
+            assert_eq!(own.build().unwrap().outcome(), None, "{op:?}");
         }
     }
 

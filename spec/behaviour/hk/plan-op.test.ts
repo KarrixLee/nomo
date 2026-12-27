@@ -91,3 +91,19 @@ spec("BS-HK-38", "Stop finishes (or stays working for a running subagent), StopF
   sb.record("c1", { agent: "codex" });
   expect(await frameFor(sb, "codex-status", { ...hook("Interrupt"), session_id: "c1", turn_id: "t1" })).toMatchObject({ op: "done", prio: 0, status: "done" });
 });
+
+spec("BS-HK-38b", "Claude Code's Interrupt says the turn was interrupted, in the frame and in the record, until the next prompt; Codex's stays a plain done", { ...opts, entries: ["cc-status", "codex-status"] }, async (sb) => {
+  const last = async () => sb.phone.open(sb.relay.events().at(-1)!.blob);
+  sb.record("s1");
+  expect(await claude(sb, hook("Interrupt", { source: "user", reason: "stop" }))).toEqual({ op: "done", prio: 0, status: "done" });
+  expect(await last()).toMatchObject({ status: "done", outcome: "interrupted" });
+  expect(sb.file("sessions/s1.json").json()).toMatchObject({ op: "done", outcome: "interrupted" });
+  expect(await claude(sb, hook("UserPromptSubmit", { prompt: "again" }))).toMatchObject({ status: "working" });
+  expect(await last()).not.toHaveProperty("outcome");
+  expect(sb.file("sessions/s1.json").json()).not.toHaveProperty("outcome");
+
+  sb.record("c1", { agent: "codex" });
+  await sb.run("codex-status", { stdin: { ...hook("Interrupt"), session_id: "c1", turn_id: "t1" } });
+  expect(await last()).toMatchObject({ status: "done" });
+  expect(await last()).not.toHaveProperty("outcome");
+});

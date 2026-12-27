@@ -286,6 +286,7 @@ pub fn run_notify(env: &HookEnv, raw: &str) {
             awaiting_prompt: false,
             // No stamp of its own: the record's `lastEnvTs` is carried through.
             last_env_ts: None,
+            outcome: None,
         },
     );
     let cleared = !pending

@@ -1098,7 +1098,11 @@ State lives under `~/.config/cc-status/`. `NOMO_WORKER_URL` at pair time points 
 
 Hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`,
 `PermissionRequest`, `Stop`, `SessionEnd`, `StopFailure`, `PostToolUseFailure`, `PreCompact`,
-`PostCompact`, `Elicitation`, `ElicitationResult` — wired by the plugin. Claude Code auto-updates
+`PostCompact`, `Elicitation`, `ElicitationResult`, and on Claude Code **≥ 2.1.335** `Interrupt` — wired by
+the plugin. `Interrupt` tells the phone about an Esc at once and shows the turn as Interrupted; without it
+(older versions) the watchdog finds the Esc in the transcript a little later and shows Done. It sits in its
+own file, `plugin/hooks/interrupt-hooks.json`, because older versions reject a whole hooks file over one
+event name they do not know. Claude Code auto-updates
 third-party marketplaces only when their `autoUpdate` flag is on (off by default), so
 `claude plugin update nomo-cc@nomo` is what moves an install.
 

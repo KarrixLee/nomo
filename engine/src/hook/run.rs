@@ -41,7 +41,9 @@ use crate::helper::ownership::{HelperStatus, ensure_helper};
 use crate::outbox::deliver::{self, SendEnv, SendMeta, SendResult};
 use crate::session::SessionId;
 use crate::session::marker::{InterruptFlag, clear_interrupt_flag, interrupt_flag_set};
-use crate::session::record::{Origin, Record, SessionOrigin, Track, record_path, track_session_at};
+use crate::session::record::{
+    Origin, Outcome, Record, SessionOrigin, Track, record_path, track_session_at,
+};
 use crate::wire::blob::{
     DaemonDisposition, DaemonQuery, DebugActor, DebugMarker, PlanPickerDebug, Status,
     format_plan_picker_debug, full_text_for_record, record_full_text_is_complete,
@@ -1029,6 +1031,10 @@ fn run(
     let kept_detail = (hook_name == "Notification" && plan.status == Status::NeedsAttention)
         .then(|| attention_detail_of(existing.as_ref(), &config))
         .flatten();
+    // Claude Code's own word that the user cut the turn off (Esc). Its `Stop` never says so.
+    let outcome = (agent == Agent::Claude && hook_name == "Interrupt" && plan.op == Op::Done)
+        .then_some(Outcome::Interrupted);
+    let extra = outcome.map(Outcome::blob_extra);
     // Never at or below the last ts this session sealed (a clock that stepped back).
     let envelope_ts =
         next_envelope_ts(existing.as_ref().and_then(Record::last_env_ts), clock.now());
@@ -1049,7 +1055,7 @@ fn run(
         proposed_plan: proposed_plan.as_deref(),
         dbg_override: dbg.as_deref(),
         detail_override: kept_detail.as_deref(),
-        extra: None,
+        extra: extra.as_ref(),
     };
     let Ok(Some(sealed)) = seal_frame(&event, &config.e2e_key) else {
         return;
@@ -1135,6 +1141,7 @@ fn run(
             awaiting_prompt,
             // Written with the record, BEFORE the frame leaves, so the next hook's stamp sees it.
             last_env_ts: Some(envelope_ts),
+            outcome,
         },
     );
     let cleared_picker_marker = !pending_plan_picker

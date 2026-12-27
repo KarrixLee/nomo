@@ -225,6 +225,11 @@ pub fn rebuilt_blob(
     if let Some(version) = record.plugin_version().filter(|v| !v.is_empty()) {
         obj.insert("pluginVersion".to_owned(), version.into());
     }
+    if r.status == "done"
+        && let Some(outcome) = record.outcome()
+    {
+        crate::base::json::set_key(&mut obj, "outcome", outcome.as_str().into());
+    }
     for (k, v) in carried_session_keys(record, key, r.status) {
         crate::base::json::set_key(&mut obj, &k, v);
     }
@@ -607,6 +612,34 @@ mod tests {
         assert!(!held.contains_key("attentionKind"));
         let other = PairingId::parse("0123456789abcdef0123456789abcdef").unwrap();
         assert!(heartbeat(&id(), &rec, UnixMillis(9), Some(&other), false).is_none());
+    }
+
+    /// A Claude Code turn cut off with Esc stays "interrupted" when the helper re-sends its done or the LAN
+    /// listener authors one, with the same text on both legs; a working frame never says it.
+    #[test]
+    fn an_interrupted_done_stays_interrupted_when_rebuilt() {
+        use crate::session::state::build_state_plaintext;
+        use crate::wire::blob::Status;
+        let key = SymmetricKey::from_array([3; 32]);
+        let record = Record::parse(
+            r#"{"op":"done","title":"t","machine":"m","label":"l","ts":1000,"lastEvent":"done","pluginVersion":"2.6.0","outcome":"interrupted"}"#,
+        )
+        .unwrap();
+        let now = UnixMillis(1000);
+        let text_of = |envelope: JsonObject| {
+            let plain = crate::crypto::blob::open(&key, envelope["blob"].as_str().unwrap());
+            String::from_utf8(plain.unwrap()).unwrap()
+        };
+        let sent =
+            text_of(done(&id(), &record, "claude", now, &key, Some(1.0), None, false).unwrap());
+        assert!(sent.contains(r#""outcome":"interrupted""#), "{sent}");
+        let lan = build_state_plaintext(&record, Status::Done, now, None, Some("s1")).unwrap();
+        assert_eq!(lan, sent);
+
+        let busy = text_of(working(&id(), &record, "claude", now, &key, None, false).unwrap());
+        assert!(!busy.contains("outcome"), "{busy}");
+        let lan = build_state_plaintext(&record, Status::Working, now, None, Some("s1")).unwrap();
+        assert!(!lan.contains("outcome"), "{lan}");
     }
 
     /// AG-149: every frame the helper REBUILDS for a Cursor row (the corrective done, the working
