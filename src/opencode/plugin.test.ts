@@ -17,7 +17,7 @@ const driver = join(import.meta.dir, "../test/opencode-plugin-driver.ts");
 async function replay(scenario: {
   hold: boolean; gateFirstEvent?: boolean; steps: unknown[]; v2?: boolean; answer?: string; answerMessage?: string;
   sessions?: Record<string, unknown>; waiting?: Record<string, unknown>;
-  form?: "ok" | "settled"; answers?: Record<string, string>; holdDelayMs?: number;
+  form?: "ok" | "settled"; answers?: Record<string, string>; typed?: Record<string, string>; holdDelayMs?: number;
 }): Promise<string[]> {
   const home = await mkdtemp(join(tmpdir(), "oc-plugin-"));
   try {
@@ -280,7 +280,7 @@ describe("OpenCode 2.x through setup()", () => {
 
   test("a typed answer reaches the session where the field takes the user's own words", async () => {
     const log = await replay({
-      v2: true, hold: true, form: "ok", answer: "answer", answers: { ...picks, "Which one?": "my own words" },
+      v2: true, hold: true, form: "ok", answer: "answer", answers: { ...picks, "Which one?": "" }, typed: { "Which one?": "my own words" },
       steps: [...open2, form2(), waitFor("trace")],
     });
     expect(formCalls(log)).toEqual([`form.reply ${S} frm_1 {"q0":"my own words","q1":["X","Z"]}`]);

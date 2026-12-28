@@ -597,7 +597,7 @@ real installs never set it, and anything that can set your agent's environment c
   checks: the question must still be open and be one it sent to your phone itself; it is answered once;
   every question needs an answer; and each pick must be, word for word, one of that question's own options
   (one, or several different ones where the question allows it). Where the question also takes your own
-  words (OpenCode's `custom`), one answer you typed on your phone is passed on as you wrote it, on 1.x too:
+  words (OpenCode's `custom`), one answer you typed on your phone is passed on as you wrote it (spaces at the ends cut), on 1.x too:
   it reaches the agent like text typed on the computer. Elsewhere text that is not an option is never passed
   on. A refused, late or expired answer changes
   nothing: the question stays open on the computer. If you answer there first, the card goes away and a

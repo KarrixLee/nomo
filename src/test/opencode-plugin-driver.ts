@@ -33,7 +33,7 @@ type Step = { ev: unknown } | { waitFor: string; count: number } | { release: tr
 const scenario = JSON.parse(process.argv[2] ?? "{}") as {
   hold?: boolean; gateFirstEvent?: boolean; steps: Step[]; v2?: boolean; answer?: string; answerMessage?: string;
   sessions?: Record<string, unknown>; waiting?: Record<string, unknown>;
-  form?: "ok" | "settled"; answers?: Record<string, string>; holdDelayMs?: number;
+  form?: "ok" | "settled"; answers?: Record<string, string>; typed?: Record<string, string>; holdDelayMs?: number;
 };
 
 const dir = mkdtempSync(join(process.env.HOME ?? tmpdir(), "fake-bridge-"));
@@ -45,7 +45,7 @@ process.env.NOMO_FAKE_BRIDGE_LOG = bridgeLog;
 process.env.NOMO_FAKE_BRIDGE = JSON.stringify({
   hold: scenario.hold === true, gateFirstSend: scenario.gateFirstEvent === true,
   ...(scenario.answer ? { answer: scenario.answer } : {}), ...(scenario.answerMessage ? { answerMessage: scenario.answerMessage } : {}),
-  ...(scenario.waiting ? { waiting: scenario.waiting } : {}), ...(scenario.answers ? { answers: scenario.answers } : {}),
+  ...(scenario.waiting ? { waiting: scenario.waiting } : {}), ...(scenario.answers ? { answers: scenario.answers } : {}), ...(scenario.typed ? { typed: scenario.typed } : {}),
   ...(scenario.holdDelayMs ? { holdDelayMs: scenario.holdDelayMs } : {}),
 });
 

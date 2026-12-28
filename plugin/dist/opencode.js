@@ -130,22 +130,23 @@ function ocResolvedRequestId(event) {
     return null;
   return asString(asRecord(e?.properties)?.requestID) ?? null;
 }
-function ocAnswers(questions, map) {
+function ocAnswers(questions, map, typed = {}) {
   const answers = [];
   for (const raw of questions) {
     const question = asRecord(raw);
     const text = asString(question?.question);
     const picked = text !== undefined && Object.hasOwn(map, text) ? asString(map[text]) : undefined;
     const labels = labelsOf(question);
-    let picks = picked === undefined ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
-    if (takesText(question) && picked && !labels.includes(picked)) {
-      const typedFrom = picks.findIndex((pick) => !labels.includes(pick));
-      if (question?.multiple !== true)
-        picks = [picked];
-      else if (typedFrom >= 0)
-        picks = [...picks.slice(0, typedFrom), picks.slice(typedFrom).join(", ")];
-    } else if (!picks.every((pick) => labels.includes(pick)))
+    const picks = !picked ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
+    if (!picks.every((pick) => labels.includes(pick)))
       return null;
+    const own = text !== undefined && Object.hasOwn(typed, text) ? asString(typed[text]) : undefined;
+    if (own) {
+      if (!takesText(question))
+        return null;
+      if (!picks.includes(own))
+        picks.push(own);
+    }
     if (new Set(picks).size !== picks.length)
       return null;
     if (picks.length > 1 && question?.multiple !== true)
@@ -172,7 +173,7 @@ function ocReplyFor(request, line) {
       return { path: `question/${request.id}/reject` };
     const answers = asRecord(asRecord(decision.updatedInput)?.answers);
     if (decision.behavior === "allow" && answers) {
-      const picks = ocAnswers(request.questions ?? [], answers);
+      const picks = ocAnswers(request.questions ?? [], answers, asRecord(asRecord(decision.updatedInput)?.typed));
       return picks && { path: `question/${request.id}/reply`, body: { answers: picks } };
     }
     return null;
@@ -628,7 +629,7 @@ async function connect(hello) {
     return null;
   }
 }
-var PLUGIN_VERSION = "2.5.8";
+var PLUGIN_VERSION = "3.0.0";
 
 // src/opencode/remote.ts
 var ocMessageId = (mid) => `msg_nomo_${mid}`;

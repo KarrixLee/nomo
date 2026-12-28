@@ -18,7 +18,7 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 const script = JSON.parse(process.env.NOMO_FAKE_BRIDGE ?? "{}") as {
-  paired?: boolean; hold?: boolean; answer?: string; answerMessage?: string; answers?: Record<string, string>; gateFirstSend?: boolean; holdDelayMs?: number;
+  paired?: boolean; hold?: boolean; answer?: string; answerMessage?: string; answers?: Record<string, string>; typed?: Record<string, string>; gateFirstSend?: boolean; holdDelayMs?: number;
   waiting?: Record<string, { interrupt: boolean; replies: { mid: string; text: string }[] }>;
 };
 const log = process.env.NOMO_FAKE_BRIDGE_LOG ?? "/dev/null";
@@ -32,7 +32,7 @@ function decisionLine(verb: string | undefined): string | null {
     case "allow": return wrap({ behavior: "allow" });
     case "allow_always": return wrap({ behavior: "allow", updatedPermissions: [{ type: "addRules", rules: [], behavior: "allow", destination: "session" }] });
     case "deny": return wrap({ behavior: "deny", message: script.answerMessage ?? "Denied from phone" });
-    case "answer": return wrap({ behavior: "allow", updatedInput: { answers: script.answers ?? {} } });
+    case "answer": return wrap({ behavior: "allow", updatedInput: { answers: script.answers ?? {}, ...(script.typed ? { typed: script.typed } : {}) } });
     default: return null;
   }
 }

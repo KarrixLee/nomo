@@ -488,12 +488,18 @@ describe("typed answers", () => {
   const many = [{ question: "Color?", options, multiple: true }];
 
   test("a typed answer passes where the question takes the user's own words", () => {
-    expect(ocAnswers(one, { "Color?": "teal, like the sea" })).toEqual([["teal, like the sea"]]);
-    expect(ocAnswers(many, { "Color?": "Red, teal, like the sea" })).toEqual([["Red", "teal, like the sea"]]);
+    expect(ocAnswers(one, { "Color?": "" }, { "Color?": "teal, like the sea" })).toEqual([["teal, like the sea"]]);
+  });
+
+  test("on a multi-pick, typed text is one answer of its own, never read as picks", () => {
+    expect(ocAnswers(many, { "Color?": "" }, { "Color?": "Blue, but darker" })).toEqual([["Blue, but darker"]]);
+    expect(ocAnswers(many, { "Color?": "Red" }, { "Color?": "Red, but darker" })).toEqual([["Red", "Red, but darker"]]);
+    expect(ocAnswers(many, { "Color?": "Red" }, { "Color?": "Red" })).toEqual([["Red"]]);
   });
 
   test("custom: false keeps to the question's own options", () => {
-    expect(ocAnswers([{ ...one[0], custom: false }], { "Color?": "teal" })).toBeNull();
-    expect(ocAnswers([{ ...many[0], custom: false }], { "Color?": "Red, teal" })).toBeNull();
+    expect(ocAnswers([{ ...one[0], custom: false }], { "Color?": "" }, { "Color?": "teal" })).toBeNull();
+    expect(ocAnswers([{ ...many[0], custom: false }], { "Color?": "Red" }, { "Color?": "teal" })).toBeNull();
+    expect(ocAnswers(one, { "Color?": "teal" })).toBeNull();
   });
 });

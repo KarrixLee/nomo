@@ -268,22 +268,23 @@ export function ocResolvedRequestId(event: unknown): string | null {
  *  The whole value is tried as ONE label first, exactly like resolveAnswer: an option label may itself
  *  contain ", ", and splitting it would send OpenCode two labels that never existed.
  *
- *  Where the question takes typed words ([takesText]), what is not a label is the user's own answer: the
- *  whole value on a single pick, and on a multi-pick whatever follows the leading labels, as one answer.
- *  Otherwise null when any pick is not one of that question's own options, or a single pick got several. */
-export function ocAnswers(questions: unknown[], map: Record<string, unknown>): string[][] | null {
+ *  `typed` holds the user's own words by question text, kept apart from the picks. It joins them as one
+ *  more answer only where the question takes it ([takesText]); otherwise any pick that is not one of that
+ *  question's own options, or a second answer on a single pick, is null. */
+export function ocAnswers(questions: unknown[], map: Record<string, unknown>, typed: Record<string, unknown> = {}): string[][] | null {
   const answers: string[][] = [];
   for (const raw of questions) {
     const question = asRecord(raw);
     const text = asString(question?.question);
     const picked = text !== undefined && Object.hasOwn(map, text) ? asString(map[text]) : undefined;
     const labels = labelsOf(question);
-    let picks = picked === undefined ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
-    if (takesText(question) && picked && !labels.includes(picked)) {
-      const typedFrom = picks.findIndex((pick) => !labels.includes(pick));
-      if (question?.multiple !== true) picks = [picked];
-      else if (typedFrom >= 0) picks = [...picks.slice(0, typedFrom), picks.slice(typedFrom).join(", ")];
-    } else if (!picks.every((pick) => labels.includes(pick))) return null;
+    const picks = !picked ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
+    if (!picks.every((pick) => labels.includes(pick))) return null;
+    const own = text !== undefined && Object.hasOwn(typed, text) ? asString(typed[text]) : undefined;
+    if (own) {
+      if (!takesText(question)) return null;
+      if (!picks.includes(own)) picks.push(own);
+    }
     if (new Set(picks).size !== picks.length) return null;
     if (picks.length > 1 && question?.multiple !== true) return null;
     answers.push(picks);
@@ -324,7 +325,7 @@ export function ocReplyFor(request: OcDecisionRequest, line: string | undefined)
     if (decision.behavior === "deny") return { path: `question/${request.id}/reject` };
     const answers = asRecord(asRecord(decision.updatedInput)?.answers);
     if (decision.behavior === "allow" && answers) {
-      const picks = ocAnswers(request.questions ?? [], answers);
+      const picks = ocAnswers(request.questions ?? [], answers, asRecord(asRecord(decision.updatedInput)?.typed));
       return picks && { path: `question/${request.id}/reply`, body: { answers: picks } };
     }
     return null; // a bare allow on a question never reaches here (emitDecision releases it) — belt and braces
