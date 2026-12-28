@@ -210,14 +210,22 @@ function labelsOf(question: Record<string, unknown> | undefined): string[] {
     .filter((l): l is string => l !== undefined);
 }
 
-/** One OpenCode question as the card reads it: `multiple` is the engine's `multiSelect`. The phone joins its
+/** Does OpenCode take the user's own words here? Its `custom`, which is on unless it says false. */
+const takesText = (question: Record<string, unknown> | undefined): boolean => question?.custom !== false;
+
+/** One OpenCode question as the card reads it: `multiple` is the engine's `multiSelect`, and `custom` its
+ *  `isOther` (the phone may offer a typed answer). The phone joins its
  *  picks with ", ", so a label with a comma in it cannot be told apart in a joined answer: such a question
  *  stays single-pick on the phone, where one pick is still a true answer. */
 function cardQuestion(raw: unknown): unknown {
   const question = asRecord(raw);
-  return question?.multiple === true && !labelsOf(question).some((label) => label.includes(","))
-    ? { ...question, multiSelect: true }
-    : raw;
+  if (!question) return raw;
+  const multiSelect = question.multiple === true && !labelsOf(question).some((label) => label.includes(","));
+  return {
+    ...question,
+    ...(multiSelect ? { multiSelect } : {}),
+    ...(takesText(question) ? { isOther: true } : {}),
+  };
 }
 
 /** "*" alone → every request of that permission. */
@@ -260,8 +268,9 @@ export function ocResolvedRequestId(event: unknown): string | null {
  *  The whole value is tried as ONE label first, exactly like resolveAnswer: an option label may itself
  *  contain ", ", and splitting it would send OpenCode two labels that never existed.
  *
- *  Null when any pick is not one of that question's own options, or a single-pick question got several:
- *  OpenCode would take any text as the user's words, so nothing but its own labels may pass here. */
+ *  Where the question takes typed words ([takesText]), what is not a label is the user's own answer: the
+ *  whole value on a single pick, and on a multi-pick whatever follows the leading labels, as one answer.
+ *  Otherwise null when any pick is not one of that question's own options, or a single pick got several. */
 export function ocAnswers(questions: unknown[], map: Record<string, unknown>): string[][] | null {
   const answers: string[][] = [];
   for (const raw of questions) {
@@ -269,8 +278,13 @@ export function ocAnswers(questions: unknown[], map: Record<string, unknown>): s
     const text = asString(question?.question);
     const picked = text !== undefined && Object.hasOwn(map, text) ? asString(map[text]) : undefined;
     const labels = labelsOf(question);
-    const picks = picked === undefined ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
-    if (!picks.every((pick) => labels.includes(pick)) || new Set(picks).size !== picks.length) return null;
+    let picks = picked === undefined ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
+    if (takesText(question) && picked && !labels.includes(picked)) {
+      const typedFrom = picks.findIndex((pick) => !labels.includes(pick));
+      if (question?.multiple !== true) picks = [picked];
+      else if (typedFrom >= 0) picks = [...picks.slice(0, typedFrom), picks.slice(typedFrom).join(", ")];
+    } else if (!picks.every((pick) => labels.includes(pick))) return null;
+    if (new Set(picks).size !== picks.length) return null;
     if (picks.length > 1 && question?.multiple !== true) return null;
     answers.push(picks);
   }

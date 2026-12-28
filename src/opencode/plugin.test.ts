@@ -250,6 +250,9 @@ describe("OpenCode 2.x through setup()", () => {
     ...over,
   } });
   const picks = { "Which one?": "A", "Which parts?": "X, Z" };
+  const closed2 = () => form2({
+    fields: [field("q0", "Which one?", ["A", "B"], { custom: false }), field("q1", "Which parts?", ["X", "Y", "Z"], { type: "multiselect", custom: false })],
+  });
   const open2 = [created2, started2, waitFor("send start")];
   const formCalls = (log: string[]) => log.filter((entry) => entry.startsWith("form."));
 
@@ -263,8 +266,8 @@ describe("OpenCode 2.x through setup()", () => {
     const card = JSON.parse(log.find((entry) => entry.startsWith("holdquestions "))!.slice("holdquestions ".length));
     const option = (label: string) => ({ label, description: `about ${label}` });
     expect(card).toEqual([
-      { question: "Which one?", header: "Head", options: ["A", "B"].map(option) },
-      { question: "Which parts?", header: "Head", options: ["X", "Y", "Z"].map(option), multiple: true, multiSelect: true },
+      { question: "Which one?", header: "Head", options: ["A", "B"].map(option), custom: true, isOther: true },
+      { question: "Which parts?", header: "Head", options: ["X", "Y", "Z"].map(option), multiple: true, multiSelect: true, custom: true, isOther: true },
     ]);
     expect(log.filter((entry) => entry.startsWith("hold "))).toHaveLength(1);
     expect(formCalls(log)).toEqual([`form.reply ${S} frm_1 {"q0":"A","q1":["X","Z"]}`]);
@@ -275,6 +278,14 @@ describe("OpenCode 2.x through setup()", () => {
     expect(formCalls(log)).toEqual([`form.cancel ${S} frm_1`]);
   }, 30000);
 
+  test("a typed answer reaches the session where the field takes the user's own words", async () => {
+    const log = await replay({
+      v2: true, hold: true, form: "ok", answer: "answer", answers: { ...picks, "Which one?": "my own words" },
+      steps: [...open2, form2(), waitFor("trace")],
+    });
+    expect(formCalls(log)).toEqual([`form.reply ${S} frm_1 {"q0":"my own words","q1":["X","Z"]}`]);
+  }, 30000);
+
   test("an answer that is not the question's own options never reaches the session, and the row waits again", async () => {
     for (const answers of <Record<string, string>[]>[
       { ...picks, "Which one?": "rm -rf /" }, { ...picks, "Which one?": "A, B" }, { ...picks, "Which parts?": "X, W" },
@@ -282,7 +293,7 @@ describe("OpenCode 2.x through setup()", () => {
     ]) {
       const log = await replay({
         v2: true, hold: true, form: "ok", answer: "answer", answers,
-        steps: [...open2, form2(), waitFor("trace"), waitFor("send update needsAttention")],
+        steps: [...open2, closed2(), waitFor("trace"), waitFor("send update needsAttention")],
       });
       expect([answers, timeouts(log), formCalls(log)]).toEqual([answers, [], []]);
     }

@@ -312,7 +312,8 @@ describe("forms (questions)", () => {
 
   test("an answer is one label per question, or different ones for a multi-pick; anything else is refused", () => {
     const form: OcForm = { sessionID: S, questions: [
-      { key: "q0", multi: false, labels: new Set(["A", "B"]) }, { key: "q1", multi: true, labels: new Set(["X", "Y"]) },
+      { key: "q0", multi: false, labels: new Set(["A", "B"]), custom: false },
+      { key: "q1", multi: true, labels: new Set(["X", "Y"]), custom: false },
     ] };
     expect(ocFormAnswer(form, [["A"], ["X", "Y"]])).toEqual({ q0: "A", q1: ["X", "Y"] });
     expect(ocFormAnswer(form, [["B"], ["Y"]])).toEqual({ q0: "B", q1: ["Y"] });
@@ -320,6 +321,12 @@ describe("forms (questions)", () => {
       [["A"]], [["A"], ["X"], ["X"]], [[], ["X"]], [["A"], []], [["A", "B"], ["X"]], [["A"], ["X", "X"]], [["C"], ["X"]],
       [["a"], ["X"]], [["A"], ["X", "Z"]], ["A", "X"], [[0], ["X"]], [[["A"]], ["X"]], { 0: ["A"], 1: ["X"], length: 2 }, null, "A",
     ]) expect(ocFormAnswer(form, bad)).toBeUndefined();
+  });
+
+  test("a custom field also takes one typed answer", () => {
+    const form: OcForm = { sessionID: S, questions: [{ key: "q0", multi: true, labels: new Set(["X"]), custom: true }] };
+    expect(ocFormAnswer(form, [["X", "my own words"]])).toEqual({ q0: ["X", "my own words"] });
+    for (const bad of [[["one", "two"]], [[""]]]) expect(ocFormAnswer(form, bad)).toBeUndefined();
   });
 
   test("the reply seam answers an open form once, and no other", async () => {

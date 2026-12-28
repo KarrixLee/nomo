@@ -304,7 +304,7 @@ export function ocV1Events(event: unknown): unknown[] {
 }
 
 /** One question of a pending form: what an answer to it may be. */
-interface OcFormQuestion { key: string; multi: boolean; labels: ReadonlySet<string> }
+interface OcFormQuestion { key: string; multi: boolean; labels: ReadonlySet<string>; custom: boolean }
 /** A pending form the phone may answer, kept by its id from `form.created` until it is over. */
 export interface OcForm { sessionID: string; questions: OcFormQuestion[] }
 
@@ -338,7 +338,7 @@ export function ocForm(value: unknown): OcForm | undefined {
       labels.add(label);
     }
     if (labels.size === 0 || labels.size !== field.options.length) return undefined;
-    questions.push({ key: field.key, multi, labels });
+    questions.push({ key: field.key, multi, labels, custom: field.custom === true });
   }
   // The answers are keyed by the question's text, so no two may share one.
   return texts.size === questions.length ? { sessionID, questions } : undefined;
@@ -354,20 +354,22 @@ function ocFormQuestions(fields: unknown[]): unknown[] {
       ...(asString(field?.title) ? { header: field?.title } : {}),
       options: options.map((o) => ({ label: o?.label, description: asString(o?.description) ?? "" })),
       ...(field?.type === "multiselect" ? { multiple: true } : {}),
+      custom: field?.custom === true,
     };
   });
 }
 
 /** `answers` (one array of labels per question, in order) as the form's own answer, or undefined unless every
- *  question has one: exactly one of its labels, or for a multi-pick one or more different ones. The last
- *  check before a session: OpenCode itself takes any text here as the user's own words (`custom`). */
+ *  question has one: exactly one pick, or for a multi-pick one or more different ones. Each is one of its
+ *  labels, except that a `custom` field also takes one typed answer. The last check before a session. */
 export function ocFormAnswer(form: OcForm, answers: unknown): Record<string, string | string[]> | undefined {
   if (!Array.isArray(answers) || answers.length !== form.questions.length) return undefined;
   const out: Record<string, string | string[]> = {};
-  for (const [index, { key, multi, labels }] of form.questions.entries()) {
+  for (const [index, { key, multi, labels, custom }] of form.questions.entries()) {
     const picks: unknown = answers[index];
     if (!Array.isArray(picks) || picks.length === 0 || (!multi && picks.length > 1)) return undefined;
-    if (!picks.every((p): p is string => typeof p === "string" && labels.has(p)) || new Set(picks).size !== picks.length) return undefined;
+    if (!picks.every((p): p is string => typeof p === "string" && p.length > 0) || new Set(picks).size !== picks.length) return undefined;
+    if (picks.filter((p) => !labels.has(p)).length > (custom ? 1 : 0)) return undefined;
     out[key] = multi ? picks : picks[0]!;
   }
   return out;

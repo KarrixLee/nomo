@@ -93,9 +93,17 @@ function ocDecisionRequest(event) {
 function labelsOf(question) {
   return (Array.isArray(question?.options) ? question.options : []).map((o) => asString(asRecord(o)?.label)).filter((l) => l !== undefined);
 }
+var takesText = (question) => question?.custom !== false;
 function cardQuestion(raw) {
   const question = asRecord(raw);
-  return question?.multiple === true && !labelsOf(question).some((label) => label.includes(",")) ? { ...question, multiSelect: true } : raw;
+  if (!question)
+    return raw;
+  const multiSelect = question.multiple === true && !labelsOf(question).some((label) => label.includes(","));
+  return {
+    ...question,
+    ...multiSelect ? { multiSelect } : {},
+    ...takesText(question) ? { isOther: true } : {}
+  };
 }
 var OC_ALL = {
   edit: "edits",
@@ -129,8 +137,16 @@ function ocAnswers(questions, map) {
     const text = asString(question?.question);
     const picked = text !== undefined && Object.hasOwn(map, text) ? asString(map[text]) : undefined;
     const labels = labelsOf(question);
-    const picks = picked === undefined ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
-    if (!picks.every((pick) => labels.includes(pick)) || new Set(picks).size !== picks.length)
+    let picks = picked === undefined ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
+    if (takesText(question) && picked && !labels.includes(picked)) {
+      const typedFrom = picks.findIndex((pick) => !labels.includes(pick));
+      if (question?.multiple !== true)
+        picks = [picked];
+      else if (typedFrom >= 0)
+        picks = [...picks.slice(0, typedFrom), picks.slice(typedFrom).join(", ")];
+    } else if (!picks.every((pick) => labels.includes(pick)))
+      return null;
+    if (new Set(picks).size !== picks.length)
       return null;
     if (picks.length > 1 && question?.multiple !== true)
       return null;
@@ -1325,7 +1341,7 @@ function ocForm(value) {
     }
     if (labels.size === 0 || labels.size !== field.options.length)
       return;
-    questions.push({ key: field.key, multi, labels });
+    questions.push({ key: field.key, multi, labels, custom: field.custom === true });
   }
   return texts.size === questions.length ? { sessionID, questions } : undefined;
 }
@@ -1337,7 +1353,8 @@ function ocFormQuestions(fields) {
       question: field?.description,
       ...asString3(field?.title) ? { header: field?.title } : {},
       options: options.map((o) => ({ label: o?.label, description: asString3(o?.description) ?? "" })),
-      ...field?.type === "multiselect" ? { multiple: true } : {}
+      ...field?.type === "multiselect" ? { multiple: true } : {},
+      custom: field?.custom === true
     };
   });
 }
@@ -1345,11 +1362,13 @@ function ocFormAnswer(form, answers) {
   if (!Array.isArray(answers) || answers.length !== form.questions.length)
     return;
   const out = {};
-  for (const [index, { key, multi, labels }] of form.questions.entries()) {
+  for (const [index, { key, multi, labels, custom }] of form.questions.entries()) {
     const picks = answers[index];
     if (!Array.isArray(picks) || picks.length === 0 || !multi && picks.length > 1)
       return;
-    if (!picks.every((p) => typeof p === "string" && labels.has(p)) || new Set(picks).size !== picks.length)
+    if (!picks.every((p) => typeof p === "string" && p.length > 0) || new Set(picks).size !== picks.length)
+      return;
+    if (picks.filter((p) => !labels.has(p)).length > (custom ? 1 : 0))
       return;
     out[key] = multi ? picks : picks[0];
   }
