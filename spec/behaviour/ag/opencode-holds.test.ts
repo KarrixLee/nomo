@@ -71,7 +71,7 @@ spec("BS-AG-295", "a subagent's lifecycle is silent and its prompt raises attent
   expect(await attention(sb, S)).toEqual(["update needsAttention"]);
 });
 
-spec("BS-AG-317", "a 2.x form is never held: it paints needsAttention, and its reply paints working again", async (sb) => {
+spec("BS-AG-317", "a 2.x form that is not a plain question is never held: it paints needsAttention, and its reply paints working again", async (sb) => {
   const D = join(sb.root, "work", "api");
   const S = "ses_317";
   const [shown, cleared] = [gate(sb, "shown"), gate(sb, "cleared")];
@@ -89,6 +89,37 @@ spec("BS-AG-317", "a 2.x form is never held: it paints needsAttention, and its r
   expect(sb.relay.find("POST /v1/cc/decision")).toEqual([]);
   const frames = (await blobsOf(sb, S)).map((f) => `${f.op} ${f.prio} ${f.status}`);
   expect(frames).toEqual(["start 0 working", "update 1 needsAttention", "update 0 working", "end 0 done"]);
+});
+
+spec("BS-AG-318", "a 2.x question is a card like 1.x's, and the phone's picks become ctx.session.form.reply; an MCP form is never one", { env: FAST, timeoutMs: 60_000 }, async (sb) => {
+  const D = join(sb.root, "work", "api");
+  const S = "ses_318";
+  const options = (...labels: string[]) => labels.map((label) => ({ value: label, label, description: "" }));
+  const form = (id: string, kind: string) => v2ev("form.created", { form: { id, sessionID: S, title: "Questions", metadata: { kind }, fields: [
+    { key: "q0", title: "Database", description: "Which one?", type: "string", options: options("A", "B"), custom: true },
+    { key: "q1", description: "Which parts?", type: "multiselect", options: options("X", "Y", "Z"), custom: true },
+  ] } });
+  const run = sb.opencode({
+    mode: "v2", ctx: { form: true },
+    steps: [
+      v2ev("session.created", { sessionID: S, title: "T" }, D), v2ev("session.execution.started", { sessionID: S }),
+      form("frm_mcp", "mcp"), v2ev("form.cancelled", { id: "frm_mcp", sessionID: S }),
+      form("frm_1", "question"), { waitCall: "form.reply" }, form("frm_2", "question"), { waitCall: "form.cancel" },
+    ],
+  });
+  const post = await sb.phone.answerNextDecision({ decision: "answer", answers: ["A", "X, Z"] }, { count: 1 });
+  await sb.phone.answerNextDecision({ decision: "deny" }, { count: 2 });
+  const { calls } = await run;
+
+  expect(await sb.phone.open(post.blob)).toMatchObject({
+    agent: "opencode", permissionToolName: "question",
+    permissionQuestions: [{ q: "Which one?", h: "Database", o: ["A", "B"] }, { q: "Which parts?", m: true, o: ["X", "Y", "Z"] }],
+  });
+  expect(calls.filter((c) => c.call.startsWith("form.")).map(({ call, input }) => ({ call, input }))).toEqual([
+    { call: "form.reply", input: { sessionID: S, formID: "frm_1", answer: { q0: "A", q1: ["X", "Z"] } } },
+    { call: "form.cancel", input: { sessionID: S, formID: "frm_2" } },
+  ]);
+  expect(sb.relay.find("POST /v1/cc/decision")).toHaveLength(2);
 });
 
 spec("BS-AG-316", "a 2.x permission card carries the project grant and controls, and each phone answer becomes ctx.permission.reply", { env: FAST, timeoutMs: 60_000 }, async (sb) => {

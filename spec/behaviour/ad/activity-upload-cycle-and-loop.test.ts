@@ -77,3 +77,48 @@ spec("BS-AD-47", "reset with no history says there is nothing to send; unpaired 
   for (const line of [SENT, LATER, EMPTY]) expect(unpaired.stdout).not.toContain(line);
   expect(sb.relay.find("POST /v1/cc/full")).toEqual([]);
 });
+
+const activityUploads = (sb: Sandbox) => sb.relay.find("POST /v1/cc/full").filter((r) => (r.json as any)?.what === "activity");
+/** Uploaded an hour ago with exactly these rows: neither the start nor the hourly kick has anything to send. */
+const upToDate = () => state({ lastUpload: Date.now() - 3_600_000, lastHash: rowHash, lastPairing: TEST_PAIRING.pairingId, lastVersion: PLUGIN_VERSION });
+
+spec("BS-NEW-3079", "an idle helper scans once more and sends what changed since the last upload, once, then exits; with nothing new it just exits", { timeoutMs: 40_000 }, async (sb) => {
+  const env = { NOMO_NO_SERVICES: "lan,bridge,presence,usage", NOMO_IDLE_GRACE_MS: "2000", NOMO_POLL_MS: "100" };
+  sb.write("activity-days.json", upToDate());
+  const helper = await sb.helper.start({ env });
+  await sb.waitFor(() => sb.file("activity-cursor.json").exists, { what: "the first activity cycle" });
+  expect(activityUploads(sb)).toEqual([]);
+  // Work after that cycle: only the last one can find it (the next kick is an hour away).
+  const at = new Date();
+  sb.write("~/.claude/projects/p/s.jsonl", JSON.stringify({ type: "user", userType: "external", sessionId: "s", uuid: "u1", timestamp: at.toISOString(), message: { role: "user", content: "hi" } }) + "\n");
+  expect(await helper.done).toMatchObject({ exitCode: 0, stdout: "", stderr: "" });
+
+  expect(activityUploads(sb)).toHaveLength(1);
+  const { days } = await sb.phone.open(activityUploads(sb)[0]!.json.blob);
+  expect(days.find((d: { d: string }) => d.d === at.toISOString().slice(0, 10))).toMatchObject({ a: "claude", s: 1, t: 1 });
+
+  const again = await sb.helper.start({ env });
+  expect(await again.done).toMatchObject({ exitCode: 0, stdout: "", stderr: "" });
+  expect(activityUploads(sb)).toHaveLength(1);
+});
+
+spec("BS-NEW-3080", "a sealed activity-refresh uploads even unchanged rows; a second within a minute is rate-limited and an extra key is refused", async (sb) => {
+  sb.write("activity-days.json", upToDate());
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,bridge,presence,usage", NOMO_POLL_MS: "100" } });
+  await sb.waitFor(() => sb.file("activity-cursor.json").exists, { what: "the first activity cycle" });
+  expect(activityUploads(sb)).toEqual([]);
+  const refresh = (nonce: string, extra: Record<string, unknown> = {}) => sb.phone.seal({ kind: "activity-refresh", ts: Date.now(), nonce, ...extra });
+  sb.relay.queueCommand(await refresh("a1"), "c1");
+  sb.relay.queueCommand(await refresh("a2"), "c2");
+  sb.relay.queueCommand(await refresh("a3", { sessionId: "s1" }), "c3");
+  sb.record("trigger", { pid: await sb.deadPid() }); // its end is the POST whose answer brings the commands
+  await sb.waitFor(() => sb.trace("focus-terminal").length >= 3, { what: "3 command trace lines" });
+  await sb.waitFor(() => activityUploads(sb).length >= 1, { what: "the refreshed upload" });
+
+  expect(sb.trace("focus-terminal").map((t) => [t.id, t.kind, t.result])).toEqual([
+    ["c1", "activity-refresh", "activity-refresh"], ["c2", "activity-refresh", "rate-limited"], ["c3", undefined, "malformed"],
+  ]);
+  expect((await sb.phone.open(activityUploads(sb)[0]!.json.blob)).days.map((d: { d: string }) => d.d)).toEqual([row.d]);
+  await Bun.sleep(500); // the refused one asked for nothing
+  expect(activityUploads(sb)).toHaveLength(1);
+});

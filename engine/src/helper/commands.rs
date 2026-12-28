@@ -93,6 +93,14 @@ pub const USAGE_REFRESH_KIND: &str = "usage-refresh";
 /// At most one usage refresh per this window: each one runs the provider's tool (`agy usage`, about 5 s and
 /// 0.4 s of CPU), so a buggy or compromised phone or worker must not keep it running.
 pub const USAGE_REFRESH_GAP_MS: i64 = 60_000;
+/// The phone's "scan and upload the activity summary now".
+pub const ACTIVITY_REFRESH_KIND: &str = "activity-refresh";
+/// At most one activity refresh per this window: each one scans the agents' history.
+pub const ACTIVITY_REFRESH_GAP_MS: i64 = 60_000;
+/// And this many per [`ACTIVITY_REFRESH_WINDOW_MS`]: the relay takes 12 activity uploads an hour, and the
+/// rest are left to the hourly loop, a stopping helper and `reset`.
+pub const ACTIVITY_REFRESHES_PER_WINDOW_MAX: usize = 8;
+pub const ACTIVITY_REFRESH_WINDOW_MS: i64 = 3_600_000;
 /// The pong POST's budget (fire-and-forget: it never holds up the batch).
 const PONG_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -119,12 +127,37 @@ pub struct CommandState {
     pub pings: PingBudget,
     /// When the last usage refresh was accepted (the [`USAGE_REFRESH_GAP_MS`] budget). BOUND: one value.
     pub usage_refreshed_at: Option<UnixMillis>,
+    pub activity_refreshes: ActivityRefreshBudget,
 }
 
 /// When the last answered pings were, newest last. BOUND: [`PINGS_PER_WINDOW_MAX`] entries.
 #[derive(Debug, Default)]
 pub struct PingBudget {
     answered: VecDeque<UnixMillis>,
+}
+
+/// When the last activity refreshes were accepted, newest last. BOUND:
+/// [`ACTIVITY_REFRESHES_PER_WINDOW_MAX`] entries.
+#[derive(Debug, Default)]
+pub struct ActivityRefreshBudget {
+    accepted: VecDeque<UnixMillis>,
+}
+
+impl ActivityRefreshBudget {
+    /// Room for one more refresh now. As [`PingBudget::has_room`], a clock that stepped back frees it.
+    fn has_room(&mut self, now: UnixMillis) -> bool {
+        self.accepted
+            .retain(|at| at.0 <= now.0 && now.0 - at.0 < ACTIVITY_REFRESH_WINDOW_MS);
+        self.accepted.len() < ACTIVITY_REFRESHES_PER_WINDOW_MAX
+            && self
+                .accepted
+                .back()
+                .is_none_or(|at| now.0 - at.0 >= ACTIVITY_REFRESH_GAP_MS)
+    }
+
+    fn spend(&mut self, now: UnixMillis) {
+        self.accepted.push_back(now);
+    }
 }
 
 impl PingBudget {
@@ -151,6 +184,7 @@ impl CommandState {
             seen_nonces: CommandNonces::in_memory(),
             pings: PingBudget::default(),
             usage_refreshed_at: None,
+            activity_refreshes: ActivityRefreshBudget::default(),
         }
     }
 
@@ -277,9 +311,12 @@ pub enum Opened {
     /// The usage pull-to-refresh: exactly `{"kind":"usage-refresh","ts":<epoch ms>,"nonce":"<1-64 chars>"}`,
     /// the ping's strict shape.
     UsageRefresh(Ping),
+    /// The activity refresh: exactly `{"kind":"activity-refresh","ts":<epoch ms>,"nonce":"<1-64 chars>"}`,
+    /// the ping's strict shape.
+    ActivityRefresh(Ping),
 }
 
-/// The authenticated ping (or usage refresh). `ts` is the phone's send time (epoch ms); nothing else is
+/// The authenticated ping (or usage or activity refresh). `ts` is the phone's send time (epoch ms); nothing else is
 /// accepted.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ping {
@@ -325,6 +362,9 @@ pub fn parse_command_payload(plain: &str) -> Opened {
         Some(USAGE_REFRESH_KIND) => {
             return parse_ping(plain).map_or(Opened::Malformed, Opened::UsageRefresh);
         }
+        Some(ACTIVITY_REFRESH_KIND) => {
+            return parse_ping(plain).map_or(Opened::Malformed, Opened::ActivityRefresh);
+        }
         _ => {}
     }
     let (Some(kind), Some(session_id), Some(ts), Some(nonce)) = (
@@ -345,7 +385,7 @@ pub fn parse_command_payload(plain: &str) -> Opened {
     }))
 }
 
-/// A ping's (or usage refresh's) plaintext, STRICTLY: `kind`, `ts` and `nonce` and no other key (not even
+/// A ping's (or usage or activity refresh's) plaintext, STRICTLY: `kind`, `ts` and `nonce` and no other key (not even
 /// `sessionId`), so it can never carry anything for the helper to act on. A finite `ts`, a 1-64 character
 /// `nonce`.
 fn parse_ping(plain: &str) -> Option<Ping> {
@@ -468,6 +508,8 @@ enum Outcome {
     Pong,
     /// usage-refresh: handed to the usage collector (its read and upload are a `usage-read` line).
     UsageRefresh,
+    /// activity-refresh: handed to the activity loop, which scans and uploads.
+    ActivityRefresh,
 }
 
 impl Outcome {
@@ -495,6 +537,7 @@ impl Outcome {
             Outcome::RateLimited => "rate-limited",
             Outcome::Pong => "pong",
             Outcome::UsageRefresh => "usage-refresh",
+            Outcome::ActivityRefresh => "activity-refresh",
         }
     }
 }
@@ -602,6 +645,7 @@ async fn execute(
         Opened::Malformed => return Line::of(Outcome::Malformed),
         Opened::Ping(ping) => return answer_ping(cx, command, &ping, now, base),
         Opened::UsageRefresh(request) => return refresh_usage(cx, &request, now, base),
+        Opened::ActivityRefresh(request) => return refresh_activity(cx, &request, now, base),
         Opened::Command(payload) => *payload,
     };
     base.insert("sessionId".to_owned(), payload.session_id.as_str().into());
@@ -751,6 +795,35 @@ fn refresh_usage(
     commands.usage_refreshed_at = Some(now);
     if cx.services.usage_refresh() {
         Line::of(Outcome::UsageRefresh)
+    } else {
+        Line::of(Outcome::Unsupported)
+    }
+}
+
+/// The phone's activity refresh, after the tag check: the usage refresh's gates, with a budget of its own
+/// ([`ActivityRefreshBudget`]). Then the activity loop scans now and uploads even unchanged rows. NOTHING
+/// ELSE: no session, no reply; the trace line carries no `sessionId`. `unsupported` when the loop is off.
+fn refresh_activity(
+    cx: &mut Cycle<'_>,
+    request: &Ping,
+    now: UnixMillis,
+    base: &mut JsonObject,
+) -> Line {
+    base.insert("kind".to_owned(), ACTIVITY_REFRESH_KIND.into());
+    if !command_is_fresh(request.ts, now) {
+        return Line::of(Outcome::Stale).with("age", Some(js_number(js_f64(now.0) - request.ts)));
+    }
+    let commands = &mut cx.state.commands;
+    // Before the nonce is remembered: a refused flood never fills the shared set.
+    if !commands.activity_refreshes.has_room(now) {
+        return Line::of(Outcome::RateLimited);
+    }
+    if let Some(refused) = remember_nonce(commands, &request.nonce, request.ts, now) {
+        return refused;
+    }
+    commands.activity_refreshes.spend(now);
+    if cx.services.activity_refresh() {
+        Line::of(Outcome::ActivityRefresh)
     } else {
         Line::of(Outcome::Unsupported)
     }
@@ -1703,6 +1776,79 @@ mod tests {
         state.commands.usage_refreshed_at = Some(UnixMillis(now + 3_600_000));
         let back = rig.drain_lines(&mut state, vec![("c5", rig.seal(&refresh(now, "u4")))]);
         assert_eq!(results(&back), [("c5".into(), "unsupported".into())]);
+    }
+
+    /// `activity-refresh` has the usage refresh's strict shape and gates, and at most 8 an hour (the relay
+    /// takes 12 activity uploads an hour). This rig runs no activity loop: an accepted one is `unsupported`.
+    #[test]
+    fn an_activity_refresh_is_strict_fresh_and_within_its_budget() {
+        let refresh = |ts: i64, nonce: &str| serde_json::json!({"kind": "activity-refresh", "ts": ts, "nonce": nonce});
+        assert_eq!(
+            parse_command_payload(r#"{"kind":"activity-refresh","ts":5,"nonce":"n"}"#),
+            Opened::ActivityRefresh(Ping {
+                ts: 5.0,
+                nonce: "n".to_owned()
+            })
+        );
+        assert_eq!(
+            parse_command_payload(
+                r#"{"kind":"activity-refresh","ts":5,"nonce":"n","sessionId":"s"}"#
+            ),
+            Opened::Malformed
+        );
+        let rig = Rig::new("activity-refresh");
+        let now = rig.env.now().0;
+        let mut state = HelperState::new();
+        let accepted = rig.seal(&refresh(now, "a1"));
+        let lines = rig.drain_lines(
+            &mut state,
+            vec![
+                ("c1", rig.seal(&refresh(now - 121_000, "a0"))),
+                ("c2", accepted.clone()),
+                ("c3", rig.seal(&refresh(now, "a2"))),
+            ],
+        );
+        assert_eq!(
+            results(&lines),
+            [
+                ("c1".into(), "stale".into()),
+                ("c2".into(), "unsupported".into()),
+                ("c3".into(), "rate-limited".into()),
+            ]
+        );
+        assert_eq!(lines[1]["kind"], ACTIVITY_REFRESH_KIND);
+        assert!(lines[1].get("sessionId").is_none());
+        assert_eq!(
+            state.commands.seen_nonces.len(),
+            1,
+            "the refused one costs no nonce"
+        );
+        assert!(
+            state.commands.usage_refreshed_at.is_none(),
+            "a usage refresh has its own budget"
+        );
+        // The same sealed command again, once the minute is over: a replay.
+        state.commands.activity_refreshes = ActivityRefreshBudget::default();
+        let again = rig.drain_lines(&mut state, vec![("c4", accepted)]);
+        assert_eq!(results(&again), [("c4".into(), "replay".into())]);
+
+        let mut budget = ActivityRefreshBudget::default();
+        let mut at = 1_000_000;
+        for _ in 0..ACTIVITY_REFRESHES_PER_WINDOW_MAX {
+            assert!(budget.has_room(UnixMillis(at)));
+            budget.spend(UnixMillis(at));
+            assert!(!budget.has_room(UnixMillis(at + ACTIVITY_REFRESH_GAP_MS - 1)));
+            at += ACTIVITY_REFRESH_GAP_MS;
+        }
+        assert!(!budget.has_room(UnixMillis(at)), "the hour's share is used");
+        assert!(
+            budget.has_room(UnixMillis(1_000_000 + ACTIVITY_REFRESH_WINDOW_MS)),
+            "the oldest left the window"
+        );
+        assert!(
+            budget.has_room(UnixMillis(500)),
+            "the clock stepped back past every entry"
+        );
     }
 
     /// WDA-59: an empty buffer costs nothing: the drain returns 0 at once, writes no trace line and touches

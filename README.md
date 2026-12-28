@@ -67,6 +67,8 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   The connection test's `ping` command does nothing but acknowledge: it names no session, and the
   watchdog only answers it with a sealed receipt (at most 10 a minute). The usage `usage-refresh`
   command (2.5.8) names no session either: it only asks for one fresh usage reading, at most once a minute.
+  `activity-refresh` is the same for the daily activity summary: one scan and one upload, at most
+  once a minute and 8 an hour.
 - **Usage limits come from the tool itself, sealed.** Since 2.5.8 the watchdog (never a hook) runs
   Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and seals the
   result for your phone like the activity summary. agy reads its own sign-in inside its own process: Nomo
@@ -278,7 +280,8 @@ and per event the
 session id, the op (`start` / `update` / `done` / `end`), a priority, timestamps, and — for a Codex
 `request_user_input` question only — `attentionKind: "userInput"`. **Sealed**: everything else —
 title, machine name, folder, status, model, tool name, command, file path, plan text, questions,
-answers, and which agent produced the event. The diff on an edit approval (patch or edit content,
+answers, and which agent produced the event. The title is the agent's own name for the session or your first
+prompt; in Claude Code, a name you give it with `/rename` replaces both and is sent, sealed, the same way. The diff on an edit approval (patch or edit content,
 line counts) is sealed the same way as a command, in the card and in a full-text pull. For an
 overwrite (a whole-file write onto an existing file) the plugin reads that file from disk — a regular
 UTF-8 text file up to 2 MiB, never a device, FIFO or directory — so the diff also carries the current
@@ -296,7 +299,10 @@ card's text for another's. A free pairing uploads none of it.
 history read-only — Claude Code transcripts (`~/.claude/projects`, and Claude Desktop's agent-mode
 `.claude/projects` folders, found without following links and at most three folders deep), Codex rollouts and its
 `state_5.sqlite` / `thread_history_1.sqlite`, OpenCode's `opencode.db` — and builds one row per day per
-agent: session count, prompt count, which 5-minute slots had activity, and token totals per model. The
+agent: session count, prompt count, which 5-minute slots had activity, and token totals per model.
+The last 40 days also carry those token totals per 15 minutes, so the summary says how many
+tokens each agent and model used in each quarter hour; like the rest it is numbers only and sealed end to
+end, so only your phone can read it. The
 folders under those roots are listed without following a link (a link inside is skipped, never walked
 into), a compressed `.jsonl.zst` rollout is decoded as it is read and at most 256 MB of it (a larger one
 counts nothing), and the scan runs off the watchdog's main loop, so it never holds up approvals. It
@@ -304,7 +310,10 @@ counts nothing), and the scan runs off the watchdog's main loop, so it never hol
 `~/.config/cc-status/activity-days.json` (at most 400 days) and, at most every 6 hours and only when
 changed, sealed and uploaded to `/v1/cc/full` (`what: "activity"`); right after pairing a new phone the
 existing rows go up once within about a minute, and after a plugin update new rows go up at the next
-scan instead of waiting the 6 hours. To send it right away, run `nomo reset` (or reset inside your
+scan instead of waiting the 6 hours. The watchdog also sends changed rows once before it stops
+for being idle, the relay's answer to an upload may ask for the next one sooner (every 1 to 6 hours, then
+also when nothing changed), and your phone can ask for one with its sealed `activity-refresh`. To send it
+right away, run `nomo reset` (or reset inside your
 agent: `/nomo-cc:reset`, `$nomo-reset`, `/nomo-reset`): it scans and uploads once, then says whether it
 was sent. The relay cannot read them and deletes them after
 **35 days**. The summary carries a random per-computer id (`mid`) so the phone does not count a
@@ -549,7 +558,9 @@ real installs never set it, and anything that can set your agent's environment c
   with the session. It never widens the suggestion: the whole-tool rule (e.g. plain `Read`) is used only
   when nothing was suggested; if everything suggested was dropped, the tap is a one-time allow.
 - Inside Devin (which also runs `~/.claude` hooks), Nomo's Claude Code hooks stand down, so a Devin
-  session is never a Claude Code row and never answered by them.
+  session is never a Claude Code row and never answered by them. The same inside Grok's CLI, which loads
+  Claude Code plugins: they stand down when `GROK_SESSION_ID` is set and the event has Grok's own
+  `sessionId` field. A `claude` you start from inside Devin or Grok is reported as usual.
 
 ### Codex hooks
 
@@ -579,8 +590,21 @@ real installs never set it, and anything that can set your agent's environment c
   OpenCode label says "until OpenCode restarts", keeps hiding Always. A note rides on the reject as
   OpenCode's `message`: the model reads it and keeps working (a plain Deny ends the step). A Deny
   rejects that request and every other one OpenCode raised in the same step (the same assistant
-  message). Questions are 2.x forms, which plugins have no way to answer: the phone shows the session
-  as waiting and you answer on the computer.
+  message).
+- **OpenCode 2.x questions.** From OpenCode 2.4.5 the phone can answer the question tool, through
+  OpenCode's in-process `ctx.session.form.reply` (a Deny is `form.cancel`, which ends the step). This puts
+  your phone's answer into the session, so the plugin checks it again after the usual seal and request
+  checks: the question must still be open and be one it sent to your phone itself; it is answered once;
+  every question needs an answer; and each pick must be, word for word, one of that question's own options
+  (one, or several different ones where the question allows it). Where the question also takes your own
+  words (OpenCode's `custom`), one answer you typed on your phone is passed on as you wrote it (spaces at the ends cut), on 1.x too:
+  it reaches the agent like text typed on the computer. Elsewhere text that is not an option is never passed
+  on. A refused, late or expired answer changes
+  nothing: the question stays open on the computer. If you answer there first, the card goes away and a
+  phone answer still on its way is dropped. Forms from MCP servers or other plugins, a question with
+  anything the card cannot show (a condition, a limit, a link, two equal options), and every question
+  before 2.4.5 are never sent: the phone shows the session as waiting and you answer on the computer. No
+  answer, question or option is written to a log.
 - **OpenCode 2.x remote control — Reply and Interrupt.** These are new powers for your phone: **Reply**
   types a message into a session (as if you typed it in OpenCode), and **Interrupt** stops its running
   turn. Both arrive only as commands sealed by your paired phone and pass the watchdog's usual gates
@@ -681,8 +705,9 @@ real installs never set it, and anything that can set your agent's environment c
   Nomo never signals the `agy` process.
 - **The approval hook can only defer, approve what you approved, or deny what you denied or
   interrupted.** One `PreToolUse` entry, matched only to `run_command`, `write_file`, `write_to_file`,
-  `edit_file`, `replace_file_content`, `multi_replace_file_content`. Antigravity treats a failing
-  `PreToolUse` hook as a block, so `antigravity-approve.sh` passes through only Nomo's three replies
+  `edit_file`, `replace_file_content`, `multi_replace_file_content`. Antigravity up to 1.5.24 treats a
+  failing `PreToolUse` hook as a block (later versions carry on with their own checks), so
+  `antigravity-approve.sh` passes through only Nomo's three replies
   (`allow`, `auto_approve`, `deny` with a reason) and answers `{"decision":"allow"}` — "no opinion":
   Antigravity's own settings and prompt — for anything else (crash, no engine for this system, malformed output,
   missing script, or a hold outliving its internal kill guard, which fires before the 24 h timeout). A
@@ -690,6 +715,17 @@ real installs never set it, and anything that can set your agent's environment c
   for an Allow sealed by your paired phone for that exact request id. Nomo never sends
   `permissionOverrides`, `overwrite` or a changed tool input. An interrupt flag makes it answer `deny`
   ("Stopped from phone").
+- **In Auto mode Antigravity decides, not your phone.** When `~/.gemini/antigravity-cli/settings.json`
+  says `"agentMode": "auto"`, the hook sends no card and answers "no opinion": `agy` runs what its Auto
+  mode allows and asks **on the computer** about the rest, so nothing it would ask is approved by Nomo,
+  and nothing waits for the phone. A pending Stop from the phone still answers `deny`, and a write into
+  Nomo's own checkout or state folder, also through a link or in another letter case, still asks your phone. Anything unclear keeps the card: no saved
+  mode, an unreadable file, any other value, a `toolPermission` other than `request-review`,
+  `always-proceed` or `proceed-in-sandbox`, a conversation not known to be
+  the CLI's, the desktop app. The hook is not told the mode a session really runs in, so Nomo **cannot
+  see** a mode switched with Shift+Tab or given with `--mode`: with Auto saved, a session you switch to a
+  stricter mode, or one where `agy` can't offer Auto, asks on the computer only; without it saved, one you switch to Auto (or that starts in
+  Auto, `agy`'s default since 1.5.7) still sends cards.
 - **Your `permissions` rules come first** (`settings.json` in that conversation's Antigravity data dir;
   both CLI and desktop dirs when unclear; read-only), in Antigravity's order Deny > Ask > Allow. Deny
   and ask rules are read **loosely**: a command rule matches when its command appears anywhere as
@@ -1088,7 +1124,14 @@ State lives under `~/.config/cc-status/`. `NOMO_WORKER_URL` at pair time points 
 
 Hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`,
 `PermissionRequest`, `Stop`, `SessionEnd`, `StopFailure`, `PostToolUseFailure`, `PreCompact`,
-`PostCompact`, `Elicitation`, `ElicitationResult` — wired by the plugin. Claude Code auto-updates
+`PostCompact`, `Elicitation`, `ElicitationResult`, and on Claude Code **≥ 2.1.335** `Interrupt` — wired by
+the plugin. `Interrupt` tells the phone about an Esc at once and shows the turn as Interrupted; without it
+(older versions) the watchdog finds the Esc in the transcript a little later and shows the same. It sits in its
+own file, `plugin/hooks/interrupt-hooks.json`, because older versions reject a whole hooks file over one
+event name they do not know. `StopFailure` shows the turn as Failed; its error code adds "Limit reached" or
+"Sign in again", our own words, sealed like the rest: the agent's error text is never read into a frame.
+When Claude Code's own wait for a limit is over, its `Notification` shows the row working again, or asks for
+Enter on the computer. Claude Code auto-updates
 third-party marketplaces only when their `autoUpdate` flag is on (off by default), so
 `claude plugin update nomo-cc@nomo` is what moves an install.
 
@@ -1096,9 +1139,14 @@ third-party marketplaces only when their `autoUpdate` flag is on (off by default
 
 Codex **≥ 0.142** native plugin `nomo`, sharing `plugin/` with the Claude manifest. Hooks:
 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`,
-`SessionEnd`, `PreCompact`, `PostCompact`, `Interrupt`. Its blob is tagged `agent: "codex"` inside the
-seal. `request_user_input` questions need the Codex task and the Nomo watchdog to share one app-server
-process. Codex has no plugin update verb: with a `local` marketplace (`source_type` in
+`SessionEnd`, `PreCompact`, `PostCompact`, `Interrupt` (an Esc shows as Interrupted; the watchdog finds
+one no hook told about in the session file). A request that fails fires no hook, so the watchdog
+reads the end of the session file and closes the row as Failed, with "Limit reached" (and the reset time when
+the file has one) or "Sign in again"; it reads the error's code, never its text. In a turn Codex reviews
+by itself ("Approve for me") every frame says so (`approvals: "auto"`), from the turn's first tool call on:
+most prompts then never reach the phone, but questions and MCP tools still do. Its blob is tagged
+`agent: "codex"` inside the seal. `request_user_input` questions need the Codex task and the Nomo watchdog
+to share one app-server process. Codex has no plugin update verb: with a `local` marketplace (`source_type` in
 `~/.codex/config.toml`, the common case) Codex reads the plugin live from the path; with `git`,
 `codex plugin marketplace upgrade <marketplace>` refreshes the snapshot.
 
@@ -1141,7 +1189,8 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   way, and a running turn is left alone. A background subagent can still be running after the parent's
   turn shows done; the done frame counts them (`bgAgents`). Other 2.x states ride sealed too: a retry's
   next attempt time and whether it is rate limiting (`retryAt`, `retryReason`), compaction (`phase`), and
-  a failed or interrupted turn (`outcome`); see
+  a failed or interrupted turn (`outcome`, and for a used-up limit or a refused sign-in `stopCode` with the
+  time the limit resets, `resetAt`); see
   [docs/opencode-2x-remote-contract.md](docs/opencode-2x-remote-contract.md). 2.x only produces todos when its `todo` flag is on (`OPENCODE_FLAGS=todo` or
   `experimental.todo: true`).
 

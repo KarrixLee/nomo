@@ -307,9 +307,20 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2 # the PR's merge ref and its parents: the head commit's message decides [spec-gate]
-      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+      - if: matrix.os != 'macos-15-intel'
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
         with:
           bun-version: 1.4.4
+      # Intel Mac: the same Bun from its GitHub release, not bun.sh's download server, checked against the
+      # sum Bun publishes with that release (SHASUMS256.txt). A version bump changes the version and the sum.
+      - if: matrix.os == 'macos-15-intel'
+        name: Bun from its GitHub release (Intel Mac)
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-darwin-x64.zip
+          echo "50a3491f73abc2fe81673171a85762d3bc2cc1680ccecadd983de99adf77977e  $RUNNER_TEMP/bun.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/bun.zip" -d "$RUNNER_TEMP"
+          ln -s bun "$RUNNER_TEMP/bun-darwin-x64/bunx"
+          echo "$RUNNER_TEMP/bun-darwin-x64" >> "$GITHUB_PATH"
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

@@ -403,7 +403,7 @@ impl ComputedState {
 
 /// `pickCarriedKeys`: the append-last keys an Antigravity/OpenCode record blob carries onto a Mac-authored
 /// state of `status` (`controls`, `replies` always; `phase`/`retryAt`/`retryReason` while both say working;
-/// `outcome`/`outcomeReason`/`bgAgents` while both say done). Without them a LAN phone painted a failed or
+/// `outcome`/`outcomeReason`/`stopCode`/`resetAt`/`bgAgents` while both say done). Without them a LAN phone painted a failed or
 /// interrupted turn as a plain Done, flipping against the worker's frame.
 fn pick_carried_keys(
     carried: &JsonObject,
@@ -421,6 +421,8 @@ fn pick_carried_keys(
         ("retryReason", working),
         ("outcome", done),
         ("outcomeReason", done),
+        ("stopCode", done),
+        ("resetAt", done),
         ("bgAgents", done),
         ("replies", true),
     ] {

@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use super::scan::Scan;
 use super::sqlite::{ScanDb, SqlValue};
 use super::state::{Hash9, h12};
-use super::{Agent, Event, Kind, Tokens};
+use super::{Agent, Event, Kind, Timing, Tokens};
 use crate::agents::title::parse_iso_ms;
 
 const SQL: &str = "select n.row_id, n.session_id, n.created_at, s.model as sm,
@@ -102,6 +102,7 @@ pub fn row_event<'r, S: std::hash::BuildHasher>(
         }
         return Some(Event {
             ts: created_at.to_number() * 1000.0,
+            timing: Timing::Own,
             agent: Agent::Devin,
             session_id,
             kind: Kind::Turn,
@@ -136,6 +137,7 @@ pub fn row_event<'r, S: std::hash::BuildHasher>(
         .or_else(|| sm.as_str().filter(|m| !m.is_empty() && *m != "adaptive"));
     Some(Event {
         ts,
+        timing: Timing::Own,
         agent: Agent::Devin,
         session_id,
         kind: Kind::Assistant,

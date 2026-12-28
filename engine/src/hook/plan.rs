@@ -13,6 +13,7 @@ use crate::base::clock::{UnixMillis, UnixSeconds};
 use crate::base::json::{JsonError, JsonObject, LenientStr, from_json_text, from_object_text};
 use crate::session::SessionId;
 use crate::session::folder::{FolderIdentity, FolderPin, folder_identity, session_branch};
+use crate::session::record::{Failure, Outcome};
 use crate::wire::blob::{
     BlobFields, BlobPlaintext, DaemonDisposition, DaemonQuery, DebugActor, DebugMarker,
     PlanPickerDebug, Status, build_blob, format_plan_picker_debug,
@@ -59,6 +60,45 @@ fn is_attention_notification(kind: &str) -> bool {
         kind,
         "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input"
     )
+}
+
+/// Claude Code's own wait for a usage limit is over (its `Notification` types; `_disabled` needs nobody).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitReset {
+    /// It went on by itself.
+    Resumed,
+    /// It waits for the person to press Enter.
+    AwaitsEnter,
+}
+
+/// What the phone shows for [`LimitReset::AwaitsEnter`]. The app translates this exact sentence.
+pub const PRESS_ENTER_DETAIL: &str = "Limit reset, press Enter on your computer";
+
+/// Is this event a [`LimitReset`]?
+pub fn limit_reset(input: &HookInput<'_>) -> Option<LimitReset> {
+    if input.event() != "Notification" {
+        return None;
+    }
+    match input.notification_type.get()? {
+        "quota_auto_resume_fired" => Some(LimitReset::Resumed),
+        "quota_auto_resume_stale" => Some(LimitReset::AwaitsEnter),
+        _ => None,
+    }
+}
+
+/// How a Claude Code or Codex event says its turn ended. The `error` of a `StopFailure` (Claude Code only) is
+/// a closed code; its text (`error_details`, the last message) is not read.
+pub fn turn_outcome(input: &HookInput<'_>) -> Option<Outcome> {
+    match input.event() {
+        // Its own word that the user cut the turn off (Esc). `Stop` never says so.
+        "Interrupt" => Some(Outcome::Interrupted),
+        "StopFailure" => Some(Outcome::Failed(match input.error.get() {
+            Some("rate_limit") => Failure::Limit { reset_at: None },
+            Some("authentication_failed") => Failure::SignIn,
+            _ => Failure::Other,
+        })),
+        _ => None,
+    }
 }
 
 /// A Notification for a real permission prompt (not the idle "waiting for your input" nudge).
@@ -128,13 +168,17 @@ pub fn plan_op(input: &HookInput<'_>, sent_done: bool) -> Option<OpPlan> {
         "UserPromptSubmit" | "PostToolUse" | "ElicitationResult" => Some(WORKING),
         // A failed tool fires no PostToolUse; an abort is the turn ending, so it sends nothing.
         "PostToolUseFailure" => (!input.is_interrupt.0).then_some(WORKING),
-        "Notification" => {
-            let attention = input
-                .notification_type
-                .get()
-                .is_some_and(is_attention_notification);
-            (is_permission_notification(input) || attention).then_some(ATTENTION)
-        }
+        "Notification" => match limit_reset(input) {
+            Some(LimitReset::Resumed) => Some(WORKING),
+            Some(LimitReset::AwaitsEnter) => Some(ATTENTION),
+            None => {
+                let attention = input
+                    .notification_type
+                    .get()
+                    .is_some_and(is_attention_notification);
+                (is_permission_notification(input) || attention).then_some(ATTENTION)
+            }
+        },
         "PermissionRequest" | "Elicitation" => Some(ATTENTION),
         // An AUTO compaction is mid-turn; a MANUAL one runs at the idle prompt and must say nothing, and so
         // must an auto compaction over a done (Claude Code compacts idle sessions ~an hour after Stop).
@@ -229,11 +273,11 @@ pub fn compose_frame(e: &HookEvent<'_>) -> Result<Option<HookFrame>, JsonError> 
     let folder = folder_identity(input.cwd.get(), e.pin);
     // The branch is LIVE: re-read from the pinned paths on every event.
     let branch = session_branch(folder.cwd.as_deref(), folder.git_dir.as_deref());
-    // A Stop that stays working waits on a background subagent: the Task tool's label.
+    // A Stop that stays working waits on a background subagent: the sub-agent tool's label.
     let detail = match e.detail_override {
         Some(d) => Some(d.to_owned()),
         None if hook_name == "Stop" && has_running_background_agent(input) => {
-            claude::tool_detail("Task").map(str::to_owned)
+            claude::tool_detail("Agent").map(str::to_owned)
         }
         None => detail_for_hook(hook_name, input.tool_name.get(), input.tool_input),
     };
@@ -338,6 +382,55 @@ mod tests {
                 str_at(&r, "/name")
             );
         }
+    }
+
+    #[test]
+    fn claude_says_why_a_turn_ended_and_when_a_limit_is_over() {
+        let parse = |text: &str| -> (Option<Outcome>, Option<LimitReset>, Option<OpPlan>) {
+            let mut scratch = None;
+            let input = HookInput::parse(text, &mut scratch).unwrap();
+            (
+                turn_outcome(&input),
+                limit_reset(&input),
+                plan_op(&input, true),
+            )
+        };
+        let failed = |error: &str| {
+            parse(&format!(
+                r#"{{"hook_event_name":"StopFailure","error":{error},"error_details":"quotes the prompt"}}"#
+            ))
+        };
+        for (error, failure) in [
+            (r#""rate_limit""#, Failure::Limit { reset_at: None }),
+            (r#""authentication_failed""#, Failure::SignIn),
+            (r#""billing_error""#, Failure::Other),
+            (r#""server_error""#, Failure::Other),
+            (r#"{"type":"rate_limit"}"#, Failure::Other),
+        ] {
+            assert_eq!(
+                failed(error),
+                (Some(Outcome::Failed(failure)), None, Some(DONE)),
+                "{error}"
+            );
+        }
+        assert_eq!(
+            parse(r#"{"hook_event_name":"Stop","error":"rate_limit"}"#).0,
+            None
+        );
+        let note = |kind: &str| {
+            parse(&format!(
+                r#"{{"hook_event_name":"Notification","notification_type":"quota_auto_resume_{kind}","message":"allow"}}"#
+            ))
+        };
+        assert_eq!(
+            note("fired"),
+            (None, Some(LimitReset::Resumed), Some(WORKING))
+        );
+        assert_eq!(
+            note("stale"),
+            (None, Some(LimitReset::AwaitsEnter), Some(ATTENTION))
+        );
+        assert_eq!(note("disabled"), (None, None, None));
     }
 
     /// spec/vectors/envelope.json: TypeScript `buildEnvelope` → the envelope text (blob replaced by

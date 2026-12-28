@@ -4,6 +4,7 @@
 //! A rollout is `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<started>-<uuid>.jsonl`. Every scanner here is a
 //! bounded read plus a substring pre-filter before any parse; a byte-sliced or malformed line is skipped.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -30,6 +31,16 @@ const INDEX_SCAN_BYTES: usize = 128 * 1024;
 const MODEL_TAIL_BYTES: usize = 64 * 1024;
 /// `config.toml` is a few KB; a giant one is not read on the hook path (plan 5.6 D27).
 pub const CONFIG_TOML_READ_LIMIT: usize = 4 * 1024 * 1024;
+
+/// The turn ids Codex gives a chat it imported from another agent (`external-import-turn-<n>`,
+/// `external-agent-migration/src/sessions/export.rs`).
+pub const IMPORT_TURN_PREFIX: &str = "external-import-turn-";
+
+/// Is this a turn of an imported chat, which nobody ran in Codex? Judged per turn, never per file: a person
+/// can go on with an imported chat, and those turns have ids of their own.
+pub fn is_import_turn(turn_id: &str) -> bool {
+    turn_id.starts_with(IMPORT_TURN_PREFIX)
+}
 
 /// `$CODEX_HOME/sessions` as Node's `join` builds it.
 fn sessions_root(codex_home: &str) -> String {
@@ -219,6 +230,97 @@ pub fn rollout_for_pid(pid: Pid, codex_home: &str) -> Option<PathBuf> {
     })
 }
 
+// ---- the user's message ----------------------------------------------------------------------------
+
+/// An `event_msg` payload, read for the user's own message. A rollout holds that message in one of two
+/// forms: `user_message` with its text, or (the paginated form, the only one in 0.178's and 0.179's files)
+/// `item_completed` with a `UserMessage` item, whose text is a list of parts.
+#[derive(Deserialize)]
+pub(super) struct EventPayload<'a> {
+    #[serde(rename = "type", borrow, default)]
+    pub(super) kind: LenientStr<'a>,
+    #[serde(borrow, default)]
+    turn_id: LenientStr<'a>,
+    #[serde(borrow, default)]
+    message: LenientStr<'a>,
+    #[serde(borrow, default)]
+    item: Option<&'a RawValue>,
+}
+
+/// The `item` of an `item_completed` event.
+#[derive(Deserialize)]
+struct EventItem<'a> {
+    #[serde(rename = "type", borrow, default)]
+    kind: LenientStr<'a>,
+    #[serde(borrow, default)]
+    content: Option<&'a RawValue>,
+}
+
+/// The item type of the user's own message.
+pub const USER_ITEM: &str = "UserMessage";
+
+/// May this rollout line hold the user's message? A cheap filter before any parse.
+pub(super) fn may_hold_user_message(line: &str) -> bool {
+    line.contains("\"user_message\"") || line.contains("\"UserMessage\"")
+}
+
+impl EventPayload<'_> {
+    /// Is this the user's message, in either form?
+    pub(super) fn is_user_message(&self) -> bool {
+        match self.kind.get() {
+            Some("user_message") => true,
+            Some("item_completed") => self.item.is_some_and(|item| {
+                let mut scratch = None;
+                from_object_text::<EventItem<'_>>(item.get(), &mut scratch)
+                    .is_some_and(|i| i.kind.get() == Some(USER_ITEM))
+            }),
+            _ => false,
+        }
+    }
+
+    /// Does it belong to a turn of an imported chat ([`is_import_turn`])?
+    pub(super) fn is_imported(&self) -> bool {
+        self.turn_id.get().is_some_and(is_import_turn)
+    }
+
+    /// The text of the user's message: an item's text parts joined, as Codex joins them (images have none).
+    /// `None` for any other event.
+    fn user_text(&self) -> Option<Cow<'_, str>> {
+        #[derive(Deserialize)]
+        struct Part<'a> {
+            #[serde(rename = "type", borrow, default)]
+            kind: LenientStr<'a>,
+            #[serde(borrow, default)]
+            text: LenientStr<'a>,
+        }
+        match self.kind.get()? {
+            "user_message" => self.message.get().map(Cow::Borrowed),
+            "item_completed" => {
+                let mut scratch = None;
+                let item = from_object_text::<EventItem<'_>>(self.item?.get(), &mut scratch)?;
+                if item.kind.get() != Some(USER_ITEM) {
+                    return None;
+                }
+                let mut list_scratch = None;
+                let parts: Vec<&RawValue> = from_json_text(item.content?.get(), &mut list_scratch)?;
+                let mut text = String::new();
+                for raw_part in parts {
+                    let mut part_scratch = None;
+                    if let Some(part) =
+                        from_object_text::<Part<'_>>(raw_part.get(), &mut part_scratch)
+                        && part.kind.get() == Some("text")
+                        && let Some(t) = part.text.get()
+                    {
+                        text.push_str(t);
+                    }
+                }
+                Some(Cow::Owned(text))
+            }
+            _ => None,
+        }
+    }
+}
+
 // ---- titles ----------------------------------------------------------------------------------------
 
 /// `codexThreadName`: the `thread_name` Codex writes to `session_index.jsonl` for this id (the label
@@ -267,7 +369,7 @@ pub fn is_skill_invocation(text: &str) -> bool {
     text.starts_with("[$") || text.starts_with("[@")
 }
 
-/// `codexSessionTitle`: the first usable `event_msg`/`user_message` of a rollout prefix, skipping empty,
+/// `codexSessionTitle`: the first usable user message (either form) of a rollout prefix, skipping empty,
 /// `<…>` command artifacts and `[$…`/`[@…` skill invocations, cleaned like a first prompt.
 pub fn session_title(transcript: &str) -> Option<String> {
     #[derive(Deserialize)]
@@ -277,15 +379,8 @@ pub fn session_title(transcript: &str) -> Option<String> {
         #[serde(borrow, default)]
         payload: Option<&'a RawValue>,
     }
-    #[derive(Deserialize)]
-    struct Payload<'a> {
-        #[serde(rename = "type", borrow, default)]
-        kind: LenientStr<'a>,
-        #[serde(borrow, default)]
-        message: LenientStr<'a>,
-    }
     for line in transcript.split('\n') {
-        if js_trim(line).is_empty() || !line.contains("\"user_message\"") {
+        if js_trim(line).is_empty() || !may_hold_user_message(line) {
             continue;
         }
         let mut scratch = None;
@@ -298,17 +393,14 @@ pub fn session_title(transcript: &str) -> Option<String> {
         let mut payload_scratch = None;
         let Some(payload) = row
             .payload
-            .and_then(|p| from_object_text::<Payload<'_>>(p.get(), &mut payload_scratch))
+            .and_then(|p| from_object_text::<EventPayload<'_>>(p.get(), &mut payload_scratch))
         else {
             continue;
         };
-        if payload.kind.get() != Some("user_message") {
-            continue;
-        }
-        let Some(message) = payload.message.get() else {
+        let Some(message) = payload.user_text() else {
             continue;
         };
-        let collapsed = collapse_js_whitespace(message);
+        let collapsed = collapse_js_whitespace(&message);
         let cleaned = js_trim(&collapsed);
         if cleaned.is_empty() || cleaned.starts_with('<') || is_skill_invocation(cleaned) {
             continue;
@@ -480,6 +572,29 @@ mod tests {
             rollout_meta_originator(&rollout).as_deref(),
             Some("codex-tui")
         );
+    }
+
+    #[test]
+    fn the_title_comes_from_a_user_message_item_too() {
+        let item = |ty: &str, content: &str| {
+            format!(
+                r#"{{"type":"event_msg","payload":{{"type":"item_completed","turn_id":"t","item":{{"type":"{ty}","id":"i","client_id":"c","content":{content}}}}}}}"#
+            )
+        };
+        let rollout = [
+            item("AgentMessage", r#"[{"type":"text","text":"Not the user"}]"#),
+            item("UserMessage", r#"[{"type":"local_image","path":"/p.png"}]"#),
+            item("UserMessage", r#"[{"type":"text","text":"<ctx>"}]"#),
+            item(
+                "UserMessage",
+                r#"[{"type":"text","text":"Fix ","text_elements":[]},{"type":"local_image","path":"/p.png"},{"type":"text","text":"**this**"}]"#,
+            ),
+            item("UserMessage", r#"[{"type":"text","text":"Later"}]"#),
+        ]
+        .join("\n");
+        assert_eq!(session_title(&rollout).as_deref(), Some("Fix this"));
+        let broken = [item("UserMessage", "5"), item("UserMessage", "[5]")].join("\n");
+        assert_eq!(session_title(&broken), None);
     }
 
     #[test]

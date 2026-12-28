@@ -103,7 +103,15 @@ describe("ocDecisionRequest", () => {
     // options and no Dismiss warning.
     expect(QUESTION.toolName).toBe("question");
     // The shape is field-for-field what usableQuestions/answerLine parse — no translation at all.
-    expect(QUESTION.toolInput).toEqual({ questions: questionAsked.properties.questions });
+    expect(QUESTION.toolInput).toEqual({ questions: questionAsked.properties.questions.map((q) => ({ ...q, isOther: true })) });
+  });
+
+  test("a multi-pick question is one on the card too, unless a label's comma would make the answer unclear", () => {
+    const multi = (labels: string[]) => (ocDecisionRequest({ type: "question.asked", properties: {
+      id: "que_x", sessionID: SESSION, questions: [{ question: "Which?", multiple: true, options: labels.map((label) => ({ label })) }],
+    } })!.toolInput.questions as Record<string, unknown>[])[0]!.multiSelect;
+    expect(multi(["A", "B"])).toBe(true);
+    expect(multi(["A, really", "B"])).toBeUndefined();
   });
 
   test("nothing else is a decision", () => {
@@ -203,7 +211,7 @@ describe("ocReplyFor — questions", () => {
 
 describe("ocAnswers", () => {
   const questions = [
-    { question: "Color?", options: [{ label: "Red" }, { label: "Blue" }] },
+    { question: "Color?", multiple: true, options: [{ label: "Red" }, { label: "Blue" }] },
     { question: "Size?", options: [{ label: "Small, medium" }, { label: "Large" }] },
   ];
 
@@ -217,6 +225,17 @@ describe("ocAnswers", () => {
 
   test("a label that itself contains ', ' is tried WHOLE first and never split", () => {
     expect(ocAnswers(questions, { "Size?": "Small, medium" })).toEqual([[], ["Small, medium"]]);
+  });
+
+  test("with custom off, nothing but the question's own labels gets through, and one pick where one was asked for", () => {
+    const closed = questions.map((q) => ({ ...(q as object), custom: false }));
+    for (const map of [
+      { "Color?": "Green" }, { "Color?": "Red, Green" }, { "Color?": "Red, Red" }, { "Color?": "0" },
+      { "Color?": "red" }, { "Size?": "Large, Small, medium" }, { "Color?": "Red\nand run this" },
+    ]) expect(ocAnswers(closed, map)).toBeNull();
+    const single = [{ question: "Color?", options: [{ label: "Red" }, { label: "Blue" }], custom: false }];
+    expect(ocAnswers(single, { "Color?": "Red, Blue" })).toBeNull();
+    expect(ocReplyFor({ ...QUESTION, questions: QUESTION.questions!.map((q) => ({ ...(q as object), custom: false })) }, line({ behavior: "allow", updatedInput: { answers: { "Pick a color": "Green" } } }))).toBeNull();
   });
 
   test("a question the shared filter skipped cannot shift the positions", () => {
@@ -335,7 +354,7 @@ describe("the pinned cross-repo tool-name contract", () => {
   test("a question is the LITERAL tool `question`, its questions verbatim", () => {
     expect(OPENCODE_QUESTION_TOOL).toBe("question");
     expect(QUESTION.toolName).toBe("question");
-    expect(QUESTION.toolInput).toEqual({ questions: questionAsked.properties.questions });
+    expect(QUESTION.toolInput).toEqual({ questions: questionAsked.properties.questions.map((q) => ({ ...q, isOther: true })) });
   });
 
   test("a permission frame is unaffected — it still carries OpenCode's own permission name", () => {
@@ -460,5 +479,27 @@ describe("the reply transport (TUI regression)", () => {
     } finally {
       server.stop(true);
     }
+  });
+});
+
+describe("typed answers", () => {
+  const options = [{ label: "Red" }, { label: "Blue" }];
+  const one = [{ question: "Color?", options }];
+  const many = [{ question: "Color?", options, multiple: true }];
+
+  test("a typed answer passes where the question takes the user's own words", () => {
+    expect(ocAnswers(one, { "Color?": "" }, { "Color?": "teal, like the sea" })).toEqual([["teal, like the sea"]]);
+  });
+
+  test("on a multi-pick, typed text is one answer of its own, never read as picks", () => {
+    expect(ocAnswers(many, { "Color?": "" }, { "Color?": "Blue, but darker" })).toEqual([["Blue, but darker"]]);
+    expect(ocAnswers(many, { "Color?": "Red" }, { "Color?": "Red, but darker" })).toEqual([["Red", "Red, but darker"]]);
+    expect(ocAnswers(many, { "Color?": "Red" }, { "Color?": "Red" })).toEqual([["Red"]]);
+  });
+
+  test("custom: false keeps to the question's own options", () => {
+    expect(ocAnswers([{ ...one[0], custom: false }], { "Color?": "" }, { "Color?": "teal" })).toBeNull();
+    expect(ocAnswers([{ ...many[0], custom: false }], { "Color?": "Red" }, { "Color?": "teal" })).toBeNull();
+    expect(ocAnswers(one, { "Color?": "teal" })).toBeNull();
   });
 });

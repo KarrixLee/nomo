@@ -29,14 +29,14 @@
  */
 
 import { execFile } from "node:child_process";
-import { ocDecisionRequest, OcDecisionRequest, ocPost, ocResolvedRequestId, runOcApproval } from "./approvals";
+import { type OcApprovalResult, ocDecisionRequest, OcDecisionRequest, ocPost, ocResolvedRequestId, runOcApproval } from "./approvals";
 import { type Bridge, connect } from "./bridge";
 import { ocRemoteEvent } from "./remote";
 import {
   newOcState, ocCloseUnattended, ocEndFrames, ocForgetStatusFrame, OcFrame, ocPromptAsked, ocPromptFrame, ocPromptHeld,
   ocPromptResolved, ocPromptsEndedBy, ocRowHeld, OcState, ocUnattendedRoots, reduceOcEvent,
 } from "./state";
-import { OC_V2_EVENT_TYPES, ocClientCount, ocV1Backfill, ocV1Events, ocV2Client, ocV2Scope, ocWatchClients } from "./v2";
+import { OC_V2_EVENT_TYPES, ocClientCount, type OcForm, ocForm, type OcFormRoute, ocV1Backfill, ocV1Events, ocV2Client, ocV2Scope, ocWatchClients } from "./v2";
 
 /** The verified-live shape of OpenCode's `PluginInput` (1.18.15). Declared structurally rather than
  *  imported from `@opencode-ai/plugin`, which is not a dependency of this repo (the plugin ships as a
@@ -53,8 +53,8 @@ interface OpenCodePluginInput {
    *  fabricates `http://localhost:4096` whenever there is no TCP listener, which is every TUI session.
    *  Never reach for it without reading `ocPost` first — it is a fallback, not a route. */
   serverUrl?: unknown;
-  /** OpenCode 2.x only (set by `setup`): its questions are forms, which no plugin route can answer, so a
-   *  question is shown as "answer at your Mac" and never held. Absent on 1.x, which keeps holding. */
+  /** OpenCode 2.x without `ctx.session.form` (before 2.4.5; set by `setup`): its questions are forms, which
+   *  no plugin route can answer there, so one is shown as "answer at your Mac" and never held. */
   questionsOnComputer?: boolean;
   /** OpenCode 2.x HEADLESS server only (set by `setup`) — see `isSharedServer`. Close a row parked on a
    *  prompt once no OpenCode window is attached to answer it (NOM-214). */
@@ -120,6 +120,8 @@ function ocExtraFields(ctx: OcContext, frame: OcFrame): Record<string, unknown> 
     ...(frame.retryReason ? { retryReason: frame.retryReason } : {}),
     ...(frame.outcome ? { outcome: frame.outcome } : {}),
     ...(frame.outcomeReason ? { outcomeReason: frame.outcomeReason } : {}),
+    ...(frame.stopCode ? { stopCode: frame.stopCode } : {}),
+    ...(frame.resetAt !== undefined ? { resetAt: frame.resetAt } : {}),
     ...(frame.bgAgents ? { bgAgents: frame.bgAgents } : {}),
   };
 }
@@ -133,7 +135,7 @@ function ocExtraFields(ctx: OcContext, frame: OcFrame): Record<string, unknown> 
  *  NOT delivered (refused, timed out, unsealable, or no bridge) → the phone never saw this frame, so the
  *  reducer must stop believing it did (ocForgetStatusFrame). */
 async function send(ctx: OcContext, frame: OcFrame): Promise<void> {
-  const { phase: _p, retryAt: _r, retryReason: _rr, outcome: _o, outcomeReason: _or, bgAgents: _b, ...wire } = frame;
+  const { phase: _p, retryAt: _r, retryReason: _rr, outcome: _o, outcomeReason: _or, stopCode: _s, resetAt: _ra, bgAgents: _b, ...wire } = frame;
   const reply = await ctx.bridge.send(ctx.dir, wire, ocExtraFields(ctx, frame));
   if (!reply?.delivered) ocForgetStatusFrame(ctx.state, frame.sessionId);
 }
@@ -216,7 +218,8 @@ const server = async (input: OpenCodePluginInput): Promise<OpenCodeHooks> => {
       // Mac") instead of sitting on working while OpenCode waits on a human. It gets no Allow/Deny
       // card — the hold machinery (marker, record, settle) is keyed by the session that asked, and
       // that session has no row. The same plain attention covers a server we have no reply route to.
-      if (!canReply || (request.kind === "question" && input?.questionsOnComputer === true)
+      // Nor is there a card for a form it cannot show or answer (an MCP server's, for one).
+      if (!canReply || request.onComputer || (request.kind === "question" && input?.questionsOnComputer === true)
         || ctx.state.children.has(request.sessionID)) { void repaint(request.sessionID); return; }
       const requestId = crypto.randomUUID();
       holds.set(request.id, requestId);
@@ -228,8 +231,8 @@ const server = async (input: OpenCodePluginInput): Promise<OpenCodeHooks> => {
         ...(directory ? { cwd: directory } : {}),
         requestId,
         ...(ctx.controls && ctx.controls.length > 0 ? { cardExtra: { controls: ctx.controls } } : {}),
-      }).catch(() => ({ answered: false, granted: false, delegated: false }) /* runOcApproval swallows everything; this is the belt */)
-        .then(async ({ answered, granted, delegated }) => {
+      }).catch((): OcApprovalResult => ({ answered: false, granted: false, delegated: false }) /* runOcApproval swallows everything; this is the belt */)
+        .then(async ({ answered, granted, delegated, lost }) => {
           // The local no-hold escape hatch: report the session as blocked on the user and let OpenCode's
           // own dialog take it, exactly like the hooks' fire-and-forget delegate.
           if (delegated) {
@@ -238,7 +241,10 @@ const server = async (input: OpenCodePluginInput): Promise<OpenCodeHooks> => {
           }
           holds.delete(request.id);
           ocPromptHeld(ctx.state, request.id, false);
-          if (answered) return; // the hold re-sealed the record as working itself
+          if (answered) { // the hold re-sealed the record as working itself, true only if OpenCode took it
+            if (lost) void repaint(request.sessionID);
+            return;
+          }
           // A GRANTED HOLD'S UNANSWERED EXIT RE-SEALS THE RECORD AS needsAttention (runPermissionHook's
           // settle), up to one poll (~3 s) AFTER the `permission.replied` that already repainted the
           // row working when the user answered at the Mac — a stale yellow the watchdog/LAN feed would
@@ -327,8 +333,8 @@ const server = async (input: OpenCodePluginInput): Promise<OpenCodeHooks> => {
   }
 };
 
-/** The verified 2.x plugin context (v2.4.1 `@opencode/plugin` promise `Context`), structurally — the
- *  four members this plugin touches. */
+/** The verified 2.x plugin context (v2.4.1 `@opencode/plugin` promise `Context`; `session.form` v2.6.7),
+ *  structurally — the members this plugin touches. */
 interface OpenCodeV2Context {
   location?: { directory?: unknown };
   session?: {
@@ -338,6 +344,8 @@ interface OpenCodeV2Context {
     prompt?: (input: { sessionID: string; text: string; delivery: "steer"; id: string }) => Promise<unknown>;
     /** v2.x `SessionDomain.interrupt` → `{interrupted}` (false = nothing was running). */
     interrupt?: (input: { sessionID: string }) => Promise<unknown>;
+    /** v2.4.5 and newer: answer or dismiss a form. Rejects when it is already over. */
+    form?: Partial<Pick<OcFormRoute, "reply" | "cancel">>;
   };
   event?: { subscribe?: (options: { types: readonly string[]; signal: AbortSignal }) => AsyncIterable<unknown> };
   permission?: {
@@ -365,6 +373,18 @@ const setup = async (ctx: OpenCodeV2Context): Promise<(() => Promise<void>) | un
     const getSession = ctx.session?.get;
     const prompt = ctx.session?.prompt;
     const interrupt = ctx.session?.interrupt;
+    /** Open forms the phone may answer, by id: only this folder's, only those ocForm reads whole. */
+    const forms = new Map<string, OcForm>();
+    const form = ctx.session?.form;
+    const formReply = form?.reply;
+    const formCancel = form?.cancel;
+    const formRoute: OcFormRoute | undefined = typeof formReply === "function" && typeof formCancel === "function"
+      ? {
+        reply: (i) => formReply.call(form, i),
+        cancel: (i) => formCancel.call(form, i),
+        take: (id) => { const open = forms.get(id); forms.delete(id); return open; },
+      }
+      : undefined;
     // What THIS OpenCode can honor from the phone — only what its context really exposes.
     const controls = [
       ...(typeof prompt === "function" ? ["reply"] : []),
@@ -376,9 +396,9 @@ const setup = async (ctx: OpenCodeV2Context): Promise<(() => Promise<void>) | un
     const hooks = await server({
       directory,
       client: typeof reply === "function"
-        ? ocV2Client((i) => reply.call(ctx.permission, i), (id) => sessions.get(id))
+        ? ocV2Client((i) => reply.call(ctx.permission, i), (id) => sessions.get(id), formRoute)
         : undefined,
-      questionsOnComputer: true,
+      questionsOnComputer: formRoute === undefined,
       watchClients: isSharedServer(),
       controls,
       onRepublish: (fn) => { republish = fn; },
@@ -414,7 +434,7 @@ const setup = async (ctx: OpenCodeV2Context): Promise<(() => Promise<void>) | un
       engine.revive(); // a bridge that died is started again, once per event (and by its own timer)
       const scope = ocV2Scope(event, directory, known, foreign);
       if (scope === "theirs") return;
-      const e = event as { type?: unknown; data?: { id?: unknown; requestID?: unknown; sessionID?: unknown; form?: { sessionID?: unknown } } };
+      const e = event as { type?: unknown; data?: { id?: unknown; requestID?: unknown; sessionID?: unknown; form?: { id?: unknown; sessionID?: unknown } } };
       if (scope === "ask") {
         // Awaited, so this session's next events wait behind its replayed `session.created`. Once per
         // new session, and in-process, so the stream never backs up on it.
@@ -425,6 +445,13 @@ const setup = async (ctx: OpenCodeV2Context): Promise<(() => Promise<void>) | un
         sessions.set(e.data.id, e.data.sessionID);
       } else if (e.type === "permission.replied" && typeof e.data?.requestID === "string") {
         sessions.delete(e.data.requestID);
+      } else if (e.type === "form.created" && typeof e.data?.form?.id === "string") {
+        const open = ocForm(e.data.form);
+        if (open) forms.set(e.data.form.id, open);
+      } else if ((e.type === "form.replied" || e.type === "form.cancelled") && typeof e.data?.id === "string") {
+        forms.delete(e.data.id); // answered on the computer: a phone answer still on its way finds nothing
+      } else if (e.type === "session.deleted") {
+        for (const [id, open] of forms) if (open.sessionID === e.data?.sessionID) forms.delete(id);
       }
       // NOT awaited, exactly like OpenCode 1.x's `void hook.event(...)`: the hook folds state
       // synchronously and orders its sends on its own chain, and a slow reader overflows the 2.x stream.
@@ -456,6 +483,7 @@ const setup = async (ctx: OpenCodeV2Context): Promise<(() => Promise<void>) | un
     return async () => {
       abort.abort();
       stopRemote();
+      forms.clear();
       await hooks.dispose?.();
     };
   } catch {

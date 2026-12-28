@@ -10,13 +10,21 @@
 //! DAYS: bucketed in the zone pinned in the state on its first scan (`tz`), not the computer's current
 //! zone, so travelling never moves an hour of tokens to another day.
 //!
+//! QUARTER HOURS (`q`): a hot row also keeps its tokens per UTC quarter hour and model, beside `u` and never
+//! used to compute it, so the phone can add up any range that starts and ends on a quarter hour. An event
+//! whose time is only guessed ([`Timing::Guessed`]) gets none; its row's `q` then does not add up to its `u`,
+//! which is how the phone knows the row is incomplete. `q` is dropped when the row freezes. Older engines
+//! ignore the key (and drop it when they write the file).
+//!
 //! MEMORY: a dedupe hash (`h12`, the first 12 base64 characters of a SHA-1) is exactly 9 bytes, kept as
 //! bytes in an insertion-ordered set; the file is deserialized straight into these types, never into a
 //! JSON tree. The state is bounded by [`State::freeze`]: at most [`MAX_DAYS`] of rows, hash sets only on
-//! the last [`HOT_DAYS`].
+//! the last [`HOT_DAYS`]. `q` holds at most one entry per quarter hour of the day and model.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use indexmap::{IndexMap, IndexSet};
 use jiff::Timestamp;
@@ -27,8 +35,9 @@ use serde_json::value::RawValue;
 use sha1::{Digest, Sha1};
 
 use super::js::{JsObj, JsPrim};
-use super::{Agent, Event, Kind};
-use crate::base::json::{LenientStr, array_index, from_object_text, js_number_text};
+use super::upload::{UPLOAD_EVERY_SEC, upload_every_sec};
+use super::{Agent, Event, Kind, Timing, Tokens};
+use crate::base::json::{LenientNumber, LenientStr, array_index, from_object_text, js_number_text};
 use crate::base::jsstr::{js_exact_integer, js_to_number, utf16_len};
 
 /// Days a row keeps its dedupe hashes: longer than Claude Code's 30-day transcript retention.
@@ -38,8 +47,17 @@ pub const MAX_DAYS: f64 = 400.0;
 pub const DAY_MS: f64 = 86_400_000.0;
 /// The relay refuses blobs over 1.4 M base64 characters; the oldest days are dropped past this.
 pub const MAX_PAYLOAD_CHARS: usize = 900_000;
+/// What the quarter hours always get of [`MAX_PAYLOAD_CHARS`], newest rows first, even when the day rows
+/// alone would fill it: a long history then loses a few more old days instead of every recent quarter hour.
+pub const QUARTERS_SHARE_CHARS: usize = 300_000;
+/// One quarter hour. Every zone offset is a multiple of it, so a local time range is a run of UTC quarters.
+const QUARTER_MS: f64 = 900_000.0;
+const QUARTERS_PER_DAY: i32 = 96;
+/// How long a Claude reply's first quarter hour is remembered, so that lines a later scan finds still count
+/// there. A reply's lines are minutes apart at most.
+const FIRST_QUARTER_KEPT: i32 = 8;
 /// The 5-minute bitmap: 288 slots, MSB first.
-const BITS_LEN: usize = 36;
+pub(super) const BITS_LEN: usize = 36;
 
 // ── hashes ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -212,7 +230,7 @@ impl Zone {
         if !ts.is_finite() {
             return None;
         }
-        let q = (ts / 900_000.0).floor() * 900_000.0;
+        let q = (ts / QUARTER_MS).floor() * QUARTER_MS;
         let dt = self
             .tz
             .to_datetime(Timestamp::from_millisecond(js_exact_integer(q)?).ok()?);
@@ -415,17 +433,50 @@ pub struct ModelTokens {
 /// is the output alone; anything else is kept as its JSON text and reads as "no baseline".
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ko {
-    Pair(f64, f64),
+    Pair {
+        o: f64,
+        r: f64,
+        /// The quarter hour of the line seen first, where later growth counts too. In the file it is under
+        /// `kq`, never in the `[o, r]` pair: older engines read a pair of any other length as "no
+        /// baseline". `None`: not known, or forgotten ([`FIRST_QUARTER_KEPT`]).
+        quarter: Option<i32>,
+    },
     Bare(f64),
     Raw(Box<str>),
 }
 
-/// The dedupe state of a hot row.
+/// `q`: (UTC quarter hour since 1970, position in the row's `u`) → the tokens counted there. The map keeps
+/// it in that order, so its text is the same however the events arrived.
+pub type Quarters = BTreeMap<(i32, usize), Tokens>;
+
+/// The dedupe state of a hot row, and its tokens per quarter hour.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Hot {
     pub k: IndexSet<Key>,
     pub ss: IndexSet<Key>,
     pub ko: IndexMap<Key, Ko>,
+    pub q: Quarters,
+}
+
+impl Hot {
+    /// A model was inserted at `at` in `u`: the entries of the models behind it move up with them.
+    fn shift_models(&mut self, at: usize) {
+        self.q = std::mem::take(&mut self.q)
+            .into_iter()
+            .map(|((quarter, m), t)| ((quarter, if m >= at { m + 1 } else { m }), t))
+            .collect();
+    }
+
+    /// Forget the first quarter hour of every reply that began before `oldest`.
+    fn forget_first_quarters(&mut self, oldest: i32) {
+        for ko in self.ko.values_mut() {
+            if let Ko::Pair { quarter, .. } = ko
+                && quarter.is_some_and(|q| q < oldest)
+            {
+                *quarter = None;
+            }
+        }
+    }
 }
 
 /// One `(day, agent)` row. `a` stays text: a file from an older build may hold an agent this one does not
@@ -444,17 +495,121 @@ pub struct Row {
 }
 
 impl Row {
-    fn model(&mut self, model: &str) -> Option<&mut ModelTokens> {
+    /// `model`'s position in `u` and its sums, added empty when new.
+    fn model(&mut self, model: &str) -> Option<(usize, &mut ModelTokens)> {
         let at = if let Some(at) = self.u.iter().position(|(m, _)| m == model) {
             at
         } else {
             let at = js_insert_position(&self.u, model);
+            let last = at == self.u.len();
             self.u
                 .insert(at, (model.to_owned(), ModelTokens::default()));
+            if !last && let Some(hot) = self.hot.as_mut() {
+                hot.shift_models(at);
+            }
             at
         };
-        self.u.get_mut(at).map(|(_, m)| m)
+        self.u.get_mut(at).map(|(_, m)| (at, m))
     }
+
+    /// Drop the models that counted no token. The quarter hours of the models behind one move up with them;
+    /// it has none of its own.
+    pub(super) fn drop_empty_models(&mut self) {
+        let mut at = 0;
+        while let Some((_, m)) = self.u.get(at) {
+            let sums = [m.i, m.o, m.cw, m.cr, m.r.unwrap_or(0.0)];
+            if sums.iter().any(|n| *n != 0.0) {
+                at += 1;
+                continue;
+            }
+            self.u.remove(at);
+            if let Some(hot) = self.hot.as_mut() {
+                hot.q = std::mem::take(&mut hot.q)
+                    .into_iter()
+                    .map(|((quarter, m), t)| ((quarter, if m > at { m - 1 } else { m }), t))
+                    .collect();
+            }
+        }
+    }
+
+    /// Add `t` to the quarter hour's entry for the model at `at` in `u`. Nothing without a known quarter
+    /// hour, or with no tokens.
+    fn count_quarter(&mut self, quarter: Option<i32>, at: usize, t: &Tokens) {
+        let (Some(quarter), Some(hot)) = (quarter, self.hot.as_mut()) else {
+            return;
+        };
+        if *t == Tokens::default() {
+            return;
+        }
+        let sum = hot.q.entry((quarter, at)).or_default();
+        sum.i += t.i;
+        sum.o += t.o;
+        sum.cw += t.cw;
+        sum.cr += t.cr;
+        sum.r += t.r;
+    }
+}
+
+#[cfg(test)]
+impl Row {
+    /// Whether the row is complete as the phone tells it: its quarter hours add up to its day, per model.
+    pub fn quarters_add_up(&self) -> bool {
+        let mut sums = vec![Tokens::default(); self.u.len()];
+        for ((_, at), t) in self.hot.iter().flat_map(|h| &h.q) {
+            let sum = &mut sums[*at];
+            sum.i += t.i;
+            sum.o += t.o;
+            sum.cw += t.cw;
+            sum.cr += t.cr;
+            sum.r += t.r;
+        }
+        self.u.iter().zip(sums).all(|((_, m), q)| {
+            let day = Tokens {
+                i: m.i,
+                o: m.o,
+                cw: m.cw,
+                cr: m.cr,
+                r: m.r.unwrap_or(0.0),
+            };
+            day == q
+        })
+    }
+}
+
+/// Mark the 5 minutes that hold `minute` of the day: slots 0..287, MSB first in each byte. A slot past the
+/// end is ignored, as a typed array ignores it.
+pub(super) fn set_slot(bits: &mut [u8; BITS_LEN], minute: u32) {
+    let slot = minute / 5;
+    if let Some(byte) = bits.get_mut(usize::try_from(slot >> 3).unwrap_or(usize::MAX)) {
+        *byte |= 0x80 >> (slot & 7);
+    }
+}
+
+/// The UTC quarter hour `ts` falls in: whole quarter hours since 1970.
+fn quarter_at(ts: f64) -> Option<i32> {
+    i32::try_from(js_exact_integer((ts / QUARTER_MS).floor())?).ok()
+}
+
+/// The quarter hour an event's tokens count in; `None` when its time is only guessed.
+fn event_quarter(ev: &Event<'_>) -> Option<i32> {
+    match ev.timing {
+        Timing::Own => quarter_at(ev.ts),
+        Timing::Guessed => None,
+    }
+}
+
+/// The quarter hours a row of day `d` can hold, with room to spare: its local day in any zone, and the day
+/// either side (a reply that grew across midnight). What bounds `q` read from a file.
+fn quarters_near(d: &str) -> Option<Range<i32>> {
+    let midnight = d
+        .parse::<Date>()
+        .ok()?
+        .to_zoned_datetime(TimeZone::UTC)
+        .ok()?
+        .timestamp()
+        .as_second();
+    let first = i32::try_from(midnight.div_euclid(900)).ok()?;
+    Some(first - 2 * QUARTERS_PER_DAY..first + 3 * QUARTERS_PER_DAY)
 }
 
 /// Where a new key lands in a JavaScript object: an array-index key among the leading index keys in
@@ -476,10 +631,16 @@ pub struct State {
     pub last_hash: String,
     /// The pairing the last upload went to (the relay keeps the blob per pairing).
     pub last_pairing: String,
-    /// The plugin version that made the last upload (`""` in older files = a different version).
+    /// The plugin version that made the last upload (`""` in older files = a different version; also set to
+    /// `""` when rows were cleaned, so they go out without the wait).
     pub last_version: String,
+    /// Seconds until the next upload, as the relay's last answer asked (`nextUploadSec`,
+    /// [`upload_every_sec`]). In the file only while it is not the usual [`UPLOAD_EVERY_SEC`].
+    pub next_upload_sec: f64,
     pub tz: Zone,
     rows: IndexMap<String, Row>,
+    /// Saves write the first quarter hour (`kq`) only of replies from here on ([`State::scan_started`]).
+    first_quarters_from: i32,
 }
 
 /// The upload payload's exact text and the hash of its `days` (`payloadHash`).
@@ -513,13 +674,28 @@ impl State {
             last_hash: String::new(),
             last_pairing: String::new(),
             last_version: String::new(),
+            next_upload_sec: UPLOAD_EVERY_SEC,
             tz,
+            first_quarters_from: i32::MIN,
             rows: IndexMap::new(),
         }
     }
 
     pub fn rows(&self) -> impl Iterator<Item = &Row> {
         self.rows.values()
+    }
+
+    pub(super) fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row> {
+        self.rows.values_mut()
+    }
+
+    /// Delete `agent`'s hot rows in which nothing is counted any more.
+    pub(super) fn drop_empty_rows(&mut self, agent: Agent) {
+        self.rows.retain(|_, r| {
+            let empty = r.s == 0 && r.t == 0 && r.u.is_empty();
+            let no_ids = r.hot.as_ref().is_some_and(|h| h.k.is_empty());
+            !(r.a == agent.as_str() && empty && no_ids)
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -575,6 +751,7 @@ impl State {
                 return grow(row, id, ev);
             }
         }
+        let quarter = event_quarter(ev);
         let row = self.rows.entry(key).or_insert_with(|| Row {
             d,
             a: agent.to_owned(),
@@ -590,7 +767,12 @@ impl State {
         if ev.agent == Agent::Claude
             && let Some(t) = &ev.tokens
         {
-            hot.ko.insert(id.clone(), Ko::Pair(t.o, t.r));
+            let first = Ko::Pair {
+                o: t.o,
+                r: t.r,
+                quarter,
+            };
+            hot.ko.insert(id.clone(), first);
         }
         hot.k.insert(id);
         if !ev.session_id.is_empty() {
@@ -606,7 +788,7 @@ impl State {
                 .as_deref()
                 .filter(|m| !m.is_empty())
                 .unwrap_or("unknown");
-            if let Some(m) = row.model(model) {
+            if let Some((at, m)) = row.model(model) {
                 m.i += t.i;
                 m.o += t.o;
                 m.cw += t.cw;
@@ -614,21 +796,21 @@ impl State {
                 if t.r != 0.0 && !t.r.is_nan() {
                     m.r = Some(m.r.unwrap_or(0.0) + t.r);
                 }
+                row.count_quarter(quarter, at, t);
             }
         }
-        // 0..287, MSB-first in each byte; a slot past the end is ignored, as a typed array ignores it.
-        let slot = minute / 5;
-        if let Some(byte) = row
-            .bits
-            .get_mut(usize::try_from(slot >> 3).unwrap_or(usize::MAX))
-        {
-            *byte |= 0x80 >> (slot & 7);
-        }
+        set_slot(&mut row.bits, minute);
         true
     }
 
-    /// `freeze`: drop dedupe state from rows older than [`HOT_DAYS`] (they accept nothing more) and
-    /// delete rows past [`MAX_DAYS`].
+    /// A scan at `now` begins: its checkpoint saves leave out where older replies began, as `freeze` does at
+    /// its end. A first scan would otherwise write that for every reply of the hot days into each save.
+    pub fn scan_started(&mut self, now: f64) {
+        self.first_quarters_from = first_quarters_kept_from(now);
+    }
+
+    /// `freeze`: drop dedupe state and quarter hours from rows older than [`HOT_DAYS`] (they accept nothing
+    /// more) and delete rows past [`MAX_DAYS`]. Also forgets where replies too old to grow began.
     pub fn freeze(&mut self, now: f64) {
         let (Some(hot), Some(keep)) = (
             self.tz.local_date(now - HOT_DAYS * DAY_MS),
@@ -637,12 +819,15 @@ impl State {
             return;
         };
         let (hot, keep) = (hot.to_string(), keep.to_string());
+        let oldest = first_quarters_kept_from(now);
         self.rows.retain(|_, row| {
             if row.d < keep {
                 return false;
             }
             if row.d < hot {
                 row.hot = None;
+            } else if let Some(hot) = row.hot.as_mut() {
+                hot.forget_first_quarters(oldest);
             }
             true
         });
@@ -659,6 +844,10 @@ impl State {
         push_json_str(&mut out, &self.last_pairing);
         out.push_str(",\"lastVersion\":");
         push_json_str(&mut out, &self.last_version);
+        if self.next_upload_sec < UPLOAD_EVERY_SEC {
+            out.push_str(",\"nextUploadSec\":");
+            out.push_str(&js_number_text(self.next_upload_sec));
+        }
         out.push_str(",\"tz\":");
         push_json_str(&mut out, &self.tz.name);
         out.push_str(",\"days\":[");
@@ -690,7 +879,7 @@ impl State {
                     key.push_json(&mut out);
                     out.push(':');
                     match ko {
-                        Ko::Pair(o, r) => {
+                        Ko::Pair { o, r, .. } => {
                             let _ = write!(out, "[{},{}]", js_number_text(*o), js_number_text(*r));
                         }
                         Ko::Bare(n) => out.push_str(&js_number_text(*n)),
@@ -698,6 +887,8 @@ impl State {
                     }
                 }
                 out.push('}');
+                push_quarters(&mut out, &hot.q);
+                push_first_quarters(&mut out, &hot.ko, self.first_quarters_from);
             }
             out.push('}');
         }
@@ -733,6 +924,7 @@ impl State {
             .get()
             .unwrap_or("")
             .clone_into(&mut state.last_version);
+        state.next_upload_sec = upload_every_sec(file.next_upload_sec.0);
         for r in rows {
             let Some(row) = r.and_then(FileRow::into_row) else {
                 continue;
@@ -743,18 +935,36 @@ impl State {
         state
     }
 
-    /// `buildPayload` + `payloadHash`: days sorted by day then agent, `u` as a list, the oldest days
-    /// dropped while the days are over [`MAX_PAYLOAD_CHARS`] (at least one is kept), `mid` last.
+    /// `buildPayload` + `payloadHash`: days sorted by day then agent, `u` as a list, `mid` last.
+    ///
+    /// Over [`MAX_PAYLOAD_CHARS`] it is trimmed: the quarter hours, newest rows first, get what the day rows
+    /// leave and never less than [`QUARTERS_SHARE_CHARS`] (a row has all of its `q` or none); then the
+    /// oldest days are dropped until the rest fits (at least one is kept). Every row is written once, and
+    /// quarter hours only until their share is full.
     pub fn build_payload(&self, now: f64, mid: Option<&str>) -> Payload {
         let mut rows: Vec<&Row> = self.rows.values().collect();
         rows.sort_by(|x, y| x.d.cmp(&y.d).then_with(|| x.a.cmp(&y.a)));
-        let days: Vec<String> = rows.iter().map(|r| payload_day(r)).collect();
+        let mut days: Vec<PayloadDay> = rows.iter().map(|r| PayloadDay::of(r)).collect();
         // JSON.stringify(days).length: brackets, commas, and each day's UTF-16 length.
-        let lens: Vec<usize> = days.iter().map(|d| utf16_len(d)).collect();
-        let mut total = 2 + lens.iter().sum::<usize>() + lens.len().saturating_sub(1);
+        let mut total =
+            2 + days.iter().map(|d| d.chars).sum::<usize>() + days.len().saturating_sub(1);
+        let mut share = QUARTERS_SHARE_CHARS.max(MAX_PAYLOAD_CHARS.saturating_sub(total));
+        for (row, day) in rows.iter().zip(&mut days).rev() {
+            let Some(hot) = &row.hot else { continue };
+            let mut q = String::new();
+            push_quarters(&mut q, &hot.q);
+            let chars = q.len(); // digits and punctuation: one UTF-16 unit each
+            if chars > share {
+                break;
+            }
+            share -= chars;
+            total += chars;
+            day.chars += chars;
+            day.q = q;
+        }
         let mut first = 0;
         while days.len() - first > 1 && total > MAX_PAYLOAD_CHARS {
-            total -= lens.get(first).copied().unwrap_or(0) + 1;
+            total -= days.get(first).map_or(0, |d| d.chars) + 1;
             first += 1;
         }
         let mut days_text = String::with_capacity(total + 2);
@@ -763,7 +973,9 @@ impl State {
             if n > 0 {
                 days_text.push(',');
             }
-            days_text.push_str(d);
+            days_text.push_str(&d.text);
+            days_text.push_str(&d.q);
+            days_text.push('}');
         }
         days_text.push(']');
         let hash = crate::crypto::hex(&Sha1::digest(days_text.as_bytes()));
@@ -781,12 +993,25 @@ impl State {
         text.push('}');
         Payload { text, hash }
     }
+
+    /// This state as an engine without quarter hours would hold it.
+    #[cfg(test)]
+    #[must_use]
+    pub fn without_quarters(&self) -> State {
+        let mut state = self.clone();
+        for hot in state.rows.values_mut().filter_map(|r| r.hot.as_mut()) {
+            hot.q.clear();
+            hot.forget_first_quarters(i32::MAX);
+        }
+        state
+    }
 }
 
 /// `grow`: a repeated id on a hot row. Only a CC assistant line can carry more (output, reasoning); any
 /// other repeat is a duplicate. With no baseline for a part (an id counted by 2.3.6, no `ko`; a bare
 /// number from 2.4.x–2.5.1, no reasoning) this line becomes it: a re-read starts at the top of the file,
-/// and the top line is what was counted then.
+/// and the top line is what was counted then. The growth counts in the quarter hour of the line seen first,
+/// or in this line's own when that is not known.
 fn grow(row: &mut Row, id: Key, ev: &Event<'_>) -> bool {
     let (Agent::Claude, Some(t)) = (ev.agent, &ev.tokens) else {
         return false;
@@ -795,12 +1020,17 @@ fn grow(row: &mut Row, id: Key, ev: &Event<'_>) -> bool {
         return false;
     };
     let (o, r) = (t.o, t.r);
-    let (po, pr) = match hot.ko.get(&id) {
-        Some(Ko::Pair(po, pr)) => (*po, *pr),
-        Some(Ko::Bare(po)) => (*po, r),
-        Some(Ko::Raw(_)) | None => (o, r),
+    let (po, pr, quarter) = match hot.ko.get(&id) {
+        Some(Ko::Pair { o, r, quarter }) => (*o, *r, *quarter),
+        Some(Ko::Bare(po)) => (*po, r, None),
+        Some(Ko::Raw(_)) | None => (o, r, None),
     };
-    hot.ko.insert(id, Ko::Pair(js_max(o, po), js_max(r, pr)));
+    let grown = Ko::Pair {
+        o: js_max(o, po),
+        r: js_max(r, pr),
+        quarter,
+    };
+    hot.ko.insert(id, grown);
     if o <= po && r <= pr {
         return false;
     }
@@ -809,13 +1039,19 @@ fn grow(row: &mut Row, id: Key, ev: &Event<'_>) -> bool {
         .as_deref()
         .filter(|m| !m.is_empty())
         .unwrap_or("unknown");
-    if let Some(m) = row.model(model) {
+    if let Some((at, m)) = row.model(model) {
         if o > po {
             m.o += o - po;
         }
         if r > pr {
             m.r = Some(m.r.unwrap_or(0.0) + r - pr);
         }
+        let more = Tokens {
+            o: (o - po).max(0.0),
+            r: (r - pr).max(0.0),
+            ..Tokens::default()
+        };
+        row.count_quarter(quarter.or_else(|| event_quarter(ev)), at, &more);
     }
     true
 }
@@ -879,7 +1115,79 @@ fn push_keys(out: &mut String, keys: &IndexSet<Key>) {
     out.push(']');
 }
 
-/// One day of the wire payload: `{d,a,s,t,b,u:[{m,i,o,cw,cr,r?}]}` (`r` only when non-zero).
+/// `,"q":[[quarter, model, i, o, cw, cr, r], …]`, in the state file and on the wire; nothing when there is
+/// none. `model` is a position in the row's `u`, whose order is the same in both.
+fn push_quarters(out: &mut String, q: &Quarters) {
+    if q.is_empty() {
+        return;
+    }
+    out.push_str(",\"q\":[");
+    for (n, ((quarter, model), t)) in q.iter().enumerate() {
+        if n > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "[{quarter},{model},{},{},{},{},{}]",
+            js_number_text(t.i),
+            js_number_text(t.o),
+            js_number_text(t.cw),
+            js_number_text(t.cr),
+            js_number_text(t.r)
+        );
+    }
+    out.push(']');
+}
+
+/// The oldest first quarter hour still remembered at `now`.
+fn first_quarters_kept_from(now: f64) -> i32 {
+    quarter_at(now).map_or(i32::MIN, |q| q.saturating_sub(FIRST_QUARTER_KEPT))
+}
+
+/// `,"kq":{"<ko key>": quarter, …}`: the first quarter hour of the replies that may still grow.
+fn push_first_quarters(out: &mut String, ko: &IndexMap<Key, Ko>, from: i32) {
+    let known = ko.iter().filter_map(|(key, ko)| match ko {
+        Ko::Pair {
+            quarter: Some(quarter),
+            ..
+        } => (*quarter >= from).then_some((key, quarter)),
+        _ => None,
+    });
+    let mut any = false;
+    for (key, quarter) in known {
+        out.push_str(if any { "," } else { ",\"kq\":{" });
+        any = true;
+        key.push_json(out);
+        let _ = write!(out, ":{quarter}");
+    }
+    if any {
+        out.push('}');
+    }
+}
+
+/// One day of the wire payload, `{d,a,s,t,b,u:[{m,i,o,cw,cr,r?}],q?}`, as [`State::build_payload`] fits it.
+struct PayloadDay {
+    /// The row up to and with `u`, without the closing brace.
+    text: String,
+    /// Its quarter hours ([`push_quarters`]); empty until they are found to fit.
+    q: String,
+    /// The whole day's length in UTF-16 units, brace included.
+    chars: usize,
+}
+
+impl PayloadDay {
+    fn of(row: &Row) -> PayloadDay {
+        let text = payload_day(row);
+        let chars = utf16_len(&text) + 1;
+        PayloadDay {
+            text,
+            q: String::new(),
+            chars,
+        }
+    }
+}
+
+/// `{d,a,s,t,b,u:[{m,i,o,cw,cr,r?}]` (`r` only when non-zero), the object left open.
 fn payload_day(row: &Row) -> String {
     let mut out = String::with_capacity(128 + row.u.len() * 96);
     push_row_head(&mut out, row);
@@ -903,7 +1211,7 @@ fn payload_day(row: &Row) -> String {
         }
         out.push('}');
     }
-    out.push_str("]}");
+    out.push(']');
     out
 }
 
@@ -919,6 +1227,8 @@ struct FileState<'a> {
     last_pairing: LenientStr<'a>,
     #[serde(borrow, default, rename = "lastVersion")]
     last_version: LenientStr<'a>,
+    #[serde(default, rename = "nextUploadSec")]
+    next_upload_sec: LenientNumber,
     #[serde(borrow, default)]
     tz: LenientStr<'a>,
     #[serde(borrow, default)]
@@ -987,38 +1297,54 @@ struct FileRow<'a> {
     ss: Option<&'a RawValue>,
     #[serde(borrow, default)]
     ko: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    q: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    kq: Option<&'a RawValue>,
 }
 
 impl FileRow<'_> {
     /// A row as `parseState` builds it; `None` for a row with a non-string day or agent (D50).
     fn into_row(self) -> Option<Row> {
-        let (JsPrim::Str(d), JsPrim::Str(a)) = (self.d, self.a) else {
+        let (JsPrim::Str(day), JsPrim::Str(agent)) = (self.d, self.a) else {
             return None;
         };
         let mut bits = [0u8; BITS_LEN];
         // D50: a bitmap that is not a string reads as empty.
-        let b = self.b.as_str().unwrap_or("");
-        for (dst, src) in bits.iter_mut().zip(node_base64_decode(b)) {
+        let bitmap = self.b.as_str().unwrap_or("");
+        for (dst, src) in bits.iter_mut().zip(node_base64_decode(bitmap)) {
             *dst = src;
         }
-        let u = self.u.map_or_else(Vec::new, |raw| parse_models(raw.get()));
+        let models = self.u.map_or_else(Vec::new, |raw| parse_models(raw.get()));
+        let near = quarters_near(&day).unwrap_or_default();
         let hot = self.k.and_then(|raw| parse_keys(raw.get())).map(|k| {
             let ss = self
                 .ss
                 .and_then(|raw| parse_keys(raw.get()))
                 .unwrap_or_default();
-            let ko = self
+            let mut ko = self
                 .ko
                 .map_or_else(IndexMap::new, |raw| parse_ko(raw.get()));
-            Box::new(Hot { k, ss, ko })
+            if let Some(raw) = self.kq {
+                read_first_quarters(&mut ko, raw.get(), &near);
+            }
+            let quarters = self.q.map_or_else(Quarters::new, |raw| {
+                parse_quarters(raw.get(), &near, models.len())
+            });
+            Box::new(Hot {
+                k,
+                ss,
+                ko,
+                q: quarters,
+            })
         });
         Some(Row {
-            d: d.into_owned(),
-            a: a.into_owned(),
+            d: day.into_owned(),
+            a: agent.into_owned(),
             s: to_int32(&self.s),
             t: to_int32(&self.t),
             bits,
-            u,
+            u: models,
             hot,
         })
     }
@@ -1118,7 +1444,11 @@ fn parse_ko(text: &str) -> IndexMap<Key, Ko> {
         .map(|(k, v)| {
             let raw = v.get();
             let ko = if let Ok((o, r)) = serde_json::from_str::<(f64, f64)>(raw) {
-                Ko::Pair(o, r)
+                Ko::Pair {
+                    o,
+                    r,
+                    quarter: None,
+                }
             } else if let Ok(n) = serde_json::from_str::<f64>(raw) {
                 Ko::Bare(n)
             } else {
@@ -1134,6 +1464,44 @@ fn parse_ko(text: &str) -> IndexMap<Key, Ko> {
             (Key::from_text(&k), ko)
         })
         .collect()
+}
+
+/// `kq` onto the `ko` pairs it names. Anything else in it is dropped.
+fn read_first_quarters(ko: &mut IndexMap<Key, Ko>, text: &str, near: &Range<i32>) {
+    let Ok(Entries(entries)) = serde_json::from_str::<Entries<'_, LenientNumber>>(text) else {
+        return;
+    };
+    for (key, n) in entries {
+        if let Some(Ko::Pair { quarter, .. }) = ko.get_mut(&Key::from_text(&key)) {
+            *quarter = n.0.and_then(|n| whole_quarter(n, near));
+        }
+    }
+}
+
+/// `q`. An entry that is not seven numbers, or names a quarter hour outside `near`, a model `u` does not
+/// have, or a negative count, is dropped. So however long the text is, what is kept is at most one entry per
+/// quarter hour in `near` and model.
+fn parse_quarters(text: &str, near: &Range<i32>, models: usize) -> Quarters {
+    let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(text) else {
+        return Quarters::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let [quarter, model, i, o, cw, cr, r] =
+                serde_json::from_str::<[f64; 7]>(item.get()).ok()?;
+            let quarter = whole_quarter(quarter, near)?;
+            let model = usize::try_from(js_exact_integer(model)?).ok()?;
+            let counts = [i, o, cw, cr, r].iter().all(|n| n.is_finite() && *n >= 0.0);
+            (model < models && counts).then_some(((quarter, model), Tokens { i, o, cw, cr, r }))
+        })
+        .collect()
+}
+
+/// A quarter hour read from the file: a whole number inside `near`.
+fn whole_quarter(n: f64, near: &Range<i32>) -> Option<i32> {
+    let quarter = i32::try_from(js_exact_integer(n)?).ok()?;
+    near.contains(&quarter).then_some(quarter)
 }
 
 /// `u` as model → sums (D50: a non-object `u` is `{}`, a non-number count is 0).
@@ -1314,7 +1682,6 @@ mod tests {
             );
         }
     }
-    use super::super::Tokens;
     use super::*;
 
     fn tokyo() -> Zone {
@@ -1343,6 +1710,7 @@ mod tests {
     ) -> Event<'static> {
         Event {
             ts,
+            timing: Timing::Own,
             agent,
             session_id: Cow::Owned(sid.to_owned()),
             kind,
@@ -1508,7 +1876,7 @@ mod tests {
         let p = st.build_payload(7.0, Some("m-id"));
         assert_eq!(
             p.text,
-            r#"{"v":1,"gen":7,"tz":"UTC","days":[{"d":"2024-10-04","a":"claude","s":0,"t":1,"b":"gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","u":[]},{"d":"2024-10-04","a":"codex","s":0,"t":0,"b":"gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","u":[{"m":"m","i":1,"o":2,"cw":3,"cr":4}]}],"mid":"m-id"}"#
+            r#"{"v":1,"gen":7,"tz":"UTC","days":[{"d":"2024-10-04","a":"claude","s":0,"t":1,"b":"gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","u":[]},{"d":"2024-10-04","a":"codex","s":0,"t":0,"b":"gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","u":[{"m":"m","i":1,"o":2,"cw":3,"cr":4}],"q":[[1920000,0,1,2,3,4,0]]}],"mid":"m-id"}"#
         );
         let start = p.text.find("\"days\":").unwrap() + 7;
         let end = p.text.find(",\"mid\"").unwrap();
@@ -1516,5 +1884,285 @@ mod tests {
             p.hash,
             crate::crypto::hex(&Sha1::digest(&p.text.as_bytes()[start..end]))
         );
+    }
+
+    /// `(quarter, model position, tokens)` of a state's only row.
+    fn quarters(st: &State) -> Vec<(i32, usize, Tokens)> {
+        assert_eq!(st.len(), 1);
+        let hot = st.rows().next().unwrap().hot.as_ref().unwrap();
+        hot.q.iter().map(|((q, m), t)| (*q, *m, *t)).collect()
+    }
+
+    /// The first UTC quarter hour of 2024-10-04, [`DAY`]'s.
+    const Q0: i32 = 1_920_000;
+    const DAY: f64 = DAY_MS * 20_000.0;
+
+    fn claude(ts: f64, id: &str, t: Option<Tokens>) -> Event<'static> {
+        ev(ts, Agent::Claude, "s", Kind::Assistant, id, t)
+    }
+
+    #[test]
+    fn a_reply_that_grows_counts_in_its_first_lines_quarter_even_across_a_restart() {
+        let first = claude(DAY + 899_999.0, "cc:m:r", tokens(5.0, 10.0, 1.0, 2.0, 0.0));
+        let later = claude(DAY + 960_000.0, "cc:m:r", tokens(5.0, 25.0, 1.0, 2.0, 4.0));
+        let want = vec![(
+            Q0,
+            0,
+            Tokens {
+                i: 5.0,
+                o: 25.0,
+                cw: 1.0,
+                cr: 2.0,
+                r: 4.0,
+            },
+        )];
+        let mut one_scan = State::empty(utc());
+        assert!(one_scan.add_event(&first));
+        let mut two_scans = one_scan.clone();
+        assert!(one_scan.add_event(&later));
+        assert_eq!(quarters(&one_scan), want);
+
+        // A checkpoint in the middle of a scan leaves the old ones out as `freeze` does.
+        let mut long_after = two_scans.clone();
+        long_after.scan_started(DAY + 4.0 * 3_600_000.0);
+        assert!(!long_after.serialize().contains("\"kq\""));
+        long_after.scan_started(DAY + 900_000.0);
+        assert!(long_after.serialize().contains("\"kq\""));
+
+        two_scans.freeze(DAY + 900_000.0);
+        let text = two_scans.serialize();
+        assert!(text.contains("\"kq\":{"), "{text}");
+        let mut two_scans = State::parse(&text, utc());
+        assert_eq!(two_scans.serialize(), text);
+        assert!(two_scans.add_event(&later));
+        assert_eq!(quarters(&two_scans), want);
+        assert!(two_scans.rows().all(Row::quarters_add_up));
+
+        // Hours on, where the reply began is forgotten; its numbers are not.
+        two_scans.freeze(DAY + 4.0 * 3_600_000.0);
+        assert!(!two_scans.serialize().contains("\"kq\""));
+        assert_eq!(quarters(&two_scans), want);
+        assert!(!two_scans.add_event(&later), "still the same reply");
+    }
+
+    /// A row an older engine wrote has a baseline and no quarter: what grows now counts now.
+    #[test]
+    fn growth_of_a_reply_with_no_known_quarter_counts_in_its_own() {
+        let mut old = State::empty(utc());
+        old.add_event(&claude(DAY, "cc:m:r", tokens(5.0, 10.0, 0.0, 0.0, 0.0)));
+        let old = old.without_quarters().serialize();
+        let mut st = State::parse(&old, utc());
+        let later = DAY + 900_000.0;
+        st.add_event(&claude(later, "cc:m:r", tokens(5.0, 12.0, 0.0, 0.0, 0.0)));
+        let grown = Tokens {
+            o: 2.0,
+            ..Tokens::default()
+        };
+        assert_eq!(quarters(&st), [(Q0 + 1, 0, grown)]);
+        assert!(!st.rows().all(Row::quarters_add_up), "an incomplete day");
+        let row = st.rows().next().unwrap();
+        assert_eq!((row.u[0].1.i, row.u[0].1.o), (5.0, 12.0));
+    }
+
+    #[test]
+    fn a_guessed_time_counts_in_its_day_and_in_no_quarter() {
+        let mut st = State::empty(utc());
+        let mut guessed = claude(DAY, "a", tokens(7.0, 0.0, 0.0, 0.0, 0.0));
+        guessed.timing = Timing::Guessed;
+        guessed.agent = Agent::Codex;
+        assert!(st.add_event(&guessed));
+        assert_eq!(quarters(&st).len(), 0);
+        assert_eq!(st.rows().next().unwrap().u[0].1.i, 7.0);
+        assert!(!st.rows().all(Row::quarters_add_up));
+        assert!(!st.build_payload(0.0, None).text.contains("\"q\""));
+    }
+
+    /// A model named like an array index goes before the others (a JavaScript object's order), so the
+    /// positions the quarter hours hold move with it.
+    #[test]
+    fn a_model_inserted_first_moves_the_quarters_of_the_rest() {
+        let mut st = State::empty(utc());
+        for (n, model) in ["m", "7", "3", "m"].into_iter().enumerate() {
+            let mut e = claude(DAY, &format!("e{n}"), tokens(1.0, 0.0, 0.0, 0.0, 0.0));
+            e.model = Some(Cow::Borrowed(model));
+            st.add_event(&e);
+        }
+        let row = st.rows().next().unwrap();
+        let names: Vec<&str> = row.u.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(names, ["3", "7", "m"]);
+        assert!(row.quarters_add_up(), "{row:?}");
+        let i: Vec<f64> = quarters(&st).iter().map(|(_, _, t)| t.i).collect();
+        assert_eq!(i, [1.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn freezing_a_day_drops_its_quarters_and_nothing_else() {
+        let mut st = State::empty(utc());
+        st.add_event(&claude(DAY, "a", tokens(1.0, 2.0, 0.0, 0.0, 0.0)));
+        st.freeze(DAY + 39.0 * DAY_MS);
+        assert_eq!(quarters(&st).len(), 1);
+        st.freeze(DAY + 42.0 * DAY_MS);
+        let row = st.rows().next().unwrap();
+        assert!(row.hot.is_none());
+        assert_eq!(row.u[0].1.o, 2.0);
+        assert!(!st.serialize().contains("\"q\""));
+    }
+
+    #[test]
+    fn broken_quarters_in_the_file_are_dropped_one_by_one() {
+        let file = |extra: &str| {
+            format!(
+                r#"{{"v":1,"tz":"UTC","days":[{{"d":"2024-10-04","a":"claude","s":0,"t":0,"b":"","u":{{"m":{{"i":1,"o":0,"cw":0,"cr":0}}}},"k":["a"],"ss":[],"ko":{{"a":[0,0]}}{extra}}}]}}"#
+            )
+        };
+        let good = "[1920001,0,1,0,0,0,0]";
+        for bad in [
+            "5",
+            "[]",
+            "null",
+            "\"x\"",
+            "[1920001,0,1,0,0,0]",
+            "[1920001,0,1,0,0,0,0,0]",
+            "[1920001,1,1,0,0,0,0]",
+            "[1920001,-1,1,0,0,0,0]",
+            "[1920001.5,0,1,0,0,0,0]",
+            "[1920001,0,-1,0,0,0,0]",
+            "[1920001,0,\"1\",0,0,0,0]",
+            "[1,0,1,0,0,0,0]",
+            "[9e99,0,1,0,0,0,0]",
+        ] {
+            let st = State::parse(&file(&format!(r#","q":[{bad},{good}]"#)), utc());
+            assert_eq!(quarters(&st).len(), 1, "{bad}");
+            assert_eq!(quarters(&st)[0].0, Q0 + 1, "{bad}");
+        }
+        for whole in [
+            r#","q":5"#,
+            r#","q":{}"#,
+            r#","q":null"#,
+            r#","kq":[]"#,
+            r#","kq":{"a":1,"b":1920000}"#,
+        ] {
+            let st = State::parse(&file(whole), utc());
+            assert!(quarters(&st).is_empty(), "{whole}");
+            assert!(!st.serialize().contains("\"kq\""), "{whole}");
+        }
+    }
+
+    #[test]
+    fn the_relays_hint_is_kept_in_the_file_within_its_bounds() {
+        let mut st = State::empty(utc());
+        assert!(!st.serialize().contains("nextUploadSec"));
+        st.next_upload_sec = 3600.0;
+        let text = st.serialize();
+        assert!(text.contains(r#","nextUploadSec":3600,"#), "{text}");
+        let read = |text: &str| State::parse(text, utc()).next_upload_sec;
+        assert_eq!(read(&text), 3600.0);
+        assert_eq!(read(&text.replace("3600", "1")), 3600.0);
+        assert_eq!(read(&text.replace("3600", "\"x\"")), UPLOAD_EVERY_SEC);
+    }
+
+    /// `days` days up to [`DAY`] of `agents` agents with four models each; the newest 40 with every quarter
+    /// hour of every model used, `n` in every count.
+    fn history(days: i32, agents: &[Agent], n: f64) -> State {
+        let mut st = State::empty(utc());
+        let count = Tokens {
+            i: n,
+            o: n,
+            cw: n,
+            cr: n,
+            r: n,
+        };
+        for back in (0..days).rev() {
+            let (day, _) = utc().local(DAY - f64::from(back) * DAY_MS).unwrap();
+            let d = day.to_string();
+            let first = Q0 - back * QUARTERS_PER_DAY;
+            for agent in agents {
+                let models = ["model-a", "model-b", "model-c", "model-d"].map(|m| {
+                    let sum = ModelTokens {
+                        i: n * 96.0,
+                        o: n * 96.0,
+                        cw: n * 96.0,
+                        cr: n * 96.0,
+                        r: Some(n * 96.0),
+                    };
+                    (m.to_owned(), sum)
+                });
+                let q: Quarters = (first..first + QUARTERS_PER_DAY)
+                    .flat_map(|quarter| (0..4).map(move |m| ((quarter, m), count)))
+                    .collect();
+                let hot = (back < 40).then(|| {
+                    Box::new(Hot {
+                        q,
+                        ..Hot::default()
+                    })
+                });
+                st.rows.insert(
+                    row_key(&d, agent.as_str()),
+                    Row {
+                        d: d.clone(),
+                        a: agent.as_str().to_owned(),
+                        s: 9,
+                        t: 99,
+                        bits: [0xff; BITS_LEN],
+                        u: models.to_vec(),
+                        hot,
+                    },
+                );
+            }
+        }
+        st
+    }
+
+    /// The payload's days, oldest first, and the text length of each one's `q`.
+    fn sent_days(p: &Payload) -> Vec<(String, usize)> {
+        let v: serde_json::Value = serde_json::from_str(&p.text).unwrap();
+        let days = v["days"].as_array().unwrap();
+        assert!(serde_json::to_string(days).unwrap().len() <= MAX_PAYLOAD_CHARS);
+        days.iter()
+            .map(|day| {
+                let q = day.get("q").map_or(0, |q| q.to_string().len());
+                (day["d"].as_str().unwrap().to_owned(), q)
+            })
+            .collect()
+    }
+
+    /// Five agents, 400 days, every quarter hour of the last 40 in use with large numbers: the newest
+    /// quarter hours get their share, and only old days make room for it.
+    #[test]
+    fn the_worst_case_keeps_recent_quarters_and_drops_old_days() {
+        let agents = [
+            Agent::Claude,
+            Agent::Codex,
+            Agent::Opencode,
+            Agent::Devin,
+            Agent::Antigravity,
+        ];
+        let st = history(400, &agents, 98_765_432.0);
+        let p = st.build_payload(0.0, None);
+        let days = sent_days(&p);
+        assert!(
+            days.len() > 5 * 40 && days.len() < 5 * 400,
+            "{}",
+            days.len()
+        );
+        assert_eq!(days.last().unwrap().0, "2024-10-04");
+        let with = days.iter().rev().take_while(|(_, q)| *q > 0).count();
+        assert!(with > 5, "more than the newest day: {with}");
+        assert!(days.iter().rev().skip(with).all(|(_, q)| *q == 0));
+        let chars: usize = days.iter().map(|(_, q)| q + 5).sum::<usize>() - 5 * (days.len() - with);
+        assert!(chars <= QUARTERS_SHARE_CHARS, "{chars}");
+        assert!(chars > QUARTERS_SHARE_CHARS * 9 / 10, "{chars}");
+        assert_eq!(p, st.build_payload(0.0, None), "the same text again");
+    }
+
+    /// One agent for a year with full recent days: everything fits, so nothing is left out.
+    #[test]
+    fn a_usual_history_keeps_every_quarter_of_forty_days() {
+        // About 12 KB of quarter hours a day at these sizes: past the share alone, inside the room the days leave.
+        let st = history(300, &[Agent::Claude], 432.0);
+        let days = sent_days(&st.build_payload(0.0, None));
+        assert_eq!(days.len(), 300);
+        assert_eq!(days.iter().filter(|(_, q)| *q > 0).count(), 40);
+        assert!(days.iter().map(|(_, q)| q).sum::<usize>() > QUARTERS_SHARE_CHARS);
     }
 }

@@ -508,6 +508,7 @@ impl Relay {
         if !thread.is_empty() {
             b.insert("sid".to_owned(), thread.as_str().into());
         }
+        b.extend(record.turn_keys(false));
         b
     }
 

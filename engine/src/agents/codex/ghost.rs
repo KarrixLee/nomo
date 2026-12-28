@@ -9,7 +9,7 @@
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::rollout;
+use super::rollout::{self, EventPayload};
 use crate::agents::TrackedSession;
 use crate::base::json::{LenientStr, Present, from_json_text, from_object_text};
 use crate::base::jsstr::{is_js_whitespace, js_trim};
@@ -45,7 +45,7 @@ pub fn child_session_ghost(
 pub struct CreationEvidence {
     /// `session_meta` names a subagent source: sticky, wins even over a later user message.
     pub subagent: bool,
-    /// A real `event_msg` with `payload.type == "user_message"`.
+    /// A real user message, in either rollout form, that was not imported from another agent.
     pub has_user_message: bool,
     /// `session_meta` says `originator:"codex_exec"` or `source:"exec"`: a non-interactive one-shot.
     pub headless_exec: bool,
@@ -79,9 +79,7 @@ pub fn creation_evidence(prefix: &str) -> CreationEvidence {
         source: Option<&'a RawValue>,
     }
     #[derive(Deserialize)]
-    struct Payload<'a> {
-        #[serde(rename = "type", borrow, default)]
-        kind: LenientStr<'a>,
+    struct Meta<'a> {
         #[serde(borrow, default)]
         source: Option<&'a RawValue>,
         #[serde(borrow, default)]
@@ -90,7 +88,7 @@ pub fn creation_evidence(prefix: &str) -> CreationEvidence {
     let mut evidence = CreationEvidence::default();
     for line in prefix.split('\n') {
         if js_trim(line).is_empty()
-            || (!line.contains("session_meta") && !line.contains("user_message"))
+            || (!line.contains("session_meta") && !rollout::may_hold_user_message(line))
         {
             continue;
         }
@@ -99,12 +97,12 @@ pub fn creation_evidence(prefix: &str) -> CreationEvidence {
             continue;
         };
         let mut payload_scratch = None;
-        let payload = row
-            .payload
-            .and_then(|p| from_object_text::<Payload<'_>>(p.get(), &mut payload_scratch));
-        let is_null = |v: &&RawValue| v.get() == "null";
         match row.kind.get() {
             Some("session_meta") => {
+                let payload = row
+                    .payload
+                    .and_then(|p| from_object_text::<Meta<'_>>(p.get(), &mut payload_scratch));
+                let is_null = |v: &&RawValue| v.get() == "null";
                 // `payload?.source ?? r.source`: a null or absent payload source falls back.
                 let payload_source = payload
                     .as_ref()
@@ -124,10 +122,13 @@ pub fn creation_evidence(prefix: &str) -> CreationEvidence {
                     evidence.headless_exec = true;
                 }
             }
-            Some("event_msg")
-                if payload.as_ref().and_then(|p| p.kind.get()) == Some("user_message") =>
-            {
-                evidence.has_user_message = true;
+            Some("event_msg") => {
+                evidence.has_user_message |= row
+                    .payload
+                    .and_then(|p| {
+                        from_object_text::<EventPayload<'_>>(p.get(), &mut payload_scratch)
+                    })
+                    .is_some_and(|e| e.is_user_message() && !e.is_imported());
             }
             _ => {}
         }
@@ -352,6 +353,17 @@ mod tests {
         assert!(creation_evidence(&meta(r#"{"source":"exec"}"#)).headless_exec);
         let user = r#"{"type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#;
         assert!(creation_evidence(user).has_user_message);
+        let item = |ty: &str, turn: &str| {
+            format!(
+                r#"{{"type":"event_msg","payload":{{"type":"item_completed","turn_id":"{turn}","item":{{"type":"{ty}","content":[{{"type":"text","text":"hi"}}]}}}}}}"#
+            )
+        };
+        assert!(creation_evidence(&item("UserMessage", "t1")).has_user_message);
+        assert!(!creation_evidence(&item("AgentMessage", "t1")).has_user_message);
+        assert!(
+            !creation_evidence(&item("UserMessage", "external-import-turn-1")).has_user_message,
+            "nobody typed it in Codex"
+        );
         assert_eq!(
             creation_suppression("s", "", "", false, "/nowhere").map(|s| s.guard),
             Some("codex-promptless-rollout")

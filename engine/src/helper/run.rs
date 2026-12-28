@@ -20,7 +20,8 @@
 //!   9. paired: drain phone commands buffered on this cycle's responses
 //!  10. gone-strike gate (sweep revoke or presence gone) → teardown at the limit
 //!  11. unpaired: pending-pairing self-heal, else exit
-//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session, an empty outbox and no Nomo Desktop
+//!  12. idle exit after `NOMO_IDLE_GRACE_MS` (30 min) with no session, an empty outbox and no Nomo Desktop,
+//!      once a last activity scan has sent what changed
 //!  13. wait for the next iteration, serving the settle tick and LAN commands meanwhile
 //!
 //! `--sweep-once` (plan 6.3) runs ONE iteration, drains the courier, and exits through the same teardown.
@@ -723,7 +724,14 @@ impl Lane {
             || grace_up && crate::desktop::companion_alive(&env.paths)
         {
             self.last_active = now;
+            services.not_stopping();
         } else if grace_up {
+            // First the work since the last activity upload, which would otherwise wait for the next session. The
+            // loop goes on while it runs, so a signal, a new session and a phone command are served as ever.
+            // `--sweep-once` has no next cycle to wait in.
+            if !env.sweep_once && services.last_activity_upload_runs().await {
+                return self.pause_or_stop(env, state, services, courier).await;
+            }
             // Hand the pidfile back FIRST, then read the outbox one last time: a hook that confirmed us
             // re-checks the pidfile after writing its frame, so every frame is either on disk before this
             // read or written by a hook that finds the pidfile gone and spawns a successor (which drains

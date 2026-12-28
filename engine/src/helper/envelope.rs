@@ -135,6 +135,8 @@ pub fn pick_carried_keys(carried: &JsonObject, status: &str) -> JsonObject {
     let done = same && status == "done";
     keep("outcome", done);
     keep("outcomeReason", done);
+    keep("stopCode", done);
+    keep("resetAt", done);
     keep("bgAgents", done);
     keep("replies", true);
     out
@@ -224,6 +226,9 @@ pub fn rebuilt_blob(
     }
     if let Some(version) = record.plugin_version().filter(|v| !v.is_empty()) {
         obj.insert("pluginVersion".to_owned(), version.into());
+    }
+    for (k, v) in record.turn_keys(r.status == "done") {
+        crate::base::json::set_key(&mut obj, &k, v);
     }
     for (k, v) in carried_session_keys(record, key, r.status) {
         crate::base::json::set_key(&mut obj, &k, v);
@@ -607,6 +612,82 @@ mod tests {
         assert!(!held.contains_key("attentionKind"));
         let other = PairingId::parse("0123456789abcdef0123456789abcdef").unwrap();
         assert!(heartbeat(&id(), &rec, UnixMillis(9), Some(&other), false).is_none());
+    }
+
+    /// A Claude Code turn cut off with Esc stays "interrupted" when the helper re-sends its done or the LAN
+    /// listener authors one, with the same text on both legs; a working frame never says it.
+    #[test]
+    fn a_done_keeps_how_it_ended_when_rebuilt() {
+        use crate::session::state::build_state_plaintext;
+        use crate::wire::blob::Status;
+        let key = SymmetricKey::from_array([3; 32]);
+        for outcome in [
+            r#""outcome":"interrupted""#,
+            r#""outcome":"failed""#,
+            r#""outcome":"failed","outcomeReason":"Limit reached","stopCode":"limit","resetAt":1798370400"#,
+        ] {
+            let record = Record::parse(&format!(
+                r#"{{"op":"done","title":"t","machine":"m","label":"l","ts":1000,"lastEvent":"done","pluginVersion":"1.0.0",{outcome}}}"#,
+            ))
+            .unwrap();
+            let now = UnixMillis(1000);
+            let text_of = |envelope: JsonObject| {
+                let plain = crate::crypto::blob::open(&key, envelope["blob"].as_str().unwrap());
+                String::from_utf8(plain.unwrap()).unwrap()
+            };
+            let sent =
+                text_of(done(&id(), &record, "claude", now, &key, Some(1.0), None, false).unwrap());
+            assert!(sent.contains(&format!(",{outcome}}}")), "{sent}");
+            let lan = build_state_plaintext(&record, Status::Done, now, None, Some("s1")).unwrap();
+            assert_eq!(lan, sent);
+
+            let busy = text_of(working(&id(), &record, "claude", now, &key, None, false).unwrap());
+            assert!(!busy.contains("outcome"), "{busy}");
+            let lan =
+                build_state_plaintext(&record, Status::Working, now, None, Some("s1")).unwrap();
+            assert!(!lan.contains("outcome"), "{lan}");
+        }
+    }
+
+    #[test]
+    fn rebuilt_frames_say_that_codex_reviews_by_itself() {
+        let key = SymmetricKey::from_array([3; 32]);
+        let keys_of = |approvals: &str| -> Vec<Option<String>> {
+            let record = Record::parse(&format!(
+                r#"{{"agent":"codex","op":"done","title":"t","ts":1000,"lastEvent":"done","outcome":"failed","approvals":"{approvals}"}}"#
+            ))
+            .unwrap();
+            let now = UnixMillis(1000);
+            [
+                done(&id(), &record, "codex", now, &key, None, None, false),
+                working(&id(), &record, "codex", now, &key, None, false),
+                needs_attention(
+                    &id(),
+                    &record,
+                    "codex",
+                    now,
+                    &key,
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    false,
+                ),
+                title_repair(&id(), &record, "codex", "N", now, &key, None, false, false),
+            ]
+            .into_iter()
+            .map(|envelope| {
+                let envelope = envelope.unwrap();
+                let sealed = envelope["blob"].as_str().unwrap();
+                let plain = crate::crypto::blob::open(&key, sealed).unwrap();
+                let blob: Value = serde_json::from_slice(&plain).unwrap();
+                blob["approvals"].as_str().map(str::to_owned)
+            })
+            .collect()
+        };
+        assert_eq!(keys_of("auto"), vec![Some("auto".to_owned()); 4]);
+        assert_eq!(keys_of("other"), vec![None; 4]);
     }
 
     /// AG-149: every frame the helper REBUILDS for a Cursor row (the corrective done, the working

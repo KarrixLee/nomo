@@ -618,7 +618,9 @@ pub fn build_state_plaintext(
         AgentWire::Known(a) => (a, None),
         AgentWire::Unknown(s) => (Agent::Claude, Some(s)),
     };
+    let extra = record.turn_keys(status == Status::Done);
     let fields = BlobFields {
+        extra: Some(&extra),
         turn_started_at: record.turn_started_at(),
         model: record.model(),
         at: Some(at.to_seconds()),

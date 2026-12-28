@@ -54,6 +54,29 @@ export function ocErrorReason(error: unknown): string | undefined {
   return clean.length <= 160 ? clean : `${clean.slice(0, 159)}…`;
 }
 
+/** The `SessionError.type`s of a used-up limit (packages/core/src/session/to-session-error.ts, v2.6.7).
+ *  `provider.go-access` and `provider.go-active` are about the plan or the chosen model, not a limit. */
+const OC_LIMIT_ERRORS: ReadonlySet<string> = new Set([
+  "quota", "rate-limit", "go-limit", "free-limit", "budget-limit", "model-budget-limit", "chatgpt-limit", "chatgpt-workspace-limit",
+].map((name) => `provider.${name}`));
+
+/** No limit resets later than this from now (the longest window is a month): a time further ahead is wrong. */
+const RESET_MAX_AHEAD_MS = 60 * 24 * 60 * 60_000;
+
+/** Why a turn failed, as the closed code the phone acts on, and when a limit resets: `retryAfterMs` counts
+ *  from when the failure was recorded, which is the event's `created` (epoch ms). Without either, or when that
+ *  time is over or more than `RESET_MAX_AHEAD_MS` ahead, no time. */
+function ocStop(error: unknown, created: unknown): { stopCode?: "limit" | "signIn"; resetAt?: number } {
+  const e = asRecord(error);
+  const type = asString(e?.type) ?? "";
+  if (type === "provider.auth") return { stopCode: "signIn" };
+  if (!OC_LIMIT_ERRORS.has(type)) return {};
+  const wait = e?.retryAfterMs;
+  const reset = typeof created === "number" && created > 0 && typeof wait === "number" && wait > 0 ? created + wait : NaN;
+  const ahead = reset - Date.now();
+  return { stopCode: "limit", ...(ahead > 0 && ahead <= RESET_MAX_AHEAD_MS ? { resetAt: Math.ceil(reset / 1000) } : {}) };
+}
+
 /** Every 2.x type the translator reads — the subscription filter, so OpenCode never encodes the rest. */
 export const OC_V2_EVENT_TYPES = [
   "session.created", "session.renamed", "session.agent.selected", "session.step.started",
@@ -183,10 +206,13 @@ export function ocV1Events(event: unknown): unknown[] {
     case "session.execution.failed":
     case "session.execution.interrupted": {
       if (!sessionID) return [];
-      const reason = type === "session.execution.failed" ? ocErrorReason(d.error) : undefined;
+      if (type === "session.execution.interrupted") {
+        return [v1("session.status", { sessionID, status: { type: "idle" }, nomo: { outcome: "interrupted" } })];
+      }
+      const reason = ocErrorReason(d.error);
       return [v1("session.status", {
         sessionID, status: { type: "idle" },
-        nomo: { outcome: type === "session.execution.failed" ? "failed" : "interrupted", ...(reason ? { reason } : {}) },
+        nomo: { outcome: "failed", ...(reason ? { reason } : {}), ...ocStop(d.error, e?.created) },
       })];
     }
     case "session.retry.scheduled": {
@@ -252,10 +278,9 @@ export function ocV1Events(event: unknown): unknown[] {
         ? [v1("permission.replied", { sessionID, requestID: d.requestID, reply: d.reply })]
         : [];
     case "form.created": {
-      // The question tool now asks through a form. The plugin API has no route to answer one (no `form`
-      // domain on the 2.x context, and the TUI's server need not listen on any port), so a form is shown
-      // as "answer at your Mac" and never held — plugin.ts passes `questionsOnComputer`. The fields stand
-      // in for `questions` only so the request is non-empty; nothing renders them.
+      // The question tool asks through a form, and so do MCP servers and other plugins. Only a form ocForm
+      // reads whole goes to the phone, in the 1.x question shape; any other is `onComputer`: the row shows
+      // that it waits, and its fields stand in for `questions` only so the request is non-empty.
       const form = asRecord(d.form);
       const id = asString(form?.id);
       const formSession = asString(form?.sessionID);
@@ -265,7 +290,7 @@ export function ocV1Events(event: unknown): unknown[] {
       return [v1("question.asked", {
         id,
         sessionID: formSession,
-        questions: fields,
+        ...(ocForm(form) ? { questions: ocFormQuestions(fields) } : { questions: fields, onComputer: true }),
         ...(tool ? { tool: { messageID: tool.messageID, callID: tool.id } } : {}),
       })];
     }
@@ -278,6 +303,86 @@ export function ocV1Events(event: unknown): unknown[] {
   }
 }
 
+/** One question of a pending form: what an answer to it may be. */
+interface OcFormQuestion { key: string; multi: boolean; labels: ReadonlySet<string>; custom: boolean }
+/** A pending form the phone may answer, kept by its id from `form.created` until it is over. */
+export interface OcForm { sessionID: string; questions: OcFormQuestion[] }
+
+/** Every key the question tool's fields may have. A field with any other key (a condition, a limit, a format)
+ *  asks for something the card cannot show, so its form stays on the computer. */
+const OC_FIELD_KEYS: ReadonlySet<string> = new Set(["key", "title", "description", "type", "options", "custom", "required"]);
+
+/** Read a 2.x form as questions the phone can answer, or undefined: it is not the question tool's own, or
+ *  has anything in it that the card would not show or an answer could not name exactly. Pure. */
+export function ocForm(value: unknown): OcForm | undefined {
+  const form = asRecord(value);
+  const sessionID = asString(form?.sessionID);
+  const fields = form?.fields;
+  // An MCP server's own form may belong to no session ("global").
+  if (!sessionID || sessionID === "global" || asRecord(form?.metadata)?.kind !== "question") return undefined;
+  if (!Array.isArray(fields) || fields.length === 0) return undefined;
+  const questions: OcFormQuestion[] = [];
+  const texts = new Set<string>();
+  for (const [index, raw] of fields.entries()) {
+    const field = asRecord(raw);
+    const text = asString(field?.description);
+    const multi = field?.type === "multiselect";
+    if (!field || !text || field.key !== `q${index}` || (!multi && field.type !== "string")) return undefined;
+    if (!Object.keys(field).every((key) => OC_FIELD_KEYS.has(key)) || !Array.isArray(field.options)) return undefined;
+    texts.add(text);
+    const labels = new Set<string>();
+    for (const option of field.options) {
+      const label = asString(asRecord(option)?.label);
+      // The phone names an option by its label; several picks come joined with ", ".
+      if (!label || asRecord(option)?.value !== label || (multi && label.includes(","))) return undefined;
+      labels.add(label);
+    }
+    if (labels.size === 0 || labels.size !== field.options.length) return undefined;
+    questions.push({ key: field.key, multi, labels, custom: field.custom === true });
+  }
+  // The answers are keyed by the question's text, so no two may share one.
+  return texts.size === questions.length ? { sessionID, questions } : undefined;
+}
+
+/** The fields of a form [ocForm] accepted, as 1.x questions. */
+function ocFormQuestions(fields: unknown[]): unknown[] {
+  return fields.map((raw) => {
+    const field = asRecord(raw);
+    const options = Array.isArray(field?.options) ? field.options.map(asRecord) : [];
+    return {
+      question: field?.description,
+      ...(asString(field?.title) ? { header: field?.title } : {}),
+      options: options.map((o) => ({ label: o?.label, description: asString(o?.description) ?? "" })),
+      ...(field?.type === "multiselect" ? { multiple: true } : {}),
+      custom: field?.custom === true,
+    };
+  });
+}
+
+/** `answers` (one array of labels per question, in order) as the form's own answer, or undefined unless every
+ *  question has one: exactly one pick, or for a multi-pick one or more different ones. Each is one of its
+ *  labels, except that a `custom` field also takes one typed answer. The last check before a session. */
+export function ocFormAnswer(form: OcForm, answers: unknown): Record<string, string | string[]> | undefined {
+  if (!Array.isArray(answers) || answers.length !== form.questions.length) return undefined;
+  const out: Record<string, string | string[]> = {};
+  for (const [index, { key, multi, labels, custom }] of form.questions.entries()) {
+    const picks: unknown = answers[index];
+    if (!Array.isArray(picks) || picks.length === 0 || (!multi && picks.length > 1)) return undefined;
+    if (!picks.every((p): p is string => typeof p === "string" && p.length > 0) || new Set(picks).size !== picks.length) return undefined;
+    if (picks.filter((p) => !labels.has(p)).length > (custom ? 1 : 0)) return undefined;
+    out[key] = multi ? picks : picks[0]!;
+  }
+  return out;
+}
+
+/** `ctx.session.form` (OpenCode 2.4.5 and newer) and the forms still open in it. */
+export interface OcFormRoute {
+  reply: (input: { sessionID: string; formID: string; answer: Record<string, string | string[]> }) => Promise<unknown>;
+  cancel: (input: { sessionID: string; formID: string }) => Promise<unknown>;
+  /** Taken (removed) by the first answer, so a second one finds nothing. */
+  take: (formID: string) => OcForm | undefined;
+}
+
 /** The 2.x reply seam, dressed as the 1.x `OpencodeClient` that approvals.ts's `ocPost` already drives
  *  (`client._client.post({url, body})`), so the hold pipeline stays byte-identical. 2.x removed
  *  `POST /permission/:id/reply`; the reply is `ctx.permission.reply({sessionID, requestID, decision})`,
@@ -285,14 +390,32 @@ export function ocV1Events(event: unknown): unknown[] {
  *
  *  An `always` goes through as `always` (2.5.3): only an app that read `permissionProjectGrant` — and
  *  so said "saved for this project" — offers it on 2.x. A reject's `message` (a deny NOTE) is passed on;
- *  OpenCode hands it to the model as a CorrectedError and the model continues. */
+ *  OpenCode hands it to the model as a CorrectedError and the model continues.
+ *
+ *  A question's `/question/:id/reply` and `/reject` go to `forms`: only for a form still open, once, and an
+ *  answer only when ocFormAnswer takes it (422 otherwise; 404 = no such open form). */
 export function ocV2Client(
   reply: (input: { sessionID: string; requestID: string; decision: string; message?: string }) => Promise<unknown>,
   sessionOf: (requestID: string) => string | undefined,
+  forms?: OcFormRoute,
 ): { _client: { post: (o: { url: string; body?: unknown }) => Promise<{ response: { status: number } }> } } {
   return {
     _client: {
       post: async ({ url, body }) => {
+        const [, formID, verb] = /^\/question\/([^/]+)\/(reply|reject)$/.exec(url) ?? [];
+        if (formID !== undefined) {
+          const form = forms?.take(formID);
+          if (!forms || !form) return { response: { status: 404 } };
+          const { sessionID } = form;
+          if (verb === "reject") {
+            await forms.cancel({ sessionID, formID });
+          } else {
+            const answer = ocFormAnswer(form, asRecord(body)?.answers);
+            if (!answer) return { response: { status: 422 } };
+            await forms.reply({ sessionID, formID, answer });
+          }
+          return { response: { status: 204 } };
+        }
         const requestID = /^\/permission\/([^/]+)\/reply$/.exec(url)?.[1];
         const sessionID = requestID === undefined ? undefined : sessionOf(requestID);
         const decision = asString(asRecord(body)?.reply);

@@ -47,6 +47,7 @@ use crate::session::SessionId;
 use crate::session::marker::{DecisionHold, clear_decision_hold, write_decision_hold};
 use crate::session::record::{
     FieldValue, PermissionFull, Record, settle_decision_hold_record_at, stamp_permission_full_at,
+    turn_keys,
 };
 use crate::wire::blob::{Status, format_decision_hold_debug, record_full_text_is_complete};
 use crate::wire::envelope::{Op, Prio};
@@ -381,6 +382,9 @@ struct PermissionFields<'a> {
     /// As `cursor_version`: `!("transcript_path" in input)` is the Devin check.
     #[serde(default)]
     transcript_path: Present,
+    /// As `cursor_version`: `"sessionId" in input` is the Grok check.
+    #[serde(default, rename = "sessionId")]
+    camel_session_id: Present,
 }
 
 /// Why the hold ended with an error (traced by class, never by message).
@@ -742,6 +746,11 @@ impl<'h, 'c> Hold<'h, 'c> {
         {
             return Ok(Step::Done); // a Devin payload: Devin's own prompt
         }
+        if agent == Agent::Claude
+            && crate::agents::claude::grok_invocation(fields.camel_session_id.0, &env.env)
+        {
+            return Ok(Step::Done); // a Grok payload: Grok's own prompt
+        }
         // D14: a session id that is not a safe file name is no session id.
         let Some(session) = input.session_id.non_empty().and_then(SessionId::parse) else {
             self.exit(Exit::reason("no-session-id"));
@@ -864,6 +873,15 @@ impl<'h, 'c> Hold<'h, 'c> {
         let now = self.now();
         let record = Record::read(&env.paths.sessions_dir(), &session);
         let machine = crate::hook::machine(&env.seams, config.machine_name.as_deref());
+        // Codex's questions and MCP tools reach the phone in a turn it reviews by itself too.
+        let turn_id = input.turn_id.non_empty();
+        let extra = turn_keys(
+            None,
+            record
+                .as_ref()
+                .filter(|r| agent == Agent::Codex && turn_id.is_some() && r.turn_id() == turn_id)
+                .and_then(Record::approvals),
+        );
         let frame = compose_frame(&HookEvent {
             input: &input,
             agent,
@@ -884,7 +902,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             proposed_plan: None,
             dbg_override: None,
             detail_override: None,
-            extra: None,
+            extra: Some(&extra),
         })?
         .ok_or(HoldError::Json)?;
         let base = parse_object(&frame.blob.text).ok_or(HoldError::Json)?;

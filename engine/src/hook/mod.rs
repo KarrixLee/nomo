@@ -4,7 +4,7 @@
 //!
 //! A hook entry is, in order (plan 3.5):
 //! 1. [`read_stdin_event`] then [`HookInput::parse`] (bad JSON: exit 0, silent);
-//! 2. [`stands_down`]: another host (Cursor, Devin) runs this Claude-shaped hook;
+//! 2. [`stands_down`]: another host (Cursor, Devin, Grok) runs this Claude-shaped hook;
 //! 3. [`stamp_liveness`] (`last-hook-<agent>`), before the pairing gate;
 //! 4. the pairing gate: [`crate::base::config::load_config`], else [`stash::stash_pending_event`] when a
 //!    pairing is pending (`load_pending_config`);
@@ -61,6 +61,8 @@ pub struct HookEnv {
     pub cursor_version: bool,
     /// `DEVIN_PROJECT_DIR` is set: Devin may run this hook.
     pub devin_project_dir: bool,
+    /// `GROK_SESSION_ID` is set: Grok may run this hook.
+    pub grok_session_id: bool,
     /// `CLAUDE_CODE_ENTRYPOINT` (`claude-desktop` for a desktop-app window).
     pub claude_entrypoint: Option<String>,
 }
@@ -83,6 +85,7 @@ impl HookEnv {
             home: env("HOME"),
             cursor_version: env("CURSOR_VERSION").is_some(),
             devin_project_dir: env("DEVIN_PROJECT_DIR").is_some(),
+            grok_session_id: env("GROK_SESSION_ID").is_some(),
             claude_entrypoint: env("CLAUDE_CODE_ENTRYPOINT"),
         }
     }
@@ -146,33 +149,36 @@ pub fn machine(seams: &Seams, machine_name: Option<&str>) -> String {
     host.strip_suffix(".local").unwrap_or(&host).to_owned()
 }
 
-/// The stand-down gate (plan 3.5 step 2): Cursor and Devin run Claude-shaped hooks with their own
+/// The stand-down gate (plan 3.5 step 2): Cursor, Devin and Grok run Claude-shaped hooks with their own
 /// payloads, and only the CLAUDE entry is imported that way. Checked FIRST, before the liveness stamp.
-/// `raw` is the stdin text, re-read for a `transcript_path` key only when Devin's variable is set.
+/// `raw` is the stdin text, re-read for the keys that tell only when Devin's or Grok's variable is set.
 pub fn stands_down(env: &HookEnv, agent: Agent, input: &HookInput<'_>, raw: &str) -> bool {
     if agent != Agent::Claude {
         return false;
     }
-    // The two hosts' own predicates (one definition each, shared with their native entries), fed the
+    // The hosts' own predicates (one definition each, shared with their native entries), fed the
     // variables this run read at start-up.
     let host_env = |name: &str| match name {
         "CURSOR_VERSION" if env.cursor_version => Some(String::new()),
         "DEVIN_PROJECT_DIR" if env.devin_project_dir => Some(String::new()),
+        "GROK_SESSION_ID" if env.grok_session_id => Some(String::new()),
         _ => None,
     };
     if crate::agents::cursor::host_invocation(input.cursor_version.0, &host_env) {
         return true;
     }
-    env.devin_project_dir && {
-        #[derive(Deserialize)]
+    (env.devin_project_dir || env.grok_session_id) && {
+        #[derive(Default, Deserialize)]
         struct Keys {
             #[serde(default)]
             transcript_path: Present,
+            #[serde(default, rename = "sessionId")]
+            camel_session_id: Present,
         }
         let mut scratch = None;
-        let has_transcript =
-            from_object_text::<Keys>(raw, &mut scratch).is_some_and(|k| k.transcript_path.0);
-        crate::agents::devin::hook::host_invocation(has_transcript, &host_env)
+        let keys = from_object_text::<Keys>(raw, &mut scratch).unwrap_or_default();
+        crate::agents::devin::hook::host_invocation(keys.transcript_path.0, &host_env)
+            || crate::agents::claude::grok_invocation(keys.camel_session_id.0, &host_env)
     }
 }
 
@@ -288,6 +294,9 @@ pub struct HookInput<'a> {
     pub notification_type: LenientStr<'a>,
     #[serde(borrow, default)]
     pub message: LenientStr<'a>,
+    /// Why a `StopFailure` ended the turn: a closed code (`rate_limit`), compared and never shown.
+    #[serde(borrow, default)]
+    pub error: LenientStr<'a>,
     #[serde(default)]
     pub is_interrupt: LenientTrue,
     #[serde(borrow, default)]
@@ -401,6 +410,28 @@ mod tests {
             self.consumed += n;
             Ok(n)
         }
+    }
+
+    /// Grok's own payloads stand the Claude entry down; a real `claude` started by a Grok tool inherits the
+    /// variable and is still reported.
+    #[test]
+    fn the_claude_entry_stands_down_for_grok_and_not_for_a_claude_inside_it() {
+        let grok = r#"{"sessionId":"g1","session_id":"g1","hookEventName":"stop","hook_event_name":"Stop","transcript_path":"/t"}"#;
+        let claude = r#"{"session_id":"s1","hook_event_name":"Stop","transcript_path":"/t"}"#;
+        let stands = |vars: &[&str], agent: Agent, raw: &str| {
+            let env = HookEnv::from_env(
+                &|name: &str| vars.contains(&name).then(|| "x".to_owned()),
+                Pid(1),
+            );
+            let mut scratch = None;
+            let input = HookInput::parse(raw, &mut scratch).unwrap();
+            stands_down(&env, agent, &input, raw)
+        };
+        let inside: &[&str] = &["GROK_SESSION_ID"];
+        assert!(stands(inside, Agent::Claude, grok));
+        assert!(!stands(inside, Agent::Claude, claude));
+        assert!(!stands(inside, Agent::Codex, grok), "the Claude entry only");
+        assert!(!stands(&[], Agent::Claude, grok), "no variable, not Grok");
     }
 
     #[test]
