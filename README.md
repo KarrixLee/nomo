@@ -291,12 +291,16 @@ card's text for another's. A free pairing uploads none of it.
 **Daily activity summary — counts only, sealed.** While paired, the watchdog reads your agents' local
 history read-only — Claude Code transcripts (`~/.claude/projects`, and Claude Desktop's agent-mode
 `.claude/projects` folders, found without following links and at most three folders deep), Codex rollouts and its
-`state_5.sqlite` / `thread_history_1.sqlite`, OpenCode's `opencode.db` — and builds one row per day per
+`state_5.sqlite` / `thread_history_1.sqlite`, OpenCode's `opencode.db`, and since 2.5.10 Muse Code's session
+logs (`~/.local/share/muse/sessions/**/session.jsonl`, macOS and Linux) — and builds one row per day per
 agent: session count, prompt count, which 5-minute slots had activity, and token totals per model. The
 folders under those roots are listed without following a link (a link inside is skipped, never walked
 into), a compressed `.jsonl.zst` rollout is decoded as it is read and at most 256 MB of it (a larger one
 counts nothing), and the scan runs off the watchdog's main loop, so it never holds up approvals. It
-**never** puts prompt or reply text, project names or paths into the summary. Rows are kept in
+**never** puts prompt or reply text, project names or paths into the summary. Muse Code's logs also hold what
+you typed and what it answered: Nomo reads from them only record ids, times, model names and token counts.
+Its rows travel in a list of their own (`more`) inside the seal, because an app older than 2.5.10 would show
+them as Claude's. Rows are kept in
 `~/.config/cc-status/activity-days.json` (at most 400 days) and, at most every 6 hours and only when
 changed, sealed and uploaded to `/v1/cc/full` (`what: "activity"`); right after pairing a new phone the
 existing rows go up once within about a minute, and after a plugin update new rows go up at the next

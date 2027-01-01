@@ -36,6 +36,7 @@ pub mod claude;
 pub mod codex;
 pub mod devin;
 pub mod js;
+pub mod muse;
 pub mod opencode;
 pub mod scan;
 pub mod sqlite;
@@ -50,6 +51,7 @@ pub enum Agent {
     Opencode,
     Devin,
     Antigravity,
+    Muse,
 }
 
 impl Agent {
@@ -60,6 +62,7 @@ impl Agent {
             Agent::Opencode => "opencode",
             Agent::Devin => "devin",
             Agent::Antigravity => "antigravity",
+            Agent::Muse => "muse",
         }
     }
 }
@@ -110,6 +113,8 @@ pub struct Roots {
     pub devin: Option<String>,
     /// `~/.gemini`.
     pub antigravity: Option<String>,
+    /// Muse Code's `sessions` folder.
+    pub muse: Option<String>,
 }
 
 impl Roots {
@@ -117,12 +122,10 @@ impl Roots {
     /// ([`crate::base::paths::home_text`]).
     ///
     /// Windows (NOM-330): only the places checked on a real Windows PC are read; an agent whose Windows
-    /// location is unverified (OpenCode, Devin) is skipped, never guessed at from its Unix layout.
+    /// location is unverified (OpenCode, Devin, Muse Code) is skipped, never guessed at from its Unix layout.
     pub fn from_env(env: &impl crate::base::paths::EnvLookup) -> Self {
         let home = crate::base::paths::home_text(env);
-        let data = env("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| format!("{home}/.local/share"));
+        let data = crate::base::paths::data_home(env);
         let unix = cfg!(unix);
         Roots {
             claude: claude::claude_roots(env),
@@ -130,6 +133,7 @@ impl Roots {
             opencode: unix.then(|| format!("{data}/opencode/opencode.db")),
             devin: unix.then(|| format!("{data}/devin/cli/sessions.db")),
             antigravity: Some(format!("{home}/.gemini")),
+            muse: unix.then(|| format!("{data}/muse/sessions")),
         }
     }
 }

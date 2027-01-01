@@ -309,6 +309,7 @@ BS-TR-402  two helpers at once (Windows forbids it by design)
 # On Windows the activity scan reads only the agents whose Windows folders are known (Claude Code, Codex, Antigravity). OpenCode's and Devin's databases and Claude Desktop's agent-mode transcripts are not read there until their Windows folders are verified on a real PC: skipped, never guessed from the Unix layout (NOM-330).
 BS-AD-42  OpenCode activity folder unverified on Windows (NOM-330)
 BS-AD-72  OpenCode activity folder unverified on Windows (NOM-330)
+BS-NEW-3091  Muse Code activity folder unverified on Windows
 BS-AD-43  Devin activity folder unverified on Windows (NOM-330)
 BS-AD-76  Devin activity folder unverified on Windows (NOM-330)
 BS-AD-78  Devin activity folder unverified on Windows (NOM-330)

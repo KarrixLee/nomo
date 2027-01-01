@@ -54,13 +54,15 @@ const MAX_LIST_ENTRIES: usize = 2_000_000;
 // ── the cursor ──────────────────────────────────────────────────────────────────────────────────
 
 /// One file's place: `{ino, inoExact?, offset, cx?}`, or an Antigravity db's `{ino, inoExact?, offset: 0,
-/// fp}`. `offset` is a JavaScript number; the file id is [`Ino`].
+/// fp}`, or a Muse Code log's with `started`. `offset` is a JavaScript number; the file id is [`Ino`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CursorEntry {
     pub ino: Ino,
     pub offset: f64,
     pub cx: Option<CodexFileState>,
     pub fp: Option<String>,
+    /// A Muse Code log whose first `session.started` was read ([`super::muse`]).
+    pub started: bool,
 }
 
 /// Which file a cursor entry describes (the inode, or the Windows file index), which tells a replaced file
@@ -125,6 +127,8 @@ struct FileEntry<'a> {
     cx: JsObj<FileCx<'a>>,
     #[serde(borrow, default)]
     fp: LenientStr<'a>,
+    #[serde(borrow, default)]
+    started: JsPrim<'a>,
 }
 
 #[derive(Deserialize, Default)]
@@ -181,6 +185,7 @@ pub fn parse_cursor(text: &str) -> Cursor {
                 offset: num(&e.offset),
                 cx,
                 fp: e.fp.get().map(str::to_owned),
+                started: e.started.truthy(),
             },
         );
     }
@@ -246,6 +251,9 @@ pub fn serialize_cursor(cursor: &Cursor) -> String {
         if let Some(fp) = &e.fp {
             out.push_str(",\"fp\":");
             push_json_str(&mut out, fp);
+        }
+        if e.started {
+            out.push_str(",\"started\":true");
         }
         out.push('}');
     }
@@ -350,6 +358,9 @@ pub fn scan_all(
     if let Some(gemini) = &roots.antigravity {
         super::antigravity::read_antigravity(gemini, cursor, &mut scan);
     }
+    if let Some(muse) = &roots.muse {
+        super::muse::read_muse(muse, cursor, &mut scan);
+    }
     if scan.stopping() {
         return; // an unfinished scan saw only some paths: prune nothing
     }
@@ -450,6 +461,7 @@ fn scan_file_capped(
             .and_then(|p| p.cx.as_ref())
             .map(|cx| CodexFileState::new(&cx.sid)),
         fp: None,
+        started: false,
     });
     if path.ends_with(".zst") {
         if same && js_eq(prev_offset, size) {
