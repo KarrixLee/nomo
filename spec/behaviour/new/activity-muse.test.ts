@@ -15,8 +15,8 @@ spec("BS-NEW-3091", "Muse Code: each request counts once, a subagent for its par
   const prompt = () => line("runtime.user_intent.accepted", { text: "a made-up secret prompt" });
   const counts = (i: number, o: number, c: number, r: number) => ({ input_tokens: i, output_tokens: o, cached_tokens: c, reasoning_tokens: r });
   const completed = (i: number, o: number, c: number, r: number) => run({ kind: "model_completed", model: "muse-test-1", usage: counts(i, o, c, r) });
-  const attributed = (usage_id: string, requester_kind: string) =>
-    run({ kind: "goal_usage_attribution", record: { usage_id, usage_family: "provider", quantity: counts(50, 8, 20, 3), owner: { requester_kind } } });
+  const attributed = (usage_id: string, requester_kind: string, usage_family = "provider") =>
+    run({ kind: "goal_usage_attribution", record: { usage_id, usage_family, quantity: counts(50, 8, 20, 3), owner: { requester_kind } } });
   const log = (session: string, lines: object[], tail = "") => {
     const path = sb.path(`~/.local/share/muse/sessions/2027/01/01/${session}/session.jsonl`);
     mkdirSync(dirname(path), { recursive: true });
@@ -31,6 +31,8 @@ spec("BS-NEW-3091", "Muse Code: each request counts once, a subagent for its par
     started(), prompt(), completed(100, 30, 60, 10),
     attributed("u1", "main"), attributed("u2", "workflow"), // repeats of requests counted elsewhere
     attributed("u3", "reminder"), // Muse's own observer: nowhere else
+    attributed("u4", "main", "compaction"), // `/compact`: nowhere else either, but for the next line
+    run({ kind: "context_compaction_installed", summarizer_usage: counts(50, 8, 20, 3) }),
     run({ kind: "workflow_child_lifecycle", status: "usage", usage: counts(10, 2, 0, 0) }),
   ], '{"half a line');
   log("s1/subagent/c1", [prompt(), completed(10, 2, 0, 0)]);
@@ -39,7 +41,7 @@ spec("BS-NEW-3091", "Muse Code: each request counts once, a subagent for its par
   expect(first.days).toEqual([]); // an app before 2.5.10 reads `days` only: it shows nothing for Muse Code
   expect(first.more).toEqual([{
     d: expect.any(String), a: "muse", s: 2, t: 2, b: expect.any(String),
-    u: [{ m: "muse-test-1", i: 55, o: 23, cw: 0, cr: 60, r: 10 }, { m: "unknown", i: 30, o: 5, cw: 0, cr: 20, r: 3 }],
+    u: [{ m: "muse-test-1", i: 55, o: 23, cw: 0, cr: 60, r: 10 }, { m: "unknown", i: 60, o: 10, cw: 0, cr: 40, r: 6 }],
   }]);
   expect(JSON.stringify(first)).not.toContain("secret");
 

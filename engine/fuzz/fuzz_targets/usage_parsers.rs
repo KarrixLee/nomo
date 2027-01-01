@@ -4,7 +4,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use nomo::usage::antigravity::{BUCKETS_MAX, GROUPS_MAX, parse_usage, parse_version};
+use nomo::usage::antigravity::{BUCKETS_MAX, GROUPS_MAX, parse_usage};
+use nomo::usage::tool::parse_version;
 use nomo::usage::{STR_MAX, UsageState, muse};
 
 fuzz_target!(|data: &[u8]| {

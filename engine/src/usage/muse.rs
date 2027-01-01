@@ -1,6 +1,6 @@
 //! The Muse Code usage adapter: Meta's own CLI, `muse usage --json` (Muse Code 1.4.13 or newer), run in the
 //! collector's sandbox. Muse reads its own sign-in inside its own process: Nomo never opens Muse's sign-in
-//! file or the Keychain, and never talks to Meta.
+//! file or the Keychain, and never talks to Meta itself.
 //!
 //! NO DATA IS NEVER 0% USED. Muse answers `allowance: null` with a reason when it has no numbers
 //! (`server_sent_no_usage`, `no_usage`, `no_allowance`): that is an error with its own `why`, so the last good
@@ -12,8 +12,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::antigravity::{USAGE_TIMEOUT, Version, mtime_ms, parse_version, run_why};
 use super::sandbox::{ChildSpec, Note, Output, RunError, run_sandboxed};
+use super::tool::{Version, mtime_ms, parse_version, run_why};
 use super::{BinId, Bucket, Group, Read, ReadState, VersionCache, Why, bounded_str, tool_version};
 use crate::base::json::{LenientNumber, LenientStr};
 use crate::base::paths::{EnvLookup, data_home, home_text};
@@ -25,6 +25,10 @@ pub const MIN_VERSION: Version = Version(1, 4, 13);
 /// `muse --version` answers in about 0.1 s, but the program is over 500 MB: the first start after an update
 /// reads it from disk.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+/// `muse usage --json` takes about 2 s (measured, Muse Code 1.5.5). The other tools' reads wait behind it.
+const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
+/// What `muse --version` starts with. Other programs are named `muse` too (a music sequencer is).
+const NAME: &str = "Muse Code ";
 /// No self-update, and no sign-in flow or browser: a background read must start neither.
 #[cfg(unix)]
 const MUSE_ENV: [(&str, &str); 3] = [
@@ -62,7 +66,8 @@ pub fn installed(muse: &Path) -> Option<BinId> {
     BinId::of(&launcher.with_file_name(VERSION_FILE)).or_else(|| BinId::of(muse))
 }
 
-/// One read: find muse, check its version (cached per install in `cache`), then `muse usage --json`.
+/// One read: find muse, check its name and version (cached per install in `cache`), then `muse usage --json`.
+/// Another program named `muse` is no Muse Code: `not-installed`.
 pub async fn read(
     cache: &mut VersionCache,
     tmp: &Path,
@@ -79,8 +84,9 @@ pub async fn read(
         env: &MUSE_ENV,
         timeout: VERSION_TIMEOUT,
     };
-    let ver = match tool_version(cache, id, &spec, tmp, env, note).await {
-        Ok(ver) => ver,
+    let ver = match tool_version(cache, id, &spec, Some(NAME), tmp, env, note).await {
+        Ok(Some(ver)) => ver,
+        Ok(None) => return Read::failed(ReadState::NotInstalled, None, None),
         Err(why) => return Read::failed(ReadState::Error, Some(why), None),
     };
     if parse_version(&ver).is_none_or(|(v, _)| v < MIN_VERSION) {
@@ -476,6 +482,41 @@ mod tests {
         let read = read(&mut cache, &tmp, &env_for(&gone), &|_| {}).await;
         assert_eq!(read.state, ReadState::NotInstalled);
         assert_eq!(cache, VersionCache::default());
+    }
+
+    /// Another program named `muse` is asked only for its version, and no more often than a missing tool. A
+    /// Muse Code that stops answering after it was known is an error instead.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn another_program_named_muse_is_not_muse_code() {
+        let dir = crate::base::fsx::testdir::TestDir::new("muse-other-program");
+        let tmp = dir.path().join("tmp");
+        let bin = dir.path().join("muse");
+        let env = env_for(&bin);
+        let calls = dir.path().join("calls");
+        let log = format!("#!/bin/sh\necho \"$*\" >> {}\n", calls.display());
+        for answer in [
+            "echo 'MusE sequencer 4.2.1'",
+            "echo 'bad option' >&2; exit 2",
+        ] {
+            plant(&bin, &format!("{log}{answer}\n"));
+            let _ = std::fs::remove_file(&calls);
+            let mut cache = VersionCache::default();
+            let other = read(&mut cache, &tmp, &env, &|_| {}).await;
+            assert_eq!((other.state, other.ver), (ReadState::NotInstalled, None));
+            assert_eq!(std::fs::read_to_string(&calls).unwrap(), "--version\n");
+            assert_eq!((installed(&bin), None), (cache.bin, cache.ver), "{answer}");
+        }
+
+        let mut cache = VersionCache {
+            bin: None,
+            ver: Some("1.5.5".to_owned()),
+        };
+        let broken = read(&mut cache, &tmp, &env, &|_| {}).await;
+        assert_eq!(
+            (broken.state, broken.why),
+            (ReadState::Error, Some(Why::Exit))
+        );
     }
 
     /// A hung `muse usage` is killed at the timeout and reported as an error, not a hang.

@@ -3,18 +3,20 @@
 //!
 //! ONE REQUEST IS WRITTEN UP TO THREE TIMES, so only these events carry tokens here:
 //! - `model_completed`: a request of the session, or of a subagent in its own log.
-//! - `goal_usage_attribution` for a `provider` use asked by a `reminder`: Muse's own observer requests, which
-//!   have no `model_completed`. Their model is not written. The other rows of this kind (the main loop's, a
-//!   workflow's, a tool's) repeat requests already counted.
+//! - `goal_usage_attribution`, for the two uses that have no `model_completed`: a `provider` use asked by a
+//!   `reminder` (Muse's own observer) and a `compaction` (measured with a real `session/compact`, which is
+//!   `/compact`, on Muse Code 1.5.5: one such row, and the same counts once more in
+//!   `context_compaction_installed`, which is not counted). Their model is not written. The main loop's and a
+//!   workflow's `provider` rows repeat requests already counted, and every `tool` row seen
+//!   has zero tokens (`reported: false`).
 //! - `automated_review_completed`: the reviewer that answers a permission prompt by itself.
 //!
 //! `workflow_child_lifecycle` repeats a subagent's own log and is never counted.
 //!
-//! PRIVACY: a line is parsed only when it names one of these, into the fields below. A prompt's text, which is
-//! in the same file, is never looked at.
+//! PRIVACY: prompts and answers are in the same file. Each line is searched for the names of these events, and
+//! only a line that has one is parsed, into the fields below: a text in it is skipped over and never kept.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -163,7 +165,8 @@ impl<'a> Log<'a> {
 
 /// One line's event, or nothing. `started`: whether the log's first `session.started` was read, kept by the
 /// caller between lines. A fork's log opens with copies of the original's prompts under new ids, before its
-/// own `session.started`: those were counted in the original.
+/// own `session.started`: those were counted in the original. No token record was ever seen there (Muse Code
+/// 1.5.5), and one that is would be such a copy too.
 pub fn parse_muse_line<'a>(line: &str, log: Log<'a>, started: &mut bool) -> Option<Event<'a>> {
     if !NEEDLES.iter().any(|n| line.contains(n)) {
         return None;
@@ -189,6 +192,9 @@ pub fn parse_muse_line<'a>(line: &str, log: Log<'a>, started: &mut bool) -> Opti
         return (*started && !log.subagent)
             .then(|| event(Kind::Turn, format!("muse:{id}"), None, None));
     }
+    if !*started && !log.subagent {
+        return None;
+    }
     let run = o.payload.get()?.event.get()?;
     match run.kind.get()? {
         "model_completed" | "automated_review_completed" => {
@@ -203,9 +209,12 @@ pub fn parse_muse_line<'a>(line: &str, log: Log<'a>, started: &mut bool) -> Opti
         }
         "goal_usage_attribution" => {
             let record = run.record.get()?;
-            if record.usage_family.get() != Some("provider")
-                || record.owner.get()?.requester_kind.get() != Some("reminder")
-            {
+            let counted = match record.usage_family.get()? {
+                "compaction" => true,
+                "provider" => record.owner.get()?.requester_kind.get() == Some("reminder"),
+                _ => false,
+            };
+            if !counted {
                 return None;
             }
             let tokens = record.quantity.get()?.tokens()?;
@@ -221,9 +230,9 @@ pub fn parse_muse_line<'a>(line: &str, log: Log<'a>, started: &mut bool) -> Opti
     }
 }
 
-/// Every session log under `root`, each read from where the last scan stopped.
+/// Every session log under `root`, each read from where the last scan stopped. A log that is a link is skipped:
+/// Muse writes none, and its target would be counted twice or lie outside `root`.
 pub fn read_muse(root: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
-    let mut real = HashSet::new();
     for f in list_files(root, |n| n.ends_with("/session.jsonl")) {
         if scan.stopping() {
             return;
@@ -231,10 +240,7 @@ pub fn read_muse(root: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
         let Some(log) = f.strip_prefix(root).and_then(Log::of) else {
             continue;
         };
-        let Ok(rp) = std::fs::canonicalize(&f) else {
-            continue;
-        };
-        if !real.insert(rp) {
+        if !std::fs::symlink_metadata(&f).is_ok_and(|m| m.is_file()) {
             continue;
         }
         let state = &mut *scan.state;
@@ -352,6 +358,10 @@ mod tests {
         assert_eq!((ev.id.as_str(), ev.model), ("muse:u:usage-1", None));
         assert_eq!(ev.tokens, Some(tokens(30.0, 5.0, 20.0, 3.0)));
 
+        let ev = parse(&attributed("b", "usage-2", "compaction", "main")).unwrap();
+        assert_eq!((ev.id.as_str(), ev.model), ("muse:u:usage-2", None));
+        assert_eq!(ev.tokens, Some(tokens(30.0, 5.0, 20.0, 3.0)));
+
         let usage = r#"{"input_tokens":70,"cached_input_tokens":50,"non_cached_input_tokens":20,"output_tokens":9,"reasoning_tokens":4,"total_tokens":79}"#;
         let ev = parse(&reviewed("c", usage)).unwrap();
         assert_eq!(
@@ -372,9 +382,14 @@ mod tests {
         for text in [
             attributed("a", "u", "provider", "main"),
             attributed("a", "u", "provider", "workflow"),
-            attributed("a", "u", "tool", "reminder"),
+            attributed("a", "u", "tool", "main"),
+            attributed("a", "", "compaction", "main"),
             attributed("a", "", "provider", "reminder"),
             run("a", lifecycle),
+            run(
+                "a",
+                r#"{"kind":"context_compaction_installed","summarizer_usage":{"input_tokens":50,"output_tokens":8,"cached_tokens":20,"reasoning_tokens":3}}"#,
+            ),
             reviewed("a", "null"),
             completed("a", 0, 0, 0, 0),
             completed("", 5, 0, 5, 0),
@@ -511,16 +526,16 @@ mod tests {
         assert_eq!(fx.scan(), only(1, 1, [14.0, 4.0, 1.0, 1.0]), "nothing new");
     }
 
-    /// A fork's log opens with copies of the original's prompts (new ids), then its own `session.started`.
+    /// A fork's log opens with copies of the original's records (new ids), then its own `session.started`.
     #[test]
-    fn a_forks_copied_prompts_are_no_turns() {
+    fn a_forks_copied_records_count_nothing() {
         let mut fx = Fixture::new("muse-fork");
         fx.log(
             "s1",
             &[started("1"), prompt("2"), completed("3", 10, 0, 2, 0)],
         );
         let fork = r#"{"kind":"session.fork.turn","turn":1}"#.to_owned();
-        fx.log("s2", &[fork, prompt("2b")]);
+        fx.log("s2", &[fork, prompt("2b"), completed("3b", 10, 0, 2, 0)]);
         assert_eq!(fx.scan(), only(1, 1, [10.0, 2.0, 0.0, 0.0]));
         fx.log(
             "s2",
@@ -562,6 +577,17 @@ mod tests {
         assert_eq!(fx.scan(), only(1, 2, [10.0, 2.0, 0.0, 0.0]), "no repeat");
         std::fs::write(&path, [0xff, 0xfe, b'\n']).unwrap();
         assert_eq!(fx.scan(), only(1, 2, [10.0, 2.0, 0.0, 0.0]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_that_is_a_link_is_skipped() {
+        let mut fx = Fixture::new("muse-link");
+        fx.log("s1", &[started("1"), completed("2", 10, 0, 2, 0)]);
+        let link = fx.path("s2");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(fx.path("s1"), link).unwrap();
+        assert_eq!(fx.scan(), only(1, 0, [10.0, 2.0, 0.0, 0.0]));
     }
 
     #[test]

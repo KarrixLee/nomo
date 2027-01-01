@@ -20,6 +20,7 @@ pub mod antigravity;
 pub mod blob;
 pub mod muse;
 pub mod sandbox;
+pub mod tool;
 
 use std::path::Path;
 
@@ -237,7 +238,7 @@ impl BinId {
         Some(BinId {
             path: path.to_str()?.to_owned(),
             len: meta.len(),
-            mtime: antigravity::system_ms(meta.modified().ok()?)?,
+            mtime: tool::system_ms(meta.modified().ok()?)?,
         })
     }
 }
@@ -260,6 +261,9 @@ impl VersionCache {
 }
 
 /// The version `spec` (`<tool> --version`) prints, asked once per install: `cache` keeps it for `id`.
+/// `name`: what the tool's own answer starts with, when another program may have its file name. `Ok(None)`:
+/// it is such a program, and must not be asked anything else. `cache` then keeps `id` alone, so it is looked
+/// at again as a missing tool is: once a day, or when it changes.
 ///
 /// # Errors
 ///
@@ -268,28 +272,38 @@ async fn tool_version(
     cache: &mut VersionCache,
     id: BinId,
     spec: &sandbox::ChildSpec<'_>,
+    name: Option<&str>,
     tmp: &Path,
     env: &dyn Fn(&str) -> Option<String>,
     note: &dyn Fn(sandbox::Note),
-) -> Result<String, Why> {
+) -> Result<Option<String>, Why> {
     if let Some(ver) = cache.version_for(&id) {
-        return Ok(ver.to_owned());
+        return Ok(Some(ver.to_owned()));
     }
     let out = sandbox::run_sandboxed(spec, tmp, env, note)
         .await
-        .map_err(antigravity::run_why)?;
-    if out.code != Some(0) {
+        .map_err(tool::run_why)?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let ran = out.code == Some(0);
+    // A failed run tells nothing of a tool that gave its name before (a broken update): that is an error.
+    if name.is_some_and(|name| !text.starts_with(name)) && (ran || cache.ver.is_none()) {
+        *cache = VersionCache {
+            bin: Some(id),
+            ver: None,
+        };
+        return Ok(None);
+    }
+    if !ran {
         return Err(Why::Exit);
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let (_, ver) = antigravity::parse_version(&text).ok_or(Why::BadJson)?;
+    let (_, ver) = tool::parse_version(&text).ok_or(Why::BadJson)?;
     let ver = bounded_str(ver);
     // Cloned on purpose: the cache keeps it across reads and the reading carries it (a few bytes).
     *cache = VersionCache {
         bin: Some(id),
         ver: Some(ver.clone()),
     };
-    Ok(ver)
+    Ok(Some(ver))
 }
 
 /// One provider's cadence and last reading, kept in `usage-state.json`.
@@ -691,6 +705,9 @@ impl Collector {
     }
 
     /// One pass: read every due provider (all when `forced`), upload when due, save. Unpaired: nothing.
+    ///
+    /// A slow or hung tool holds back nobody else's reading: each is saved as soon as it is read, and on the
+    /// phone's refresh, where somebody is waiting, uploaded too. A scheduled pass has one upload, at its end.
     async fn pass(&mut self, forced: bool) {
         let Some(config) = load_config(&self.paths) else {
             return;
@@ -722,20 +739,48 @@ impl Collector {
             let st = self.state.provider_mut(p);
             let read = p.read(&mut st.cache, &tmp, &process_env, &note).await;
             let took = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-            lines.push((p, read.state, read.why, took));
+            let (state, why) = (read.state, read.why);
             let now = self.now();
             self.state.provider_mut(p).apply(read, now);
+            // Best effort, here and below: a failed save only means the next start reads once more.
+            let _ = self.state.save(&self.paths.usage_state());
+            let (upload, status) = if forced {
+                // A tool that is not there has nothing new to say: it asks for no upload of its own.
+                let new = state != ReadState::NotInstalled;
+                self.send_reading(&config, new).await
+            } else {
+                (None, None)
+            };
+            lines.push(ReadLine {
+                event: "usage-read",
+                provider: p.id(),
+                state,
+                why,
+                ms: took,
+                forced,
+                upload,
+                status,
+            });
         }
         let _ = std::fs::remove_dir_all(&tmp);
+        if !forced {
+            self.send_scheduled(&config, &mut lines).await;
+        }
+        let _ = self.state.save(&self.paths.usage_state());
+        for line in lines {
+            self.trace.write(self.seams.clock.now(), &line);
+        }
+    }
+
+    /// A scheduled pass's one upload, when due, noted in the lines of its reads (or in one of its own).
+    async fn send_scheduled(&mut self, config: &Config, lines: &mut [ReadLine<'_>]) {
         // A reading the current pairing has not got (re-paired, or the last upload failed) goes up even
         // when nothing was read: the cached one, never a read out of cadence.
         let now = self.now();
         let owed = self
             .upload_owed_at(config.pairing_id.as_str(), now)
             .is_some_and(|at| at <= now);
-        let (upload, status) = self.send_reading(&config, forced || owed).await;
-        // Best effort: a failed save only means the next start reads once more.
-        let _ = self.state.save(&self.paths.usage_state());
+        let (upload, status) = self.send_reading(config, owed).await;
         // Only an attempt is worth a line ("unchanged" did nothing): sent, failed, or the blob not built.
         if lines.is_empty()
             && let Some(upload) = upload.filter(|u| *u != "unchanged")
@@ -749,20 +794,9 @@ impl Collector {
                 },
             );
         }
-        for (p, state, why, ms) in lines {
-            self.trace.write(
-                self.seams.clock.now(),
-                &ReadLine {
-                    event: "usage-read",
-                    provider: p.id(),
-                    state,
-                    why,
-                    ms,
-                    forced,
-                    upload,
-                    status,
-                },
-            );
+        for line in lines {
+            line.upload = upload;
+            line.status = status;
         }
     }
 

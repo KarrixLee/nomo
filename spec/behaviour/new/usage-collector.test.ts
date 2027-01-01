@@ -255,3 +255,19 @@ env > ${JSON.stringify(sb.path("~/muse-env"))}; cat ${JSON.stringify(answer)}`);
   expect(await run("1.4.12", MUSE_ANSWER, 3)).toEqual([{ ...head, state: "too-old", ver: "1.4.12" }]);
   expect(sb.fakeCalls("muse").slice(3)).toEqual([["--version"]]);
 });
+
+spec("BS-NEW-3092", "a refresh uploads and saves agy's reading while muse hangs", async (sb) => {
+  const t = Date.now() - 60_000;
+  const A = TEST_PAIRING.pairingId;
+  sb.write("usage-state.json", readMinuteAgo({ at: t, hash: "a", pairing: A, tried: t, status: 200, triedPairing: A }, t));
+  const muse = sb.fakeBin("muse", `if [ "$1" = --version ]; then echo "Muse Code 1.5.5"; exit 0; fi\nexec sleep 60`);
+  sb.relay.queueCommand(await sb.phone.seal({ kind: "usage-refresh", ts: Date.now(), nonce: "u1" }), "c1");
+  sb.record("trigger-hung", { pid: await sb.deadPid() });
+  await sb.helper.start({ env: { ...fakeAgy(sb), NOMO_MUSE_BIN: muse } });
+  await sb.waitFor(() => usageUploads(sb).length >= 1 && sb.fakeCalls("muse").length >= 2, { what: "agy's upload, and muse asked" });
+  const [agy] = (await sb.phone.open(usageUploads(sb)[0]!.json.blob)).providers;
+  expect([agy.p, agy.state, agy.at > t]).toEqual(["antigravity", "ok", true]);
+  expect(sb.file("usage-state.json").json<any>().antigravity.at).toBe(agy.at);
+  expect(sb.fakeCalls("muse")).toEqual([["--version"], ["usage", "--json"]]);
+  expect(sb.trace("usage-read")).toEqual([]); // the pass is still waiting for muse
+});

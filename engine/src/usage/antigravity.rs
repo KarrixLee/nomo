@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::sandbox::{ChildSpec, Note, Output, RunError, run_sandboxed};
+use super::tool::{Version, mtime_ms, parse_version, run_why, system_ms};
 use super::{BinId, Bucket, Group, Read, ReadState, VersionCache, Why, bounded_str, tool_version};
 use crate::agents::Agent;
 use crate::base::json::{LenientNumber, LenientStr};
@@ -41,10 +42,6 @@ pub const BUCKETS_MAX: usize = 32;
 /// Conversation folders listed per app when asking "was Antigravity used lately?".
 const USED_SCAN_MAX: usize = 4096;
 
-/// A dotted `major.minor.patch` version, compared numerically.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Version(pub u32, pub u32, pub u32);
-
 /// The agy to run: [`find_program`](crate::base::program::find_program)'s search, as the reply feature runs it
 /// (`inbox::agy_binary`): absolute `PATH` entries, then the install folders, among them `~/.local/bin` (where
 /// agy's installer puts it on Unix) and `%LOCALAPPDATA%\agy\bin` (Google's installer on Windows; it adds that
@@ -55,18 +52,6 @@ pub struct Version(pub u32, pub u32, pub u32);
 pub fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     Some(crate::agents::antigravity::inbox::agy_binary(env))
         .filter(|p| p.is_absolute() && is_executable_file(p))
-}
-
-/// The version `agy --version` printed: the first word that reads as `x.y.z` (a leading `v` allowed).
-pub fn parse_version(text: &str) -> Option<(Version, &str)> {
-    text.split_whitespace().find_map(|word| {
-        let digits = word.strip_prefix('v').unwrap_or(word);
-        let mut parts = digits.split('.').map(|p| p.parse::<u32>().ok());
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some(Some(a)), Some(Some(b)), Some(Some(c))) => Some((Version(a, b, c), digits)),
-            _ => None,
-        }
-    })
 }
 
 /// One read: find agy, check its version (cached per binary in `cache`), then `agy usage --json`.
@@ -86,8 +71,9 @@ pub async fn read(
         env: &AGY_ENV,
         timeout: VERSION_TIMEOUT,
     };
-    let ver = match tool_version(cache, id, &spec, tmp, env, note).await {
-        Ok(ver) => ver,
+    let ver = match tool_version(cache, id, &spec, None, tmp, env, note).await {
+        Ok(Some(ver)) => ver,
+        Ok(None) => return Read::failed(ReadState::NotInstalled, None, None),
         Err(why) => return Read::failed(ReadState::Error, Some(why), None),
     };
     if parse_version(&ver).is_none_or(|(v, _)| v < MIN_VERSION) {
@@ -101,16 +87,6 @@ pub async fn read(
     let mut read = classify(run_sandboxed(&spec, tmp, env, note).await);
     read.ver = Some(ver);
     read
-}
-
-/// The short code of a run that gave no output.
-pub(super) fn run_why(e: RunError) -> Why {
-    match e {
-        RunError::Spawn(_) => Why::Spawn,
-        RunError::Timeout => Why::Timeout,
-        RunError::TooLarge => Why::TooLarge,
-        RunError::Io => Why::Exit,
-    }
 }
 
 /// What a `usage --json` run means. Signed out, agy exits 1 with nothing on stdout and "Please sign in to
@@ -299,16 +275,6 @@ pub fn cli_launched_at(home: &str) -> Option<i64> {
             .join("antigravity-cli")
             .join("log"),
     )
-}
-
-pub(super) fn mtime_ms(path: &Path) -> Option<i64> {
-    system_ms(std::fs::symlink_metadata(path).ok()?.modified().ok()?)
-}
-
-/// A file time as epoch ms (`None` before 1970).
-pub fn system_ms(t: std::time::SystemTime) -> Option<i64> {
-    let since = t.duration_since(std::time::UNIX_EPOCH).ok()?;
-    i64::try_from(since.as_millis()).ok()
 }
 
 #[cfg(test)]

@@ -606,11 +606,7 @@ impl State {
             row.t += 1;
         }
         if let Some(t) = &ev.tokens {
-            let model = ev
-                .model
-                .as_deref()
-                .filter(|m| !m.is_empty())
-                .unwrap_or("unknown");
+            let model = model_name(ev);
             if let Some(m) = row.model(model) {
                 m.i += t.i;
                 m.o += t.o;
@@ -812,6 +808,18 @@ fn days_json<'a>(days: impl Iterator<Item = &'a str>, capacity: usize) -> String
     out
 }
 
+/// The longest model name kept, in bytes (the longest real ones, AWS resource names, are under 200). A name
+/// comes from a log file, and one of megabytes would make the whole upload too large to be accepted.
+const MODEL_NAME_MAX: usize = 256;
+
+/// The model an event counts for: its name, cut to [`MODEL_NAME_MAX`], or `unknown`.
+fn model_name<'a>(ev: &'a Event<'_>) -> &'a str {
+    let name = ev.model.as_deref().filter(|m| !m.is_empty());
+    name.map_or("unknown", |m| {
+        m.get(..m.floor_char_boundary(MODEL_NAME_MAX)).unwrap_or(m)
+    })
+}
+
 /// `grow`: a repeated id on a hot row. Only a CC assistant line can carry more (output, reasoning); any
 /// other repeat is a duplicate. With no baseline for a part (an id counted by 2.3.6, no `ko`; a bare
 /// number from 2.4.x–2.5.1, no reasoning) this line becomes it: a re-read starts at the top of the file,
@@ -833,11 +841,7 @@ fn grow(row: &mut Row, id: Key, ev: &Event<'_>) -> bool {
     if o <= po && r <= pr {
         return false;
     }
-    let model = ev
-        .model
-        .as_deref()
-        .filter(|m| !m.is_empty())
-        .unwrap_or("unknown");
+    let model = model_name(ev);
     if let Some(m) = row.model(model) {
         if o > po {
             m.o += o - po;
@@ -1234,6 +1238,45 @@ impl<'de: 'a, 'a, V: Deserialize<'de>> Deserialize<'de> for Entries<'a, V> {
 
 #[cfg(test)]
 mod tests {
+    /// A model name of megabytes, from any agent's log, is cut (on a character boundary), for a Claude line
+    /// that grows too: one name must not make the whole upload too large.
+    #[test]
+    fn a_huge_model_name_is_cut() {
+        use super::super::{Agent, Event, Kind, Tokens};
+        use super::{MODEL_NAME_MAX, State, Zone};
+        let huge = format!("m{}", "\u{e9}".repeat(1 << 20));
+        for (agent, grown) in [(Agent::Claude, 9.0), (Agent::Muse, 2.0)] {
+            let mut state = State::empty(Zone::named("UTC").unwrap());
+            for o in [2.0, 9.0] {
+                state.add_event(&Event {
+                    ts: 1_798_804_800_000.0,
+                    agent,
+                    session_id: "s".into(),
+                    kind: Kind::Assistant,
+                    id: "a".to_owned(),
+                    model: Some(huge.as_str().into()),
+                    tokens: Some(Tokens {
+                        i: 1.0,
+                        o,
+                        cw: 0.0,
+                        cr: 0.0,
+                        r: 0.0,
+                    }),
+                });
+            }
+            let row = state.rows().next().unwrap();
+            let [(name, sums)] = row.u.as_slice() else {
+                panic!("one model, got {}", row.u.len());
+            };
+            assert_eq!(
+                name.len(),
+                MODEL_NAME_MAX - 1,
+                "a whole number of characters"
+            );
+            assert!(huge.starts_with(name.as_str()));
+            assert!((sums.o - grown).abs() < f64::EPSILON, "{agent:?}");
+        }
+    }
 
     /// NOM-319: on Windows the computer's zone comes from Windows itself, and every zone from the tz database
     /// bundled into the binary there (no zoneinfo folder), so day buckets match the computer's clock.

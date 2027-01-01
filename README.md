@@ -69,7 +69,7 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   command (2.5.8) names no session either: it only asks for one fresh usage reading, at most once a minute.
 - **Usage limits come from the tool itself, sealed.** Since 2.5.8 the watchdog (never a hook) runs
   Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and since 2.5.10
-  Muse Code's own `muse usage --json` the same way, and seals the result for your phone like the activity
+  Muse Code's own `muse usage --json` the same way (macOS and Linux), and seals the result for your phone like the activity
   summary. agy and muse read their own sign-in inside their own process: Nomo never reads it, nor the
   Antigravity app's process or token, nor the Keychain. The child runs locked down: a cleared
   environment, a private folder, a time limit and a size limit. `/nomo-cc:usage off`, `nomo usage off`
@@ -105,7 +105,7 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 **Works on** macOS 12 or newer (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
 arm64 (static builds, no glibc version to match). On Windows 10 and 11 (x86_64), `npx nomo-ai` (PowerShell
 or cmd) installs Nomo, pairs your phone and starts the Nomo app at sign-in, so the app shows usage limits
-(Antigravity's through `agy`, Muse Code's through `muse`) and the activity summary. It also sets up Claude Code (2.1.139 or newer: its
+(Antigravity's through `agy`) and the activity summary. It also sets up Claude Code (2.1.139 or newer: its
 hooks start the engine with no shell) and OpenCode (its `~/.nomo` checkout needs Git for Windows); the other
 agents' sessions are not on Windows yet, and the installer says so per agent. Under Git Bash, commands that go
 through `scripts/run.sh` point to `npx nomo-ai`. What runs on Windows and how it is kept safe:
@@ -294,11 +294,12 @@ history read-only — Claude Code transcripts (`~/.claude/projects`, and Claude 
 `state_5.sqlite` / `thread_history_1.sqlite`, OpenCode's `opencode.db`, and since 2.5.10 Muse Code's session
 logs (`~/.local/share/muse/sessions/**/session.jsonl`, macOS and Linux) — and builds one row per day per
 agent: session count, prompt count, which 5-minute slots had activity, and token totals per model. The
-folders under those roots are listed without following a link (a link inside is skipped, never walked
-into), a compressed `.jsonl.zst` rollout is decoded as it is read and at most 256 MB of it (a larger one
-counts nothing), and the scan runs off the watchdog's main loop, so it never holds up approvals. It
+folders under those roots are listed without following a link to another folder; a history file that is itself
+a link is read, except Muse Code's, which is skipped. A compressed `.jsonl.zst` rollout is decoded as it is read and at most 256 MB of it (a larger one
+counts nothing). The scan runs off the watchdog's main loop, so it never holds up approvals. It
 **never** puts prompt or reply text, project names or paths into the summary. Muse Code's logs also hold what
-you typed and what it answered: Nomo reads from them only record ids, times, model names and token counts.
+you typed and what it answered: Nomo searches each line for the few records it counts, and keeps from those
+only record ids, times, model names and token counts.
 Its rows travel in a list of their own (`more`) inside the seal, because an app older than 2.5.10 would show
 them as Claude's. Rows are kept in
 `~/.config/cc-status/activity-days.json` (at most 400 days) and, at most every 6 hours and only when
@@ -353,13 +354,15 @@ Antigravity: agy does not report them. Your phone's pull-to-refresh can ask for 
 `usage-refresh` command. It is checked like every phone command (your phone's seal, under 2 minutes old,
 never replayed), names no session, does nothing else, and is honored at most once a minute.
 
-**Muse Code is read the same way (plugin 2.5.10)**, one tool after the other: `muse usage --json` (Muse Code
+**Muse Code is read the same way (plugin 2.5.10)**, on macOS and Linux (not tested on Windows yet), one tool
+after the other: `muse usage --json` (Muse Code
 1.4.13 or newer). The version is checked first with `muse --version`, because an older muse could take the word
-`usage` for a prompt: it is reported as too old and never asked. **muse reads (and when needed renews) its own
-sign-in, inside its own process**, and talks only to Meta: Nomo never opens Muse's sign-in file or the
-Keychain. Everything above about the child holds: the same cleared environment, private folder, size and time
-limits, schedule and `usage off`, with `MUSE_NO_AUTO_UPDATE=1`, `MUSE_LOGIN=0` (no update and no sign-in
-started by a background read) and `BROWSER=/usr/bin/false` as its own variables. Whether you used Muse Code
+`usage` for a prompt: it is reported as too old and never asked. Another program that is also named `muse` is
+asked nothing else and counts as not installed. **muse reads (and when needed renews) its own
+sign-in, inside its own process**, and muse, not Nomo, makes the request for the numbers: Nomo never opens Muse's sign-in file or the
+Keychain. Everything above about the child holds: the same cleared environment, private folder, size limit,
+schedule and `usage off`, with `MUSE_NO_AUTO_UPDATE=1`, `MUSE_LOGIN=0` (no update and no sign-in
+started by a background read) and `BROWSER=/usr/bin/false` as its own variables, and 30 seconds at most. Whether you used Muse Code
 lately, and whether you signed in again, comes from file times alone (`session-index.db` and
 `tui-history.jsonl` in its data folder, and its settings folder). Sent, sealed: the fraction left and the
 reset time of the 5-hour and weekly limits, Muse's version, when the numbers are from, and the plan's name
