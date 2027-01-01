@@ -443,6 +443,11 @@ pub fn codex_home(env: &impl EnvLookup) -> String {
     non_empty(env, "CODEX_HOME").unwrap_or_else(|| format!("{}/.codex", home_text(env)))
 }
 
+/// `$XDG_DATA_HOME` when set and non-empty, else `$HOME/.local/share`.
+pub fn data_home(env: &impl EnvLookup) -> String {
+    non_empty(env, "XDG_DATA_HOME").unwrap_or_else(|| format!("{}/.local/share", home_text(env)))
+}
+
 /// `$CURSOR_CONFIG_DIR` when set and non-empty, else `$HOME/.cursor`.
 pub fn cursor_home(env: &impl EnvLookup) -> String {
     non_empty(env, "CURSOR_CONFIG_DIR").unwrap_or_else(|| format!("{}/.cursor", home_text(env)))
@@ -887,7 +892,7 @@ mod tests {
     /// keep-list, so a new variable cannot be read in a release build until someone decides it should be.
     #[test]
     fn every_nomo_variable_in_the_engine_is_a_seam_or_kept() {
-        const KEPT: [&str; 17] = [
+        const KEPT: [&str; 18] = [
             // Read in a release build on purpose: the state folder (the shell launchers read it too), the
             // markers our own launchers set for their children, the user's settings.
             "NOMO_CC_DIR",
@@ -898,6 +903,7 @@ mod tests {
             "NOMO_ALLOW_ELEVATED",
             // Gated on their own (`SEAMS_HONOURED`, `DEV_BUILD`), or test code only.
             "NOMO_AGY_BIN",
+            "NOMO_MUSE_BIN",
             "NOMO_UPDATE_MANIFEST_URL",
             "NOMO_CQ_*",
             // Compile time (`env!`), never read from a running process.

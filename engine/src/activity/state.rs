@@ -38,6 +38,11 @@ pub const MAX_DAYS: f64 = 400.0;
 pub const DAY_MS: f64 = 86_400_000.0;
 /// The relay refuses blobs over 1.4 M base64 characters; the oldest days are dropped past this.
 pub const MAX_PAYLOAD_CHARS: usize = 900_000;
+/// The agents whose rows travel in the payload's `more` list, not in `days`. An app older than 2.5.10 draws an
+/// agent it does not know in Claude's colour with Claude's character, and counts its tokens and hours as
+/// Claude's for "favourite agent"; it ignores a key it does not know. So it shows nothing for them, and an app
+/// that knows them adds the two lists together.
+const MORE_AGENTS: [&str; 1] = [Agent::Muse.as_str()];
 /// The 5-minute bitmap: 288 slots, MSB first.
 const BITS_LEN: usize = 36;
 
@@ -601,11 +606,7 @@ impl State {
             row.t += 1;
         }
         if let Some(t) = &ev.tokens {
-            let model = ev
-                .model
-                .as_deref()
-                .filter(|m| !m.is_empty())
-                .unwrap_or("unknown");
+            let model = model_name(ev);
             if let Some(m) = row.model(model) {
                 m.i += t.i;
                 m.o += t.o;
@@ -744,7 +745,8 @@ impl State {
     }
 
     /// `buildPayload` + `payloadHash`: days sorted by day then agent, `u` as a list, the oldest days
-    /// dropped while the days are over [`MAX_PAYLOAD_CHARS`] (at least one is kept), `mid` last.
+    /// dropped while the days are over [`MAX_PAYLOAD_CHARS`] (at least one is kept), `mid` last. The rows of
+    /// [`MORE_AGENTS`] go in `more`, same shape, left out when there is none.
     pub fn build_payload(&self, now: f64, mid: Option<&str>) -> Payload {
         let mut rows: Vec<&Row> = self.rows.values().collect();
         rows.sort_by(|x, y| x.d.cmp(&y.d).then_with(|| x.a.cmp(&y.a)));
@@ -757,23 +759,32 @@ impl State {
             total -= lens.get(first).copied().unwrap_or(0) + 1;
             first += 1;
         }
-        let mut days_text = String::with_capacity(total + 2);
-        days_text.push('[');
-        for (n, d) in days.iter().skip(first).enumerate() {
-            if n > 0 {
-                days_text.push(',');
-            }
-            days_text.push_str(d);
+        let kept = || rows.iter().zip(&days).skip(first);
+        let list = |more: bool| {
+            let days = kept().filter(move |(r, _)| MORE_AGENTS.contains(&r.a.as_str()) == more);
+            days_json(days.map(|(_, d)| d.as_str()), total + 2)
+        };
+        let days_text = list(false);
+        let more_text = kept()
+            .any(|(r, _)| MORE_AGENTS.contains(&r.a.as_str()))
+            .then(|| list(true));
+        let mut sha = Sha1::new_with_prefix(days_text.as_bytes());
+        if let Some(more) = &more_text {
+            sha.update(more.as_bytes());
         }
-        days_text.push(']');
-        let hash = crate::crypto::hex(&Sha1::digest(days_text.as_bytes()));
-        let mut text = String::with_capacity(days_text.len() + 128);
+        let hash = crate::crypto::hex(&sha.finalize());
+        let mut text =
+            String::with_capacity(days_text.len() + more_text.as_deref().map_or(0, str::len) + 128);
         text.push_str("{\"v\":1,\"gen\":");
         text.push_str(&js_number_text(now));
         text.push_str(",\"tz\":");
         push_json_str(&mut text, &self.tz.name);
         text.push_str(",\"days\":");
         text.push_str(&days_text);
+        if let Some(more) = &more_text {
+            text.push_str(",\"more\":");
+            text.push_str(more);
+        }
         if let Some(mid) = mid.filter(|m| !m.is_empty()) {
             text.push_str(",\"mid\":");
             push_json_str(&mut text, mid);
@@ -781,6 +792,32 @@ impl State {
         text.push('}');
         Payload { text, hash }
     }
+}
+
+/// A list of payload days, as JSON.
+fn days_json<'a>(days: impl Iterator<Item = &'a str>, capacity: usize) -> String {
+    let mut out = String::with_capacity(capacity);
+    out.push('[');
+    for (n, d) in days.enumerate() {
+        if n > 0 {
+            out.push(',');
+        }
+        out.push_str(d);
+    }
+    out.push(']');
+    out
+}
+
+/// The longest model name kept, in bytes (the longest real ones, AWS resource names, are under 200). A name
+/// comes from a log file, and one of megabytes would make the whole upload too large to be accepted.
+const MODEL_NAME_MAX: usize = 256;
+
+/// The model an event counts for: its name, cut to [`MODEL_NAME_MAX`], or `unknown`.
+fn model_name<'a>(ev: &'a Event<'_>) -> &'a str {
+    let name = ev.model.as_deref().filter(|m| !m.is_empty());
+    name.map_or("unknown", |m| {
+        m.get(..m.floor_char_boundary(MODEL_NAME_MAX)).unwrap_or(m)
+    })
 }
 
 /// `grow`: a repeated id on a hot row. Only a CC assistant line can carry more (output, reasoning); any
@@ -804,11 +841,7 @@ fn grow(row: &mut Row, id: Key, ev: &Event<'_>) -> bool {
     if o <= po && r <= pr {
         return false;
     }
-    let model = ev
-        .model
-        .as_deref()
-        .filter(|m| !m.is_empty())
-        .unwrap_or("unknown");
+    let model = model_name(ev);
     if let Some(m) = row.model(model) {
         if o > po {
             m.o += o - po;
@@ -1205,6 +1238,45 @@ impl<'de: 'a, 'a, V: Deserialize<'de>> Deserialize<'de> for Entries<'a, V> {
 
 #[cfg(test)]
 mod tests {
+    /// A model name of megabytes, from any agent's log, is cut (on a character boundary), for a Claude line
+    /// that grows too: one name must not make the whole upload too large.
+    #[test]
+    fn a_huge_model_name_is_cut() {
+        use super::super::{Agent, Event, Kind, Tokens};
+        use super::{MODEL_NAME_MAX, State, Zone};
+        let huge = format!("m{}", "\u{e9}".repeat(1 << 20));
+        for (agent, grown) in [(Agent::Claude, 9.0), (Agent::Muse, 2.0)] {
+            let mut state = State::empty(Zone::named("UTC").unwrap());
+            for o in [2.0, 9.0] {
+                state.add_event(&Event {
+                    ts: 1_798_804_800_000.0,
+                    agent,
+                    session_id: "s".into(),
+                    kind: Kind::Assistant,
+                    id: "a".to_owned(),
+                    model: Some(huge.as_str().into()),
+                    tokens: Some(Tokens {
+                        i: 1.0,
+                        o,
+                        cw: 0.0,
+                        cr: 0.0,
+                        r: 0.0,
+                    }),
+                });
+            }
+            let row = state.rows().next().unwrap();
+            let [(name, sums)] = row.u.as_slice() else {
+                panic!("one model, got {}", row.u.len());
+            };
+            assert_eq!(
+                name.len(),
+                MODEL_NAME_MAX - 1,
+                "a whole number of characters"
+            );
+            assert!(huge.starts_with(name.as_str()));
+            assert!((sums.o - grown).abs() < f64::EPSILON, "{agent:?}");
+        }
+    }
 
     /// NOM-319: on Windows the computer's zone comes from Windows itself, and every zone from the tz database
     /// bundled into the binary there (no zoneinfo folder), so day buckets match the computer's clock.
@@ -1516,5 +1588,28 @@ mod tests {
             p.hash,
             crate::crypto::hex(&Sha1::digest(&p.text.as_bytes()[start..end]))
         );
+    }
+
+    /// Muse Code's rows travel in `more`, which an app before 2.5.10 ignores: its `days`, and the hash of a
+    /// computer without Muse Code, are what they were.
+    #[test]
+    fn muse_rows_travel_apart_from_days() {
+        let ts = DAY_MS * 20_000.0;
+        let t = || tokens(1.0, 2.0, 0.0, 4.0, 3.0);
+        let mut st = State::empty(utc());
+        st.add_event(&ev(ts, Agent::Codex, "", Kind::Assistant, "b", t()));
+        let before = st.build_payload(7.0, Some("m-id"));
+        assert!(!before.text.contains("more"));
+        st.add_event(&ev(ts, Agent::Muse, "s", Kind::Assistant, "c", t()));
+        let p = st.build_payload(7.0, Some("m-id"));
+        let more = r#","more":[{"d":"2024-10-04","a":"muse","s":1,"t":0,"b":"gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","u":[{"m":"m","i":1,"o":2,"cw":0,"cr":4,"r":3}]}]"#;
+        assert_eq!(p.text.replace(more, ""), before.text);
+        assert_ne!(p.text, before.text);
+        assert_ne!(p.hash, before.hash, "a change in `more` is sent");
+
+        let mut only = State::empty(utc());
+        only.add_event(&ev(ts, Agent::Muse, "s", Kind::Turn, "c", None));
+        let text = only.build_payload(7.0, None).text;
+        assert!(text.contains(r#""days":[],"more":[{"#), "{text}");
     }
 }

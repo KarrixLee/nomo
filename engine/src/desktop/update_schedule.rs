@@ -297,11 +297,12 @@ fn source_in(dev_build: bool, placeholder_key: bool, env: &impl EnvLookup) -> bo
     }
 }
 
-/// The per-process markers and the one seam gated on its own (`NOMO_AGY_BIN`) the check must not inherit, by
+/// The per-process markers and the seams gated on their own (`NOMO_AGY_BIN`, `NOMO_MUSE_BIN`) the check must not inherit, by
 /// name; every test seam is one too ([`crate::base::paths::is_test_seam`]: `NOMO_TEST_*`, `*_TEST_*` and the
 /// unnamed ones). A test checks that every name `base/seams.rs` reads is denied.
-const SEAMS: [&str; 5] = [
+const SEAMS: [&str; 6] = [
     "NOMO_AGY_BIN",
+    "NOMO_MUSE_BIN",
     "NOMO_AGY_SYNC",
     "NOMO_CQ_DB",
     "NOMO_CQ_IDS",

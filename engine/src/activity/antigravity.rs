@@ -468,9 +468,8 @@ fn read_one(path: &str, uuid: &str, cursor: &mut Cursor, scan: &mut Scan<'_>) {
             path.to_owned(),
             CursorEntry {
                 ino: Ino::Exact(ino),
-                offset: 0.0,
-                cx: None,
                 fp: Some(fp),
+                ..CursorEntry::default()
             },
         );
     }

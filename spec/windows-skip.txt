@@ -309,12 +309,13 @@ BS-TR-402  two helpers at once (Windows forbids it by design)
 # On Windows the activity scan reads only the agents whose Windows folders are known (Claude Code, Codex, Antigravity). OpenCode's and Devin's databases and Claude Desktop's agent-mode transcripts are not read there until their Windows folders are verified on a real PC: skipped, never guessed from the Unix layout (NOM-330).
 BS-AD-42  OpenCode activity folder unverified on Windows (NOM-330)
 BS-AD-72  OpenCode activity folder unverified on Windows (NOM-330)
+BS-NEW-3091  Muse Code activity folder unverified on Windows
 BS-AD-43  Devin activity folder unverified on Windows (NOM-330)
 BS-AD-76  Devin activity folder unverified on Windows (NOM-330)
 BS-AD-78  Devin activity folder unverified on Windows (NOM-330)
 BS-AD-57  Claude Desktop agent-mode folder unverified on Windows (NOM-330)
 
-# ── Usage collector: the stand-in agy is a #!/bin/sh script (8)
+# ── Usage collector: the stand-in agy or muse is a #!/bin/sh script (10)
 # The fake agy these cases run is a /bin/sh script, which Windows cannot exec. On Windows the sandbox (no console window, cleared environment, private TEMP, tree kill at the timeout) and the agy.exe lookup are covered by the engine's Windows unit tests (usage::sandbox::windows_tests, base::program::windows_tests, usage::antigravity) and on the owner's PC (NOM-330).
 BS-NEW-3070  stand-in agy is a sh script (NOM-330)
 BS-NEW-3071  stand-in agy is a sh script (NOM-330)
@@ -324,6 +325,8 @@ BS-NEW-3075  stand-in agy is a sh script (NOM-330)
 BS-NEW-3076  stand-in agy is a sh script (NOM-330)
 BS-NEW-3077  stand-in agy is a sh script (NOM-330)
 BS-NEW-3078  stand-in agy is a sh script (NOM-330)
+BS-NEW-3090  stand-in muse is a sh script (NOM-330)
+BS-NEW-3092  stand-in agy and muse are sh scripts (NOM-330)
 
 # ── Launcher / forwarding files / shim (6)
 # run.sh, the dist/ forwarding files and the hook shim have no Windows binary pick yet (a later issue; NOM-320 leaves the launcher alone), and the engine removes the shim on Windows (NOM-333).

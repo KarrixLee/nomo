@@ -715,7 +715,7 @@ fn render_cmd_socket(raw: &str, now: f64) -> Option<String> {
 /// The `Usage` row (NOM-307): what the usage collector last read, how, and when it last reached the phone,
 /// from `usage-state.json`. One line per provider, then the upload.
 fn usage_rows(state: &crate::usage::UsageState, opted_out: bool, now: f64) -> Vec<String> {
-    use crate::usage::{Provider, ReadState, backoff_ms};
+    use crate::usage::{Provider, ReadState, error_backoff_ms};
     if opted_out {
         return vec!["off (no-usage file) — usage limits are not read or sent".to_owned()];
     }
@@ -727,27 +727,31 @@ fn usage_rows(state: &crate::usage::UsageState, opted_out: bool, now: f64) -> Ve
     let mut lines = Vec::new();
     for p in Provider::ALL {
         let st = state.provider(p);
-        let name = match p {
-            Provider::Antigravity => "Antigravity",
+        let (name, tool, (major, minor, patch)) = match p {
+            Provider::Antigravity => {
+                let v = crate::usage::antigravity::MIN_VERSION;
+                ("Antigravity", "agy", (v.0, v.1, v.2))
+            }
+            Provider::Muse => {
+                let v = crate::usage::muse::MIN_VERSION;
+                ("Muse Code", "muse", (v.0, v.1, v.2))
+            }
         };
         let (Some(checked), Some(read)) = (st.checked, st.state) else {
             lines.push(format!(
-                "{name}: not read yet (the watchdog runs `agy usage` while it is up)"
+                "{name}: not read yet (the watchdog runs `{tool} usage` while it is up)"
             ));
             continue;
         };
         let ver = st.ver.as_deref().unwrap_or("?");
         lines.push(match read {
-            ReadState::Ok => format!("{name}: read {} with agy {ver}", age(checked)),
-            ReadState::NotInstalled => format!("{name}: agy not found (checked {})", age(checked)),
+            ReadState::Ok => format!("{name}: read {} with {tool} {ver}", age(checked)),
+            ReadState::NotInstalled => format!("{name}: {tool} not found (checked {})", age(checked)),
             ReadState::TooOld => format!(
-                "{name}: needs agy {}.{}.{} or newer (found {ver}) — update agy",
-                crate::usage::antigravity::MIN_VERSION.0,
-                crate::usage::antigravity::MIN_VERSION.1,
-                crate::usage::antigravity::MIN_VERSION.2
+                "{name}: needs {tool} {major}.{minor}.{patch} or newer (found {ver}) — update {tool}"
             ),
             ReadState::SignedOut => format!(
-                "{name}: agy is not signed in (checked {}) — run agy once to sign in",
+                "{name}: {tool} is not signed in (checked {}) — run {tool} once to sign in",
                 age(checked)
             ),
             ReadState::Error => {
@@ -762,7 +766,7 @@ fn usage_rows(state: &crate::usage::UsageState, opted_out: bool, now: f64) -> Ve
                     "{name}: last read failed {} ({}), retrying within {} min{kept}",
                     age(checked),
                     why.trim_matches('"'),
-                    backoff_ms(st.fails) / 60_000
+                    error_backoff_ms(st) / 60_000
                 )
             }
         });
@@ -783,7 +787,11 @@ fn usage_rows(state: &crate::usage::UsageState, opted_out: bool, now: f64) -> Ve
         (Some(at), _) => format!("sent to your phone {}", age(at)),
         (None, _) => "not sent to your phone yet".to_owned(),
     };
-    if state.antigravity.checked.is_some() || u.tried.is_some() {
+    if Provider::ALL
+        .iter()
+        .any(|p| state.provider(*p).checked.is_some())
+        || u.tried.is_some()
+    {
         lines.push(sent);
     }
     lines
