@@ -310,6 +310,7 @@ const fn flag(agent: AgentId) -> &'static str {
         AgentId::Cursor => "--cursor",
         AgentId::Antigravity => "--antigravity",
         AgentId::Devin => "--devin",
+        AgentId::Muse => "--muse",
     }
 }
 

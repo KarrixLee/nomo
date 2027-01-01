@@ -186,7 +186,8 @@ impl Ctx {
                 "  --cursor                Cursor (desktop app + cursor-agent CLI)",
                 "  --antigravity           Google Antigravity (desktop app + agy CLI)",
                 "  --devin                 Devin (CLI + Devin Desktop's Devin Local)",
-                "  --all                   all of them (Cursor/Antigravity/Devin only if on this machine)",
+                "  --muse                  Muse Code (Meta's muse CLI)",
+                "  --all                   all of them (Cursor/Antigravity/Devin/Muse only if on this machine)",
                 "",
                 "Options:",
                 "  -y, --yes               no prompts; install every agent detected on this machine",
@@ -202,7 +203,7 @@ impl Ctx {
                 "  -n, --dry-run           print the commands that would run, run nothing",
                 "      --no-global         do not install the short `nomo` command (installed by default",
                 "                          once an agent is set up, so `nomo pair` works from any folder)",
-                "      --ref <branch|tag>  OpenCode, Cursor, Antigravity and Devin only: install from this ref of the",
+                "      --ref <branch|tag>  OpenCode, Cursor, Antigravity, Devin and Muse only: install from this ref of the",
                 "                          repo instead of its default branch. Claude Code and Codex",
                 "                          install through their own marketplaces, which read the",
                 "                          default branch and take no ref — --ref cannot pin them.",
@@ -250,6 +251,9 @@ impl Ctx {
         ));
         u.push(format!(
             "  {cmd} uninstall --devin         Nomo's hooks in ~/.config/devin/config.json + /nomo-* skills"
+        ));
+        u.push(format!(
+            "  {cmd} uninstall --muse          Nomo's hooks in ~/.config/muse/settings.json"
         ));
         u.push("  (the same as: nomo setup <agent>-install --uninstall)".to_owned());
         u.push(format!(
@@ -356,7 +360,7 @@ impl Ctx {
             .map(AgentId::label)
             .collect();
         self.say(&format!(
-            "{} --ref {r} pins the {} checkout (OpenCode, Cursor, Antigravity, Devin) only.",
+            "{} --ref {r} pins the {} checkout (OpenCode, Cursor, Antigravity, Devin, Muse Code) only.",
             self.bold("Note:"),
             self.checkout
         ));
@@ -494,7 +498,7 @@ impl Ctx {
         if selected.is_empty() {
             self.err("nomo-ai: --uninstall needs to know which agent — name it, e.g.:");
             self.err(&format!(
-                "  {} uninstall --devin   (or --cursor, --antigravity, --opencode)",
+                "  {} uninstall --devin   (or --muse, --cursor, --antigravity, --opencode)",
                 self.cmd
             ));
             return 2;
@@ -1263,9 +1267,9 @@ fn install(ctx: &mut Ctx, args: &Args, mut picked: Vec<AgentId>, explicit: bool)
                 needs: None,
             });
         }
-        ctx.err("\nnomo-ai: found no Claude Code, Codex, OpenCode, Cursor, Antigravity or Devin install on this machine.");
+        ctx.err("\nnomo-ai: found no Claude Code, Codex, OpenCode, Cursor, Antigravity, Devin or Muse Code install on this machine.");
         ctx.err("  Looked for `claude`, `codex`, `opencode`, `cursor-agent`, `agy` on PATH and in the usual install folders, and ~/.claude, ~/.codex, ~/.config/opencode, ~/.cursor, ~/.gemini/config.");
-        ctx.err("  Name one anyway with --claude / --codex / --opencode / --cursor / --antigravity / --devin, or --all.");
+        ctx.err("  Name one anyway with --claude / --codex / --opencode / --cursor / --antigravity / --devin / --muse, or --all.");
         return 1;
     }
     // --all leaves out an agent that cannot install without its host and is not here, unless also named.
@@ -1285,7 +1289,7 @@ fn install(ctx: &mut Ctx, args: &Args, mut picked: Vec<AgentId>, explicit: bool)
     if !explicit && !args.yes {
         if !interactive() {
             ctx.err("\nnomo-ai: not a terminal, so there is nobody to ask.");
-            ctx.err("  Pass --yes to install everything detected, or name agents: --claude --codex --opencode --cursor --antigravity --devin / --all.");
+            ctx.err("  Pass --yes to install everything detected, or name agents: --claude --codex --opencode --cursor --antigravity --devin --muse / --all.");
             return 2;
         }
         match ctx.choose(&mut picked) {
@@ -1470,6 +1474,8 @@ mod tests {
             "  bunx nomo-ai uninstall --opencode      the plugin stub ~/.config/opencode/plugins/nomo.js + /nomo-* commands",
             "  Claude Code   claude plugin uninstall nomo-cc@nomo",
             "  --devin                 Devin (CLI + Devin Desktop's Devin Local)",
+            "  --muse                  Muse Code (Meta's muse CLI)",
+            "  bunx nomo-ai uninstall --muse          Nomo's hooks in ~/.config/muse/settings.json",
             "      --from <folder>     fill ~/.nomo from this plugin folder (the Nomo app's own copy)",
             "      --json              for the Nomo app and installers: no prompts, never pairs; one",
             "      --agents-only       the agents only, not the Nomo app itself (the Nomo app's own runs)",

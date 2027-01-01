@@ -393,6 +393,7 @@ const fn agent_ids(agent: AgentId) -> (&'static str, &'static str) {
         AgentId::Cursor => ("agent-cursor", "setup-cursor"),
         AgentId::Antigravity => ("agent-antigravity", "setup-antigravity"),
         AgentId::Devin => ("agent-devin", "setup-devin"),
+        AgentId::Muse => ("agent-muse", "setup-muse"),
     }
 }
 

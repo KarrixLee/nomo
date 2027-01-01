@@ -20,6 +20,7 @@ pub mod flow;
 pub mod installed;
 pub mod jsonfile;
 pub mod macos_app;
+pub mod muse;
 pub mod out;
 pub mod picker;
 pub mod style;
@@ -264,6 +265,7 @@ pub fn main(args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
     match args.split_first() {
         Some((leg, rest)) if leg == "cursor-install" => cursor::main(out, &root, rest),
         Some((leg, rest)) if leg == "devin-install" => devin::main(out, &root, rest),
+        Some((leg, rest)) if leg == "muse-install" => muse::main(out, &root, rest),
         Some((leg, rest)) if leg == "antigravity-install" => antigravity::main(out, &root, rest),
         Some((leg, rest)) if leg == "opencode-install" => opencode::main(out, &root, rest),
         _ => flow::main(&args),

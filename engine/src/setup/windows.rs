@@ -1,4 +1,4 @@
-//! `nomo setup` on Windows (NOM-331). Claude Code's and OpenCode's legs run as on macOS and Linux (NOM-333,
+//! `nomo setup` on Windows (NOM-331). Claude Code's, OpenCode's and Muse Code's legs run as on macOS and Linux (NOM-333,
 //! NOM-334: `flow.rs`'s `windows_flow`); the other agents get one line here ([`agent_line`]). Setup puts Nomo (the engine and Nomo Desktop) into the
 //! install folder, starts Nomo Desktop, which keeps the helper running while paired and adds the sign-in entry
 //! (NOM-328), and pairs. The helper then sends usage limits (Antigravity's through `agy`) and the activity
@@ -1190,13 +1190,13 @@ mod tests {
         }
     }
 
-    /// Claude Code and OpenCode are set up on Windows; every other agent gets one plain line, and
+    /// Claude Code, OpenCode and Muse Code are set up on Windows; every other agent gets one plain line, and
     /// Antigravity's says what does work (its usage limits).
     #[test]
     fn every_agent_not_on_windows_gets_one_windows_line() {
         use super::super::agents::ALL;
         let set_up: Vec<AgentId> = ALL.into_iter().filter(|a| a.on_windows()).collect();
-        assert_eq!(set_up, [AgentId::Claude, AgentId::OpenCode]);
+        assert_eq!(set_up, [AgentId::Claude, AgentId::OpenCode, AgentId::Muse]);
         for agent in ALL.into_iter().filter(|a| !a.on_windows()) {
             let line = agent_line(agent);
             assert!(line.contains("not on Windows yet"), "{agent:?}: {line}");
