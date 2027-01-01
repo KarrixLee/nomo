@@ -9,7 +9,7 @@ import { PLUGIN_VERSION, REPO, spec } from "../../harness";
 const DIST_FILES = [
   "antigravity-approve.mjs", "antigravity-status.mjs", "cc-permission.mjs", "cc-status.mjs", "cc-watchdog.mjs",
   "codex-notify.mjs", "codex-permission.mjs", "codex-status.mjs", "cursor-approve.mjs", "cursor-status.mjs", "devin-approve.mjs",
-  "devin-status.mjs", "opencode-bridge.mjs", "opencode-update.mjs", "opencode.js", "pair.mjs", "reset.mjs", "status-cmd.mjs", "unpair.mjs",
+  "devin-status.mjs", "muse-approve.mjs", "muse-ask.mjs", "muse-status.mjs", "opencode-bridge.mjs", "opencode-update.mjs", "opencode.js", "pair.mjs", "reset.mjs", "status-cmd.mjs", "unpair.mjs",
   "usage.mjs",
 ];
 /** The engine entries: each has a forwarding file in dist/ (plan 4.1). */
