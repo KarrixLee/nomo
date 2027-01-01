@@ -21,6 +21,9 @@ JSON`);
   return { ...env, NOMO_AGY_BIN: bin };
 }
 
+/** One provider's `usage-read` lines: a pass writes one per provider, a missing tool's included. */
+const readsOf = (sb: Sandbox, provider = "antigravity") => sb.trace("usage-read").filter((r) => r.provider === provider);
+
 const usageUploads = (sb: Sandbox) => sb.relay.find("POST /v1/cc/full").filter((r) => (r.json as any)?.what === "usage");
 
 spec("BS-NEW-3070", "the helper reads agy usage in a locked-down child and uploads one sealed usage blob", async (sb) => {
@@ -49,7 +52,7 @@ spec("BS-NEW-3070", "the helper reads agy usage in a locked-down child and uploa
   expect(sb.file("~/agy-pwd").text.trim()).toEndWith("/usage-tmp");
   expect(sb.fakeCalls("agy")).toEqual([["--version"], ["usage", "--json"]]);
   await sb.waitFor(() => sb.trace("usage-read").length > 0, { what: "the usage-read trace line" });
-  expect(sb.trace("usage-read")).toEqual([expect.objectContaining({ provider: "antigravity", state: "ok", upload: "sent", status: 200 })]);
+  expect(readsOf(sb)).toEqual([expect.objectContaining({ provider: "antigravity", state: "ok", upload: "sent", status: 200 })]);
   expect(sb.file("usage-state.json").mode).toBe("0600");
   await Bun.sleep(500); // more sweeps: nothing is read or sent again inside the cadence
   expect(usageUploads(sb)).toHaveLength(1);
@@ -75,8 +78,8 @@ spec("BS-NEW-3071", "a sealed usage-refresh reads again and uploads even an unch
   expect(second.gen).toBeGreaterThan(first.gen);
   expect(second.providers[0].groups).toEqual(first.providers[0].groups);
   expect(sb.fakeCalls("agy")).toEqual([["--version"], ["usage", "--json"], ["usage", "--json"]]); // version cached
-  await sb.waitFor(() => sb.trace("usage-read").length >= 2, { what: "the refresh's usage-read line" });
-  expect(sb.trace("usage-read")[1]).toMatchObject({ forced: true, upload: "sent" });
+  await sb.waitFor(() => readsOf(sb).length >= 2, { what: "the refresh's usage-read line" });
+  expect(readsOf(sb)[1]).toMatchObject({ forced: true, upload: "sent" });
 });
 
 // PC test (9 Dec): Nomo Desktop starts the helper before pairing completes. Unpaired, the collector sleeps
@@ -89,7 +92,7 @@ spec("BS-NEW-3074", "a helper started mid-pairing reads and uploads usage as soo
   await sb.phone.claim();
   await sb.waitFor(() => usageUploads(sb).length >= 1, { what: "the first usage upload after pairing", timeoutMs: 10_000 });
   await sb.waitFor(() => sb.trace("usage-read").length > 0, { what: "the usage-read trace line" });
-  const [read] = sb.trace("usage-read");
+  const [read] = readsOf(sb);
   expect(read).toMatchObject({ provider: "antigravity", state: "ok", upload: "sent", status: 200 });
   expect(read).not.toHaveProperty("forced"); // a wake, not a forced read
   expect((await sb.phone.open(usageUploads(sb)[0]!.json.blob)).providers[0].p).toBe("antigravity");
@@ -122,7 +125,7 @@ spec("BS-NEW-3075", "a signed-out or failed read still uploads one blob with the
 const GROUPS = [{ name: "Gemini Models", buckets: [{ id: "gemini-weekly", window: "weekly", left: 1, resets: "2026-12-13T19:13:39Z" }] }];
 /** usage-state.json: an ok read a minute ago (not due again for hours), and `upload` as the last upload. */
 const readMinuteAgo = (upload: Record<string, unknown>, t = Date.now() - 60_000) => {
-  return { antigravity: { checked: t, state: "ok", ver: "1.5.22", fails: 0, at: t, groups: GROUPS }, upload };
+  return { antigravity: { checked: t, state: "ok", ver: "1.5.22", fails: 0, at: t, groups: GROUPS }, muse: { checked: t, state: "not-installed" }, upload };
 };
 const OLD_PAIRING = "ffffffffffffffffffffffffffffffff";
 
@@ -207,4 +210,48 @@ spec("BS-NEW-3073", "a release build never runs NOMO_AGY_BIN: the test seam is a
   await sb.helper.start({ pluginRoot: root, env: { ...env, NOMO_AGY_BIN: seam } });
   await sb.waitFor(() => sb.trace("usage-read").length > 0, { what: "the usage-read trace line" });
   expect([existsSync(marker), sb.fakeCalls("seam-agy")]).toEqual([false, []]);
+});
+
+// Muse Code: the same collector, `muse usage --json`. Muse's `muse` is a launcher whose version is in a file beside it.
+const MUSE_ANSWER = { schemaVersion: 1, allowance: { tier: "Muse Code Everyday Usage", window: { usedPercent: 130, resetsAtMs: 1798859920000 }, weekly: { usedPercent: 20, resetsAtMs: 1799020800000 }, asOfMs: 1798842007883, source: "mint" }, reason: null, hint: null };
+const MUSE_NONE = { schemaVersion: 1, allowance: null, reason: "server_sent_no_usage", hint: "Try later." };
+
+spec("BS-NEW-3090", "the helper reads muse usage in the same locked-down child; no data keeps the last numbers; an older muse is never asked", async (sb) => {
+  const answer = sb.path("~/muse-answer");
+  const bin = sb.fakeBin("muse", `if [ "$1" = --version ]; then echo "Muse Code $(cat ${JSON.stringify(sb.path("~/muse-version"))})"; exit 0; fi
+env > ${JSON.stringify(sb.path("~/muse-env"))}; cat ${JSON.stringify(answer)}`);
+  const run = async (version: string, reply: object, n: number) => {
+    sb.write("~/muse-version", version);
+    sb.write("~/muse-answer", JSON.stringify(reply));
+    await sb.helper.start({ env: { ...env, NOMO_MUSE_BIN: bin } });
+    await sb.waitFor(() => usageUploads(sb).length >= n, { what: `usage upload ${n}` });
+    await sb.helper.stop();
+    return (await sb.phone.open(usageUploads(sb)[n - 1]!.json.blob)).providers;
+  };
+  const numbers = {
+    at: 1798842007883, acct: { plan: "Muse Code Everyday Usage" },
+    groups: [{ name: "Muse Code", buckets: [
+      { id: "muse-5h", window: "5h", left: 0, resets: "2027-01-02T03:18:40Z" },
+      { id: "muse-weekly", window: "weekly", left: 0.8, resets: "2027-01-04T00:00:00Z" },
+    ] }],
+  };
+  const head = { p: "muse", src: "muse-usage", ver: "1.5.5", checked: expect.any(Number) };
+  expect(await run("1.5.5", MUSE_ANSWER, 1)).toEqual([{ ...head, state: "ok", ...numbers }]);
+  const childEnv = sb.file("~/muse-env").text;
+  for (const line of ["MUSE_NO_AUTO_UPDATE=1", "MUSE_LOGIN=0", "BROWSER=/usr/bin/false", `TMPDIR=${sb.path("usage-tmp")}`]) expect(childEnv).toContain(`${line}\n`);
+  expect(childEnv).not.toContain("sk-must-not-reach-agy");
+  expect(childEnv).not.toContain("NOMO_");
+
+  // Due again (the last read is made to look a day old), now with no data.
+  const aged = () => {
+    const s = sb.file("usage-state.json").json<any>();
+    sb.write("usage-state.json", { ...s, muse: { ...s.muse, checked: s.muse.checked - 86_400_000 } });
+  };
+  aged();
+  expect(await run("1.5.5", MUSE_NONE, 2)).toEqual([{ ...head, state: "error", ...numbers, why: "no-data" }]);
+  expect(sb.fakeCalls("muse")).toEqual([["--version"], ["usage", "--json"], ["usage", "--json"]]);
+
+  rmSync(sb.path("usage-state.json"), { force: true });
+  expect(await run("1.4.12", MUSE_ANSWER, 3)).toEqual([{ ...head, state: "too-old", ver: "1.4.12" }]);
+  expect(sb.fakeCalls("muse").slice(3)).toEqual([["--version"]]);
 });

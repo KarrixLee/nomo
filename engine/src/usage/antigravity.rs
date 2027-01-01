@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::sandbox::{ChildSpec, Note, Output, RunError, run_sandboxed};
-use super::{BinId, Bucket, Group, Read, ReadState, VersionCache, Why, bounded_str};
+use super::{BinId, Bucket, Group, Read, ReadState, VersionCache, Why, bounded_str, tool_version};
 use crate::agents::Agent;
 use crate::base::json::{LenientNumber, LenientStr};
 use crate::base::paths::StatePaths;
@@ -80,40 +80,23 @@ pub async fn read(
         *cache = VersionCache::default();
         return Read::failed(ReadState::NotInstalled, None, None);
     };
-    let ver = if let Some(ver) = cache.version_for(&id) {
-        ver.to_owned()
-    } else {
-        let spec = ChildSpec {
-            program: &bin,
-            args: &["--version"],
-            env: &AGY_ENV,
-            timeout: VERSION_TIMEOUT,
-        };
-        let printed = match run_sandboxed(&spec, tmp, env, note).await {
-            Ok(out) if out.code == Some(0) => out.stdout,
-            Ok(_) => return Read::failed(ReadState::Error, Some(Why::Exit), None),
-            Err(e) => return Read::failed(ReadState::Error, Some(run_why(e)), None),
-        };
-        let text = String::from_utf8_lossy(&printed);
-        let Some((_, ver)) = parse_version(&text) else {
-            return Read::failed(ReadState::Error, Some(Why::BadJson), None);
-        };
-        let ver = bounded_str(ver);
-        // Cloned on purpose: the cache keeps it across reads and the reading carries it (a few bytes).
-        *cache = VersionCache {
-            bin: Some(id),
-            ver: Some(ver.clone()),
-        };
-        ver
+    let spec = ChildSpec {
+        program: &bin,
+        args: &["--version"],
+        env: &AGY_ENV,
+        timeout: VERSION_TIMEOUT,
+    };
+    let ver = match tool_version(cache, id, &spec, tmp, env, note).await {
+        Ok(ver) => ver,
+        Err(why) => return Read::failed(ReadState::Error, Some(why), None),
     };
     if parse_version(&ver).is_none_or(|(v, _)| v < MIN_VERSION) {
         return Read::failed(ReadState::TooOld, None, Some(ver));
     }
     let spec = ChildSpec {
-        program: &bin,
         args: &["usage", "--json"],
-        env: &AGY_ENV,
         timeout: USAGE_TIMEOUT,
+        ..spec
     };
     let mut read = classify(run_sandboxed(&spec, tmp, env, note).await);
     read.ver = Some(ver);
@@ -121,7 +104,7 @@ pub async fn read(
 }
 
 /// The short code of a run that gave no output.
-fn run_why(e: RunError) -> Why {
+pub(super) fn run_why(e: RunError) -> Why {
     match e {
         RunError::Spawn(_) => Why::Spawn,
         RunError::Timeout => Why::Timeout,
@@ -318,7 +301,7 @@ pub fn cli_launched_at(home: &str) -> Option<i64> {
     )
 }
 
-fn mtime_ms(path: &Path) -> Option<i64> {
+pub(super) fn mtime_ms(path: &Path) -> Option<i64> {
     system_ms(std::fs::symlink_metadata(path).ok()?.modified().ok()?)
 }
 

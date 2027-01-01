@@ -216,6 +216,8 @@ export class Sandbox {
       // A missing absolute path: no case ever finds the developer's real agy (in /opt/homebrew/bin or
       // /usr/local/bin, which the usage collector also searches). A case that wants an agy names its own.
       NOMO_AGY_BIN: join(this.root, "no-agy"),
+      // The same for Muse Code's `muse`, which the usage collector also runs.
+      NOMO_MUSE_BIN: join(this.root, "no-muse"),
       // Replaces the fixed install folders every program lookup searches after PATH (/opt/homebrew/bin,
       // /usr/local/bin; engine/src/base/program.rs, NOM-341) with a sandbox folder, empty unless a case plants a
       // program there: no case ever finds or runs the developer's or the runner's own codex, claude or git.

@@ -68,9 +68,10 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   watchdog only answers it with a sealed receipt (at most 10 a minute). The usage `usage-refresh`
   command (2.5.8) names no session either: it only asks for one fresh usage reading, at most once a minute.
 - **Usage limits come from the tool itself, sealed.** Since 2.5.8 the watchdog (never a hook) runs
-  Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and seals the
-  result for your phone like the activity summary. agy reads its own sign-in inside its own process: Nomo
-  never reads it, nor the Antigravity app's process or token. The child runs locked down: a cleared
+  Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and since 2.5.10
+  Muse Code's own `muse usage --json` the same way, and seals the result for your phone like the activity
+  summary. agy and muse read their own sign-in inside their own process: Nomo never reads it, nor the
+  Antigravity app's process or token, nor the Keychain. The child runs locked down: a cleared
   environment, a private folder, a time limit and a size limit. `/nomo-cc:usage off`, `nomo usage off`
   (`npx nomo-ai usage off` on Windows) or the Nomo app's menu (macOS, Windows) turns it off.
   [Usage limits](#what-leaves-your-computer)
@@ -104,7 +105,7 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 **Works on** macOS 12 or newer (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
 arm64 (static builds, no glibc version to match). On Windows 10 and 11 (x86_64), `npx nomo-ai` (PowerShell
 or cmd) installs Nomo, pairs your phone and starts the Nomo app at sign-in, so the app shows usage limits
-(Antigravity's through `agy`) and the activity summary. It also sets up Claude Code (2.1.139 or newer: its
+(Antigravity's through `agy`, Muse Code's through `muse`) and the activity summary. It also sets up Claude Code (2.1.139 or newer: its
 hooks start the engine with no shell) and OpenCode (its `~/.nomo` checkout needs Git for Windows); the other
 agents' sessions are not on Windows yet, and the installer says so per agent. Under Git Bash, commands that go
 through `scripts/run.sh` point to `npx nomo-ai`. What runs on Windows and how it is kept safe:
@@ -343,10 +344,24 @@ time, plus the agy version, when it was read, your computer's name (`machine`) a
 id (`mid`, the same one the activity summary carries), are sealed with the pairing key and uploaded to
 `/v1/cc/full` (`what: "usage"`). That happens when the numbers or the computer's name change, or every 3 hours so the phone can
 tell "quiet" from "gone". The relay keeps the blob 7 days and cannot read it. Inside the seal it is marked
-`kind: "usage"`, so the relay can't pass another blob off as usage. No email, account id or plan is sent:
-agy does not report them. Your phone's pull-to-refresh can ask for one fresh reading with a sealed
+`kind: "usage"`, so the relay can't pass another blob off as usage. No email, account id or plan is sent for
+Antigravity: agy does not report them. Your phone's pull-to-refresh can ask for one fresh reading with a sealed
 `usage-refresh` command. It is checked like every phone command (your phone's seal, under 2 minutes old,
 never replayed), names no session, does nothing else, and is honored at most once a minute.
+
+**Muse Code is read the same way (plugin 2.5.10)**, one tool after the other: `muse usage --json` (Muse Code
+1.4.13 or newer). The version is checked first with `muse --version`, because an older muse could take the word
+`usage` for a prompt: it is reported as too old and never asked. **muse reads (and when needed renews) its own
+sign-in, inside its own process**, and talks only to Meta: Nomo never opens Muse's sign-in file or the
+Keychain. Everything above about the child holds: the same cleared environment, private folder, size and time
+limits, schedule and `usage off`, with `MUSE_NO_AUTO_UPDATE=1`, `MUSE_LOGIN=0` (no update and no sign-in
+started by a background read) and `BROWSER=/usr/bin/false` as its own variables. Whether you used Muse Code
+lately, and whether you signed in again, comes from file times alone (`session-index.db` and
+`tui-history.jsonl` in its data folder, and its settings folder). Sent, sealed: the fraction left and the
+reset time of the 5-hour and weekly limits, Muse's version, when the numbers are from, and the plan's name
+(for example "Muse Code Everyday Usage"). No email or account id: muse does not print them. When muse has no
+numbers, the last ones stay with their time; "no data" is never shown as 0% used.
+
 Your agent's usage command (`/nomo-cc:usage off`, `$nomo-usage off`, `/nomo-usage off`, `/nomo:usage off`),
 `nomo usage off` (on Windows, which has no short command yet: `npx nomo-ai usage off`), or Nomo
 Desktop's "Send usage from this computer" (macOS menu bar, Windows tray) turns all of this off; each writes the
@@ -394,7 +409,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/hook-shim.stamp` (`0600`) | `<shim revision> <plugin folder>`: the copy that last ran, so the shim finds it after an update; rewritten only when either changes | `run.sh`, the engine |
 | `~/.config/cc-status/engine-ok/<plugin folder>/bin/nomo-<platform>` (`0600`) | a marker (`ok`): that copy's engine answered `--version`, so its hook lines may start it directly; a copy whose marker is missing or older than its engine goes through `run.sh`, which asks again, so a corrupt or foreign binary never blocks a hook. Never in the plugin folder (Codex trusts a plugin by its content hash) | `run.sh` |
 | `~/.config/cc-status/activity-days.json`, `machine-id` | activity summary, per-computer id | watchdog |
-| `~/.config/cc-status/usage-state.json` (`0600`) | the usage collector's last reading (limit names, fractions left, reset times), agy's version and path, when it last read and uploaded; a missing or damaged file starts over | watchdog |
+| `~/.config/cc-status/usage-state.json` (`0600`) | the usage collector's last reading (limit names, fractions left, reset times, the plan's name when the tool names it), agy's and muse's version and path, when it last read and uploaded; a missing or damaged file starts over | watchdog |
 | `~/.config/cc-status/usage-tmp/` (`0700`) | the usage read's private temp and working folder, emptied before and after each read | watchdog |
 | `~/.config/cc-status/companion.lock`, `companion.pid` (`0600`) | The Nomo app's lock, held while it runs (the watchdog skips its idle exit while it is held), and which Nomo app holds it (`<pid> <version> <build>`) | The Nomo app |
 | `~/.config/cc-status/watchdog.lock` (`0600`) | held by the running watchdog; the Nomo app waits on it to learn that the watchdog stopped | watchdog |
@@ -789,7 +804,7 @@ real installs never set it, and anything that can set your agent's environment c
   or node. OpenCode's plugin runs inside OpenCode and talks to the engine over a pipe.
 - **Your project's files are never loaded or run.** Hooks run with your project as working folder. The
   engine reads no config from it, and the working folder is left alone. Every program the engine runs
-  (`codex`, `osascript`, `herdr`, `git`, `agy`, `xdg-open`, and the agents and `git` that `nomo setup`
+  (`codex`, `osascript`, `herdr`, `git`, `agy`, `muse`, `xdg-open`, and the agents and `git` that `nomo setup`
   runs) is looked up only in the absolute folders of your `PATH`, then in the usual install folders, which
   are the system's or your own (macOS and Linux: `~/.local/bin`, `~/.bun/bin`, `~/.npm-global/bin`,
   `/opt/homebrew/bin`, `/usr/local/bin`; Windows: `%USERPROFILE%\.local\bin`, `%USERPROFILE%\.bun\bin`,
@@ -1391,7 +1406,7 @@ Run cargo from `engine/` so `engine/.cargo/config.toml` applies (the bundled SQL
 floor). `plugin/bin/` is git-ignored: binaries are committed only on `release/*`, by the release workflow,
 and CI fails a branch that adds one. `tools/dev-bin.sh` makes a **developer's build** (`NOMO_DEV_BUILD=1`).
 Such a build never rewrites your real hook shim when you run it by hand from a checkout, and only such a
-build honours the test seam `NOMO_AGY_BIN` (which `agy` to run);
+build honours the test seams `NOMO_AGY_BIN` and `NOMO_MUSE_BIN` (which `agy` and `muse` to run);
 `NOMO_DEV_UPKEEP=1` turns its shim upkeep back on, for sandboxes only. `tests/companion.rs` and
 `tests/helper_windows.rs` run on the fast seams, so they pass without running unless `NOMO_DEV_BUILD=1 cargo test
 --test companion` (CI runs them that way). Release builds go through

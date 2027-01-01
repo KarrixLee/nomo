@@ -421,6 +421,7 @@ fn the_check_inherits_no_test_seam_but_every_setting() {
         "NOMO_TIME_SCALE",
         "NOMO_DEVIN_INSTALL_TEST_GATE",
         "NOMO_AGY_BIN",
+        "NOMO_MUSE_BIN",
         "NOMO_CC_DIR",
     ];
     let passed = [

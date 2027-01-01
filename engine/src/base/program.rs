@@ -1,4 +1,4 @@
-//! Every program the engine runs by name (`codex`, `osascript`, `herdr`, `git`, `xdg-open`, `agy`) is
+//! Every program the engine runs by name (`codex`, `osascript`, `herdr`, `git`, `xdg-open`, `agy`, `muse`) is
 //! resolved here to an absolute path, through ABSOLUTE `PATH` entries only (security review F3, plan D86).
 //!
 //! WHY: `execvp` reads an empty or relative `PATH` entry (`PATH=:/usr/bin`, `PATH=.:…`, `PATH=bin:…`)
