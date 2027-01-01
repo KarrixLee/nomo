@@ -17,7 +17,7 @@
 </p>
 
 Nomo mirrors your **Claude Code**, **OpenAI Codex** (CLI and desktop app), **OpenCode**, **Cursor**,
-**Antigravity** and **Devin** sessions to the Nomo iPhone app as a Live Activity — working, needs you,
+**Antigravity**, **Devin** and **Muse Code** sessions to the Nomo iPhone app as a Live Activity — working, needs you,
 done — and lets you answer permission prompts and questions from the phone. Everything is end-to-end
 encrypted; one pairing covers every agent on a computer.
 
@@ -60,13 +60,14 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   you, except auto-approving its **own** status commands, matched byte for byte. Nomo's own pair,
   unpair, reset and uninstall commands always ask.
   [Hooks security](#hooks-security)
-- **Phone commands are sealed and narrow.** Interrupt, Reply (Antigravity, OpenCode 2.x) and Open on Mac
+- **Phone commands are sealed and narrow.** Interrupt, Reply (Antigravity, OpenCode 2.x, Muse Code) and Open on Mac
   run only when sealed by your paired phone, fresh (under 2 minutes) and never replayed, for a session
   this computer tracks. A reply is handed to the agent as a user message; nothing from the phone is
   ever run as a shell command. [OpenCode 2.x remote control](#opencode-plugin)
   The connection test's `ping` command does nothing but acknowledge: it names no session, and the
   watchdog only answers it with a sealed receipt (at most 10 a minute). The usage `usage-refresh`
   command (2.5.8) names no session either: it only asks for one fresh usage reading, at most once a minute.
+  `app-agents` (2.5.10) tells this computer which agents your app can draw, and nothing else.
 - **Usage limits come from the tool itself, sealed.** Since 2.5.8 the watchdog (never a hook) runs
   Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and seals the
   result for your phone like the activity summary. agy reads its own sign-in inside its own process: Nomo
@@ -105,7 +106,7 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 arm64 (static builds, no glibc version to match). On Windows 10 and 11 (x86_64), `npx nomo-ai` (PowerShell
 or cmd) installs Nomo, pairs your phone and starts the Nomo app at sign-in, so the app shows usage limits
 (Antigravity's through `agy`) and the activity summary. It also sets up Claude Code (2.1.139 or newer: its
-hooks start the engine with no shell) and OpenCode (its `~/.nomo` checkout needs Git for Windows); the other
+hooks start the engine with no shell), OpenCode and Muse Code (Allow and Deny only; their `~/.nomo` checkout needs Git for Windows); the other
 agents' sessions are not on Windows yet, and the installer says so per agent. Under Git Bash, commands that go
 through `scripts/run.sh` point to `npx nomo-ai`. What runs on Windows and how it is kept safe:
 [Windows](#windows). On macOS 11 or older the hooks
@@ -119,7 +120,7 @@ bunx nomo-ai     # or: npx nomo-ai
 
 It detects which agents are on this computer, opens a picker with those agents already ticked, and on
 Enter installs Nomo for each through that agent's own install path (`--claude` `--codex` `--opencode`
-`--cursor` `--antigravity` `--devin` pick agents; `-n` prints the plan and runs nothing). There is no
+`--cursor` `--antigravity` `--devin` `--muse` pick agents; `-n` prints the plan and runs nothing). There is no
 `postinstall` hook.
 
 **Pairing stays an explicit yes.** In an interactive terminal (stdin and stdout both a TTY), once at
@@ -129,9 +130,9 @@ least one agent is installed and this computer is not already paired, the instal
 already paired is never re-paired (re-pairing revokes the old pairing). Pair any time with `nomo pair`
 or the pair command inside your agent. Pairing before restarting the agents is fine for all of them,
 and OpenCode needs it that way round: it reads the pairing once, at start. Devin
-can instead use the plugin: `devin plugins install KarrixLee/nomo`. The three agent config files it
-merges into directly are undone with `nomo uninstall --cursor`, `nomo uninstall --antigravity` and
-`nomo uninstall --devin` (also spelled `--uninstall`; the same as
+can instead use the plugin: `devin plugins install KarrixLee/nomo`. The four agent config files it
+merges into directly are undone with `nomo uninstall --cursor`, `nomo uninstall --antigravity`,
+`nomo uninstall --devin` and `nomo uninstall --muse` (also spelled `--uninstall`; the same as
 `nomo setup <agent>-install --uninstall`). `nomo uninstall --opencode` deletes the
 plugin stub and the `/nomo-*` command files `nomo setup opencode-install` wrote (only files carrying its marker;
 your other plugins, commands and `opencode.json` are untouched), then asks you to restart OpenCode
@@ -258,7 +259,7 @@ valid. The page is deleted when pairing completes.
 |---|---|---|
 | Relay Worker (`https://api.nomo.gg`; a developer's build can pair elsewhere with `NOMO_WORKER_URL`) | every session event; approval holds; pairing; unpair; the activity summary; the sealed usage reading (plugin 2.5.8); presence about once a minute while an agent session is open, plus one when it changes (at most every ~27 s); the sealed answer to a connection-test ping; one long-lived WebSocket, held while the helper runs and the computer is paired (plugin 2.5.6), that the relay pushes sealed phone commands down | `/v1/cc/event`, `/v1/cc/decision*`, `/v1/cc/full`, `/v1/cc/pair/*`, `/v1/cc/presence`, `/v1/cc/pong`, `GET /v1/cc/commands/ws` |
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
-| `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin legs) and `/nomo-update`; never when `~/.nomo` is the Nomo app's copy | clone / fetch / pull of this repo |
+| `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin, Muse Code legs) and `/nomo-update`; never when `~/.nomo` is the Nomo app's copy | clone / fetch / pull of this repo |
 | `raw.githubusercontent.com/KarrixLee/nomo` | `bunx nomo-ai`, when the installer program for this computer is not cached yet | `GET /v<version>/plugin/bin/<engine>` of the release the npm package came from; run only if its SHA-256 matches the package's `SHA256SUMS` |
 | `nomo.gg`, then `raw.githubusercontent.com/KarrixLee/nomo`; on the Mac also `github.com` (the release's app zip, redirected to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`) | `nomo update` on Windows (plugin 2.5.8) and in the Mac app (`GET /update/v1/macos-universal.signed`, then the version's `nomo-desktop-macos.zip`; the Mac app's zip alone follows up to 3 redirects to GitHub's hosts), run by you or by the installed Nomo app (a few minutes after it starts, then about once a day, only while no session is busy; `nomo update --off` stops the automatic checks at once, `NOMO_DISABLE_AUTOUPDATE=1` from the next sign-in), beside any agent plugin (none updates itself by default there), and only once the owner's release signing key is built in (until then it refuses without a network call) | `GET /update/v1/windows-x86_64.signed`, a file signed by the owner's key; when it offers a newer version, the two programs of that version from the signed host, installed only after their size and SHA-256 match the signed ones. No Nomo header, id or pairing data; no other redirect followed |
 | The npm registry, via your package manager | `bunx nomo-ai`, for the short `nomo` command (skip with `--no-global`) | `bun add -g nomo-ai` or `npm install -g nomo-ai` |
@@ -388,6 +389,8 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/config.json` (`0600`) | pairing id, computer secret, 32-byte key; deleted by unpair (after a server revoke) | pair |
 | `~/.config/cc-status/sessions/*.json` (`0600`) | one record per live session (agent pid, last sealed blob, and the agent's command line reduced to its program and the few flags Nomo checks, every argument and value replaced by `‹…›`) | hooks, watchdog |
 | `~/.config/cc-status/sessions/<id>.devin-allow` (owner-only) | Devin "Always allow (this session)" grants; deleted by unpair, reset and pairing again | Devin approval hook |
+| `~/.config/cc-status/sessions/<id>.muse-ask` (owner-only, empty) | a lock: one process per Muse Code session has its requests on your phone; deleted with the session | Muse Code hook |
+| `~/.config/cc-status/app-agents.json` (`0600`) | which newer agents your paired app said it can draw, and for which pairing; deleted by unpair | watchdog |
 | `~/.config/cc-status/sessions/<conv>.<id>.agy-inbox` (owner-only) | queued Antigravity and OpenCode 2.x phone replies, deleted after a day | watchdog |
 | `~/.config/cc-status/sessions/<id>.oc-interrupt` (owner-only) | an OpenCode 2.x Interrupt waiting for the plugin (consumed within ~1 s; ignored after 2 minutes) | watchdog |
 | `~/.config/cc-status/hook-shim.sh` (`0700`) | version-stable hook launcher | `run.sh`, the engine, pair |
@@ -423,7 +426,8 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.cursor/hooks.json` (merged), `~/.cursor/skills/nomo-*/` | Cursor hooks + skills (`$CURSOR_CONFIG_DIR` if set) | `nomo setup cursor-install` |
 | `~/.gemini/config/hooks.json` (`"nomo"` block), `~/.gemini/config/plugins/nomo/` | Antigravity hooks + plugin | `nomo setup antigravity-install` |
 | `~/.config/devin/config.json` (`"hooks"` key, merged), `~/.config/devin/skills/nomo-*/` | Devin hooks + skills | `nomo setup devin-install` |
-| `~/.nomo/` | the plugin folder OpenCode, Cursor, Antigravity and Devin run from: a git checkout of this repo, or the Nomo app's copy of `plugin/` (then `~/.nomo/.nomo-app` says so) | `bunx nomo-ai`, the Nomo app (`nomo setup --from`) |
+| `~/.config/muse/settings.json` (`"hooks"` key, merged; `$XDG_CONFIG_HOME/muse` if set) | Muse Code hooks | `nomo setup muse-install` |
+| `~/.nomo/` | the plugin folder OpenCode, Cursor, Antigravity, Devin and Muse Code run from: a git checkout of this repo, or the Nomo app's copy of `plugin/` (then `~/.nomo/.nomo-app` says so) | `bunx nomo-ai`, the Nomo app (`nomo setup --from`) |
 | `~/.cache/nomo-ai/<sha256>/<engine>` (`$XDG_CACHE_HOME`; Windows: `%LOCALAPPDATA%\nomo-ai\<sha256>\` only, with the Nomo app beside the engine, and no owner or mode checks: the folder is yours by its access list) | the checked installer program `bunx nomo-ai` runs; re-checked against `SHA256SUMS` on every run. `nomo-ai` and `<sha256>` are made `0700` when Nomo creates them, and either one that is a symbolic link, belongs to another user or can be written by others is refused, never used. The cache folder itself must be a real folder owned by you or root, writable by others only with the sticky bit (as `/tmp`), and by its group only when that is your own private group (Fedora's umask 002). If it is not, `bunx nomo-ai` stops and says to run `chmod go-w` on it or to set `$XDG_CACHE_HOME` to a folder only you can write (it never tells you to delete it: other apps keep their caches there). A relative `$XDG_CACHE_HOME` is ignored. Older `<sha256>` folders are removed after a new download | `bunx nomo-ai` |
 
 Every folder Nomo creates for these files (`~/.config/cc-status` and the folders inside it) is created
@@ -777,6 +781,40 @@ real installs never set it, and anything that can set your agent's environment c
   exit without sending anything. Uninstall removes only Nomo's entries and marked skills.
 - Devin Desktop's **Restricted Mode** turns hooks off, and Nomo with them.
 
+### Muse Code hooks
+
+- **The status hook observes only.** It prints nothing. From each event it reads `session_id`, `turn_id`,
+  `agent_id`, the event name, `cwd`, `model` and the first prompt (for the title). At each prompt it runs
+  `muse sessions --json` (3 s at most) to learn whether this session can be attached to.
+- **Muse is asked about only when it needs a person.** Muse's `PermissionRequest` hook runs before its own
+  Auto-review, so Nomo does not act on it. Its `Notification` hook runs once the dialog is on your screen:
+  only then does Nomo attach to that session with Muse's own `muse attach --stdio <session>` (macOS and
+  Linux), read what is pending and send it sealed to your phone. The dialog stays in the terminal; whoever
+  answers first wins, and the other side clears. Nomo leaves as soon as nothing is pending. It never stays
+  connected, and it asks Muse not to send the conversation (`excludeItems`).
+- **An answer reaches only the request on the card.** It must be sealed by your paired phone for that exact
+  card, and goes back with Muse's own ids for that request and that part of the command. Nomo picks only
+  among the choices Muse offered: Allow (this once; the card shows the whole command, so it covers that
+  command's remaining parts while the command is unchanged), Deny with your note, or Always allow, where
+  **Muse** saves its own rule for this project on this computer (remove it in Muse). A kind of request Nomo
+  does not know, and Computer Use's takeover, are never answered from the phone: the row only says it needs
+  you. Everything read from Muse is untrusted: sizes, counts and ids are capped, and only an error's number
+  is ever logged.
+- **Messages and Interrupt** (watchdog) use the same short connection. A message becomes your message in
+  that session, at once or not at all, at most once. Nomo first checks that the session is running:
+  attaching to one that is not would start a copy of it.
+- **The fallback holds the `PermissionRequest` hook**, where a session cannot be attached to: on Windows, and
+  on a Muse without that feature. It can only print Muse's allow or deny, and has no Always allow, questions,
+  messages or Interrupt. While it waits (up to 10 minutes less than a day, as for Cursor, Antigravity and
+  Devin) Muse shows no dialog, and it also asks about requests Auto-review would have approved. **Fail-open:**
+  unpaired, paused, a free pairing, offline, expiry, crash or timeout print nothing, and Muse asks as usual.
+  If Muse stops waiting (Esc, session end), the card clears.
+- **An older app never sees Muse.** An app before 2.5.10 would draw a Muse session as Claude Code, so nothing
+  is sent or held until your paired app has said, in a sealed command, that it can draw Muse.
+- **Writes.** The installer writes only its entries under `"hooks"` in Muse's `settings.json`, atomically,
+  and leaves every other key and other tools' hooks alone (Contributor mode and `managed_hooks_path`
+  included). Uninstall removes only those entries.
+
 ### Runtime and launch
 
 - **Hooks start the engine directly.** Each hook line picks `plugin/bin/nomo-darwin` (one universal file
@@ -785,8 +823,8 @@ real installs never set it, and anything that can set your agent's environment c
   falls back to the copy's `run.sh`, then to the version-stable hook shim. If there is no engine for your
   system, hooks stay silent and the commands say so. On Windows, Claude Code starts `bin/nomo-hook.exe`, the
   engine itself, with no shell ([Claude Code hooks](#claude-code-hooks), [Windows](#windows)).
-- **No JavaScript runtime for hooks.** Claude Code, Codex, Cursor, Devin and Antigravity hooks need no bun
-  or node. OpenCode's plugin runs inside OpenCode and talks to the engine over a pipe.
+- **No JavaScript runtime for hooks.** Claude Code, Codex, Cursor, Devin, Antigravity and Muse Code hooks need no
+  bun or node. OpenCode's plugin runs inside OpenCode and talks to the engine over a pipe.
 - **Your project's files are never loaded or run.** Hooks run with your project as working folder. The
   engine reads no config from it, and the working folder is left alone. Every program the engine runs
   (`codex`, `osascript`, `herdr`, `git`, `agy`, `xdg-open`, and the agents and `git` that `nomo setup`
@@ -966,7 +1004,7 @@ workflow did not build has no attestation, and the command fails.
 
 Every integration runs from one shared `plugin/` directory: a **Claude Code plugin**
 (`nomo-cc`), a **native Codex plugin** (`nomo`), an **OpenCode plugin module**, and hooks merged into
-**Cursor**, **Antigravity** and **Devin** config (Devin can also use a native plugin). The hooks,
+**Cursor**, **Antigravity**, **Devin** and **Muse Code** config (Devin can also use a native plugin). The hooks,
 watchdog and commands are one compiled program, `plugin/bin/nomo-<platform>`, whose first argument names
 the job (`nomo cc-status`, `nomo pair`, …); OpenCode loads one resident `.js` bundle that talks to it.
 **Zero npm dependencies.**
@@ -1195,6 +1233,18 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   halfway. While the phone holds a prompt, Devin Desktop shows no buttons of its own for it (like
   Claude Code's terminal). In Desktop's default Code mode Devin asks only for commands, web fetches and
   writes outside the project.
+
+### Muse Code integration
+
+- Install: `bunx nomo-ai --muse`, then restart muse. Hooks: `muse-status` on `UserPromptSubmit`,
+  `PostToolUse`, `Stop`, `StopFailure`, `SessionEnd` and `Interrupt` (10 s), `muse-ask` on `Notification`
+  (in the background, 24 h), `muse-approve` on `PermissionRequest` (24 h). Muse Code has no Nomo skills:
+  use `nomo pair` and `nomo status muse` in a terminal.
+- After a turn Muse runs a goal reminder of its own in the same session. Its `turn_id` is another one, so a
+  finished row stays finished.
+- Attaching needs Muse 1.5 or newer on macOS or Linux and a feature Meta turns on per account; until then the
+  fallback above is used. The helper finds a session only under Muse's default folders: with your own
+  `XDG_*` folders set only in a shell, messages and Interrupt from the phone fail with a receipt.
 
 ### Installer (`nomo setup`)
 
