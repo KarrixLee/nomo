@@ -1,5 +1,5 @@
-//! Nomo's own hook lines for Cursor and Devin: how `nomo setup` writes them (`setup/cursor.rs`,
-//! `setup/devin.rs`), which lines are Nomo's in either shape, and how many sit on one event of the agent's
+//! Nomo's own hook lines for Cursor, Devin and Muse Code: how `nomo setup` writes them (`setup/cursor.rs`,
+//! `setup/devin.rs`, `setup/muse.rs`), which lines are Nomo's in either shape, and how many sit on one event of the agent's
 //! config. THE ONE PLACE for these rules (NOM-340; they were `lineFor`/`OWNED_RE`/`isOurs` in
 //! cursor-install.mjs and `devinHooks`/`OWNED`/`OWNED_DIRECT`/`isOurs` in devin-install.mjs), so what `status`
 //! calls a duplicate is exactly what a re-install removes (NOM-247: re-running 2.5.4's installer after 2.5.5
@@ -10,12 +10,13 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-/// The two installers that merge Nomo's lines into a file the agent shares with other tools. Antigravity's
+/// The installers that merge Nomo's lines into a file the agent shares with other tools. Antigravity's
 /// installer owns one NAMED block (`"nomo"`), so its file cannot hold Nomo twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installer {
     Cursor,
     Devin,
+    Muse,
 }
 
 impl Installer {
@@ -24,6 +25,16 @@ impl Installer {
         match self {
             Installer::Cursor => "cursor-",
             Installer::Devin => "devin-",
+            Installer::Muse => "muse-",
+        }
+    }
+
+    /// The entries whose line keeps a shell between the agent and the hold ([`held_command`]).
+    const fn held_entries(self) -> &'static [&'static str] {
+        match self {
+            Installer::Cursor => &[],
+            Installer::Devin => &["approve"],
+            Installer::Muse => &["approve", "ask"],
         }
     }
 }
@@ -66,22 +77,63 @@ pub fn cursor_command(root: &str, entry: &str) -> String {
 
 /// Devin's status line (`devinHooks` S).
 pub fn devin_status_command(root: &str) -> String {
-    let bin = engine_file(root);
-    let guard = engine_guard(root);
-    format!(
-        "{PICK}{guard}exec {bin} devin-status; '{root}/scripts/run.sh' '{root}/dist/devin-status.mjs'"
-    )
+    cursor_command(root, "devin-status")
 }
 
 /// Devin's approval line (`devinHooks` A). No `exec`, and `; exit 0` at the end ON PURPOSE: Devin SIGKILLs the
 /// hook's direct child when it gives up, so a shell must stay between Devin and the hold for the hold to
 /// notice (its parent pid changes) and withdraw the phone card.
 pub fn devin_approve_command(root: &str) -> String {
+    held_command(root, "devin-approve")
+}
+
+fn held_command(root: &str, entry: &str) -> String {
     let bin = engine_file(root);
     let guard = engine_guard(root);
     format!(
-        "{PICK}{guard}{{ {bin} devin-approve; exit 0; }}; '{root}/scripts/run.sh' '{root}/dist/devin-approve.mjs'; exit 0"
+        "{PICK}{guard}{{ {bin} {entry}; exit 0; }}; '{root}/scripts/run.sh' '{root}/dist/{entry}.mjs'; exit 0"
     )
+}
+
+/// Muse Code's line for `muse-<entry>` (`status`, `ask` or `approve`), on macOS and Linux.
+pub fn muse_command(root: &str, entry: &str) -> String {
+    let name = format!("muse-{entry}");
+    if Installer::Muse.held_entries().contains(&entry) {
+        held_command(root, &name)
+    } else {
+        cursor_command(root, &name)
+    }
+}
+
+/// The published engine on Windows, as `~/.nomo` holds it.
+const WINDOWS_ENGINE: &str = r"\bin\nomo-windows-x86_64.exe";
+
+/// Muse Code's line on Windows, where it runs hooks through `cmd.exe`: the quoted engine and its entry. With or
+/// without `cmd`'s own quote stripping that starts the same file, as long as the path holds none of
+/// [`CMD_SPECIAL`] (the installer refuses such a path). `cmd.exe` is the process between Muse and a hold.
+pub fn muse_windows_command(root: &str, entry: &str) -> String {
+    format!(
+        "\"{}{WINDOWS_ENGINE}\" muse-{entry}",
+        root.replace('/', "\\")
+    )
+}
+
+/// Characters `cmd.exe` gives a meaning to.
+pub const CMD_SPECIAL: [char; 14] = [
+    '"', '%', '!', '^', '&', '|', '<', '>', '(', ')', '@', '\r', '\n', ';',
+];
+
+/// [`muse_windows_command`]'s shape, for any plugin folder.
+fn is_muse_windows_command(value: &str) -> bool {
+    value
+        .strip_prefix('"')
+        .and_then(|rest| rest.split_once("\" muse-"))
+        .is_some_and(|(engine, entry)| {
+            !engine.contains('"')
+                && engine.len() > WINDOWS_ENGINE.len()
+                && engine.ends_with(WINDOWS_ENGINE)
+                && ["status", "ask", "approve"].contains(&entry)
+        })
 }
 
 /// One of Nomo's commands as the installer writes it, in either shape: the checkout root (with its trailing
@@ -94,7 +146,7 @@ pub fn command_root(installer: Installer, value: &str) -> Option<&str> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Line {
     Status,
-    /// Devin's `devin-approve`, or Cursor's opt-in `cursor-approve` (NOM-289), which the installer writes
+    /// Devin's `devin-approve`, Muse's `muse-approve` and `muse-ask`, or Cursor's opt-in `cursor-approve` (NOM-289), which the installer writes
     /// with `failClosed: true`.
     Approve,
 }
@@ -103,10 +155,10 @@ pub enum Line {
 fn command_line(installer: Installer, value: &str) -> Option<(&str, Line)> {
     old_command_parts(installer, value)
         .map(|(root, tail)| {
-            let line = if tail.starts_with("approve") {
-                Line::Approve
-            } else {
+            let line = if tail.starts_with("status") {
                 Line::Status
+            } else {
+                Line::Approve
             };
             (root, line)
         })
@@ -136,12 +188,18 @@ fn direct_command_root(installer: Installer, value: &str) -> Option<(&str, Line)
         .strip_prefix(stamp.as_str())
         .map_or((rest, false), |r| (r, true));
     let prefix = installer.entry_prefix();
+    let held = || {
+        installer.held_entries().iter().find_map(|entry| {
+            let r =
+                rest.strip_prefix(format!("{{ {bin} {prefix}{entry}; exit 0; }}; ").as_str())?;
+            Some((r, format!("{entry}.mjs'; exit 0"), Line::Approve))
+        })
+    };
     let (rest, wanted_tail, line) =
         if let Some(r) = rest.strip_prefix(format!("exec {bin} {prefix}status; ").as_str()) {
-            (r, "status.mjs'", Line::Status)
-        } else if installer == Installer::Devin {
-            let r = rest.strip_prefix(format!("{{ {bin} devin-approve; exit 0; }}; ").as_str())?;
-            (r, "approve.mjs'; exit 0", Line::Approve)
+            (r, "status.mjs'".to_owned(), Line::Status)
+        } else if installer != Installer::Cursor {
+            held()?
         } else {
             // The gate arrived (2.5.6) after the stamp test (2.5.5): an unstamped one was never written by us.
             if !stamped {
@@ -180,6 +238,7 @@ fn old_command_parts(installer: Installer, value: &str) -> Option<(&str, &str)> 
             "approve.mjs'",
             "approve.mjs'; exit 0",
         ],
+        Installer::Muse => &["status.mjs'", "approve.mjs'; exit 0", "ask.mjs'; exit 0"],
     };
     allowed.contains(&tail).then_some((root, tail))
 }
@@ -223,7 +282,7 @@ struct CursorLine {
     fail_closed: Option<IgnoredAny>,
 }
 
-/// A Devin entry: ours when every command in its non-empty `hooks` list is ours (`isOurs`).
+/// A Devin or Muse Code entry: ours when every command in its non-empty `hooks` list is ours (`isOurs`).
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum DevinEntry {
@@ -250,17 +309,18 @@ fn cursor_entry_line(entry: &CursorEntry) -> Option<Line> {
     (line == Line::Approve || entry.fail_closed.is_none()).then_some(line)
 }
 
-fn devin_entry_is_ours(entry: &DevinEntry) -> bool {
+fn group_is_ours(installer: Installer, entry: &DevinEntry) -> bool {
     let DevinEntry::Group { hooks } = entry else {
         return false;
     };
     !hooks.is_empty()
         && hooks.iter().all(|h| {
-            matches!(h, DevinHook::Line { command } if command_root(Installer::Devin, command).is_some())
+            matches!(h, DevinHook::Line { command } if command_root(installer, command).is_some()
+                || (installer == Installer::Muse && is_muse_windows_command(command)))
         })
 }
 
-fn any_event_twice<E>(text: &str, is_ours: fn(&E) -> bool) -> bool
+fn any_event_twice<E>(text: &str, is_ours: impl Fn(&E) -> bool) -> bool
 where
     E: for<'de> Deserialize<'de>,
 {
@@ -287,7 +347,12 @@ pub fn cursor_entry(entry: &serde_json::Value) -> Option<Line> {
 /// Is this Devin `config.json` hooks entry Nomo's (`isOurs`): every command in its non-empty `hooks` list
 /// is one of ours?
 pub fn devin_entry(entry: &serde_json::Value) -> bool {
-    DevinEntry::deserialize(entry).is_ok_and(|e| devin_entry_is_ours(&e))
+    DevinEntry::deserialize(entry).is_ok_and(|e| group_is_ours(Installer::Devin, &e))
+}
+
+/// [`devin_entry`] for a hooks entry in Muse Code's `settings.json`, which has the same shape.
+pub fn muse_entry(entry: &serde_json::Value) -> bool {
+    DevinEntry::deserialize(entry).is_ok_and(|e| group_is_ours(Installer::Muse, &e))
 }
 
 /// Is Cursor's opt-in phone gate on (NOM-289): does this `hooks.json` text hold Nomo's approval line on
@@ -314,7 +379,9 @@ pub fn cursor_approvals_on(config_text: &str) -> bool {
 pub fn duplicated(installer: Installer, config_text: &str) -> bool {
     match installer {
         Installer::Cursor => any_event_twice(config_text, cursor_entry_is_ours),
-        Installer::Devin => any_event_twice(config_text, devin_entry_is_ours),
+        Installer::Devin | Installer::Muse => {
+            any_event_twice(config_text, |e| group_is_ours(installer, e))
+        }
     }
 }
 

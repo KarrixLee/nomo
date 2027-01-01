@@ -11,6 +11,8 @@ pub enum PhoneInterrupt {
     Flag(InterruptFlag),
     /// The helper sends `turn/interrupt` over Codex's app-server.
     AppServer,
+    /// The helper attaches to the live Muse Code session and stops its turn (`agents/muse/control.rs`).
+    Muse,
     /// No seam: a deliberate no-op (Cursor, and a literal this build does not know).
     Unsupported,
 }
@@ -23,6 +25,7 @@ pub fn phone_interrupt(agent: &str) -> PhoneInterrupt {
         Some(Agent::Antigravity) => PhoneInterrupt::Flag(InterruptFlag::Antigravity),
         Some(Agent::OpenCode) => PhoneInterrupt::Flag(InterruptFlag::OpenCode),
         Some(Agent::Codex) => PhoneInterrupt::AppServer,
+        Some(Agent::Muse) => PhoneInterrupt::Muse,
         Some(Agent::Cursor) | None => PhoneInterrupt::Unsupported,
     }
 }
@@ -50,6 +53,7 @@ mod tests {
             PhoneInterrupt::Flag(InterruptFlag::OpenCode)
         );
         assert_eq!(phone_interrupt("codex"), PhoneInterrupt::AppServer);
+        assert_eq!(phone_interrupt("muse"), PhoneInterrupt::Muse);
         assert_eq!(phone_interrupt("cursor"), PhoneInterrupt::Unsupported);
         assert_eq!(phone_interrupt("futureagent"), PhoneInterrupt::Unsupported);
     }

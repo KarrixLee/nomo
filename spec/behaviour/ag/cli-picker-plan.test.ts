@@ -51,6 +51,7 @@ spec("BS-AG-67", "installer: the picker opens on the first detected agent, ticke
     "    4. [ ] Cursor  (not detected)",
     "    5. [ ] Antigravity  (not detected)",
     "    6. [ ] Devin  (not detected)",
+    "    7. [ ] Muse Code  (not detected)",
     "",
     `  ${HINT}`,
   ]);
@@ -94,10 +95,10 @@ spec("BS-AG-70", "installer: number keys tick and move, j/k/arrows wrap, space t
   const byNumber = await cli.pty(["--dry-run", "--no-global"], [[UP, "2"], ["[*] OpenAI Codex", "\r"]]);
   expect(settled(byNumber.out)).toContain("  2. [*] OpenAI Codex  (not detected)\n         codex plugin marketplace add KarrixLee/nomo\n         codex plugin add nomo@nomo");
 
-  // j → Codex, space ticks it, k → Claude, ↑ wraps to Devin, space ticks it.
-  const moves = await cli.pty(["--dry-run", "--no-global"], [[UP, "j"], ["❯ 2.", " "], ["[*] OpenAI Codex", "k"], ["❯ 1.", "\x1b[A"], ["❯ 6.", " "], ["[*] Devin", "\r"]]);
+  // j → Codex, space ticks it, k → Claude, ↑ wraps to Muse Code, space ticks it.
+  const moves = await cli.pty(["--dry-run", "--no-global"], [[UP, "j"], ["❯ 2.", " "], ["[*] OpenAI Codex", "k"], ["❯ 1.", "\x1b[A"], ["❯ 7.", " "], ["[*] Muse Code", "\r"]]);
   const ticks = settled(moves.out).split("\n").filter((l) => /^ {4}\d\. \[/.test(l)).map((l) => l.slice(4, 10));
-  expect(ticks).toEqual(["1. [*]", "2. [*]", "3. [ ]", "4. [ ]", "5. [ ]", "6. [*]"]);
+  expect(ticks).toEqual(["1. [*]", "2. [*]", "3. [ ]", "4. [ ]", "5. [ ]", "6. [ ]", "7. [*]"]);
 
   const unknown = await cli.pty([], [[UP, "x"], ["", "@sleep 300"], ["", "q"]]);
   expect(unknown.exitCode).toBe(0);

@@ -33,7 +33,7 @@ spec("BS-AG-374", "installer: --json prints one JSON object per agent on stdout,
 
   expect(r.exitCode).toBe(1);
   const out = lines(r.stdout);
-  expect(out.map((o) => o.agent)).toEqual(["cursor", "antigravity", "devin", "claude", "codex", "opencode"]); // the --all skips first
+  expect(out.map((o) => o.agent)).toEqual(["cursor", "antigravity", "devin", "muse", "claude", "codex", "opencode"]); // the --all skips first
   expectJson(out.find((o) => o.agent === "claude"), { agent: "claude", ok: true, action: "installed" });
   expectJson(out.find((o) => o.agent === "codex"), {
     agent: "codex", ok: false, action: "failed",

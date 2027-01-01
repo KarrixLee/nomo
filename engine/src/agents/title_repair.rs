@@ -41,7 +41,7 @@ pub fn due(record: &Record, now: UnixMillis) -> bool {
                     .number_field("ts")
                     .is_some_and(|ts| f64_of(now.0) - ts < CURSOR_TITLE_REPAIR_MS)
         }
-        Some(Agent::Claude | Agent::OpenCode) | None => false,
+        Some(Agent::Claude | Agent::OpenCode | Agent::Muse) | None => false,
     }
 }
 
@@ -68,7 +68,7 @@ pub fn resolve(id: &SessionId, record: &Record, env: &impl EnvLookup) -> Option<
         Agent::Cursor => cursor_chat_title(id.as_str(), &cursor_state_db(env)),
         Agent::Antigravity => antigravity_chat_title(id.as_str(), None, env),
         Agent::Devin => devin_session_meta(id.as_str(), &devin_sessions_db(env)).title,
-        Agent::Claude | Agent::OpenCode => None,
+        Agent::Claude | Agent::OpenCode | Agent::Muse => None,
     }
 }
 

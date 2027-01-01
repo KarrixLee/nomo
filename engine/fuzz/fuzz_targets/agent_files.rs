@@ -16,7 +16,7 @@ use nomo::agents::title::{TITLE_MAX, display_title_from_user_text, truncate_on_w
 fuzz_target!(|data: &[u8]| {
     let text = String::from_utf8_lossy(data);
     let _ = installer_active(&text, &|_| true);
-    for installer in [Installer::Cursor, Installer::Devin] {
+    for installer in [Installer::Cursor, Installer::Devin, Installer::Muse] {
         let _ = command_root(installer, &text);
         let _ = duplicated(installer, &text);
     }

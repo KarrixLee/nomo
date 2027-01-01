@@ -340,6 +340,10 @@ impl StatePaths {
     pub fn folder_was_open(&self) -> PathBuf {
         self.file("folder-was-open")
     }
+    /// Which newer agents the paired iPhone app said it can draw (`agents/app_gate.rs`).
+    pub fn app_agents(&self) -> PathBuf {
+        self.file("app-agents.json")
+    }
     pub fn command_nonces(&self) -> PathBuf {
         self.file("command-nonces.json")
     }
@@ -463,6 +467,14 @@ pub fn devin_config_dir(env: &impl EnvLookup) -> String {
     format!("{}/.config/devin", home_text(env))
 }
 
+/// Muse Code's user config dir (holds the `settings.json` whose `hooks` key the installer merges into):
+/// `$XDG_CONFIG_HOME/muse` when that is set and non-empty, else `<home>/.config/muse` (Windows too).
+pub fn muse_config_dir(env: &impl EnvLookup) -> String {
+    let base =
+        non_empty(env, "XDG_CONFIG_HOME").unwrap_or_else(|| format!("{}/.config", home_text(env)));
+    format!("{base}/muse")
+}
+
 /// The shared Codex app-server control socket (`codexAppServerSocketPath`).
 pub fn codex_app_server_socket(env: &impl EnvLookup) -> String {
     format!(
@@ -475,6 +487,8 @@ pub fn codex_app_server_socket(env: &impl EnvLookup) -> String {
 pub const CURSOR_HOOK_MARKER: &str = "cursor-status.mjs";
 pub const ANTIGRAVITY_HOOK_MARKER: &str = "antigravity-hook.sh";
 pub const DEVIN_HOOK_MARKER: &str = "devin-status.mjs";
+/// In every line Nomo writes for Muse Code, the Windows one included.
+pub const MUSE_HOOK_MARKER: &str = "muse-status";
 pub const CODEX_HOOK_MARKER: &str = "codex-status.mjs";
 
 /// Where a GLOBAL OpenCode plugin stub lives, newest name first: `plugins/` is what the installer writes
