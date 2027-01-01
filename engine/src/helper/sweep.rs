@@ -21,7 +21,7 @@ use crate::base::config::PairingId;
 use crate::base::procs::{self, Pid};
 use crate::outbox::courier::ResolveState;
 use crate::session::SessionId;
-use crate::session::marker::forget_devin_grants;
+use crate::session::marker::{forget_devin_grants, forget_muse_ask_lock};
 use crate::session::record::Record;
 
 use super::envelope;
@@ -618,6 +618,7 @@ fn remove_session(state: &mut HelperState, entry: &Entry) {
     // Already gone (raced with another sweep or a SessionEnd hook) is fine.
     let _ = std::fs::remove_file(&entry.path);
     forget_devin_grants(&entry.path);
+    forget_muse_ask_lock(&entry.path);
 }
 
 #[expect(

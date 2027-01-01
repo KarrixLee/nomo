@@ -1,0 +1,401 @@
+//! Muse Code's status hook: reading its payload, the state mapping, the owning process, the frame. It prints
+//! nothing, always exits 0 and swallows every error.
+//!
+//! ```text
+//!   Muse hook event                    → row status on the phone
+//!   SessionStart                       not registered (only a prompt creates a row)
+//!   UserPromptSubmit                   start (no row yet) / update · working; asks Muse whether this session
+//!                                      can be attached to (ATTACH_KEY)
+//!   PostToolUse                        update · working, keep-alive ≤ every 15 s; clears a needs-attention
+//!                                      row at once
+//!   Notification                       ask.rs: the phone answers; needs-attention when it cannot
+//!   PermissionRequest                  approval.rs: nothing, or the fallback hold
+//!   Stop / StopFailure / Interrupt     done (`outcome`: absent / failed / interrupted)
+//!   SessionEnd                         end (row retired)
+//! ```
+//!
+//! THE GOAL REMINDER: after Stop, Muse runs a turn of its own under the SAME session id, with tools and a Stop
+//! but no prompt. Its `turn_id` is not the one the last prompt named, so its events are dropped: a finished
+//! row stays finished. A subagent's events also name another turn, but carry `agent_id`.
+
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+use super::ATTACH_KEY;
+use crate::agents::antigravity::inbox;
+use crate::agents::cursor::{KEEPALIVE_MS, UNKNOWN_OWNER_PID};
+use crate::agents::owner::{Ancestor, ancestor_chain, argv0, basename};
+use crate::agents::{Agent, app_gate, hook_safe_id, producer};
+use crate::base::clock::{UnixMillis, UnixSeconds};
+use crate::base::config::{Config, load_config};
+use crate::base::fsx;
+use crate::base::json::{JsonObject, LenientStr};
+use crate::base::paths::EnvLookup;
+use crate::base::procs::Pid;
+use crate::base::program::find_program;
+use crate::helper::ownership::ensure_helper;
+use crate::hook::plan::OpPlan;
+use crate::hook::{HookEnv, stamp_liveness};
+use crate::session::marker::muse_ask_lock_path;
+use crate::session::record::Record;
+use crate::session::{ConversationId, SessionId};
+use crate::wire::blob::Status;
+use crate::wire::envelope::{Op, Prio};
+
+/// The fields of a Muse hook payload Nomo reads (lenient, borrowed).
+#[derive(Default, Deserialize)]
+pub struct MuseInput<'a> {
+    #[serde(borrow, default)]
+    pub hook_event_name: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pub session_id: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pub turn_id: LenientStr<'a>,
+    /// Present only on a subagent's own events.
+    #[serde(borrow, default)]
+    pub agent_id: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pub cwd: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pub model: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pub prompt: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pub tool_name: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pub tool_input: Option<&'a RawValue>,
+}
+
+/// The prompt and the tool's input are user content: `Debug` says only whether they are there.
+impl std::fmt::Debug for MuseInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MuseInput")
+            .field("hook_event_name", &self.hook_event_name.get())
+            .field("session_id", &self.session_id.get())
+            .field("turn_id", &self.turn_id.get())
+            .field("tool_name", &self.tool_name.get())
+            .field("tool_input", &self.tool_input.map(|_| "<redacted>"))
+            .field("prompt", &self.prompt.get().map(|_| "<redacted>"))
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> MuseInput<'a> {
+    /// Parse hook stdin. Not a JSON object → `None`.
+    pub fn parse(stdin: &'a str, scratch: &'a mut Option<String>) -> Option<Self> {
+        crate::base::json::from_object_text(stdin, scratch)
+    }
+
+    /// The session id when it has the conservative shape (it becomes a file name and an argument of `muse`).
+    pub fn session(&self) -> Option<SessionId> {
+        self.session_id
+            .non_empty()
+            .filter(|id| !id.starts_with('-'))
+            .and_then(hook_safe_id)
+    }
+
+    fn subagent(&self) -> bool {
+        self.agent_id.non_empty().is_some()
+    }
+}
+
+/// What a Muse hook event means to a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MuseEvent {
+    Prompt,
+    Tool,
+    /// Muse waits for a person and nobody can be asked on the phone.
+    Attention,
+    Stop,
+    Failed,
+    Interrupted,
+    End,
+}
+
+/// Classify one payload; anything unrecognised is ignored, never guessed into a state.
+pub fn event_kind(input: &MuseInput<'_>) -> Option<MuseEvent> {
+    Some(match input.hook_event_name.non_empty()? {
+        "UserPromptSubmit" => MuseEvent::Prompt,
+        "PostToolUse" => MuseEvent::Tool,
+        "Notification" => MuseEvent::Attention,
+        "Stop" => MuseEvent::Stop,
+        "StopFailure" => MuseEvent::Failed,
+        "Interrupt" => MuseEvent::Interrupted,
+        "SessionEnd" => MuseEvent::End,
+        _ => return None,
+    })
+}
+
+/// What one event does to the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusePlan<'a> {
+    pub plan: OpPlan,
+    /// Epoch SECONDS: re-stamped by a new turn's prompt, else the cached anchor.
+    pub turn_started_at: Option<UnixSeconds>,
+    /// The turn the last prompt named.
+    pub turn: Option<&'a str>,
+}
+
+/// The state mapping, pure. ONLY A PROMPT CREATES A ROW.
+pub fn plan<'a>(
+    event: MuseEvent,
+    input: &'a MuseInput<'a>,
+    record: Option<&'a Record>,
+    now: UnixMillis,
+) -> Option<MusePlan<'a>> {
+    let op_plan = |op, prio, status| OpPlan { op, prio, status };
+    let working = op_plan(Op::Update, Prio::Normal, Status::Working);
+    let named = input.turn_id.non_empty();
+    let Some(record) = record else {
+        return (event == MuseEvent::Prompt && !input.subagent()).then_some(MusePlan {
+            plan: op_plan(Op::Start, Prio::Normal, Status::Working),
+            turn_started_at: Some(now.to_seconds()),
+            turn: named,
+        });
+    };
+    let turn = record.turn_id().filter(|t| !t.is_empty());
+    let cached = record.turn_started_at();
+    let done = record.op() == Some(Op::Done) || record.last_event() == Some("done");
+    // Either side unnamed: nothing says it is another turn.
+    let another_turn = matches!((named, turn), (Some(a), Some(b)) if a != b);
+    let carried = |plan| {
+        Some(MusePlan {
+            plan,
+            turn_started_at: cached,
+            turn,
+        })
+    };
+    let finished = || {
+        // A subagent's stop is not the turn's; a second Stop for a turn already reported done adds nothing.
+        if input.subagent() || another_turn || (done && !record.done_pending()) {
+            return None;
+        }
+        carried(op_plan(Op::Done, Prio::Normal, Status::Done))
+    };
+    match event {
+        MuseEvent::Prompt if input.subagent() => None,
+        // A message put into the running turn names that same turn: its clock goes on.
+        MuseEvent::Prompt => Some(MusePlan {
+            plan: working,
+            turn_started_at: if done || another_turn || cached.is_none() {
+                Some(now.to_seconds())
+            } else {
+                cached
+            },
+            turn: named.or(turn),
+        }),
+        MuseEvent::Tool => {
+            if done {
+                // The same turn went on after all (the helper's idle guess); anything else is a straggler.
+                return (!input.subagent() && named.is_some() && named == turn)
+                    .then(|| carried(working))
+                    .flatten();
+            }
+            if another_turn && !input.subagent() {
+                return None;
+            }
+            if record.last_event() != Some("needsAttention")
+                && record.ts().is_some_and(|ts| now.0 - ts.0 < KEEPALIVE_MS)
+            {
+                return None;
+            }
+            carried(working)
+        }
+        // Whatever turn it is, a person is being waited for right now.
+        MuseEvent::Attention => carried(op_plan(Op::Update, Prio::High, Status::NeedsAttention)),
+        MuseEvent::Stop | MuseEvent::Failed | MuseEvent::Interrupted => finished(),
+        MuseEvent::End => carried(op_plan(Op::End, Prio::Normal, Status::Done)),
+    }
+}
+
+/// The session's owner out of the hook's ancestor chain (nearest first): the `muse` in the terminal. A session
+/// that can be attached to runs in a host (`muse… serve …`) started by it, and that host may outlive its
+/// closed terminal, so the host's own parent is taken when it is a `muse` too.
+pub fn owner_pid(chain: &[Ancestor]) -> Option<Pid> {
+    let is_muse = |a: &Ancestor| {
+        a.command.as_deref().is_some_and(|c| {
+            let name = basename(argv0(c));
+            name == "muse" || name.starts_with("muse-bin")
+        })
+    };
+    let at = chain.iter().position(is_muse)?;
+    let nearest = chain.get(at)?;
+    let host = nearest
+        .command
+        .as_deref()
+        .is_some_and(|c| c.split_whitespace().nth(1) == Some("serve"));
+    let terminal = chain.get(at + 1).filter(|a| host && is_muse(a));
+    Some(terminal.unwrap_or(nearest).pid)
+}
+
+/// What the phone may offer on this session. A reply and an Interrupt need a session that can be attached to.
+pub fn controls(attach: bool) -> serde_json::Value {
+    if attach {
+        serde_json::json!(["reply", "interrupt", "denyNote"])
+    } else {
+        serde_json::json!(["denyNote"])
+    }
+}
+
+/// Can this row's Muse be attached to, as far as the last look at it knows?
+pub fn attach_known(record: Option<&Record>) -> bool {
+    record.is_some_and(|r| r.flag(ATTACH_KEY))
+}
+
+/// A paired computer, an app that can draw Muse, and a row that is not another agent's.
+pub struct Ready {
+    pub config: Config,
+    pub record: Option<Record>,
+}
+
+impl std::fmt::Debug for Ready {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ready")
+            .field("record", &self.record.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The gates every Muse hook passes before it does anything for the phone.
+pub fn ready(env: &HookEnv, session: &SessionId) -> Option<Ready> {
+    let config = load_config(&env.paths)?;
+    if !app_gate::open(&env.paths, &config.pairing_id, Agent::Muse) {
+        // The phone says so in a command, which only a running helper can receive.
+        let _ = ensure_helper(&env.paths.watchdog_pid(), env.seams.skip_helper);
+        return None;
+    }
+    let record = Record::read(&env.paths.sessions_dir(), session);
+    if record
+        .as_ref()
+        .is_some_and(|r| r.agent_literal() != Some(Agent::Muse.as_str()))
+    {
+        return None;
+    }
+    Some(Ready { config, record })
+}
+
+/// One hook invocation, start to finish.
+pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str) {
+    let mut scratch = None;
+    let Some(input) = MuseInput::parse(raw, &mut scratch) else {
+        return;
+    };
+    stamp_liveness(env, Agent::Muse);
+    let (Some(event), Some(session)) = (event_kind(&input), input.session()) else {
+        return;
+    };
+    let sessions = env.paths.sessions_dir();
+    if event == MuseEvent::End {
+        fsx::remove_if_present(&muse_ask_lock_path(&sessions, &session));
+    }
+    let Some(ready) = ready(env, &session) else {
+        return;
+    };
+    // Asked once per prompt, while Muse is not waiting for a tool: this turn's requests then know who answers.
+    let attach = if event == MuseEvent::Prompt && !input.subagent() {
+        can_attach(lookup, &session)
+    } else {
+        attach_known(ready.record.as_ref())
+    };
+    emit(env, &ready, &input, &session, event, attach);
+}
+
+/// `muse attach` exists on macOS and Linux only; there, only while Muse's host offers it for this session.
+fn can_attach(lookup: &impl EnvLookup, session: &SessionId) -> bool {
+    cfg!(unix)
+        && find_program("muse", lookup)
+            .is_ok_and(|program| super::msp::attachable(&program, session))
+}
+
+/// Plan `event` against the row, and send its frame.
+pub fn emit(
+    env: &HookEnv,
+    ready: &Ready,
+    input: &MuseInput<'_>,
+    session: &SessionId,
+    event: MuseEvent,
+    attach: bool,
+) {
+    let now = env.seams.clock.now();
+    let record = ready.record.as_ref();
+    let Some(plan) = plan(event, input, record, now) else {
+        return;
+    };
+    let sessions = env.paths.sessions_dir();
+    let machine = env.machine(ready.config.machine_name.as_deref());
+    let own_title = input
+        .prompt
+        .get()
+        .and_then(crate::agents::title::display_title_from_user_text);
+    let title = record
+        .and_then(Record::title)
+        .filter(|t| !t.is_empty())
+        .or(own_title.as_deref());
+    let pid = record.and_then(Record::pid).unwrap_or_else(|| {
+        owner_pid(&ancestor_chain(env))
+            .filter(|p| crate::base::procs::alive(*p))
+            .unwrap_or(UNKNOWN_OWNER_PID)
+    });
+    let name = input.hook_event_name.non_empty().unwrap_or("");
+    let extra = extra_keys(&sessions, session, event, attach, now);
+    let frame = producer::Frame {
+        agent: Agent::Muse,
+        session,
+        plan: plan.plan,
+        record,
+        cwd: input.cwd.non_empty(),
+        hook_event_name: Some(name),
+        machine: &machine,
+        title,
+        model: input.model.non_empty().or(record.and_then(Record::model)),
+        started_at: record.and_then(Record::session_started_at).unwrap_or(now),
+        turn_started_at: plan.turn_started_at,
+        turn_id: plan.turn,
+        transcript: "",
+        pid,
+        origin_event: name,
+        send_event: Some(name),
+        extra: Some(&extra),
+    };
+    producer::emit(env, &ready.config, &frame, || {
+        set_attach(&sessions, session, attach);
+    });
+}
+
+/// Keep (or withdraw) this row's attach note, which the frame just written knows nothing of.
+pub fn set_attach(sessions: &std::path::Path, session: &SessionId, attach: bool) {
+    if let Some(mut record) = Record::read(sessions, session)
+        && attach_known(Some(&record)) != attach
+    {
+        record.set_value(ATTACH_KEY, attach.into());
+        // Best effort: without the note this session's requests are answered through the fallback.
+        let _ = record.write(sessions, session);
+    }
+}
+
+/// The append-last blob keys: what the phone may do, what became of its messages, how the turn ended.
+fn extra_keys(
+    sessions: &std::path::Path,
+    session: &SessionId,
+    event: MuseEvent,
+    attach: bool,
+    now: UnixMillis,
+) -> JsonObject {
+    let mut extra = JsonObject::new();
+    extra.insert("controls".to_owned(), controls(attach));
+    let outcome = match event {
+        MuseEvent::Failed => Some("failed"),
+        MuseEvent::Interrupted => Some("interrupted"),
+        _ => None,
+    };
+    if let Some(outcome) = outcome {
+        extra.insert("outcome".to_owned(), outcome.into());
+    }
+    if let Some(conv) = ConversationId::parse(session.as_str()) {
+        let replies = inbox::replies_object(&inbox::read_receipts(sessions, &conv, now));
+        if !replies.is_empty() {
+            extra.insert("replies".to_owned(), replies.into());
+        }
+    }
+    extra
+}

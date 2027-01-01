@@ -94,10 +94,11 @@ pub fn is_idle_reap_eligible_with(
     // only ever gets the 30-min clock. Antigravity joins for the same reason, and because its turns can end
     // with NO event (PostInvocation/Stop are skipped on a user interrupt): this clock, with the
     // transcript-mtime veto below, is what settles such a row. Devin joins too: its hooks are its only
-    // signal, and a `devin -p` run that rejects a tool ends with SessionEnd and NO Stop.
+    // signal, and a `devin -p` run that rejects a tool ends with SessionEnd and NO Stop. Muse joins too: its
+    // hooks are its only signal.
     if !matches!(
         envelope::record_agent(record),
-        "claude" | "cursor" | "antigravity" | "devin"
+        "claude" | "cursor" | "antigravity" | "devin" | "muse"
     ) {
         return false;
     }

@@ -256,6 +256,18 @@ pub fn devin_grants_path(sessions_dir: &Path, session_id: &SessionId) -> std::pa
     sessions_dir.join(format!("{}{DEVIN_GRANTS_SUFFIX}", session_id.as_str()))
 }
 
+/// The lock of the one process that has a Muse session's pending requests on the phone (`agents/muse/ask.rs`).
+pub const MUSE_ASK_LOCK_SUFFIX: &str = ".muse-ask";
+
+pub fn muse_ask_lock_path(sessions_dir: &Path, session_id: &SessionId) -> std::path::PathBuf {
+    sessions_dir.join(format!("{}{MUSE_ASK_LOCK_SUFFIX}", session_id.as_str()))
+}
+
+/// The row is gone: its lock file goes with it.
+pub fn forget_muse_ask_lock(record_path: &Path) {
+    crate::base::fsx::remove_if_present(&record_path.with_extension("muse-ask"));
+}
+
 /// Forget the grants of the session whose RECORD is at `record_path` (`<dir>/<id>.json`): a grant never
 /// outlives its row into a later session reusing the slug. A no-op for every other agent.
 pub fn forget_devin_grants(record_path: &Path) {

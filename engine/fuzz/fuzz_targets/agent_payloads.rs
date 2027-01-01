@@ -1,4 +1,4 @@
-//! Cursor, Devin and Antigravity hook stdin: the typed parses, every classifier and planner over a few
+//! Cursor, Devin, Muse Code and Antigravity hook stdin: the typed parses, every classifier and planner over a few
 //! record states, the Claude-shaped approval stdin, the permission-rule gate, the retry key and the
 //! answer lines. Must never panic.
 #![no_main]
@@ -7,6 +7,7 @@ use libfuzzer_sys::fuzz_target;
 use nomo::agents::antigravity::{approval as agy_approval, hook as agy};
 use nomo::agents::cursor;
 use nomo::agents::devin::{approval as devin_approval, hook as devin};
+use nomo::agents::muse::{ask as muse_ask, hook as muse, msp};
 use nomo::base::clock::UnixMillis;
 use nomo::session::record::Record;
 
@@ -56,6 +57,27 @@ fuzz_target!(|data: &[u8]| {
         let _ = devin_approval::decision(Some(&text), false);
         let _ = devin_approval::grants_always(Some(&text));
     }
+
+    let mut scratch = None;
+    if let Some(input) = muse::MuseInput::parse(&text, &mut scratch) {
+        let _ = input.session();
+        if let Some(kind) = muse::event_kind(&input) {
+            let _ = muse::plan(kind, &input, None, now);
+            for r in &records {
+                let _ = muse::plan(kind, &input, Some(r), now);
+            }
+        }
+    }
+    // What a Muse session says it is waiting for, and the phone's answer to it.
+    if let Ok(approval) = serde_json::from_str::<msp::Approval>(&text)
+        && let Some(offered) = muse_ask::choices(&approval)
+    {
+        let _ = muse_ask::approval_card(&approval, &offered);
+    }
+    if let Ok(asked) = serde_json::from_str::<msp::UserInput>(&text) {
+        let _ = muse_ask::question_card(&asked);
+    }
+    let _ = muse_ask::said(&text);
 
     let mut scratch = None;
     if let Some(input) = agy::AgyInput::parse(&text, &mut scratch) {

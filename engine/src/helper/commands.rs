@@ -28,17 +28,22 @@ use crate::agents::antigravity::inbox::{
     self, ReplyDeps, ReplyFields, ReplyKind, ReplyResult, reply_message_id,
 };
 use crate::agents::locate::{self, LocateReason};
+use crate::agents::muse::control::{self, Act, NotDone};
 use crate::agents::phone_interrupt::{PhoneInterrupt, phone_interrupt};
+use crate::agents::{Agent, app_gate};
 use crate::base::bounded::BoundedSet;
 use crate::base::clock::UnixMillis;
 use crate::base::json::{
     JsonObject, LenientNumber, LenientStr, from_json_text, from_object_text, js_number_text,
     set_key, to_js_json,
 };
+use crate::base::paths::process_env;
+use crate::base::program::find_program;
 use crate::base::version::PluginVersion;
 use crate::crypto::blob;
 use crate::session::marker::{
-    Receipt, parse_hold, read_decision_hold_text, read_receipt, write_interrupt_flag, write_receipt,
+    Receipt, parse_hold, read_decision_hold_text, read_receipt, reply_text, write_interrupt_flag,
+    write_receipt,
 };
 use crate::session::record::Record;
 use crate::session::{ConversationId, SessionId};
@@ -93,6 +98,9 @@ pub const USAGE_REFRESH_KIND: &str = "usage-refresh";
 /// At most one usage refresh per this window: each one runs the provider's tool (`agy usage`, about 5 s and
 /// 0.4 s of CPU), so a buggy or compromised phone or worker must not keep it running.
 pub const USAGE_REFRESH_GAP_MS: i64 = 60_000;
+/// The phone's app names the agents it can draw (`agents/app_gate.rs`), and how many it may name.
+pub const APP_AGENTS_KIND: &str = "app-agents";
+pub const APP_AGENTS_MAX: usize = 32;
 /// The pong POST's budget (fire-and-forget: it never holds up the batch).
 const PONG_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -277,6 +285,16 @@ pub enum Opened {
     /// The usage pull-to-refresh: exactly `{"kind":"usage-refresh","ts":<epoch ms>,"nonce":"<1-64 chars>"}`,
     /// the ping's strict shape.
     UsageRefresh(Ping),
+    /// Which agents the phone's app can draw: exactly
+    /// `{"kind":"app-agents","ts":<epoch ms>,"nonce":"<1-64 chars>","agents":["muse",…]}`.
+    AppAgents(AppAgents),
+}
+
+/// The authenticated list of agents the app can draw, with the ping's `ts` and `nonce`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppAgents {
+    pub ping: Ping,
+    pub agents: Vec<String>,
 }
 
 /// The authenticated ping (or usage refresh). `ts` is the phone's send time (epoch ms); nothing else is
@@ -325,6 +343,9 @@ pub fn parse_command_payload(plain: &str) -> Opened {
         Some(USAGE_REFRESH_KIND) => {
             return parse_ping(plain).map_or(Opened::Malformed, Opened::UsageRefresh);
         }
+        Some(APP_AGENTS_KIND) => {
+            return parse_app_agents(plain).map_or(Opened::Malformed, Opened::AppAgents);
+        }
         _ => {}
     }
     let (Some(kind), Some(session_id), Some(ts), Some(nonce)) = (
@@ -343,6 +364,33 @@ pub fn parse_command_payload(plain: &str) -> Opened {
         mid: raw.mid,
         text: raw.text,
     }))
+}
+
+/// An `app-agents` plaintext, as strict as a ping: those four keys, at most [`APP_AGENTS_MAX`] short ids.
+fn parse_app_agents(plain: &str) -> Option<AppAgents> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Raw {
+        #[serde(rename = "kind")]
+        _kind: serde::de::IgnoredAny,
+        ts: f64,
+        nonce: String,
+        agents: Vec<String>,
+    }
+    let mut scratch = None;
+    let raw: Raw = from_object_text(plain, &mut scratch)?;
+    let good = raw.ts.is_finite()
+        && !raw.nonce.is_empty()
+        && raw.nonce.len() <= 64
+        && raw.agents.len() <= APP_AGENTS_MAX
+        && raw.agents.iter().all(|a| !a.is_empty() && a.len() <= 32);
+    good.then_some(AppAgents {
+        ping: Ping {
+            ts: raw.ts,
+            nonce: raw.nonce,
+        },
+        agents: raw.agents,
+    })
 }
 
 /// A ping's (or usage refresh's) plaintext, STRICTLY: `kind`, `ts` and `nonce` and no other key (not even
@@ -466,6 +514,8 @@ enum Outcome {
     RateLimited,
     /// ping: answered (the pong POST runs on its own; its status is a `pong` line).
     Pong,
+    /// app-agents: the list is kept.
+    AppAgents,
     /// usage-refresh: handed to the usage collector (its read and upload are a `usage-read` line).
     UsageRefresh,
 }
@@ -495,6 +545,7 @@ impl Outcome {
             Outcome::RateLimited => "rate-limited",
             Outcome::Pong => "pong",
             Outcome::UsageRefresh => "usage-refresh",
+            Outcome::AppAgents => "app-agents",
         }
     }
 }
@@ -602,6 +653,7 @@ async fn execute(
         Opened::Malformed => return Line::of(Outcome::Malformed),
         Opened::Ping(ping) => return answer_ping(cx, command, &ping, now, base),
         Opened::UsageRefresh(request) => return refresh_usage(cx, &request, now, base),
+        Opened::AppAgents(told) => return app_agents(cx, &told, now, base),
         Opened::Command(payload) => *payload,
     };
     base.insert("sessionId".to_owned(), payload.session_id.as_str().into());
@@ -756,6 +808,30 @@ fn refresh_usage(
     }
 }
 
+/// The phone's app says which agents it can draw (`agents/app_gate.rs`), after the tag check: fresh on its
+/// sealed `ts`, its nonce never seen. The list is kept for this pairing. NOTHING ELSE: no session, no reply;
+/// the trace line carries no `sessionId`.
+fn app_agents(
+    cx: &mut Cycle<'_>,
+    told: &AppAgents,
+    now: UnixMillis,
+    base: &mut JsonObject,
+) -> Line {
+    base.insert("kind".to_owned(), APP_AGENTS_KIND.into());
+    if !command_is_fresh(told.ping.ts, now) {
+        return Line::of(Outcome::Stale).with("age", Some(js_number(js_f64(now.0) - told.ping.ts)));
+    }
+    if let Some(refused) =
+        remember_nonce(&mut cx.state.commands, &told.ping.nonce, told.ping.ts, now)
+    {
+        return refused;
+    }
+    match app_gate::remember(&cx.env.paths, &cx.config.pairing_id, &told.agents) {
+        Ok(()) => Line::of(Outcome::AppAgents),
+        Err(_) => Line::of(Outcome::AppAgents).with("why", Some("unsaved".into())),
+    }
+}
+
 /// The sealed pong `seal({nonce, recvAt, via})`, for the socket frame or the POST body.
 fn pong_blob(
     key: &crate::crypto::SymmetricKey,
@@ -900,6 +976,17 @@ async fn interrupt_session(
             };
             Line::agent(agent, outcome)
         }
+        PhoneInterrupt::Muse => {
+            let turn = record
+                .turn_id()
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned);
+            match muse_act(id, Act::Interrupt { turn }, now).await {
+                Ok(()) => Line::agent(agent, Outcome::InterruptSent),
+                Err(why) => Line::agent(agent, Outcome::InterruptFailed)
+                    .with("why", Some(why.as_str().into())),
+            }
+        }
         PhoneInterrupt::Unsupported => Line::agent(agent, Outcome::Unsupported),
     }
 }
@@ -924,6 +1011,9 @@ async fn reply_command(
     let Some(conv) = ConversationId::parse(id.as_str()) else {
         return Line::agent(agent, Outcome::Unsupported);
     };
+    if Agent::parse(agent) == Some(Agent::Muse) {
+        return muse_reply(cx, dir, &conv, id, kind, payload, now).await;
+    }
     if !inbox::replies_supported(agent) {
         // An honest refusal, not silence: the phone re-sends a message until it sees a receipt, so without
         // one its bubble says "Sending…" forever. `x` for a message this helper can never deliver (a
@@ -948,6 +1038,59 @@ async fn reply_command(
         replies::publish_reply_receipts(cx, id, dir).await;
     }
     Line::agent(agent, Outcome::Reply(result)).with("mid", payload.mid.clone())
+}
+
+/// One thing for a live Muse Code session, off the helper's own thread (`agents/muse/control.rs` bounds it).
+async fn muse_act(id: &SessionId, act: Act, now: UnixMillis) -> Result<(), NotDone> {
+    let program = find_program("muse", &process_env).map_err(|_| NotDone::NotAttachable)?;
+    // Cloned: the blocking task outlives this borrow of the command's session id.
+    let session = id.clone();
+    tokio::task::spawn_blocking(move || control::perform(&program, &session, &act, now.0))
+        .await
+        .unwrap_or(Err(NotDone::NotAttachable))
+}
+
+/// A phone message for a Muse Code session. It is said at once or not at all: nothing waits on this computer,
+/// so there is never one to cancel. At most once: the `w` receipt is on disk before Muse is asked, so a helper
+/// that dies in between never says it twice.
+async fn muse_reply(
+    cx: &mut Cycle<'_>,
+    dir: &Path,
+    conv: &ConversationId,
+    id: &SessionId,
+    kind: ReplyKind,
+    payload: &CommandPayload,
+    now: UnixMillis,
+) -> Line {
+    let name = Agent::Muse.as_str();
+    let text = payload
+        .text
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(reply_text);
+    let (Some(mid), ReplyKind::Send) = (reply_message_id(payload.mid.as_ref()), kind) else {
+        return Line::agent(name, Outcome::Unsupported);
+    };
+    let (result, why) = match text {
+        _ if read_receipt(dir, conv, &mid).is_some() => (ReplyResult::Duplicate, None),
+        Some(text) if write_receipt(dir, conv, &mid, Receipt::Waking).is_ok() => {
+            match muse_act(id, Act::Say(text.to_owned()), now).await {
+                Ok(()) => {
+                    drop(write_receipt(dir, conv, &mid, Receipt::Delivered));
+                    (ReplyResult::Resumed, None)
+                }
+                Err(why) => {
+                    drop(write_receipt(dir, conv, &mid, Receipt::Refused));
+                    (ReplyResult::Rejected, Some(why))
+                }
+            }
+        }
+        _ => return Line::agent(name, Outcome::Reply(ReplyResult::Malformed)),
+    };
+    replies::publish_reply_receipts(cx, id, dir).await;
+    Line::agent(name, Outcome::Reply(result))
+        .with("why", why.map(|w| w.as_str().into()))
+        .with("mid", payload.mid.clone())
 }
 
 /// Open on Mac: ask the agent's locate seam WHICH live process is this session's interactive TUI, then
@@ -1651,6 +1794,35 @@ mod tests {
             "the clock stepped back past every entry"
         );
         assert_eq!(budget.answered.len(), 0);
+    }
+
+    /// The app's list of agents is as strict as a ping: exactly its four keys, short names, no session.
+    #[test]
+    fn app_agents_is_its_own_strict_shape() {
+        let open = |agents: &str, more: &str| {
+            parse_command_payload(&format!(
+                r#"{{"kind":"app-agents","ts":5,"nonce":"n","agents":{agents}{more}}}"#
+            ))
+        };
+        assert_eq!(
+            open(r#"["claude","muse"]"#, ""),
+            Opened::AppAgents(AppAgents {
+                ping: Ping {
+                    ts: 5.0,
+                    nonce: "n".to_owned()
+                },
+                agents: vec!["claude".to_owned(), "muse".to_owned()],
+            })
+        );
+        let many = format!("[{}]", vec![r#""a""#; APP_AGENTS_MAX + 1].join(","));
+        for (agents, more) in [
+            (r#"["muse"]"#, r#","sessionId":"s""#),
+            (r#""muse""#, ""),
+            (r#"[""]"#, ""),
+            (many.as_str(), ""),
+        ] {
+            assert_eq!(open(agents, more), Opened::Malformed, "{agents}{more}");
+        }
     }
 
     /// NOM-309: `usage-refresh` has the ping's strict shape and gates (fresh, nonce), plus at most one per

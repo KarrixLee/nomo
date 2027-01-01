@@ -369,6 +369,7 @@ fn kept_bare_executable(exe: &str) -> bool {
             | "cursor"
             | "Cursor"
             | "devin"
+            | "muse"
             | "agy"
             | "antigravity"
     )

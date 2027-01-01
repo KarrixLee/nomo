@@ -14,9 +14,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::agents::Agent;
 use crate::agents::codex::trust::{self, CodexHooks};
 use crate::agents::installer_lines::{self, Installer};
+use crate::agents::{Agent, app_gate};
 use crate::base::clock::UnixMillis;
 use crate::base::config;
 use crate::base::fsx;
@@ -24,8 +24,9 @@ use crate::base::json::{js_number_text, parse_object};
 use crate::base::jsstr::{is_js_whitespace, js_parse_int, js_to_number, js_trim, utf16_prefix};
 use crate::base::paths::{
     ANTIGRAVITY_HOOK_MARKER, CODEX_HOOK_MARKER, CURSOR_HOOK_MARKER, DEVIN_HOOK_MARKER, EnvLookup,
-    StatePaths, antigravity_config_dir, codex_app_server_socket, codex_home, cursor_home,
-    devin_config_dir, opencode_stub_paths, opencode_stub_target, process_env,
+    MUSE_HOOK_MARKER, StatePaths, antigravity_config_dir, codex_app_server_socket, codex_home,
+    cursor_home, devin_config_dir, muse_config_dir, opencode_stub_paths, opencode_stub_target,
+    process_env,
 };
 use crate::base::procs::{self, Pid};
 use crate::base::seams::{OutboxMode, Seams};
@@ -34,7 +35,7 @@ use crate::outbox::frame::parse_outbox_name;
 
 use super::{print, terminal_command};
 
-const USAGE: &str = "usage: status [claude|codex|opencode|cursor|antigravity|devin] [--plain] [--check]  — show pairing, delivery and per-agent health (--plain: a few lines in plain words)";
+const USAGE: &str = "usage: status [claude|codex|opencode|cursor|antigravity|devin|muse] [--plain] [--check]  — show pairing, delivery and per-agent health (--plain: a few lines in plain words)";
 
 /// The newest session activity may lead the hook stamp by this much and still read healthy (the hook
 /// fires slightly after the transcript line lands; the slack absorbs clock skew).
@@ -108,6 +109,13 @@ const fn ui(agent: Agent) -> Ui {
             approvals_on: "/nomo-approvals on",
             status: "/nomo-status",
         },
+        // Muse Code has no Nomo skills: the terminal commands.
+        Agent::Muse => Ui {
+            name: "Muse Code",
+            pair: "nomo pair",
+            approvals_on: "~/.nomo/plugin/scripts/run.sh cc-permission on",
+            status: "nomo status muse",
+        },
     }
 }
 
@@ -126,7 +134,7 @@ enum Transcripts {
     Jsonl,
     /// `rollout-*.jsonl` (Codex).
     Rollout,
-    /// Nothing: no transcript directory to date (OpenCode, Antigravity, Devin), so the not-firing
+    /// Nothing: no transcript directory to date (OpenCode, Antigravity, Devin, Muse), so the not-firing
     /// detector never fires for them.
     None,
 }
@@ -165,6 +173,9 @@ const fn not_firing_hint(agent: Agent) -> &'static str {
         }
         Agent::Devin => {
             "run `bunx nomo-ai --devin` again, then restart devin (`/hooks` shows what it loaded)"
+        }
+        Agent::Muse => {
+            "run `bunx nomo-ai --muse` again, then restart muse (`/hooks` shows what it loaded)"
         }
     }
 }
@@ -1045,8 +1056,8 @@ fn slot(agent: Agent) -> usize {
     clippy::case_sensitive_file_extension_comparisons,
     reason = "TypeScript's `endsWith(\".json\")` is case-sensitive"
 )]
-fn count_sessions(paths: &StatePaths) -> ([usize; 6], usize) {
-    let mut per_agent = [0_usize; 6];
+fn count_sessions(paths: &StatePaths) -> ([usize; 7], usize) {
+    let mut per_agent = [0_usize; 7];
     let mut total = 0_usize;
     let Ok(entries) = std::fs::read_dir(paths.sessions_dir()) else {
         return (per_agent, total);
@@ -1421,6 +1432,32 @@ fn status_lines<E: EnvLookup>(
         &devin_config_text,
     ));
 
+    // Muse Code: our status line in its settings.json; its rows wait for an app that can draw them.
+    let muse_settings = read_agent_file(Path::new(&format!(
+        "{}/settings.json",
+        muse_config_dir(env)
+    )));
+    let muse_installed = muse_settings.contains(MUSE_HOOK_MARKER);
+    let mut muse = report(
+        Agent::Muse,
+        hooks(Agent::Muse, muse_installed, "", Transcripts::None),
+        muse_installed,
+    );
+    let app_ready = config
+        .as_ref()
+        .is_none_or(|c| app_gate::open(paths, &c.pairing_id, Agent::Muse));
+    muse.detail.push((
+        "Mode",
+        if app_ready {
+            "sessions show on your phone; answer its prompts and questions, message it or interrupt it"
+        } else {
+            "waiting for the app: open Nomo 2.5.10 or newer on your iPhone while muse is running"
+        }
+        .to_owned(),
+    ));
+    muse.problems
+        .extend(duplicate_hooks_problem(Installer::Muse, &muse_settings));
+
     if plain {
         // --plain gathers exactly what the readout gathers, prints none of it, and says it in plain words.
         let last = if antigravity_stamp > 0.0 {
@@ -1440,7 +1477,7 @@ fn status_lines<E: EnvLookup>(
     }
 
     // ── render ──
-    let reports = [claude, codex, opencode, cursor, antigravity, devin];
+    let reports = [claude, codex, opencode, cursor, antigravity, devin, muse];
     if let Some(a) = audience {
         // The subject, in full and immediately under the machine facts; then everyone else that has left
         // a trace, one line each (problems still in full: proportion, not censorship).
@@ -1483,6 +1520,10 @@ fn duplicate_hooks_problem(installer: Installer, config_text: &str) -> Option<Pr
         Installer::Devin => (
             "Nomo's hooks are installed twice in Devin — every event is sent twice and each approval shows two cards on your phone.",
             "run `bunx nomo-ai --ref main --devin` (it keeps one), then restart devin — docs.nomo.gg/sessions/troubleshooting#hooks-installed-twice",
+        ),
+        Installer::Muse => (
+            "Nomo's hooks are installed twice in Muse Code — every event is sent twice.",
+            "run `bunx nomo-ai --muse` again (it keeps one), then restart muse — docs.nomo.gg/sessions/troubleshooting#hooks-installed-twice",
         ),
     };
     Some(Problem {
