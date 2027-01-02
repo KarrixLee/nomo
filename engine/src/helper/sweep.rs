@@ -194,6 +194,27 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
     }
 }
 
+/// [`sweep_paired`], after the rows an app could not draw so far were put where they belong: one whose app has
+/// just said that it knows the agent goes out with this very sweep. Those that still wait keep the helper alive.
+pub async fn sweep_with_waiting(cx: &mut Cycle<'_>) -> SweepResult {
+    let waiting = super::waiting::sync(
+        &cx.env.paths,
+        &cx.config.pairing_id,
+        cx.env.now(),
+        &procs::alive,
+    );
+    match sweep_paired(cx).await {
+        SweepResult::Done {
+            remaining,
+            delivered,
+        } => SweepResult::Done {
+            remaining: remaining + waiting,
+            delivered,
+        },
+        SweepResult::Revoked => SweepResult::Revoked,
+    }
+}
+
 /// The paired sweep, every net in the fixed order.
 #[expect(
     clippy::too_many_lines,

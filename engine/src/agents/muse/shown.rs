@@ -9,8 +9,8 @@ fn hidden(c: char) -> bool {
     matches!(c,
         '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}'
         | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
-        | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffc}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// `c` belongs where it stands: a line's own whitespace, or what joins emoji and letters of scripts that need it.
@@ -52,6 +52,20 @@ pub fn shown_line(text: &str) -> String {
         .replace('\t', " ")
 }
 
+/// A name that is plain letters everywhere (a tool, a host): every other character is written out, so no
+/// look-alike letter can pass for the one it copies.
+pub fn shown_name(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == ' ' || c.is_ascii_graphic() {
+            out.push(c);
+        } else {
+            let _ = write!(out, "⟨U+{:04X}⟩", u32::from(c));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,9 +89,11 @@ mod tests {
             ("\u{1b}[2K", "⟨U+001B⟩[2K"),
             ("\u{feff}x", "⟨U+FEFF⟩x"),
             ("x\u{e0041}", "x⟨U+E0041⟩"),
+            ("a\u{2800}b\u{fffc}", "a⟨U+2800⟩b⟨U+FFFC⟩"),
         ] {
             assert_eq!(shown(text), want);
         }
         assert_eq!(shown_line("a\nb\tc"), "a⟨U+000A⟩b c");
+        assert_eq!(shown_name("B\u{430}sh x\n"), "B⟨U+0430⟩sh x⟨U+000A⟩");
     }
 }

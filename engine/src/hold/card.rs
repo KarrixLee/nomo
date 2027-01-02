@@ -391,6 +391,15 @@ pub fn fit_permission_detail<'q>(
     })
 }
 
+/// For a card that must show the thing itself whole before anything beside it (Muse Code): its own headline,
+/// and the poorer forms of `card_extra`, the last of them with the least in it.
+#[derive(Debug, Clone, Default)]
+pub struct ExactCard {
+    /// Instead of the built summary.
+    pub summary: Option<String>,
+    pub less: Vec<JsonObject>,
+}
+
 /// Everything one card is built from.
 #[derive(Debug, Clone, Copy)]
 pub struct CardInput<'a> {
@@ -402,6 +411,7 @@ pub struct CardInput<'a> {
     pub grant: Option<&'a str>,
     /// Extra card keys sealed last (OpenCode 2.x); `None` or empty means none.
     pub card_extra: Option<&'a JsonObject>,
+    pub exact: Option<&'a ExactCard>,
     /// The caller's detail instead of the built one (OpenCode).
     pub detail: Option<&'a str>,
     /// The `.hold` marker's breadcrumb (`formatDecisionHoldDebug`).
@@ -420,6 +430,38 @@ pub struct AssembledCard {
     pub questions_full_text: Option<String>,
 }
 
+/// The card of `input`. With an [`ExactCard`], what rides beside the detail is the first form that costs the
+/// detail and the diff nothing, else the last.
+///
+/// # Errors
+///
+/// Only if a value cannot be serialised.
+pub fn assemble(input: &CardInput<'_>) -> Result<AssembledCard, JsonError> {
+    let Some(poorest) = input.exact.and_then(|e| e.less.last()) else {
+        return Ok(assemble_once(input, input.card_extra)?.0);
+    };
+    let (fallback, most_shown) = assemble_once(input, Some(poorest))?;
+    if most_shown.omitted > 0 {
+        return Ok(fallback);
+    }
+    let less = input.exact.into_iter().flat_map(|e| &e.less);
+    for extra in input.card_extra.into_iter().chain(less) {
+        let (card, shown) = assemble_once(input, Some(extra))?;
+        if shown == most_shown {
+            return Ok(card);
+        }
+    }
+    Ok(fallback)
+}
+
+/// How much of the request itself a card shows.
+#[derive(PartialEq, Eq)]
+struct Shown {
+    omitted: usize,
+    /// The diff preview's JSON length, 0 for none.
+    diff: usize,
+}
+
 /// Build the card exactly as `runPermissionHook` does: summary, diff, detail; the diff preview fitted
 /// first (against the worst-case omitted count, so the full-text pointer always fits beside it), then the
 /// questions and the detail; and the shell refit, where a model-written description that crowded the
@@ -428,16 +470,23 @@ pub struct AssembledCard {
 /// # Errors
 ///
 /// Only if a value cannot be serialised.
-pub fn assemble(input: &CardInput<'_>) -> Result<AssembledCard, JsonError> {
+fn assemble_once(
+    input: &CardInput<'_>,
+    extra: Option<&JsonObject>,
+) -> Result<(AssembledCard, Shown), JsonError> {
     let (tool_name, tool_input) = (input.tool_name, input.tool_input);
-    let summary = build_permission_summary(tool_name, tool_input);
+    let own = input.exact.and_then(|e| e.summary.as_deref());
+    let summary = own.map_or_else(
+        || build_permission_summary(tool_name, tool_input),
+        str::to_owned,
+    );
     let mut card = CardBase {
         base: input.base,
         summary: Cow::Borrowed(summary.as_str()),
         request_id: input.request_id,
         tool_name,
         grant: input.grant,
-        card_tail: input.card_extra.filter(|e| !e.is_empty()),
+        card_tail: extra.filter(|e| !e.is_empty()),
     };
     let diff_files = super::diff::build_permission_diff(tool_name, tool_input);
     let raw_detail: Cow<'_, str> = match input.detail {
@@ -459,7 +508,8 @@ pub fn assemble(input: &CardInput<'_>) -> Result<AssembledCard, JsonError> {
         &diff_tail,
         Some(&questions_full),
     )?;
-    if fitted.detail.is_empty()
+    if own.is_none()
+        && fitted.detail.is_empty()
         && !raw_detail.is_empty()
         && summary != tool_name
         && is_shell_tool(tool_name)
@@ -483,12 +533,20 @@ pub fn assemble(input: &CardInput<'_>) -> Result<AssembledCard, JsonError> {
         tail: &diff_tail,
         questions_truncated: fitted.questions_truncated,
     };
-    Ok(AssembledCard {
+    let shown = Shown {
+        omitted: fitted.omitted,
+        diff: match &diff_tail.preview {
+            Some(preview) => to_js_json(preview)?.len(),
+            None => 0,
+        },
+    };
+    let assembled = AssembledCard {
         card: frame.to_json(None)?,
         marker: frame.with_debug(input.marker_dbg)?,
         detail_full: full_text_for_record(Some(&raw_detail), Some(&fitted.detail)),
         questions_full_text: questions_full_text(&questions_full, fitted.questions_truncated),
-    })
+    };
+    Ok((assembled, shown))
 }
 
 fn non_empty_str<'a>(tool_input: &'a JsonObject, key: &str) -> Option<&'a str> {
@@ -821,6 +879,7 @@ mod tests {
             request_id: "req-fixed",
             grant: grant.as_deref(),
             card_extra: None,
+            exact: None,
             detail: None,
             marker_dbg: "",
         })
@@ -1110,6 +1169,7 @@ mod tests {
                 request_id: "r",
                 grant: None,
                 card_extra: None,
+                exact: None,
                 detail: over,
                 marker_dbg: "",
             })

@@ -637,6 +637,7 @@ impl HoldJob {
                 grant: self.grant,
                 detail: self.detail,
                 card_extra: self.card_extra,
+                exact: None,
                 // Every hold of this server shares this process: the decision id tells their markers apart.
                 hold_id: Some(self.request_id.as_str().to_owned()),
                 request_id: Some(self.request_id.as_str().to_owned()),

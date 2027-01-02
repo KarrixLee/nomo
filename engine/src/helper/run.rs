@@ -657,7 +657,7 @@ impl Lane {
                     "sweep",
                 )
                 .await;
-                let result = sweep::sweep_paired(&mut cx).await;
+                let result = sweep::sweep_with_waiting(&mut cx).await;
                 drop(gate);
                 // Right behind the sweep that just listed the live Cursor sessions (also the one tick a
                 // `--sweep-once` run gets); then every 300 ms in the pause.

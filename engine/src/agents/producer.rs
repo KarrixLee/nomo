@@ -4,6 +4,8 @@
 //! `ensure_helper` once and `send_hook_frame`. The plan, title, owner and every agent rule stay in the
 //! agent's module; this is only the order of the shared pieces (plan 3.5 steps 7–10).
 
+use std::path::Path;
+
 use serde::Serialize;
 
 use super::Agent;
@@ -14,7 +16,7 @@ use crate::base::procs::Pid;
 use crate::base::version::PLUGIN_VERSION;
 use crate::helper::ownership::ensure_helper;
 use crate::hook::plan::{HookEvent, OpPlan};
-use crate::hook::{HookEnv, HookInput, seal_frame};
+use crate::hook::{HookEnv, HookInput, SealedFrame, seal_frame};
 use crate::outbox::deliver::{SendEnv, SendMeta, send_hook_frame};
 use crate::session::SessionId;
 use crate::session::record::{Origin, Record, SessionOrigin, Track, track_session_at};
@@ -127,6 +129,20 @@ pub enum Emitted {
     Sent,
 }
 
+/// The row alone, in the folder `dir`: sealed and written as [`emit`] does, and nothing is sent. For an agent
+/// the app cannot draw yet.
+pub fn keep(
+    env: &HookEnv,
+    config: &Config,
+    frame: &Frame<'_>,
+    dir: &Path,
+    after_record: impl FnOnce(),
+) {
+    if record(env, config, frame, dir).is_some() {
+        after_record();
+    }
+}
+
 /// Seal, record, trace, hand over. `after_record` runs right behind the record write, before the trace
 /// and the hand-over (Cursor patches its own keys there). Never fails.
 pub fn emit(
@@ -135,6 +151,46 @@ pub fn emit(
     frame: &Frame<'_>,
     after_record: impl FnOnce(),
 ) -> Emitted {
+    let Some((sealed, origin)) = record(env, config, frame, &env.paths.sessions_dir()) else {
+        return Emitted::Nothing;
+    };
+    after_record();
+    // The frame's `event` is the ROW's origin event for every later frame, not the current one.
+    let origin_event = origin
+        .as_ref()
+        .and_then(|o| o.get("hook_event_name"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    trace_row(env, frame, origin.as_ref(), origin_event);
+    let helper = ensure_helper(&env.paths.watchdog_pid(), env.seams.skip_helper);
+    let _ = send_hook_frame(
+        &SendEnv {
+            paths: &env.paths,
+            seams: &env.seams,
+            trace: &env.trace,
+            uid: env.outbox_uid(),
+        },
+        config,
+        &sealed.envelope(),
+        &SendMeta {
+            agent: frame.agent.as_str(),
+            event: frame.send_event.unwrap_or(origin_event),
+            helper: Some(&helper),
+            queue_behind_session: false,
+            stderr: false,
+        },
+        || {},
+    );
+    Emitted::Sent
+}
+
+/// Seal one frame and write its row into `dir`. Returns the sealed frame and the row's origin.
+fn record(
+    env: &HookEnv,
+    config: &Config,
+    frame: &Frame<'_>,
+    dir: &Path,
+) -> Option<(SealedFrame, Option<serde_json::Value>)> {
     let clock = env.seams.clock;
     let now = clock.now();
     // The envelope ts never at or below the last one this session sealed.
@@ -163,13 +219,11 @@ pub fn emit(
         detail_override: None,
         extra: frame.extra,
     };
-    let Ok(Some(sealed)) = seal_frame(&event, &config.e2e_key) else {
-        return Emitted::Nothing;
-    };
+    let sealed = seal_frame(&event, &config.e2e_key).ok().flatten()?;
     let origin = origin_value(frame, env.hook_pid);
     // Best effort: a record that could not be written is traced by nobody, as in TypeScript.
     let _ = track_session_at(
-        &env.paths.sessions_dir(),
+        dir,
         frame.session,
         &Track {
             pid: frame.pid,
@@ -199,34 +253,7 @@ pub fn emit(
             last_env_ts: Some(envelope_ts),
         },
     );
-    after_record();
-    // The frame's `event` is the ROW's origin event for every later frame, not the current one.
-    let origin_event = origin
-        .as_ref()
-        .and_then(|o| o.get("hook_event_name"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    trace_row(env, frame, origin.as_ref(), origin_event);
-    let helper = ensure_helper(&env.paths.watchdog_pid(), env.seams.skip_helper);
-    let _ = send_hook_frame(
-        &SendEnv {
-            paths: &env.paths,
-            seams: &env.seams,
-            trace: &env.trace,
-            uid: env.outbox_uid(),
-        },
-        config,
-        &sealed.envelope(),
-        &SendMeta {
-            agent: frame.agent.as_str(),
-            event: frame.send_event.unwrap_or(origin_event),
-            helper: Some(&helper),
-            queue_behind_session: false,
-            stderr: false,
-        },
-        || {},
-    );
-    Emitted::Sent
+    Some((sealed, origin))
 }
 
 #[cfg(test)]

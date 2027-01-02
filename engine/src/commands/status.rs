@@ -1446,9 +1446,13 @@ fn status_lines<E: EnvLookup>(
     let app_ready = config
         .as_ref()
         .is_none_or(|c| app_gate::open(paths, &c.pairing_id, Agent::Muse));
+    // A free pairing gets no word from the phone at all, so there is nothing to wait for.
+    let free = paired && tier::is_free_mode(paths, ms_from(now));
     muse.detail.push((
         "Mode",
-        if app_ready {
+        if free {
+            "counts in your coding time; seeing and answering its sessions on your phone needs Nomo Pro"
+        } else if app_ready {
             "sessions show on your phone; answer its prompts and questions, message it or interrupt it"
         } else {
             "waiting for the app: open Nomo 2.5.10 or newer on your iPhone while muse is running"
