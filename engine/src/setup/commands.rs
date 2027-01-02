@@ -1,4 +1,4 @@
-//! `nomo setup pair|status|reset|unpair|usage` and the short `nomo` command.
+//! `nomo setup pair|status|reset|unpair|usage|approvals` and the short `nomo` command.
 //!
 //! The commands run the same plugin entries the agents' slash commands run (/nomo-cc:pair, $nomo-reset,
 //! /nomo-status…), for a person in any folder: each finds the INSTALLED copy the way the rest of the plugin
@@ -15,6 +15,7 @@ use std::process::Command;
 use super::agents::{AgentId, strings};
 use super::ctx::{Ctx, RunOpts};
 use crate::base::paths::process_env;
+use crate::hold::approvals::{Switch, TYPED_USAGE};
 
 /// The commands, and which entry each runs with which arguments. `pair code` is the typeable-code form.
 pub fn command_entry(name: &str, rest: &[String]) -> Option<(&'static str, Vec<String>)> {
@@ -30,6 +31,7 @@ pub fn command_entry(name: &str, rest: &[String]) -> Option<(&'static str, Vec<S
         "reset" => Some(("reset", rest.to_vec())),
         "unpair" => Some(("unpair", rest.to_vec())),
         "usage" => Some(("usage", rest.to_vec())),
+        "approvals" => Switch::typed(rest).map(|w| ("cc-permission", vec![w.to_owned()])),
         // Nomo Desktop's self-update: Windows only, where the install folder is (NOM-368).
         "update" if cfg!(windows) => Some(("update", rest.to_vec())),
         _ => None,
@@ -153,6 +155,7 @@ impl Ctx {
             return 0;
         }
         let Some((entry, args)) = command_entry(name, rest) else {
+            self.err(TYPED_USAGE); // only `approvals` is picky about its words
             return 2;
         };
         let Some(root) = self.installed_entry(entry) else {
@@ -459,6 +462,18 @@ mod tests {
             command_entry("usage", &strings(&["off"])),
             Some(("usage", strings(&["off"])))
         );
+        // Without one of its words the entry would wait for a hook's event.
+        for (typed, runs) in [
+            (&[][..], Some("status")),
+            (&["on"], Some("on")),
+            (&["off"], Some("off")),
+            (&["status"], Some("status")),
+            (&["of"], None),
+            (&["on", "x"], None),
+        ] {
+            let runs = runs.map(|w| ("cc-permission", strings(&[w])));
+            assert_eq!(command_entry("approvals", &strings(typed)), runs);
+        }
         assert_eq!(command_entry("bogus", &[]), None);
     }
 

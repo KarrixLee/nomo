@@ -28,6 +28,15 @@ spec("BS-AG-90", "installer: a command runs the installed copy's entry; stdout, 
   // `nomo usage off` (and `npx nomo-ai usage off`): the same `usage` entry /nomo-cc:usage runs.
   await cli.run(["usage", "off"]);
   expect(copy.calls()).toBe("status-cmd --plain claude\nunpair --check\nusage off\n");
+
+  // `nomo approvals`: the switch /nomo-approvals runs, never the hook (which would wait for an event).
+  rmSync(join(copy.root, "calls.log"));
+  for (const args of [["approvals", "on"], ["approvals", "off"], ["approvals"]]) await cli.run(args);
+  expect(copy.calls()).toBe("cc-permission on\ncc-permission off\ncc-permission status\n");
+  const typo = await cli.run(["approvals", "of"]);
+  expect([typo.exitCode, typo.stdout]).toEqual([2, ""]);
+  expect(typo.stderr).toStartWith("usage: nomo approvals [on|off|status]");
+  expect(copy.calls()).toBe("cc-permission on\ncc-permission off\ncc-permission status\n");
 });
 
 spec("BS-AG-91", "installer: `pair` is start then wait, `pair code` the typeable form; a failed start, --check and --help never wait", INSTALLER, async (sb) => {

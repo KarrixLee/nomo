@@ -108,7 +108,7 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
 arm64 (static builds, no glibc version to match). On Windows 10 and 11 (x86_64), `npx nomo-ai` (PowerShell
 or cmd) installs Nomo, pairs your phone and starts the Nomo app at sign-in, so the app shows usage limits
 (Antigravity's through `agy`) and the activity summary. It also sets up Claude Code (2.1.139 or newer: its
-hooks start the engine with no shell), OpenCode and Muse Code (Allow and Deny only; their `~/.nomo` checkout needs Git for Windows); the other
+hooks start the engine with no shell), OpenCode and Muse Code (Allow, Deny and Deny with note; their `~/.nomo` checkout needs Git for Windows); the other
 agents' sessions are not on Windows yet, and the installer says so per agent. Under Git Bash, commands that go
 through `scripts/run.sh` point to `npx nomo-ai`. What runs on Windows and how it is kept safe:
 [Windows](#windows). On macOS 11 or older the hooks
@@ -149,6 +149,7 @@ nomo status     # is this computer paired, and is each agent set up
 nomo reset      # clear stuck sessions and send your activity summary now
 nomo unpair     # disconnect this computer from your phone (every agent on it)
 nomo usage off  # stop sending usage limits from this computer (`usage on` resumes, `usage` shows which)
+nomo approvals off  # keep permission prompts on this computer (`approvals on` resumes, `approvals` shows which)
 nomo uninstall --cursor   # remove Nomo from an agent you name
 ```
 
@@ -858,7 +859,7 @@ real installs never set it, and anything that can set your agent's environment c
   it arrived: it is neither sent again nor called refused. Nomo first checks that the session is running:
   attaching to one that is not would start a copy of it.
 - **On Windows the `PermissionRequest` hook is held instead**, because a session cannot be attached to there.
-  It can only print Muse's allow or deny, and has no Always allow, questions, messages or Interrupt. It waits
+  It can only print Muse's allow, deny or deny with your note, and has no Always allow, questions, messages or Interrupt. It waits
   **under 5 minutes** (275 seconds). Meanwhile Muse shows "Waiting for your phone. Esc stops this turn." and no dialog of
   its own, and it also asks about requests Auto-review would have approved. **Fail-open:** unpaired, paused, a
   free pairing, offline, expiry, crash or timeout print nothing, and Muse asks as usual. If the time is over or
@@ -1306,12 +1307,13 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
 - Install: `bunx nomo-ai --muse`, then restart muse. Hooks: `muse-status` on `UserPromptSubmit`,
   `PostToolUse`, `PostToolUseFailure`, `Stop`, `StopFailure`, `SessionEnd` and `Interrupt` (10 s), `muse-ask`
   on `Notification` (in the background, 24 h) and, on Windows only, `muse-approve` on `PermissionRequest`
-  (5 minutes). Muse Code has no Nomo skills: use `nomo pair` and `nomo status muse` in a terminal.
+  (5 minutes). Muse Code has no Nomo skills: use `nomo pair`,
+  `nomo status muse` and `nomo approvals on` (or `off`) in a terminal.
 - With `/goal`, Muse goes on by itself after a turn. Such a turn has a later `turn_id` and no prompt, so the
   row works again from its first tool on, and one that uses no tool stays "done". The reminder Muse runs in
   between (`submit_reminder_decision`) changes nothing. A session that starts with `/goal` has no title until
   the first prompt you type: Muse gives the hook no text for it.
-- Attaching needs Muse 1.5 or newer on macOS or Linux and a feature Meta turns on per account; until then the
+- Attaching needs Muse 1.5.5 or newer on macOS or Linux and a feature Meta turns on per account; until then the
   row only says "needs you". The next request tries again. The helper finds a session only under Muse's default folders: with your own
   `XDG_*` folders set only in a shell, messages and Interrupt from the phone fail with a receipt.
 

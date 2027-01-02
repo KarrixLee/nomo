@@ -113,7 +113,11 @@ const fn ui(agent: Agent) -> Ui {
         Agent::Muse => Ui {
             name: "Muse Code",
             pair: "nomo pair",
-            approvals_on: "~/.nomo/plugin/scripts/run.sh cc-permission on",
+            approvals_on: if cfg!(windows) {
+                "npx nomo-ai approvals on"
+            } else {
+                "nomo approvals on"
+            },
             status: "nomo status muse",
         },
     }

@@ -162,6 +162,10 @@ impl Ctx {
             " usage",
             "stop or resume sending your usage limits (`usage off`, `usage on`)",
         ));
+        u.push(self.row(
+            " approvals",
+            "pause or resume answering from your phone (`approvals off`, `approvals on`)",
+        ));
         if cfg!(windows) {
             u.push(self.row(
                 " update",
@@ -804,7 +808,7 @@ fn run(ctx: &mut Ctx, words: &[String]) -> i32 {
             line = std::iter::once("--uninstall".to_owned())
                 .chain(rest)
                 .collect();
-        } else if super::commands::command_entry(&first, &rest).is_some() {
+        } else if first == "approvals" || super::commands::command_entry(&first, &rest).is_some() {
             return ctx.run_command(&first, &rest);
         } else {
             ctx.err(&format!("nomo-ai: unknown command: {first}\n"));

@@ -2,7 +2,7 @@
 import { expect } from "bun:test";
 import { spec } from "../../harness";
 
-const OFF = "Remote approvals are OFF for this computer — Claude Code permission prompts will appear in the terminal as usual (your phone is not asked).";
+const OFF = "Remote approvals are OFF for this computer — permission prompts will appear in the terminal as usual (your phone is not asked).";
 const ON = "Remote approvals are ON for this computer — when a session is on your phone's Live Activity, its permission prompts are sent to the phone to Allow or Deny.";
 const STATUS_OFF = "Remote approvals: OFF (paused locally) — permission prompts appear in the terminal. Run `on` to resume.";
 const STATUS_ON = "Remote approvals: ON — permission prompts for phone-attached sessions are sent to your phone. Run `off` to pause them here.";

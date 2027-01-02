@@ -151,9 +151,9 @@ fn entry_name(typed: &str) -> &str {
 /// The one stderr line for an unknown or missing entry, shown only to a person at a terminal.
 fn unknown_command_line(entry: Option<&str>) -> String {
     let commands = if cfg!(windows) {
-        "pair, unpair, reset, status, usage, update"
+        "pair, unpair, reset, status, usage, approvals, update"
     } else {
-        "pair, unpair, reset, status, usage"
+        "pair, unpair, reset, status, usage, approvals"
     };
     match entry {
         Some(name) => format!("nomo: unknown command '{name}' — the commands are {commands}"),
@@ -171,7 +171,22 @@ fn unknown_entry(entry: Option<&str>) -> i32 {
     0
 }
 
+/// `approvals [on|off|status]` typed at the engine itself, as the short `nomo` command takes it.
+fn typed_approvals(args: impl Iterator<Item = OsString>) -> i32 {
+    use crate::hold::approvals::{Switch, TYPED_USAGE};
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    if let Some(word) = Switch::typed(&args) {
+        return run(Some("cc-permission"), std::iter::once(OsString::from(word)));
+    }
+    let mut err = std::io::stderr().lock();
+    let _ = std::io::Write::write_all(&mut err, format!("{TYPED_USAGE}\n").as_bytes());
+    2
+}
+
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
+    if entry == Some("approvals") {
+        return typed_approvals(args);
+    }
     let entry = entry.map(entry_name);
     // THE STATE-FOLDER GUARD (plan D93, D94), before anything reads or writes there (the shim upkeep and
     // the panic hook's trace line included): one check for every entry instead of one per caller.
@@ -851,7 +866,7 @@ mod tests {
     fn an_unknown_command_names_the_commands() {
         let line = unknown_command_line(Some("statsu"));
         assert!(
-            line.starts_with("nomo: unknown command 'statsu' — the commands are pair, unpair, reset, status, usage"),
+            line.starts_with("nomo: unknown command 'statsu' — the commands are pair, unpair, reset, status, usage, approvals"),
             "{line}"
         );
         assert_eq!(line.ends_with(", update"), cfg!(windows), "{line}");
