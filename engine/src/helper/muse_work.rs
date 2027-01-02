@@ -23,11 +23,12 @@ use crate::base::clock::UnixMillis;
 use crate::base::config::{PairingId, load_config};
 use crate::base::json::{JsonObject, set_key};
 use crate::base::paths::{StatePaths, process_env};
-use crate::base::program::find_program;
+use crate::base::program::find_muse;
 use crate::session::marker::{MessageId, Receipt, write_receipt};
 use crate::session::{ConversationId, SessionId};
 
-/// Jobs started and not yet reported, at most. One past it is refused, honestly.
+/// Jobs started and not yet reported, at most. One past it is refused, honestly. Only an Interrupt always gets in:
+/// one may wait per session besides.
 const JOBS_MAX: usize = 16;
 
 /// One thing to do in a live session.
@@ -44,7 +45,7 @@ pub struct MuseJob {
 }
 
 /// One session's jobs: `turn` lets one run at a time, and it takes the first of `waiting`. A job in here has no
-/// receipt yet. BOUND: [`JOBS_MAX`] over all sessions.
+/// receipt yet. BOUND: as [`MuseWork`].
 #[derive(Debug, Default)]
 struct Order {
     turn: Mutex<()>,
@@ -59,8 +60,8 @@ struct Waiting {
 }
 
 impl Order {
-    /// Behind everything that waits. An Interrupt goes ahead of the messages sent after it, and takes out those
-    /// sent before it: they come back, never to be said.
+    /// Behind everything that waits. An Interrupt goes ahead of what was sent after it, and takes out everything
+    /// sent before it, an older Interrupt too: that comes back, never to be done.
     fn push(&self, next: Waiting) -> Vec<Waiting> {
         let is_interrupt = |w: &Waiting| matches!(w.job.act, Act::Interrupt { .. });
         let mut waiting = self.waiting.borrow_mut();
@@ -68,9 +69,8 @@ impl Order {
             waiting.push_back(next);
             return Vec::new();
         }
-        let (stopped, mut stay): (VecDeque<Waiting>, VecDeque<Waiting>) = waiting
-            .drain(..)
-            .partition(|w| !is_interrupt(w) && w.job.sent <= next.job.sent);
+        let (stopped, mut stay): (VecDeque<Waiting>, VecDeque<Waiting>) =
+            waiting.drain(..).partition(|w| w.job.sent <= next.job.sent);
         let at = stay.iter().position(|w| !is_interrupt(w));
         stay.insert(at.unwrap_or(stay.len()), next);
         *waiting = stay;
@@ -78,7 +78,7 @@ impl Order {
     }
 }
 
-/// BOUND: [`JOBS_MAX`] jobs; `order` keeps an entry only while a job of that session runs.
+/// BOUND: [`JOBS_MAX`] jobs and one Interrupt per session; `order` keeps an entry only while a job of that session runs.
 #[derive(Debug)]
 pub struct MuseWork {
     order: HashMap<SessionId, Rc<Order>>,
@@ -140,7 +140,7 @@ impl MuseWork {
     pub fn start(&mut self, env: &HelperEnv, mut line: JsonObject, job: MuseJob) {
         // Cloned on purpose: the job outlives this drain on its own local task.
         let (paths, trace, clock) = (env.paths.clone(), env.trace.clone(), env.seams.clock);
-        if self.open >= JOBS_MAX {
+        if self.open >= JOBS_MAX && !matches!(job.act, Act::Interrupt { .. }) {
             report(&mut line, &paths.sessions_dir(), &job, Err(NotDone::Busy));
             trace.write(clock.now(), &line);
             // Its receipt goes out with the jobs that are still open.
@@ -149,15 +149,21 @@ impl MuseWork {
             }
             return;
         }
-        self.open += 1;
         let order = Rc::clone(self.order.entry(job.session.clone()).or_default());
         let session = job.session.clone();
         // Their receipts go out with the session's next job that ends: the one they waited for, or their own task.
-        for Waiting { job, mut line } in order.push(Waiting { job, line }) {
+        let stopped = order.push(Waiting { job, line });
+        let has_task = !stopped.is_empty();
+        for Waiting { job, mut line } in stopped {
             let why = Err(NotDone::Interrupted);
             report(&mut line, &paths.sessions_dir(), &job, why);
             trace.write(clock.now(), &line);
         }
+        // The task of one it took out does this one: an Interrupt asked for again and again adds nothing.
+        if has_task {
+            return;
+        }
+        self.open += 1;
         let tell = self.tell.clone();
         drop(tokio::task::spawn_local(async move {
             let _turn = order.turn.lock().await;
@@ -179,7 +185,7 @@ impl MuseWork {
             };
             report(&mut line, &sessions, &job, result);
             trace.write(clock.now(), &line);
-            // Room for every open job: this never waits.
+            // Waits only while more Interrupts than usual end at once, until the helper has read the first.
             let _ = tell.send(session).await;
         }));
     }
@@ -219,7 +225,7 @@ async fn perform(
     now: UnixMillis,
 ) -> Result<(), NotDone> {
     tokio::task::spawn_blocking(move || {
-        let program = find_program("muse", &process_env).map_err(|_| NotDone::NotAttachable)?;
+        let program = find_muse(&process_env).map_err(|_| NotDone::NotAttachable)?;
         let muse = Muse {
             program: &program,
             folder: &folder,
@@ -372,10 +378,11 @@ mod tests {
             let session = SessionId::parse("s1").unwrap();
             assert!(!work.is_queued(&session, &mid(1)));
             assert!(work.is_queued(&session, &mid(3)));
-            for _ in 0..5 {
+            // The Interrupt took over the task of a message it stopped.
+            for _ in 0..4 {
                 work.ended().await;
             }
-            assert_eq!((work.take_finished().len(), work.open), (5, 0));
+            assert_eq!((work.take_finished().len(), work.open), (4, 0));
         });
         let line = |id: &str, why: &str| (id.to_owned(), why.to_owned());
         assert_eq!(
@@ -386,6 +393,50 @@ mod tests {
                 line("i1", "too-old"),
                 line("m3", "too-old"),
                 line("m4", "too-old"),
+            ]
+        );
+    }
+
+    /// With every place taken an Interrupt still gets in, in any session, and asking again adds no more.
+    #[test]
+    fn an_interrupt_gets_in_when_all_places_are_taken() {
+        let rig = Rig::new("muse-full");
+        tokio::task::LocalSet::new().block_on(&runtime(), async {
+            let mut work = MuseWork::new();
+            for n in 0..JOBS_MAX {
+                work.start(&rig.env, line("m"), job(&rig, Some(n), 130_000));
+            }
+            work.start(&rig.env, line("i1"), job(&rig, None, 125_000));
+            let session = SessionId::parse("s1").unwrap();
+            for n in 0..JOBS_MAX {
+                assert!(!work.is_queued(&session, &mid(n)));
+                let receipt = read_receipt(&rig.sessions(), &conv(), &mid(n));
+                assert_eq!(receipt, Some(Receipt::Refused), "{n}");
+            }
+            assert_eq!(work.open, JOBS_MAX);
+            let other = |ago: i64| MuseJob {
+                session: SessionId::parse("s2").unwrap(),
+                ..job(&rig, None, ago)
+            };
+            work.start(&rig.env, line("i2"), other(124_000));
+            work.start(&rig.env, line("i3"), other(123_000));
+            assert_eq!(work.open, JOBS_MAX + 1);
+            work.start(&rig.env, line("late"), job(&rig, Some(99), 122_000));
+            for _ in 0..=JOBS_MAX {
+                work.ended().await;
+            }
+            work.take_finished();
+            assert_eq!(work.open, 0);
+        });
+        let ended: Vec<(String, String)> = traced(&rig).split_off(JOBS_MAX);
+        let line = |id: &str, why: &str| (id.to_owned(), why.to_owned());
+        assert_eq!(
+            ended,
+            [
+                line("i2", "interrupted"),
+                line("late", "busy"),
+                line("i1", "too-old"),
+                line("i3", "too-old"),
             ]
         );
     }

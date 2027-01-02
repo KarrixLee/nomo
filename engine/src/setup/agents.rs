@@ -18,6 +18,7 @@ use std::path::Path;
 
 use super::ctx::{CLONE_URL, Checkout, Ctx, OnOff, REPO, RunOpts};
 use crate::base::paths::{MUSE_HOOK_MARKER, cursor_home, muse_config_dir, process_env};
+use crate::base::program::find_muse;
 
 /// `claude plugin <verb> nomo-cc@<marketplace>`, under the key Claude Code lists Nomo by (`installed`, from
 /// `agents::claude::nomo_plugin`: the user may have added the marketplace under another name), else `nomo`.
@@ -326,7 +327,7 @@ impl Ctx {
                 Self::has_program("devin") || Self::exists(&format!("{home}/.config/devin"))
             }
             AgentId::Muse => {
-                Self::has_program("muse") || Self::exists(&muse_config_dir(&process_env))
+                find_muse(&process_env).is_ok() || Self::exists(&muse_config_dir(&process_env))
             }
         }
     }

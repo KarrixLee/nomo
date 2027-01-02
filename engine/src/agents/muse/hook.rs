@@ -42,7 +42,7 @@ use crate::base::fsx;
 use crate::base::json::{JsonObject, LenientStr};
 use crate::base::paths::EnvLookup;
 use crate::base::procs::Pid;
-use crate::base::program::find_program;
+use crate::base::program::find_muse;
 use crate::helper::ownership::ensure_helper;
 use crate::hook::plan::OpPlan;
 use crate::hook::{HookEnv, stamp_liveness};
@@ -436,7 +436,7 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str) {
 /// Does Muse's host offer to be attached to, for this session?
 fn can_attach(env: &HookEnv, lookup: &impl EnvLookup, session: &SessionId) -> bool {
     attaches(env)
-        && find_program("muse", lookup).is_ok_and(|program| {
+        && find_muse(lookup).is_ok_and(|program| {
             let muse = Muse {
                 program: &program,
                 folder: env.paths.root(),

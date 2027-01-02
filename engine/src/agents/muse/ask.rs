@@ -30,7 +30,7 @@ use crate::base::clock::UnixMillis;
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::base::json::{JsonObject, from_object_text, to_js_json};
 use crate::base::jsstr::utf16_prefix;
-use crate::base::program::find_program;
+use crate::base::program::find_muse;
 use crate::hold::card::ExactCard;
 use crate::hold::run::{HoldCall, HoldEnv, Stdin, random_uuid, run_hold, trace_exit_event};
 use crate::hook::HookEnv;
@@ -465,7 +465,7 @@ struct Visit<'a> {
 impl Visit<'_> {
     fn attach(&self, record: &Record) -> Option<Connection> {
         let (env, session) = (self.env, self.session);
-        let Ok(program) = find_program("muse", &self.lookup) else {
+        let Ok(program) = find_muse(&self.lookup) else {
             trace(env, session, "no-program", None);
             return None;
         };

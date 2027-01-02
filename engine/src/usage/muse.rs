@@ -17,7 +17,7 @@ use super::tool::{Version, mtime_ms, parse_version, run_why};
 use super::{BinId, Bucket, Group, Read, ReadState, VersionCache, Why, bounded_str, tool_version};
 use crate::base::json::{LenientNumber, LenientStr};
 use crate::base::paths::{EnvLookup, data_home, home_text};
-use crate::base::program::{find_program, is_executable_file};
+use crate::base::program::{MUSE_VERSION_FILE, find_muse, is_executable_file};
 
 /// The first Muse Code with `usage --json`. An older one may take `usage` for a prompt and spend the
 /// account's allowance on it, so it is never asked.
@@ -40,11 +40,9 @@ const MUSE_ENV: [(&str, &str); 3] = [
 const MUSE_ENV: [(&str, &str); 2] = [("MUSE_NO_AUTO_UPDATE", "1"), ("MUSE_LOGIN", "0")];
 /// The answer's format this adapter reads.
 const SCHEMA_VERSION: f64 = 1.0;
-/// The `muse` command is a small launcher script; this file beside it names the version it starts.
-const VERSION_FILE: &str = ".muse-version";
 
-/// The muse to run: [`find_program`]'s search (absolute `PATH` entries, then the install folders, among them
-/// `~/.local/bin`, where Muse's installer puts it). `NOMO_MUSE_BIN` (test seam, absolute only, dev builds
+/// The muse to run: [`find_muse`]'s search (absolute `PATH` entries, then the install folders, among them
+/// `~/.local/bin`, where Muse's installer puts it; on Windows the program behind its `muse.cmd`). `NOMO_MUSE_BIN` (test seam, absolute only, dev builds
 /// only, as `NOMO_AGY_BIN`) replaces the search, so a test never reaches a real muse.
 pub fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     locate_in(env, crate::base::paths::SEAMS_HONOURED)
@@ -55,15 +53,15 @@ fn locate_in(env: &dyn Fn(&str) -> Option<String>, seam_honoured: bool) -> Optio
         Some(seam) => {
             Some(PathBuf::from(seam)).filter(|p| p.is_absolute() && is_executable_file(p))
         }
-        None => find_program("muse", &env).ok(),
+        None => find_muse(&env).ok(),
     }
 }
 
-/// The file that changes when `muse` is updated: [`VERSION_FILE`] beside the launcher (after links), since an
+/// The file that changes when `muse` is updated: [`MUSE_VERSION_FILE`] beside the launcher or program (after links), since an
 /// update can leave the launcher itself as it was; without one, `muse` itself.
 pub fn installed(muse: &Path) -> Option<BinId> {
     let launcher = std::fs::canonicalize(muse).ok()?;
-    BinId::of(&launcher.with_file_name(VERSION_FILE)).or_else(|| BinId::of(muse))
+    BinId::of(&launcher.with_file_name(MUSE_VERSION_FILE)).or_else(|| BinId::of(muse))
 }
 
 /// One read: find muse, check its name and version (cached per install in `cache`), then `muse usage --json`.
@@ -404,7 +402,7 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// A launcher like Muse's: the version comes from [`VERSION_FILE`] beside it, and every call is logged.
+    /// A launcher like Muse's: the version comes from [`MUSE_VERSION_FILE`] beside it, and every call is logged.
     #[cfg(unix)]
     fn fake_muse(dir: &Path, version: &str, usage: &str) -> PathBuf {
         let path = dir.join("muse");
@@ -414,10 +412,10 @@ mod tests {
             &format!(
                 "#!/bin/sh\necho \"$*\" >> {d}/calls\n\
                  [ \"$MUSE_NO_AUTO_UPDATE$MUSE_LOGIN\" = 10 ] || exit 9\n\
-                 [ \"$1\" = --version ] && {{ echo \"Muse Code $(cat {d}/{VERSION_FILE})\"; exit 0; }}\n{usage}\n"
+                 [ \"$1\" = --version ] && {{ echo \"Muse Code $(cat {d}/{MUSE_VERSION_FILE})\"; exit 0; }}\n{usage}\n"
             ),
         );
-        std::fs::write(dir.join(VERSION_FILE), version).unwrap();
+        std::fs::write(dir.join(MUSE_VERSION_FILE), version).unwrap();
         path
     }
 
@@ -454,7 +452,7 @@ mod tests {
         }
         assert_eq!(calls(), "--version\n", "never asked for usage");
 
-        std::fs::write(dir.path().join(VERSION_FILE), "1.4.13 (build)").unwrap();
+        std::fs::write(dir.path().join(MUSE_VERSION_FILE), "1.4.13 (build)").unwrap();
         assert_ne!(
             installed(&bin),
             cache.bin,
@@ -473,7 +471,7 @@ mod tests {
         );
 
         // A version it cannot read: not asked for usage either.
-        std::fs::write(dir.path().join(VERSION_FILE), "nightly").unwrap();
+        std::fs::write(dir.path().join(MUSE_VERSION_FILE), "nightly").unwrap();
         let odd = read(&mut cache, &tmp, &env, &|_| {}).await;
         assert_eq!((odd.state, odd.why), (ReadState::Error, Some(Why::BadJson)));
         assert!(calls().ends_with("usage --json\n--version\n"));
