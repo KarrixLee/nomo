@@ -83,11 +83,27 @@ function ocDecisionRequest(event) {
       id,
       sessionID,
       toolName: OPENCODE_QUESTION_TOOL,
-      toolInput: { questions },
-      questions
+      toolInput: { questions: questions.map(cardQuestion) },
+      questions,
+      ...properties.onComputer === true ? { onComputer: true } : {}
     };
   }
   return null;
+}
+function labelsOf(question) {
+  return (Array.isArray(question?.options) ? question.options : []).map((o) => asString(asRecord(o)?.label)).filter((l) => l !== undefined);
+}
+var takesText = (question) => question?.custom !== false;
+function cardQuestion(raw) {
+  const question = asRecord(raw);
+  if (!question)
+    return raw;
+  const multiSelect = question.multiple === true && !labelsOf(question).some((label) => label.includes(","));
+  return {
+    ...question,
+    ...multiSelect ? { multiSelect } : {},
+    ...takesText(question) ? { isOther: true } : {}
+  };
 }
 var OC_ALL = {
   edit: "edits",
@@ -114,19 +130,30 @@ function ocResolvedRequestId(event) {
     return null;
   return asString(asRecord(e?.properties)?.requestID) ?? null;
 }
-function ocAnswers(questions, map) {
-  return questions.map((raw) => {
+function ocAnswers(questions, map, typed = {}) {
+  const answers = [];
+  for (const raw of questions) {
     const question = asRecord(raw);
     const text = asString(question?.question);
-    const picked = text === undefined ? undefined : asString(map[text]);
-    if (picked === undefined)
-      return [];
-    const labels = (Array.isArray(question?.options) ? question.options : []).map((o) => asString(asRecord(o)?.label)).filter((l) => l !== undefined);
-    if (labels.includes(picked))
-      return [picked];
-    const pieces = picked.split(", ").filter((p) => labels.includes(p));
-    return pieces.length > 0 ? pieces : [picked];
-  });
+    const picked = text !== undefined && Object.hasOwn(map, text) ? asString(map[text]) : undefined;
+    const labels = labelsOf(question);
+    const picks = !picked ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
+    if (!picks.every((pick) => labels.includes(pick)))
+      return null;
+    const own = text !== undefined && Object.hasOwn(typed, text) ? asString(typed[text]) : undefined;
+    if (own) {
+      if (!takesText(question))
+        return null;
+      if (!picks.includes(own))
+        picks.push(own);
+    }
+    if (new Set(picks).size !== picks.length)
+      return null;
+    if (picks.length > 1 && question?.multiple !== true)
+      return null;
+    answers.push(picks);
+  }
+  return answers;
 }
 var OC_PLAIN_DENY_MESSAGE = "Denied from phone";
 function ocReplyFor(request, line) {
@@ -146,7 +173,8 @@ function ocReplyFor(request, line) {
       return { path: `question/${request.id}/reject` };
     const answers = asRecord(asRecord(decision.updatedInput)?.answers);
     if (decision.behavior === "allow" && answers) {
-      return { path: `question/${request.id}/reply`, body: { answers: ocAnswers(request.questions ?? [], answers) } };
+      const picks = ocAnswers(request.questions ?? [], answers, asRecord(asRecord(decision.updatedInput)?.typed));
+      return picks && { path: `question/${request.id}/reply`, body: { answers: picks } };
     }
     return null;
   }
@@ -222,16 +250,18 @@ async function runOcApproval(request, o) {
   const reply = ocReplyFor(request, line);
   if (!reply) {
     trace({ event: "oc-no-reply", kind: request.kind, id: request.id });
-    return { answered: line !== undefined, granted, delegated };
+    return { answered: line !== undefined, granted, delegated, ...line !== undefined ? { lost: true } : {} };
   }
   const post = ocPost(o.client, o.serverUrl, o.postFn);
   if (!post) {
     trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, status: 0, via: "none", error: "NoTransport" });
-    return { answered: true, granted, delegated };
+    return { answered: true, granted, delegated, lost: true };
   }
   try {
     const { status } = await post(reply);
     trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, via: post.via, status });
+    if (status >= 400)
+      return { answered: true, granted, delegated, lost: true };
   } catch (e) {
     trace({
       event: "oc-replied",
@@ -241,8 +271,9 @@ async function runOcApproval(request, o) {
       status: 0,
       via: post.via,
       error: e?.name ?? "Error",
-      message: String(e?.message ?? "").slice(0, 200)
+      ...request.kind === "question" ? {} : { message: String(e?.message ?? "").slice(0, 200) }
     });
+    return { answered: true, granted, delegated, lost: true };
   }
   return { answered: true, granted, delegated };
 }
@@ -598,7 +629,7 @@ async function connect(hello) {
     return null;
   }
 }
-var PLUGIN_VERSION = "2.5.8";
+var PLUGIN_VERSION = "2.5.10";
 
 // src/opencode/remote.ts
 var ocMessageId = (mid) => `msg_nomo_${mid}`;
@@ -840,6 +871,10 @@ function finishTurn(state, sessionId, entry, now, hints) {
     done.outcome = hints.outcome;
   if (done.outcome === "failed" && typeof hints?.reason === "string" && hints.reason)
     done.outcomeReason = hints.reason;
+  if (done.outcome === "failed" && (hints?.stopCode === "limit" || hints?.stopCode === "signIn"))
+    done.stopCode = hints.stopCode;
+  if (done.stopCode === "limit" && typeof hints?.resetAt === "number")
+    done.resetAt = hints.resetAt;
   if (state.v2) {
     let bg = 0;
     for (const child of state.running)
@@ -1042,6 +1077,29 @@ function ocErrorReason(error) {
     return;
   return clean.length <= 160 ? clean : `${clean.slice(0, 159)}…`;
 }
+var OC_LIMIT_ERRORS = new Set([
+  "quota",
+  "rate-limit",
+  "go-limit",
+  "free-limit",
+  "budget-limit",
+  "model-budget-limit",
+  "chatgpt-limit",
+  "chatgpt-workspace-limit"
+].map((name) => `provider.${name}`));
+var RESET_MAX_AHEAD_MS = 60 * 24 * 60 * 60000;
+function ocStop(error, created) {
+  const e = asRecord3(error);
+  const type = asString3(e?.type) ?? "";
+  if (type === "provider.auth")
+    return { stopCode: "signIn" };
+  if (!OC_LIMIT_ERRORS.has(type))
+    return {};
+  const wait = e?.retryAfterMs;
+  const reset = typeof created === "number" && created > 0 && typeof wait === "number" && wait > 0 ? created + wait : NaN;
+  const ahead = reset - Date.now();
+  return { stopCode: "limit", ...ahead > 0 && ahead <= RESET_MAX_AHEAD_MS ? { resetAt: Math.ceil(reset / 1000) } : {} };
+}
 var OC_V2_EVENT_TYPES = [
   "session.created",
   "session.renamed",
@@ -1165,11 +1223,14 @@ function ocV1Events(event) {
     case "session.execution.interrupted": {
       if (!sessionID)
         return [];
-      const reason = type === "session.execution.failed" ? ocErrorReason(d.error) : undefined;
+      if (type === "session.execution.interrupted") {
+        return [v1("session.status", { sessionID, status: { type: "idle" }, nomo: { outcome: "interrupted" } })];
+      }
+      const reason = ocErrorReason(d.error);
       return [v1("session.status", {
         sessionID,
         status: { type: "idle" },
-        nomo: { outcome: type === "session.execution.failed" ? "failed" : "interrupted", ...reason ? { reason } : {} }
+        nomo: { outcome: "failed", ...reason ? { reason } : {}, ...ocStop(d.error, e?.created) }
       })];
     }
     case "session.retry.scheduled": {
@@ -1240,7 +1301,7 @@ function ocV1Events(event) {
       return [v1("question.asked", {
         id,
         sessionID: formSession,
-        questions: fields,
+        ...ocForm(form) ? { questions: ocFormQuestions(fields) } : { questions: fields, onComputer: true },
         ...tool ? { tool: { messageID: tool.messageID, callID: tool.id } } : {}
       })];
     }
@@ -1252,10 +1313,88 @@ function ocV1Events(event) {
       return [];
   }
 }
-function ocV2Client(reply, sessionOf) {
+var OC_FIELD_KEYS = new Set(["key", "title", "description", "type", "options", "custom", "required"]);
+function ocForm(value) {
+  const form = asRecord3(value);
+  const sessionID = asString3(form?.sessionID);
+  const fields = form?.fields;
+  if (!sessionID || sessionID === "global" || asRecord3(form?.metadata)?.kind !== "question")
+    return;
+  if (!Array.isArray(fields) || fields.length === 0)
+    return;
+  const questions = [];
+  const texts = new Set;
+  for (const [index, raw] of fields.entries()) {
+    const field = asRecord3(raw);
+    const text = asString3(field?.description);
+    const multi = field?.type === "multiselect";
+    if (!field || !text || field.key !== `q${index}` || !multi && field.type !== "string")
+      return;
+    if (!Object.keys(field).every((key) => OC_FIELD_KEYS.has(key)) || !Array.isArray(field.options))
+      return;
+    texts.add(text);
+    const labels = new Set;
+    for (const option of field.options) {
+      const label = asString3(asRecord3(option)?.label);
+      if (!label || asRecord3(option)?.value !== label || multi && label.includes(","))
+        return;
+      labels.add(label);
+    }
+    if (labels.size === 0 || labels.size !== field.options.length)
+      return;
+    questions.push({ key: field.key, multi, labels, custom: field.custom === true });
+  }
+  return texts.size === questions.length ? { sessionID, questions } : undefined;
+}
+function ocFormQuestions(fields) {
+  return fields.map((raw) => {
+    const field = asRecord3(raw);
+    const options = Array.isArray(field?.options) ? field.options.map(asRecord3) : [];
+    return {
+      question: field?.description,
+      ...asString3(field?.title) ? { header: field?.title } : {},
+      options: options.map((o) => ({ label: o?.label, description: asString3(o?.description) ?? "" })),
+      ...field?.type === "multiselect" ? { multiple: true } : {},
+      custom: field?.custom === true
+    };
+  });
+}
+function ocFormAnswer(form, answers) {
+  if (!Array.isArray(answers) || answers.length !== form.questions.length)
+    return;
+  const out = {};
+  for (const [index, { key, multi, labels, custom }] of form.questions.entries()) {
+    const picks = answers[index];
+    if (!Array.isArray(picks) || picks.length === 0 || !multi && picks.length > 1)
+      return;
+    if (!picks.every((p) => typeof p === "string" && p.length > 0) || new Set(picks).size !== picks.length)
+      return;
+    if (picks.filter((p) => !labels.has(p)).length > (custom ? 1 : 0))
+      return;
+    out[key] = multi ? picks : picks[0];
+  }
+  return out;
+}
+function ocV2Client(reply, sessionOf, forms) {
   return {
     _client: {
       post: async ({ url, body }) => {
+        const [, formID, verb] = /^\/question\/([^/]+)\/(reply|reject)$/.exec(url) ?? [];
+        if (formID !== undefined) {
+          const form = forms?.take(formID);
+          if (!forms || !form)
+            return { response: { status: 404 } };
+          const { sessionID } = form;
+          if (verb === "reject") {
+            await forms.cancel({ sessionID, formID });
+          } else {
+            const answer = ocFormAnswer(form, asRecord3(body)?.answers);
+            if (!answer)
+              return { response: { status: 422 } };
+            await forms.reply({ sessionID, formID, answer });
+          }
+          return { response: { status: 204 } };
+        }
         const requestID = /^\/permission\/([^/]+)\/reply$/.exec(url)?.[1];
         const sessionID = requestID === undefined ? undefined : sessionOf(requestID);
         const decision = asString3(asRecord3(body)?.reply);
@@ -1327,17 +1466,19 @@ function ocExtraFields(ctx, frame) {
   if (!ctx.controls)
     return;
   return {
-    ...ctx.controls.length > 0 ? { controls: ctx.controls } : {},
+    ...frame.op === "end" ? { controls: ["denyNote"] } : ctx.controls.length > 0 ? { controls: ctx.controls } : {},
     ...frame.phase ? { phase: frame.phase } : {},
     ...frame.retryAt !== undefined ? { retryAt: frame.retryAt } : {},
     ...frame.retryReason ? { retryReason: frame.retryReason } : {},
     ...frame.outcome ? { outcome: frame.outcome } : {},
     ...frame.outcomeReason ? { outcomeReason: frame.outcomeReason } : {},
+    ...frame.stopCode ? { stopCode: frame.stopCode } : {},
+    ...frame.resetAt !== undefined ? { resetAt: frame.resetAt } : {},
     ...frame.bgAgents ? { bgAgents: frame.bgAgents } : {}
   };
 }
 async function send(ctx, frame) {
-  const { phase: _p, retryAt: _r, retryReason: _rr, outcome: _o, outcomeReason: _or, bgAgents: _b, ...wire } = frame;
+  const { phase: _p, retryAt: _r, retryReason: _rr, outcome: _o, outcomeReason: _or, stopCode: _s, resetAt: _ra, bgAgents: _b, ...wire } = frame;
   const reply = await ctx.bridge.send(ctx.dir, wire, ocExtraFields(ctx, frame));
   if (!reply?.delivered)
     ocForgetStatusFrame(ctx.state, frame.sessionId);
@@ -1377,7 +1518,7 @@ var server = async (input) => {
     const hold = (request) => {
       if (holds.has(request.id))
         return;
-      if (!canReply || request.kind === "question" && input?.questionsOnComputer === true || ctx.state.children.has(request.sessionID)) {
+      if (!canReply || request.onComputer || request.kind === "question" && input?.questionsOnComputer === true || ctx.state.children.has(request.sessionID)) {
         repaint(request.sessionID);
         return;
       }
@@ -1391,15 +1532,18 @@ var server = async (input) => {
         ...directory ? { cwd: directory } : {},
         requestId,
         ...ctx.controls && ctx.controls.length > 0 ? { cardExtra: { controls: ctx.controls } } : {}
-      }).catch(() => ({ answered: false, granted: false, delegated: false })).then(async ({ answered, granted, delegated }) => {
+      }).catch(() => ({ answered: false, granted: false, delegated: false })).then(async ({ answered, granted, delegated, lost }) => {
         if (delegated) {
           ocPromptHeld(ctx.state, request.id, false);
           await repaint(request.sessionID);
         }
         holds.delete(request.id);
         ocPromptHeld(ctx.state, request.id, false);
-        if (answered)
+        if (answered) {
+          if (lost)
+            repaint(request.sessionID);
           return;
+        }
         repaint(request.sessionID, granted || delegated);
       });
     };
@@ -1482,6 +1626,19 @@ var setup = async (ctx) => {
     const getSession = ctx.session?.get;
     const prompt = ctx.session?.prompt;
     const interrupt = ctx.session?.interrupt;
+    const forms = new Map;
+    const form = ctx.session?.form;
+    const formReply = form?.reply;
+    const formCancel = form?.cancel;
+    const formRoute = typeof formReply === "function" && typeof formCancel === "function" ? {
+      reply: (i) => formReply.call(form, i),
+      cancel: (i) => formCancel.call(form, i),
+      take: (id) => {
+        const open = forms.get(id);
+        forms.delete(id);
+        return open;
+      }
+    } : undefined;
     const controls = [
       ...typeof prompt === "function" ? ["reply"] : [],
       ...typeof interrupt === "function" ? ["interrupt"] : [],
@@ -1491,8 +1648,8 @@ var setup = async (ctx) => {
     let bridge;
     const hooks = await server({
       directory,
-      client: typeof reply === "function" ? ocV2Client((i) => reply.call(ctx.permission, i), (id) => sessions.get(id)) : undefined,
-      questionsOnComputer: true,
+      client: typeof reply === "function" ? ocV2Client((i) => reply.call(ctx.permission, i), (id) => sessions.get(id), formRoute) : undefined,
+      questionsOnComputer: formRoute === undefined,
       watchClients: isSharedServer(),
       controls,
       onRepublish: (fn) => {
@@ -1542,6 +1699,16 @@ var setup = async (ctx) => {
         sessions.set(e.data.id, e.data.sessionID);
       } else if (e.type === "permission.replied" && typeof e.data?.requestID === "string") {
         sessions.delete(e.data.requestID);
+      } else if (e.type === "form.created" && typeof e.data?.form?.id === "string") {
+        const open = ocForm(e.data.form);
+        if (open)
+          forms.set(e.data.form.id, open);
+      } else if ((e.type === "form.replied" || e.type === "form.cancelled") && typeof e.data?.id === "string") {
+        forms.delete(e.data.id);
+      } else if (e.type === "session.deleted") {
+        for (const [id, open] of forms)
+          if (open.sessionID === e.data?.sessionID)
+            forms.delete(id);
       }
       for (const translated of ocV1Events(event))
         onEvent({ event: translated });
@@ -1572,6 +1739,7 @@ var setup = async (ctx) => {
     return async () => {
       abort.abort();
       stopRemote();
+      forms.clear();
       await hooks.dispose?.();
     };
   } catch {

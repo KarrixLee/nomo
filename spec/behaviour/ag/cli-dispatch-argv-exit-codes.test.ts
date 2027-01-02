@@ -84,7 +84,7 @@ spec("BS-AG-47", "installer: -y on a machine with no agent at all exits 1 naming
   const r = await cli.run(["-y"]);
 
   expect(r.exitCode).toBe(1);
-  expect(r.stderr.startsWith("\nnomo-ai: found no Claude Code, Codex, OpenCode, Cursor, Antigravity or Devin install on this machine.\n")).toBe(true);
+  expect(r.stderr.startsWith("\nnomo-ai: found no Claude Code, Codex, OpenCode, Cursor, Antigravity, Devin or Muse Code install on this machine.\n")).toBe(true);
   expect(r.stderr.trimEnd().split("\n")).toHaveLength(4); // the blank line + three fixed lines
 });
 
@@ -196,7 +196,7 @@ spec("BS-AG-54", "installer: --ref says which agents it pins, and when it change
   sb.fakeBin("claude");
   const claude = await cli.run(["--dry-run", "--claude", "--ref", "dev"]);
   expect(claude.exitCode).toBe(0);
-  expect(claude.stdout).toContain(`Note: --ref dev pins the ${sb.home}/.nomo checkout (OpenCode, Cursor, Antigravity, Devin) only.\n`);
+  expect(claude.stdout).toContain(`Note: --ref dev pins the ${sb.home}/.nomo checkout (OpenCode, Cursor, Antigravity, Devin, Muse Code) only.\n`);
   expect(claude.stdout).toContain("  Claude Code install through their own marketplace");
   expect(claude.stdout).toContain("  None of them is selected, so --ref changes nothing in this run.\n");
 

@@ -47,6 +47,8 @@ spec("BS-HK-45", "the record is 0600, in the frozen key order, stamped with the 
     lastEvent: "working", sentDone: false, op: "update", prio: 0, blob: expect.any(String), agent: "codex", pluginVersion: PLUGIN_VERSION,
     sessionStartedAt: 1783440850165, turnId: "t1", title: "Fix the parser", model: "gpt-5-codex", pairingId: TEST_PAIRING.pairingId,
     dbg: expect.stringMatching(/ ev:pretooluse cls:working mk:0 dq:na\(na\) ttl:- by:h$/), origin: expect.any(Object), lastEnvTs: expect.any(Number),
+    // Asked once a turn and kept here: this rollout has no turn context, and "unknown" is never sent.
+    approvals: "unknown",
   });
 });
 

@@ -508,6 +508,7 @@ impl Relay {
         if !thread.is_empty() {
             b.insert("sid".to_owned(), thread.as_str().into());
         }
+        b.extend(record.turn_keys(false));
         b
     }
 
@@ -842,6 +843,7 @@ impl Relay {
                 pid: deps.hold_pid,
                 hold_id: None,
                 request_id: None,
+                call: None,
             },
         )
         .map_err(|_| Failure::Marker)?;

@@ -146,6 +146,19 @@ pub fn read_presence_records(
     records
 }
 
+/// The rows of an agent the app cannot draw yet: somebody codes with it all the same. They never say that an
+/// agent waits for the person, which the phone could show nothing about.
+fn read_waiting_records(
+    dir: &Path,
+    files: &mut ParsedFiles<PresenceRecord>,
+) -> Vec<PresenceRecord> {
+    let mut records = read_presence_records(dir, files);
+    for record in &mut records {
+        record.waiting = false;
+    }
+    records
+}
+
 /// The presence state (`Presence`), serialised as the POST body's first two keys and as the loop's key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PresenceState {
@@ -399,6 +412,8 @@ struct PresenceLoop {
     /// The records' presence facts, each reused while its file is unchanged. BOUND: pruned to every
     /// check's listing.
     files: ParsedFiles<PresenceRecord>,
+    /// The same for the rows the app cannot draw yet (`helper/waiting.rs`).
+    waiting_files: ParsedFiles<PresenceRecord>,
     /// Codex's verdict on Nomo's hooks, re-hashed only when its signals change (one entry).
     codex: TrustWatch,
 }
@@ -407,20 +422,25 @@ impl PresenceLoop {
     /// One check: read the records, POST when due. An unpaired computer sends nothing.
     async fn tick(&mut self) {
         let dir = self.paths.sessions_dir();
+        let waiting_dir = self.paths.sessions_waiting_dir();
         let mut files = std::mem::take(&mut self.files);
+        let mut waiting_files = std::mem::take(&mut self.waiting_files);
         let mut codex = std::mem::take(&mut self.codex);
         let at = self.clock.now();
-        let Ok((records, files, codex, verdict)) = tokio::task::spawn_blocking(move || {
-            let records = read_presence_records(&dir, &mut files);
-            // A few stats; the full plugin-folder hash only when one of them changed (NOM-290).
-            let verdict = codex.current(at);
-            (records, files, codex, verdict)
-        })
-        .await
+        let Ok((records, files, waiting_files, codex, verdict)) =
+            tokio::task::spawn_blocking(move || {
+                let mut records = read_presence_records(&dir, &mut files);
+                records.extend(read_waiting_records(&waiting_dir, &mut waiting_files));
+                // A few stats; the full plugin-folder hash only when one of them changed (NOM-290).
+                let verdict = codex.current(at);
+                (records, files, waiting_files, codex, verdict)
+            })
+            .await
         else {
             return; // the read task died (its parsed files with it): nothing honest to send this check
         };
         self.files = files;
+        self.waiting_files = waiting_files;
         self.codex = codex;
         let state = build_presence(&records);
         // The version rotation never triggers a POST of its own: it is not in the key.
@@ -542,6 +562,7 @@ impl Presence {
             last_attempt_at: None,
             gone: gone_tx,
             files: ParsedFiles::default(),
+            waiting_files: ParsedFiles::default(),
             codex: TrustWatch::new(codex_home),
         };
         Presence {
@@ -931,6 +952,20 @@ mod tests {
         assert_eq!(
             seen.recv().unwrap().1,
             r#"{"coding":["opencode"],"waiting":false,"agent":"opencode","pluginVersion":"2.5.3"}"#
+        );
+    }
+
+    /// A row the app cannot draw yet counts as coding, and never says that somebody is being waited for.
+    #[test]
+    fn a_row_that_waits_for_the_app_counts_as_coding() {
+        let dir = TestDir::new("presence-waiting");
+        let row = r#"{"agent":"muse","op":"update","lastEvent":"needsAttention"}"#;
+        std::fs::write(dir.path().join("s1.json"), row).unwrap();
+        let records = read_waiting_records(dir.path(), &mut ParsedFiles::default());
+        let state = build_presence(&records);
+        assert_eq!(
+            (state.coding, state.waiting),
+            (vec!["muse".to_owned()], false)
         );
     }
 

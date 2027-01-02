@@ -1,6 +1,6 @@
 [package]
 name = "nomo"
-version = "2.5.8"
+version = "2.5.10"
 edition = "2024"
 publish = false
 description = "The Nomo plugin engine: every hook, the helper and the commands, in one binary."
@@ -202,8 +202,8 @@ libproc = { version = "0.15", default-features = false }
 # `sessions/` and CC's `~/.claude/sessions` (plan 3.4, M6/M7; hook-outbox-design.md 2.4: a hook's frame
 # starts uploading within tens of milliseconds instead of at the next 5 s sweep, which stays the safety
 # net). kqueue's `kevent` is `unsafe` in rustix and libc; this crate (MIT, the one notify's own kqueue
-# backend uses) wraps it behind a safe API, so our code stays `deny(unsafe_code)`. Only `add_fd` is used:
-# base/watch.rs opens every folder and file itself (`O_NOFOLLOW`, `O_EVTONLY`, a regular-file or
+# backend uses) wraps it behind a safe API, so our code stays `deny(unsafe_code)`. Only `add_fd` is used for files
+# (and `add_pid` in base/proc_exit.rs, to hear that a process has exited): base/watch.rs opens every folder and file itself (`O_NOFOLLOW`, `O_EVTONLY`, a regular-file or
 # owned-directory check), never through the crate's open-by-name. Pinned EXACTLY: it holds the FFI.
 # WHY NOT FSEvents (measured, NOM-244): notify's `macos_fsevent` links CoreServices and CoreFoundation,
 # and dyld then loads 704 libraries and runs 409 initialisers at EVERY start of this binary, hooks

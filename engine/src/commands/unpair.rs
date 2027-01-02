@@ -51,6 +51,9 @@ fn unpair(paths: &StatePaths) -> i32 {
     // Devin's Always-allow grants go first and always: one left behind (a crashed session, an earlier
     // unpair) must never grant anything again, paired or not.
     forget_all_devin_grants(&paths.sessions_dir());
+    // What the phone said about its app belongs to the pairing too (`agents/app_gate.rs`).
+    fsx::remove_if_present(&paths.app_agents());
+    remove_tree(&paths.sessions_waiting_dir());
     // The hook outbox goes with the pairing (NOM-235): its frames are sealed for it and must not wait for
     // the next helper to delete them. After the config is gone (a hook still mid-send cannot queue for this
     // pairing again), and on the not-paired path too (frames an earlier teardown left).

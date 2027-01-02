@@ -281,6 +281,31 @@ pub fn is_answer_tool(tool_name: &str, agent: Agent) -> bool {
         || (agent == Agent::OpenCode && tool_name == OPENCODE_QUESTION_TOOL)
 }
 
+/// `{...toolInput.annotations, ...ours}`; ours: `{notes?, preview?}` in that order. `None` when we have none.
+/// Only an object is merged (plan 5.6 D20: TypeScript would spread a string or an array as indexed entries).
+fn merged_annotations(
+    tool_input: &JsonObject,
+    annotations: &[(&str, Option<&str>, Option<&str>)],
+) -> Option<JsonObject> {
+    (!annotations.is_empty()).then(|| {
+        let mut merged = match tool_input.get("annotations") {
+            Some(Value::Object(existing)) => existing.clone(),
+            _ => JsonObject::new(),
+        };
+        for (text, note, preview) in annotations {
+            let mut entry = JsonObject::new();
+            if let Some(note) = note {
+                entry.insert("notes".to_owned(), Value::from(*note));
+            }
+            if let Some(preview) = preview {
+                entry.insert("preview".to_owned(), Value::from(*preview));
+            }
+            set_key(&mut merged, text, Value::Object(entry));
+        }
+        merged
+    })
+}
+
 /// `answerLine`: allow plus the phone's answer injected through `updatedInput` (the original input echoed
 /// VERBATIM, `answers` keyed by the ORIGINAL question text with the ORIGINAL label). Anything that cannot
 /// become a REAL, COMPLETE answers map is `None` (released): never a bare allow, a guessed label or a
@@ -305,15 +330,22 @@ fn answer_line(r: &Request<'_>, answer: &PhoneAnswer<'_>) -> Option<String> {
         return None;
     }
     let mut map = JsonObject::new();
+    // OpenCode takes typed text beside the picks, not joined into them: its picks are several labels, so a
+    // typed answer with ", " in it could not be told apart from them again.
+    let mut typed_apart = JsonObject::new();
     // Per question: (notes, preview) annotations, in question order.
     let mut annotations: Vec<(&str, Option<&str>, Option<&str>)> = Vec::new();
     for (i, q) in questions.iter().enumerate() {
         let raw = js_trim(answers.get(i)?.as_str()?);
-        let typed = other.get(i).copied().unwrap_or("");
+        let mut typed = other.get(i).copied().unwrap_or("");
+        if r.agent == Agent::OpenCode && !typed.is_empty() {
+            set_key(&mut typed_apart, q.text, Value::from(typed));
+            typed = "";
+        }
         let note = notes.get(i).copied().unwrap_or("");
         let mut annotation = (q.text, (!note.is_empty()).then_some(note), None);
         if raw.is_empty() {
-            if typed.is_empty() {
+            if typed.is_empty() && !typed_apart.contains_key(q.text) {
                 return None;
             }
             set_key(&mut map, q.text, Value::from(typed));
@@ -350,26 +382,11 @@ fn answer_line(r: &Request<'_>, answer: &PhoneAnswer<'_>) -> Option<String> {
     if map.len() != questions.len() {
         return None;
     }
-    // `{...toolInput.annotations, ...ours}`; ours: `{notes?, preview?}` in that order. Only an object is
-    // merged (plan 5.6 D20: TypeScript would spread a string or an array as indexed entries).
-    let merged = (!annotations.is_empty()).then(|| {
-        let mut merged = match r.tool_input.get("annotations") {
-            Some(Value::Object(existing)) => existing.clone(),
-            _ => JsonObject::new(),
-        };
-        for (text, note, preview) in &annotations {
-            let mut entry = JsonObject::new();
-            if let Some(note) = note {
-                entry.insert("notes".to_owned(), Value::from(*note));
-            }
-            if let Some(preview) = preview {
-                entry.insert("preview".to_owned(), Value::from(*preview));
-            }
-            set_key(&mut merged, text, Value::Object(entry));
-        }
-        merged
-    });
+    let merged = merged_annotations(r.tool_input, &annotations);
     let mut parts = vec![("answers", Part::Object(&map))];
+    if !typed_apart.is_empty() {
+        parts.push(("typed", Part::Object(&typed_apart)));
+    }
     if let Some(merged) = &merged {
         parts.push(("annotations", Part::Object(merged)));
     }
@@ -620,6 +637,22 @@ mod tests {
                 r#"{"decision":"future"}"#
             ),
             Outcome::KeepPolling
+        );
+    }
+
+    #[test]
+    fn opencode_keeps_typed_text_apart_from_the_picks() {
+        let input = r#"{"questions":[{"question":"Which?","multiSelect":true,"options":[{"label":"Red"},{"label":"Blue"}]},{"question":"Why?","options":[{"label":"C"}]}]}"#;
+        let line = line(run(
+            Agent::OpenCode,
+            "question",
+            input,
+            None,
+            r#"{"decision":"answer","answers":["Red",""],"other":["Blue, but darker","because, so"]}"#,
+        ));
+        assert!(
+            line.contains(r#""answers":{"Which?":"Red","Why?":""},"typed":{"Which?":"Blue, but darker","Why?":"because, so"}"#),
+            "{line}"
         );
     }
 

@@ -27,7 +27,8 @@ const PLUGIN_DIR = join(import.meta.dir, "../plugin");
 const RUN_SH = join(PLUGIN_DIR, "scripts/run.sh");
 const SHIM_SH = join(PLUGIN_DIR, "scripts/hook-shim.sh");
 const CODEX_HOOKS = join(PLUGIN_DIR, "hooks/codex-hooks.json");
-const CLAUDE_HOOKS = join(PLUGIN_DIR, "hooks/hooks.json");
+/** Claude Code reads hooks.json by itself and interrupt-hooks.json because its plugin.json names it. */
+const CLAUDE_HOOKS = ["hooks/hooks.json", "hooks/interrupt-hooks.json"].map((f) => join(PLUGIN_DIR, f));
 /** Claude Code's hook launcher on macOS and Linux (NOM-333), shipped as bin/nomo-hook. */
 const LAUNCHER = join(PLUGIN_DIR, "../engine/nomo-hook.sh");
 /** run.sh of the released TypeScript line (2.5.3): the launcher a 2.5.4-or-older root carries. */
@@ -186,9 +187,13 @@ async function hookCommands(path: string): Promise<Array<{ event: string; comman
 }
 
 /** Claude Code's hooks (exec form, NOM-333) as Claude Code spawns them under `root`: [event, argv]. */
+async function claudeHookEntries() {
+  const manifests = await Promise.all(CLAUDE_HOOKS.map(async (f) => JSON.parse(await readFile(f, "utf8")) as HookManifest));
+  return manifests.flatMap((m) => Object.entries(m.hooks));
+}
+
 async function claudeHooks(root: string): Promise<Array<{ event: string; argv: string[] }>> {
-  const manifest = JSON.parse(await readFile(CLAUDE_HOOKS, "utf8")) as HookManifest;
-  return Object.entries(manifest.hooks).flatMap(([event, groups]) => groups.flatMap((g) => (g.hooks ?? []).map((h) => ({
+  return (await claudeHookEntries()).flatMap(([event, groups]) => groups.flatMap((g) => (g.hooks ?? []).map((h) => ({
     event, argv: [h.command ?? "", ...(h.args ?? [])].map((a) => a.replaceAll("${CLAUDE_PLUGIN_ROOT}", root)),
   }))));
 }
@@ -201,8 +206,7 @@ describe("hook manifests carry the shim fallback", () => {
   // Claude Code's hooks.json is exec form since NOM-333: every hook starts bin/nomo-hook with its entry, and
   // the launcher (engine/nomo-hook.sh) carries the same three clauses the Codex line does.
   test("hooks.json: every hook is the launcher with one whitelisted entry; the launcher keeps the engine, run.sh, shim order", async () => {
-    const manifest = JSON.parse(await readFile(CLAUDE_HOOKS, "utf8")) as HookManifest;
-    for (const [event, groups] of Object.entries(manifest.hooks)) {
+    for (const [event, groups] of await claudeHookEntries()) {
       for (const g of groups) {
         for (const h of g.hooks ?? []) {
           expect([event, h.type, h.command, h.args?.length]).toEqual([event, "command", "${CLAUDE_PLUGIN_ROOT}/bin/nomo-hook", 1]);

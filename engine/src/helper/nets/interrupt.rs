@@ -5,8 +5,11 @@
 //! An Esc-interrupt or a denied permission fires NO hook (on either agent), so the phone sticks on "needs
 //! you"/"working" with no corrective event ever `POSTed`. This net tails the session transcript and asks the
 //! agent's classifier (`agents/tails.rs`) whether its last turn was aborted; if so it POSTs a corrective
-//! op:done (the worker's done-is-terminal semantics finish the session and drop repeats). Devin keeps no
-//! transcript: its sessions.db says whether the turn ended on a rejected tool (`agents/devin/reject.rs`).
+//! op:done that says the turn was interrupted (the worker's done-is-terminal semantics finish the session and
+//! drop repeats). Devin keeps no transcript: its sessions.db says whether the turn ended on a rejected tool (`agents/devin/reject.rs`).
+//!
+//! A Codex request that FAILS (a usage limit, a dead sign-in) fires no hook either: the same tail says so, and
+//! the same corrective done then says why the turn stopped.
 
 use std::path::Path;
 
@@ -14,12 +17,12 @@ use serde::Serialize;
 
 use crate::activity::sqlite::{devin_rejected_at, devin_sessions_db};
 use crate::agents::devin::reject;
-use crate::agents::tails::detect_interrupt;
+use crate::agents::tails::{codex_turn_failure, detect_interrupt};
 use crate::base::clock::UnixMillis;
 use crate::base::fsx;
 use crate::base::paths::process_env;
 use crate::session::SessionId;
-use crate::session::record::{FieldValue, Record};
+use crate::session::record::{Failure, FieldValue, Outcome, Record};
 
 use super::Fix;
 use super::hold_prune::decision_hold_is_live;
@@ -32,6 +35,10 @@ use crate::helper::run::Cycle;
 /// turn line, so the final few KB always suffice; a byte-sliced first line just fails to parse and is
 /// skipped. Also the pending-approval backstop's tail.
 pub const INTERRUPT_TAIL_BYTES: usize = 8 * 1024;
+
+/// Codex's tail: its last turn line carries the agent's whole last message, and the rate-limit snapshot
+/// that names the reset time sits before it.
+const CODEX_TAIL_BYTES: usize = 64 * 1024;
 
 /// A `working` session refreshes its ts via hooks every ≤15 s; silence past this means either a long tool
 /// run or an interrupt — the transcript check disambiguates (`WORKING_STALE_MS`).
@@ -123,11 +130,25 @@ impl<'a> InterruptTrace<'a> {
     }
 }
 
-/// Is the session's last turn CONFIRMED aborted? Devin: a rejection at its own prompt is the sessions.db
+/// How a turn ended without a hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// Esc or a denied permission.
+    Aborted,
+    /// The request failed (Codex only).
+    Failed(Failure),
+}
+
+/// Is the session's last turn CONFIRMED over, and how? Devin: a rejection at its own prompt is the sessions.db
 /// chain head; everyone else: the gate, then the transcript tail. An unreadable transcript (missing, or a
 /// cold Codex rollout compressed to `.jsonl.zst`, whose plain path is deleted) is "no": the session is
 /// left for its dead-pid reap / staleness eviction.
-fn interrupt_confirmed(id: &SessionId, record: &Record, agent: &str, now: UnixMillis) -> bool {
+fn confirmed_ending(
+    id: &SessionId,
+    record: &Record,
+    agent: &str,
+    now: UnixMillis,
+) -> Option<Ending> {
     if agent == "devin" {
         let db = devin_sessions_db(&process_env);
         return reject::turn_rejected(
@@ -135,16 +156,43 @@ fn interrupt_confirmed(id: &SessionId, record: &Record, agent: &str, now: UnixMi
             now,
             || devin_rejected_at(id.as_str(), &db),
             || reject::db_mtime_ms(&db),
-        );
+        )
+        .then_some(Ending::Aborted);
     }
     if !should_interrupt_check(record, now) {
-        return false;
+        return None;
     }
-    let Some(transcript) = record.transcript() else {
-        return false;
+    let bytes = if agent == "codex" {
+        CODEX_TAIL_BYTES
+    } else {
+        INTERRUPT_TAIL_BYTES
     };
-    fsx::read_suffix(Path::new(transcript), INTERRUPT_TAIL_BYTES)
-        .is_ok_and(|tail| detect_interrupt(agent, &tail))
+    let tail = fsx::read_suffix(Path::new(record.transcript()?), bytes).ok()?;
+    if detect_interrupt(agent, &tail) {
+        return Some(Ending::Aborted);
+    }
+    (agent == "codex")
+        .then(|| {
+            codex_turn_failure(
+                &tail,
+                record.turn_id().filter(|t| !t.is_empty()),
+                now.to_seconds(),
+            )
+        })
+        .flatten()
+        .map(Ending::Failed)
+}
+
+/// The record the corrective done is built and pinned from, already saying how the turn ended, so this done,
+/// every later rebuild of it and the LAN row all say the same.
+fn ended_record(record: &Record, ending: Ending) -> Record {
+    let mut ended = record.clone();
+    ended.patch(&[("op", FieldValue::Text("done"))]);
+    ended.set_outcome(Some(match ending {
+        Ending::Aborted => Outcome::Interrupted,
+        Ending::Failed(failure) => Outcome::Failed(failure),
+    }));
+    ended
 }
 
 /// `correctInterrupt`: once the interrupt is confirmed the session is DECIDED done — the only remaining
@@ -175,9 +223,9 @@ pub async fn correct(
     now: UnixMillis,
 ) -> Fix {
     let agent = envelope::record_agent(record);
-    if !interrupt_confirmed(id, record, agent, now) {
+    let Some(ending) = confirmed_ending(id, record, agent, now) else {
         return Fix::Uncorrected;
-    }
+    };
     // THE LIVE-HOLD GATE. A remote approval is open on THIS session, so the interrupt marker in the tail
     // describes an earlier abort, not the prompt the user is looking at — and a done now would overwrite
     // the only frame that carries Allow/Deny. Read here rather than at the gate above so the marker costs
@@ -188,6 +236,8 @@ pub async fn correct(
         cx.env.trace(&InterruptTrace::new(id, "held", None, true));
         return Fix::Uncorrected;
     }
+    // `record` stays the snapshot every write is checked against.
+    let ended = ended_record(record, ending);
     // The interrupt is CONFIRMED from here — the session is decided done regardless of this POST's fate.
     // Bounded against disk AND this process's memory, so a record rewrite that keeps failing (full disk /
     // read-only home) can't reset the counter to zero every sweep and re-POST a doomed done forever.
@@ -196,7 +246,7 @@ pub async fn correct(
         // Pinned done ON DISK → the gate closes; the bound has done its job. A pin that didn't land keeps
         // the gate OPEN and the in-memory count: clearing it would restart the whole retry cycle every cap,
         // exactly the unbounded re-POST spin the memory mirror exists to stop.
-        if unmoved(path, record) && write_at(path, &done_settled(record, cx.env.now())).is_ok() {
+        if unmoved(path, record) && write_at(path, &done_settled(&ended, cx.env.now())).is_ok() {
             cx.state.clear_done_attempts(id);
         }
         cx.env
@@ -207,7 +257,7 @@ pub async fn correct(
     let done_now = cx.env.now();
     let Some(done) = envelope::done(
         id,
-        record,
+        &ended,
         agent,
         done_now,
         &cx.config.e2e_key,
@@ -218,7 +268,7 @@ pub async fn correct(
         return Fix::Uncorrected;
     };
     // Through the shared done poster: a relay with no row for the session gets it introduced first (D78).
-    let (outcome, _) = post::post_done(cx, id, record, done, post::POST_TIMEOUT).await;
+    let (outcome, _) = post::post_done(cx, id, &ended, done, post::POST_TIMEOUT).await;
     // One line per attempt, whatever happens. `held` names the gate above either way.
     cx.env.trace(&InterruptTrace::new(
         id,
@@ -233,7 +283,7 @@ pub async fn correct(
             // that hook's own frame lands). Rewrite failed → worst case the net re-POSTs a done next sweep,
             // which the worker drops.
             if unmoved(path, record) {
-                let _ = write_at(path, &done_settled(record, done_now));
+                let _ = write_at(path, &done_settled(&ended, done_now));
             }
             cx.state.clear_done_attempts(id);
             Fix::Corrected
@@ -281,6 +331,28 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, 7);
+    }
+
+    #[test]
+    fn the_settled_done_says_how_the_turn_ended() {
+        let record = Record::parse(
+            r#"{"agent":"codex","op":"update","prio":0,"lastEvent":"working","title":"t"}"#,
+        )
+        .unwrap();
+        let reason = Failure::Limit { reset_at: None };
+        let ended = ended_record(&record, Ending::Failed(reason));
+        let pinned = done_settled(&ended, UnixMillis(42));
+        assert_eq!(pinned.outcome(), Some(Outcome::Failed(reason)));
+        assert_eq!(pinned.last_event(), Some("done"));
+        // An Esc is Interrupted, without a reason, also over a row that waited for Enter after a limit.
+        let waiting = Record::parse(
+            r#"{"op":"update","prio":1,"lastEvent":"needsAttention","outcome":"failed","stopCode":"limit"}"#,
+        )
+        .unwrap();
+        let ended = ended_record(&waiting, Ending::Aborted);
+        let pinned = done_settled(&ended, UnixMillis(42));
+        assert_eq!(pinned.outcome(), Some(Outcome::Interrupted));
+        assert_eq!(pinned.text_field("stopCode"), None);
     }
 
     #[test]

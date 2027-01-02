@@ -7,15 +7,23 @@
 
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::base::paths::{StatePaths, process_env};
-use crate::hold::approvals::Switch;
+use crate::hold::approvals::{Switch, typed_command};
 
 use super::print;
 
 const USAGE: &str = "usage: usage [on|off|status]  — turn usage from this computer on or off (the no-usage file), or show which";
 const OFF: &str = "Usage from this computer is OFF — Nomo reads no usage limits here. A running helper sees this at its next check (within seconds) and sends your phone one empty list, then nothing.";
 const ON: &str = "Usage from this computer is ON — Nomo reads your usage limits here and sends them to your phone, sealed. A running helper reads them at its next check (within seconds).";
-const STATUS_OFF: &str = "Usage from this computer: OFF — no usage limits are read or sent. Run `on` to turn it back on.";
-const STATUS_ON: &str = "Usage from this computer: ON — your usage limits are read here and sent to your phone, sealed. Run `off` to stop.";
+const STATUS_OFF: &str = concat!(
+    "Usage from this computer: OFF — no usage limits are read or sent. Run `",
+    typed_command!("usage on"),
+    "` to turn it back on."
+);
+const STATUS_ON: &str = concat!(
+    "Usage from this computer: ON — your usage limits are read here and sent to your phone, sealed. Run `",
+    typed_command!("usage off"),
+    "` to stop."
+);
 
 /// Whether usage from this computer is on (no `no-usage` flag).
 pub fn is_on(paths: &StatePaths) -> bool {

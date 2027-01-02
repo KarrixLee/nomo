@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::agents::antigravity::settle;
 use crate::agents::codex::turn::turn_active_from_tail;
+use crate::agents::cursor::UNKNOWN_OWNER_PID;
 use crate::base::clock::UnixMillis;
 use crate::base::fsx;
 use crate::base::paths::process_env;
@@ -94,10 +95,11 @@ pub fn is_idle_reap_eligible_with(
     // only ever gets the 30-min clock. Antigravity joins for the same reason, and because its turns can end
     // with NO event (PostInvocation/Stop are skipped on a user interrupt): this clock, with the
     // transcript-mtime veto below, is what settles such a row. Devin joins too: its hooks are its only
-    // signal, and a `devin -p` run that rejects a tool ends with SessionEnd and NO Stop.
+    // signal, and a `devin -p` run that rejects a tool ends with SessionEnd and NO Stop. Muse joins too: its
+    // hooks are its only signal.
     if !matches!(
         envelope::record_agent(record),
-        "claude" | "cursor" | "antigravity" | "devin"
+        "claude" | "cursor" | "antigravity" | "devin" | "muse"
     ) {
         return false;
     }
@@ -109,7 +111,16 @@ pub fn is_idle_reap_eligible_with(
     } else {
         CLAUDE_IDLE_REAP_MS
     };
-    age_eligible(record, now, transcript_mtime, idle_ms)
+    // A question ends only with an answer, or with its process. A Muse whose process nobody found (pid 1, usual on
+    // Windows) is never seen to end: its question gets the same clock. A card that is still open holds the reap off.
+    let asks = record.last_event() == Some("needsAttention")
+        && record.agent_literal() == Some("muse")
+        && record.pid() == Some(UNKNOWN_OWNER_PID);
+    (asks || is_working(record)) && silent_for(record, now, transcript_mtime, idle_ms)
+}
+
+fn is_working(record: &Record) -> bool {
+    matches!(record.last_event(), Some("working" | "sessionStart"))
 }
 
 /// `idleReapAgeEligible`: the clock/transcript half every agent's reap shares. `idle_ms` is the silence
@@ -120,9 +131,16 @@ fn age_eligible(
     transcript_mtime: &dyn Fn(&str) -> Option<f64>,
     idle_ms: f64,
 ) -> bool {
-    if !matches!(record.last_event(), Some("working" | "sessionStart")) {
-        return false;
-    }
+    is_working(record) && silent_for(record, now, transcript_mtime, idle_ms)
+}
+
+/// No event for `idle_ms`, and nothing written to the transcript either.
+fn silent_for(
+    record: &Record,
+    now: UnixMillis,
+    transcript_mtime: &dyn Fn(&str) -> Option<f64>,
+    idle_ms: f64,
+) -> bool {
     let now = ms(now);
     let Some(ts) = record.number_field("ts") else {
         return false;
@@ -445,6 +463,25 @@ mod tests {
             99_000_000.0
         )));
         assert!(is_idle_reap_eligible_with(&fresh, now, &|_| Some(f64::NAN)));
+    }
+
+    /// A question of a Muse nobody can see end goes after the same 30 minutes; any other question waits.
+    #[test]
+    fn only_a_muse_without_an_owner_has_its_question_ended() {
+        let now = UnixMillis(100_000_000);
+        for (agent, pid, ts, ends) in [
+            ("muse", 1, 98_200_000, true),
+            ("muse", 1, 98_200_001, false),
+            ("muse", 77, 98_200_000, false),
+            ("cursor", 1, 98_200_000, false),
+            ("claude", 1, 98_200_000, false),
+        ] {
+            let r = rec(&format!(
+                r#"{{"agent":"{agent}","pid":{pid},"ts":{ts},"lastEvent":"needsAttention"}}"#
+            ));
+            let got = is_idle_reap_eligible_with(&r, now, &|_| None);
+            assert_eq!(got, ends, "{agent} {pid} {ts}");
+        }
     }
 
     #[test]

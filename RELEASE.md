@@ -1,7 +1,7 @@
 # Releasing
 
-Two parts: the npm package `nomo-ai` (sections 1–5) and, from 2.5.5, the engine binaries
-([Engine binaries](#engine-binaries)).
+Two parts: the npm package `nomo-ai` ([Releasing `nomo-ai` to npm](#releasing-nomo-ai-to-npm)) and, from 2.5.5,
+the engine binaries ([Engine binaries](#engine-binaries)).
 
 > **Never rename, transfer or make private `KarrixLee/nomo`.** Installed copies download from it by that
 > exact name: `npx nomo-ai` fetches the release binaries from `raw.githubusercontent.com/KarrixLee/nomo`, and
@@ -12,207 +12,37 @@ Two parts: the npm package `nomo-ai` (sections 1–5) and, from 2.5.5, the engin
 
 ## Releasing `nomo-ai` to npm
 
-Plan, not pipeline. Nothing here has been built yet. Written on branch `feat/nomo-ai-release`;
-verified against the tree at `bbeecf6`, npm 11.19.0 / bun 1.3.14 / node 26.7.0.
+The steps are in [Each release](#each-release): the PR into `main` (6, 7), the signed tag (8), the GitHub
+release (9), then the owner's `npm publish` from a worktree at the tag (10). This section holds the npm side:
+why that order, and the checklist before `npm publish`.
 
-Lives at the repo root next to `README.md` and `LICENSE` because there is no `docs/` directory and
-one file does not justify inventing one. README's `### Releasing` section should eventually be
-three lines that link here.
+### Why it is done this way
 
----
-
-## 1. State of play (verified, not assumed)
-
-| Fact | Evidence |
-|---|---|
-| `nomo-ai` is free on npm | `registry.npmjs.org/nomo-ai` → 404. `nomo` → 200 (taken) |
-| No npm session on this machine | `npm whoami` → `ENEEDAUTH`; no `~/.npmrc` |
-| Tarball is 5 files / ~128 kB unpacked (2.5.8) | `bun pm pack --dry-run`: `LICENSE`, `README.md`, `bin/nomo-ai.mjs`, `package.json`, `plugin/bin/SHA256SUMS` |
-| `bin/nomo-ai.mjs` is mode `100755` | `git ls-tree HEAD bin/` |
-| All five manifests agree at `2.1.7` | grepped; `bun build.ts` enforces it |
-| **`main` is at `2.1.0` and has no OpenCode support at all** | `git show origin/main:.claude-plugin/marketplace.json`; `origin/main` has no `plugin/scripts/opencode-install.sh` and no `plugin/dist/opencode.js` |
-| This branch is 11 commits ahead of `main`, 11 ahead of `dev`; `dev` is fully contained in it | `git rev-list --count` |
-| `main`'s tip `06dfc5e` is a merge commit whose second parent is `dev`'s tip | `git rev-list --parents -n1` |
-
-### The failure that ships if we publish today
-
-`bunx nomo-ai` drives every leg off `main`, because that is the repo's default branch:
-
-- **Claude Code** — `claude plugin marketplace add KarrixLee/nomo` reads `main`'s
-  `.claude-plugin/marketplace.json` → installs **2.1.0**.
-- **Codex** — same via `.agents/plugins/marketplace.json` → installs **2.1.0**.
-- **OpenCode** — clones `main` to `~/.nomo`, then hits the installer's own guard (then in
-  `bin/nomo-ai.mjs`; since 2.5.8 the engine's `Ctx::ensure_checkout` in `engine/src/setup/checkout.rs`
-  clones, and `Ctx::prepare_checkout` in `engine/src/setup/agents.rs` refuses a checkout without its engine):
-  `~/.nomo/plugin/scripts/opencode-install.sh is missing from the checkout` /
-  *"Delete `~/.nomo` and re-run."*
-  The hint is a **loop**: re-running clones `main` again and fails identically. OpenCode support
-  does not exist on `main`.
-
-So the OpenCode leg is not degraded, it is permanently broken with misleading advice, and the other
-two silently install seven patch versions of stale plugin.
-
----
-
-## 2. Decisions
-
-### D1 — Ordering. Merge first, publish second. Non-negotiable.
-
-"Ready to publish" means all of this is true, in order:
-
-1. `feat/nomo-ai-release` is merged to `main` (via `dev` if you want the usual path — `dev` is a
-   strict ancestor here, so `dev` fast-forwards).
-2. `origin/main` contains `plugin/scripts/opencode-install.sh`, `plugin/dist/opencode.js`, and
-   `2.1.7` in all four plugin manifests.
-3. A `v2.1.7` tag exists on that `main` commit (annotated, matching `v2.1.0`'s style).
-4. `bunx nomo-ai@next` (see D5) drives all three legs green **from that `main`** on a machine where
-   `~/.nomo` does not exist.
-
-Only then does `latest` move. Publishing before step 2 cannot be walked back — see D5.
-
-```sh
-git checkout dev && git merge --ff-only feat/nomo-ai-release && git push origin dev
-git checkout main && git merge dev && git push origin main
-git tag -a v2.1.7 -m "v2.1.7 — bunx nomo-ai" && git push origin v2.1.7
-git checkout dev   # do not leave the shell on main
-```
-
-> `gh pr merge` switches the working branch out from under you — check
-> `git branch --show-current` after any PR merge.
-
-### D2 — Version coupling. **Decouple.** Drop `package.json` from `VERSION_MANIFESTS`.
-
-`build.ts:36` makes `package.json` the fifth cross-checked manifest. Recommendation: remove that
-row and let `package.json` move only when `bin/nomo-ai.mjs` changes.
-
-Why, concretely:
-
-- **The coupling makes a promise the registry cannot keep.** `bunx` resolves `nomo-ai@latest` at run
-  time; the installer clones `main` at run time. Two independently moving pointers stay in lockstep
-  only if an npm publish is welded to every merge — and the window between "merged to `main`" and
-  "published to npm" always exists. Inside that window the number is wrong in the *worst* direction:
-  a user quotes `nomo-ai 2.1.7` in a bug report while actually running plugin 2.1.8 off `main`. A
-  version that is right 95% of the time is worse for diagnosis than one that never claimed to be the
-  plugin's version.
-- **The installer ships no plugin code.** Its version answers "which bootstrapper ran", which is all
-  a bug report about the *installer* needs. Plugin bugs already have a trustworthy number: `build.ts`
-  injects `__NOMO_VERSION__` into every bundle and it goes out in the `x-cc-version` header. That is
-  the number to quote, and it is derived from the manifest that actually installed.
-- **The coupling costs permanent registry versions.** `2.1.1 → 2.1.7` was seven bumps in days, none
-  of which touched a byte of `bin/`. Under the coupling that is seven npm versions that can never be
-  removed (D5), each one a `latest` the user must remember to move.
-- **Decoupling costs one line** in `build.ts` and turns README's "five manifests" back into four.
-
-Follow-up worth doing in the same pass (installer change, so not now): make the banner and
-`--version` say what they install, e.g. `nomo-ai 1.0.0 — installs nomo from main`. That removes the
-last reason anyone would read the installer version as a plugin version.
-
-If you keep the coupling anyway, then publishing is no longer optional per release and this document
-becomes a mandatory step in *every* plugin bump. Decide before writing any release script — the two
-answers produce different scripts.
-
-**Version to start at if decoupled:** `1.0.0`. It is the installer's first release, `2.1.7` is a
-number it never had a reason to claim, and the two-track story is clearer to a reader than a package
-that starts at 2.1.7 and then drifts.
-
-### D3 — Clone `main`, not a tag.
-
-Recommendation: keep `main`. Two independent reasons, either sufficient:
-
-- **Two of the three legs cannot be pinned.** `claude plugin marketplace add KarrixLee/nomo` and
-  `codex plugin marketplace add KarrixLee/nomo` take an owner/repo and read the default branch. There
-  is no tag argument. Pinning only the OpenCode leg would make the three legs install *different
-  versions from the same command* — strictly worse than all three tracking one branch.
-- **A tag breaks the update path.** `Ctx::update_git` (`engine/src/setup/checkout.rs`) runs `git pull --ff-only` on an existing
-  `~/.nomo`. A tag clone is a detached HEAD, where `git pull --ff-only` fails outright; pinning would
-  force a rewrite to `git fetch --tags && git checkout <tag>` and a way to learn the new tag.
-
-**Update (`--ref`, shipped).** The installer now takes `--ref <branch-or-tag>`, which neither of
-those two reasons contradicts: the *default* is still the default branch, so a plain `bunx nomo-ai`
-keeps all three legs on one branch, and the flag prints the caveat above — that Claude Code and Codex
-install from the default branch regardless — whenever it is used with those legs. The `--ff-only`
-problem is avoided structurally rather than solved: a `--ref` checkout is deliberately **detached**
-and reconciles with `git fetch --depth 1 origin <ref> && git checkout --detach FETCH_HEAD`, one path
-for a branch and a tag alike, so `git pull --ff-only` only ever runs on an attached branch. A plain
-run that finds a detached `~/.nomo` refuses and names the pin instead of failing inside git.
-
-The real cost of tracking `main` is the one D1 names: `main` must always be installable. That is a
-branch-discipline commitment, not a code change — no half-finished merges on `main`, releases land as
-one merge, and the `v*` tag is a marker for humans rather than something the installer reads.
-
-### D4 — Provenance. Worth CI, but the first publish cannot use it.
-
-**npm facts, checked against the docs (Aug 2026):**
-
-- Trusted publishing (OIDC) requires **npm CLI ≥ 11.5.1 and Node ≥ 22.14** on the runner, and grants
-  provenance **automatically** on GitHub Actions.
-- **`bun publish` has no `--provenance` flag** (checked `bun publish --help` on 1.3.14). Provenance is
-  the one place npm's own CLI is unavoidable — and it only runs inside CI, never on the laptop.
-- **The package must already exist on npm before a trusted publisher can be configured.** The
-  npmjs.com settings page for the package is the only place to configure it, and there is no page for
-  a name that has never been published. This is a known npm limitation (npm/cli#8544). So the *first*
-  publish is manual, by definition.
-- **Classic/automation tokens no longer exist** — removed November 2025. Only granular access tokens
-  remain, and they carry an explicit **"Bypass 2FA"** switch that is **false by default**. A granular
-  token created with the default setting, dropped into `NPM_TOKEN`, **will fail** a CI publish on an
-  account that requires 2FA for writes. That is the trap this decision exists to avoid.
-
-**Recommendation: yes to CI, no to a token.** For this package the trust story *is* the product —
-the README's own argument is "a package that edits your agent config is the shape you should
-distrust." Provenance is the counter-evidence: a verified badge on npmjs.com linking the tarball to
-the commit and workflow that built it. Trusted publishing gets that with **no long-lived secret in
-the repo at all**, which is a better outcome than the laptop publish, not just a fancier one.
-
-Two phases, and they must be in this order:
-
-- **Phase 1 (first release, manual).** `npm login`, `bun publish` from the laptop with an interactive
-  2FA OTP. No provenance on this one version. Accept that.
-- **Phase 2 (every release after).** On npmjs.com → package → Settings → Trusted Publisher: GitHub
-  Actions, repo `KarrixLee/nomo`, workflow filename, environment (leave blank unless you add one).
-  Then one workflow, triggered on `v*` tags, with `permissions: { id-token: write, contents: read }`,
-  `actions/setup-node` at Node ≥ 22, `npm install -g npm@latest`, `npm publish`. No `NPM_TOKEN`
-  secret. Do **not** create a granular token "just in case" — an unused publish token is pure
-  attack surface once trusted publishing works.
-
-**What the user must configure, precisely:**
-
-1. An npm account with 2FA enabled (required for publishing regardless).
-2. `npm login` on this machine, once, for the first publish only.
-3. After the first publish: the Trusted Publisher entry above.
-4. Nothing in GitHub Secrets.
-
-**Decide before any workflow file is written:** whether CI's job is *only* `npm publish`, or also
-`bun test` + `bun build.ts` + a `git diff --exit-code plugin/dist` check. The repo commits `dist/`
-and has no CI, so a stale-`dist` guard is the highest-value thing a runner could do here — but it is
-a separate decision from publishing, and bundling them means a flaky test blocks a release.
-
-### D5 — Irreversibility. Ship the first version to `next`, then move `latest`.
-
-**npm facts, checked:** unpublish is unrestricted only within **72 hours**; after that only with no
-dependents and per the unpublish policy. Critically, **`name@version` can never be reused** — a
-version you unpublish is burned forever, and unpublishing the whole package blocks new publishes for
-**24 hours**. After the window the only tool is `npm deprecate`, which leaves the version installable.
-
-For a package whose entire job is running commands on someone's machine, a bad `latest` on day one is
-the expensive failure. So the first publish gets a dist-tag detour — two extra commands to make the
-irreversible step reversible:
-
-```sh
-bun publish --tag next          # 1.0.0 exists, but `bunx nomo-ai` still resolves nothing
-bunx nomo-ai@next --dry-run --all   # verify on a machine where ~/.nomo does NOT exist
-bunx nomo-ai@next                   # then a real run, all three legs
-npm dist-tag add nomo-ai@1.0.0 latest   # npm-only; bun has no dist-tag command
-```
-
-If step 2 or 3 fails, nothing is pointing at the broken build: fix, bump to `1.0.1`, republish to
-`next`. `latest` only ever moves onto a version that has been run end to end. Dist-tag moves are free
-and reversible; unpublish is neither.
-
-Subsequent releases publish straight to `latest`.
-
----
-
-## 3. Pre-publish checklist
+- **Merge first, publish second.** `bunx nomo-ai` drives every leg off `main`, the default branch: Claude Code
+  and Codex read `main`'s marketplace files, and the checkout legs clone `main`. A package published before
+  `main` has the release installs the old plugin, or fails. [Publish order](#publish-order-enforced) says what
+  `tools/check-publish.ts` enforces.
+- **One version for the plugin and the package.** `package.json` is one of the manifests `build.ts`
+  cross-checks (README, "Releasing"), so every release publishes `nomo-ai@<version>`, and the publish guard
+  wants tag `v<version>` on origin. Plugin bug reports have a second number too: the engine sends the plugin
+  version in `x-cc-version` (`engine/build.rs` bakes it in from `engine/VERSION`, written from `plugin.json`).
+- **Clone `main`, not a tag.** `claude plugin marketplace add KarrixLee/nomo` and
+  `codex plugin marketplace add KarrixLee/nomo` take an owner/repo and read the default branch, with no tag
+  argument, so pinning only the checkout legs would install different versions from one command. And
+  `Ctx::update_git` (`engine/src/setup/checkout.rs`) runs `git pull --ff-only` on an existing `~/.nomo`, which
+  fails on the detached HEAD of a tag clone. `--ref <branch-or-tag>` pins on purpose: that checkout is
+  detached and reconciles with `git fetch --depth 1 origin <ref> && git checkout --detach FETCH_HEAD`, and a
+  plain run that finds a detached `~/.nomo` refuses and names the pin instead of failing inside git. The
+  cost: `main` must always be installable, so releases land on it as one merge.
+- **The owner publishes by hand.** 2FA needs a real terminal. No workflow publishes to npm, and no npm token
+  is stored in GitHub. If CI publishing is ever added: trusted publishing (OIDC) needs npm CLI ≥ 11.5.1 and
+  Node ≥ 22.14 on the runner and adds provenance itself; `bun publish` has no `--provenance` flag; a granular
+  token's "Bypass 2FA" switch is off by default, so such a token fails a CI publish on an account that
+  requires 2FA for writes.
+- **A published version is permanent.** Unpublish is unrestricted only within 72 hours; `name@version` can
+  never be reused, even after an unpublish, and unpublishing the whole package blocks new publishes for 24
+  hours. After the window the only tool is `npm deprecate`, which leaves the version installable. So the
+  checklist runs before every publish, and releases publish straight to `latest`.
 
 ### Publish order (enforced)
 
@@ -222,10 +52,11 @@ Antigravity, Devin) clone `main` and run its engine. A publish that goes out ear
 `bunx nomo-ai` on every OS. So, always in this order:
 
 1. `release/<version>` merged to `main`, with the release workflow's binaries and SHA256SUMS.
-2. Tag `v<version>` on a commit that has those binaries and that `main` contains, and push the tag.
+2. Tag `v<version>` (signed, annotated) on that merge commit, and push the tag. A pushed `v*` tag can never
+   move, so never tag before `main` holds the commit.
 3. From 2.5.8, a release that ships the Nomo app: its files uploaded and the GitHub release published
    ([Publish the downloads](#publish-the-downloads)).
-4. `npm publish` (or `bun publish`), from that commit.
+4. `npm publish`, by the owner, from a worktree at the tag ([Each release](#each-release) step 10).
 
 `package.json`'s `prepublishOnly` runs `tools/check-publish.ts`, which refuses the publish unless
 `plugin/bin/SHA256SUMS` lists exactly the five release engines and each matches the local file, tag
@@ -235,12 +66,12 @@ notes): `NOMO_PUBLISH_SKIP_GUARD=1 npm publish` skips every check.
 
 ### Checklist
 
-Every time. Roughly two minutes.
+Every time, in the worktree at the tag. Roughly two minutes.
 
 ```sh
-# 1. On the right code, clean tree, and main already has it (D1)
+# 1. On the right code, clean tree, and main already has it
 git status --porcelain                    # empty
-git branch --show-current
+git describe --exact-match HEAD           # v<version>: a worktree at the tag
 git log --oneline origin/main -1          # contains this release
 
 # 2. Manifests agree and dist/ is reproducible from source
@@ -248,9 +79,10 @@ bun build.ts                              # refuses on manifest disagreement
 git diff --exit-code plugin/dist          # empty: committed dist/ == freshly built
 bun test
 
-# 3. Tarball: exactly 5 files, nothing else
+# 3. Tarball: exactly 6 files with the Mac app (5 without), nothing else (package.json "files")
 npm pack --dry-run                        # LICENSE, README.md, bin/nomo-ai.mjs, package.json,
-                                          # plugin/bin/SHA256SUMS
+                                          # plugin/bin/SHA256SUMS,
+                                          # plugin/bin/nomo-desktop-macos.sha256 (a release with the Mac app)
                                           # bun pm pack also works; npm's listing is clearer
 
 # 4. Run the ARTIFACT, not the working tree
@@ -258,63 +90,32 @@ npm pack && npm i -g ./nomo-ai-<v>.tgz
 nomo-ai --version && nomo-ai --dry-run --all
 npm rm -g nomo-ai && rm nomo-ai-<v>.tgz
 
-# 5. Publish (see D5 for the first one); prepublishOnly runs tools/check-publish.ts (Publish order)
+# 5. Publish (Each release step 10); prepublishOnly runs tools/check-publish.ts (Publish order)
 npm whoami                                # not ENEEDAUTH
-bun publish --dry-run
-bun publish
+npm publish --dry-run                     # runs prepublishOnly too
+npm publish
 ```
 
 Notes on each:
 
-- **Step 3 is a secret check, not a size check.** `files: ["bin/"]` is a whitelist, so the failure
+- **Step 3 is a secret check, not a size check.** `files` in `package.json` is a whitelist, so the failure
   mode is not a stray dotfile — it is someone adding a directory to `files` later. Read the file
-  list, do not just confirm the count.
+  list, do not just confirm the count. (`bin/nomo-ai.mjs` is mode `100755` in git.)
 - **Step 4 is the one people skip.** `node bin/nomo-ai.mjs` proves the working tree runs; it does not
-  prove the *tarball* runs. The installer reads `../package.json` at runtime
-  (`bin/nomo-ai.mjs:36`) — that resolves inside the tarball only because npm always includes
-  `package.json`. Install the tarball and run the installed binary.
+  prove the *tarball* runs. The installer reads `../package.json` at runtime for its version — that
+  resolves inside the tarball only because npm always includes `package.json`. Install the tarball and
+  run the installed binary.
 - **The name check is free**: `npm view nomo-ai version` after publishing tells you `latest` is what
   you think it is.
-- **README drift is not cross-checked.** `README.md:350` currently says the version is **2.1.5**
-  while every manifest says 2.1.7. `build.ts` checks JSON, not prose. Either fix the sentence to not
-  carry a number, or add it to this checklist. Recommend the former — a number in prose is a number
-  that goes stale.
 
----
+### Settled
 
-## 4. Settled and non-issues
+**Name: `nomo-ai`, public, unscoped.** `nomo` is taken on npm. Unscoped keeps `bunx nomo-ai` shorter than
+`bunx @karrixlee/nomo`, and a scoped package would need `--access public` on every publish.
 
-**Name: `nomo-ai`, public, unscoped. Settled — no reason found to revisit.** The obvious reason to
-scope would be that the good name is taken; it is not (`nomo-ai` → 404, and it is `nomo` that is
-occupied, which is presumably why `nomo-ai` was picked). Unscoped also keeps `bunx nomo-ai` a
-five-character advantage over `bunx @karrixlee/nomo`, and it matches the App Store listing
-("Nomo — AI Status"). Scoping would additionally require `--access public` on every publish, which
-is one more thing to forget. Leaving it alone.
-
-**bun vs npm.** `bun publish` is the publish command — it reads `~/.npmrc`, supports `--otp` and
-`--auth-type`, and honours `files`. npm's own CLI is needed in exactly three places, all noted above:
-`npm login` (once), `npm dist-tag` (bun has no equivalent), and `npm publish --provenance` inside CI
-(bun has no provenance flag). `npm pack --dry-run` is preferred over `bun pm pack` only because its
+**npm, not bun, for publishing.** `npm publish` is the publish command ([Each release](#each-release) step 10).
+bun has no provenance flag. `npm pack --dry-run` is preferred over `bun pm pack` only because its
 file listing is easier to read at a glance.
-
-**Docs site.** Nothing is required for this release. `docs.nomo.gg` lives in a separate private repo
-under another owner and every page is a six-language commitment, so the cheapest correct answer is to
-change nothing there until `bunx nomo-ai` has been publicly working for a release cycle. When it is
-worth doing, the ask is one line on the existing install page — *"or run `bunx nomo-ai`"* — not a new
-page. Hand that to whoever owns that repo; do not write it from here.
-
----
-
-## 5. Decide before any code is written
-
-1. **D2 — couple or decouple the installer version.** This changes `build.ts`, the README's
-   "five manifests" paragraph, and whether every future plugin bump obligates an npm publish.
-   Recommendation: decouple, start the installer at `1.0.0`.
-2. **D4 — CI scope.** Publish-only, or publish + `bun test` + a stale-`plugin/dist` guard.
-   Recommendation: publish-only first; add the `dist` guard as a separate always-on workflow where a
-   failure blocks a PR rather than a release.
-3. **Who owns the npm account** and whether a second maintainer needs publish rights. Relevant now
-   rather than later: adding an owner later is easy, recovering a solo account is not.
 
 ## Engine binaries
 
@@ -450,10 +251,11 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    `codesign --verify --strict --verbose=2 nomo-darwin`. `tools/check-shipped-binaries.sh` runs the same
    check as CI.
    The binaries commit is pushed with the workflow's own token, and GitHub starts no workflow for such a
-   push, so the pull request shows no checks on it yet. Push one commit of your own on top (any change
-   outside `engine/` (tests aside), `rust-toolchain.toml` and `plugin/` (`bin/` aside), or an empty commit)
-   and the pull request's checks, `shipped-binaries` included, run on the signed files.
-5. Then tag. **Tag after the binaries commit**, so the tag holds the files.
+   push. Opening the release pull request afterwards (step 6) runs its checks on that head. Only if the pull
+   request is already open does it show no checks on the new head: then push one commit of your own on top
+   (any change outside `engine/` (tests aside), `rust-toolchain.toml` and `plugin/` (`bin/` aside), or an empty
+   commit) and the pull request's checks, `shipped-binaries` included, run on the signed files.
+5. Check the Nomo app. No tag yet: the tag goes on `main`'s merge commit (step 8).
    The Nomo app for macOS (NOM-341, from 2.5.8) is not in git: the run's `nomo-desktop-macos` artifact holds
    the signed, notarised `nomo-desktop-macos.dmg` and `nomo-desktop-macos.zip` (kept 90 days). If the run
    warned "No Mac app in this release" (an Apple rejection or an `hdiutil` failure on the leg whose
@@ -472,36 +274,77 @@ Settings → Actions → General should show the PR box unticked; Settings → R
    done
    ```
 
-   Then attach them, with the Windows installer and a `.sha256` for each, to the GitHub release when you
-   publish it: [Publish the downloads](#publish-the-downloads).
-6. Merge release → main. The pull request's `shipped-binaries` checks are red until step 2's commit is on
-   the branch: never merge it red.
-7. Merge main → dev with the script, never a plain `git merge main` (NOM-251):
+   Then attach them, with the Windows installer and a `.sha256` for each, to the draft GitHub release (step 6).
+6. **Before the app's Release press**, open the pull request `release/<version>` → `main` and get every check
+   green, `shipped-binaries` included (red until step 2's run has committed the binaries: never merge it red):
 
    ```
-   git checkout dev && git pull
-   tools/merge-main-into-dev.sh        # merges origin/main; `tools/merge-main-into-dev.sh main` for a local main
-   git push
+   gh pr create -R KarrixLee/nomo --base main --head release/<version> \
+     --title "Plugin <version> release" --body "Merge after the app is live."
    ```
 
-   Why: `main` tracks the binaries (the release workflow `git add -f`s them), and `.gitignore` never
-   untracks a file that arrives by merge. A plain merge would track them on `dev`. Then `plugin-bin-guard`
-   fails on `dev`, `tools/dev-bin.sh` overwrites tracked files on `dev` and every branch cut from it, and a
-   developer's build can be committed by accident. The script makes the merge commit without them
-   (`git rm --cached`, so the files stay on disk, ignored) and runs the guard. From the second release on,
-   the merge also brings a modify/delete conflict on those files (`dev` deleted them, `main` changed them);
-   the script settles it the same way. Any other conflict stops it with the merge in progress: resolve it,
-   then `git rm -q --cached -r --ignore-unmatch plugin/bin && git commit --no-edit`.
+   `main` takes changes only by PR (ruleset `protect-main`, no bypass). The head must start with `release/`:
+   ci.yml's `plugin-bin-guard` skips only a `release/*` head. Make the draft GitHub release now too
+   ([Publish the downloads](#publish-the-downloads), steps 1 and 2).
+7. **After the app is live**, merge with a merge commit, not a squash, at the head CI checked:
 
-   A `release/<next>` branch cut from `dev` therefore has no binaries until its own release workflow run.
-   If it reached `main` without that run, the merge would delete them from `main`: that is exactly what
-   `shipped-binaries` turns red.
-8. Only now publish npm (`npm publish`, from `main` at the tag; [Publish order](#publish-order-enforced)), and,
-   for a release that ships the Nomo app, only after [Publish the downloads](#publish-the-downloads) is done.
-   Push the tag first (`git push origin v<version>`) and merge with a merge commit, not a squash, so
-   `main` contains the tag: `tools/check-publish.ts` refuses otherwise.
-9. Sign and publish the Nomo app's self-update file ([Self-update file](#self-update-file-go-live)). Every
-   release from 2.5.8 carries the owner's self-update key.
+   ```
+   gh pr merge <n> -R KarrixLee/nomo --merge --match-head-commit <sha> \
+     --subject "Merge branch 'release/<version>' into main (plugin <version> release)"
+   ```
+8. Tag the PR's merge commit (not `origin/main`, which may have moved), annotated and SSH-signed
+   (`tools/sign-update.sh` checks the signature); check the signature, then push it:
+
+   ```
+   git fetch origin
+   git tag -s v<version> "$(gh pr view <n> -R KarrixLee/nomo --json mergeCommit -q .mergeCommit.oid)" -m "v<version> — <summary>"
+   git cat-file tag v<version> | grep -q 'BEGIN SSH SIGNATURE' && git push origin v<version>
+   ```
+
+   A pushed `v*` tag is final (ruleset "v* tags: no move or delete": creating one is allowed, moving or deleting
+   it is not), so tag only a commit `origin/main` already holds. If a tag went out early, push a branch `release/<version>-main` at the tagged commit and open the
+   step 6 PR from it instead (the `release/` prefix keeps the `plugin-bin-guard` skip). 2.5.8 did this: #225.
+9. Publish the draft, only once the signed tag is on GitHub. If it is not, publishing makes GitHub create an
+   unsigned lightweight `v<version>` at `release/<version>`, which the tag ruleset then keeps for good. `gh`
+   checks `--verify-tag` only when `--tag` is passed too, so check first and pass both:
+
+   ```
+   git ls-remote --exit-code origin refs/tags/v<version>   # stop if this fails
+   gh release edit v<version> -R KarrixLee/nomo --tag v<version> --verify-tag --draft=false --latest
+   ```
+10. Only now publish npm (the owner: 2FA needs a real terminal), from a fresh worktree at the tag, never a shared
+    checkout ([Publish order](#publish-order-enforced); `tools/check-publish.ts` refuses until `origin/main`
+    contains the tag):
+
+    ```
+    git fetch origin --tags && git worktree add <dir> v<version>
+    cd <dir> && npm publish
+    ```
+11. Sign and publish the Nomo app's self-update file ([Self-update file](#self-update-file-go-live)), from the
+    same worktree. Every release from 2.5.8 carries the owner's self-update key.
+12. Merge main → dev with the script, never a plain `git merge main` (NOM-251), in a worktree on `dev`:
+
+    ```
+    git worktree add <dir> dev && cd <dir> && git pull --ff-only
+    tools/merge-main-into-dev.sh        # merges origin/main; `tools/merge-main-into-dev.sh main` for a local main
+    git push
+    ```
+
+    Why: `main` tracks the binaries (the release workflow `git add -f`s them), and `.gitignore` never
+    untracks a file that arrives by merge. A plain merge would track them on `dev`. Then `plugin-bin-guard`
+    fails on `dev`, `tools/dev-bin.sh` overwrites tracked files on `dev` and every branch cut from it, and a
+    developer's build can be committed by accident. The script makes the merge commit without them
+    (`git rm --cached`, so the files stay on disk, ignored) and runs the guard. From the second release on,
+    the merge also brings a modify/delete conflict on those files (`dev` deleted them, `main` changed them);
+    the script settles it the same way. Any other conflict stops it with the merge in progress: resolve it,
+    then `git rm -q --cached -r --ignore-unmatch plugin/bin && git commit --no-edit`.
+
+    A `release/<next>` branch cut from `dev` therefore has no binaries until its own release workflow run.
+    If it reached `main` without that run, the merge would delete them from `main`: that is exactly what
+    `shipped-binaries` turns red.
+13. Merge nomo-site's `website/<version>` PR into its `main` and deploy it (for a release that ships the Nomo app,
+    it carries the download redirect flip: [Publish the downloads](#publish-the-downloads), step 4). From its clean
+    `main`: `git pull && bun run build && bun run check && bun run deploy`.
 
 The jobs (review F2: building and signing never share a job, NOM-231):
 
@@ -628,9 +471,11 @@ is refused (their agents are still set up).
 
 In order:
 
-1. Create the release as a draft: `gh release create v<version> -R KarrixLee/nomo --verify-tag --draft` (the
-   release skill's GitHub release step, with `--draft` in place of `--latest`).
-2. In the nomo checkout at the tag, fill in `<run-id>` (the release run), `<version>` and `<built>` (as in step 5),
+1. Before the app's Release press, create the release as a draft. There is no tag yet (it goes on `main`'s
+   merge commit, [Each release](#each-release) step 8), so no `--verify-tag` and never push `v<version>` now:
+   `gh release create v<version> -R KarrixLee/nomo --draft --target release/<version> --title v<version> --notes-file <notes.md>`.
+2. In a fresh worktree at the release branch (`git fetch origin && git worktree add <dir> origin/release/<version>`),
+   fill in `<run-id>` (the release run), `<version>` and `<built>` (as in step 5),
    then paste the block whole: it stops at the first failed check and uploads nothing.
 
    ```sh
@@ -655,9 +500,12 @@ In order:
    )
    ```
 
-3. Publish it: `gh release edit v<version> -R KarrixLee/nomo --draft=false --latest`.
-4. Bump the redirects: in nomo-site, change `v<old>` to `v<version>` on all four lines of `website/_redirects`,
-   merge, and `bun run deploy`. Then `curl -sI https://nomo.gg/download/mac` shows
+3. After the tag is pushed ([Each release](#each-release) step 8), publish it as Each release step 9 says
+   (`git ls-remote --exit-code origin refs/tags/v<version>` first; `gh` checks `--verify-tag` only with `--tag`):
+   `gh release edit v<version> -R KarrixLee/nomo --tag v<version> --verify-tag --draft=false --latest`.
+4. Bump the redirects: change `v<old>` to `v<version>` on all four lines of nomo-site's `website/_redirects`.
+   The change rides on nomo-site's `website/<version>` PR, prepared before the Release press and merged and
+   deployed after npm, the self-update file and main → dev ([Each release](#each-release) step 13). Then `curl -sI https://nomo.gg/download/mac` shows
    `location: https://github.com/KarrixLee/nomo/releases/download/v<version>/nomo-desktop-macos.dmg`, and the file
    behind `https://nomo.gg/download/mac.sha256` matches the line you uploaded.
 
@@ -728,7 +576,7 @@ error at release time; the `update keys` checks are what stop it.
 
 ### Self-update file (go-live)
 
-Do this for each release from 2.5.8 (the first with the owner's key). Do it after step 8 of
+Do this for each release from 2.5.8 (the first with the owner's key). Do it after step 10 of
 [Each release](#each-release): `main` merged with a merge commit, the signed tag pushed, npm published. The
 signed file names a version whose binaries must already be on GitHub at its tag, so never sign earlier.
 
@@ -739,8 +587,12 @@ public line). `update-key.sha256` pins the tool you built: right after `swiftc`,
 each rebuild). The script refuses an `update-key` that does not match it. Both live in the same folder, so
 the pin catches a swapped binary, not someone who can rewrite the folder.
 
-1. **Sign.** On your Mac, from a checkout of this repo **at the tag**
-   (`git fetch origin --tags && git checkout v<version>`), run `tools/sign-update.sh <version>`. The script
+Sign with the MacBook's lid open. The Secure Enclave key is biometry-only, and in closed clamshell mode the
+signing fails with "Touch ID is not available in closed clamshell mode".
+
+1. **Sign.** On your Mac, from a fresh worktree of this repo **at the tag**
+   (`git fetch origin --tags && git worktree add <dir> v<version>`, or step 10's; never switch a shared
+   checkout), run `tools/sign-update.sh <version>`. The script
    refuses any other `HEAD`, and refuses to run unless it is, byte for byte, the tag's own
    `tools/sign-update.sh`. Every git object it reads comes from a fresh, empty repository in a temp folder,
    fetched straight from `https://github.com/KarrixLee/nomo.git` with a config the script writes, so no hook,

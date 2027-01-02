@@ -228,7 +228,17 @@ pub fn model<'a>(input: &'a CursorInput<'a>) -> Option<std::borrow::Cow<'a, str>
 }
 
 /// The macOS app's MAIN executable (helpers deliberately do not match: they may not outlive the turn).
-const APP_BUNDLE: &str = "/Cursor.app/Contents/MacOS/Cursor";
+/// New installs are named "Grok Build.app" (seen in the 3.32.25 to 3.36.4 packages); the binary inside is
+/// still `Cursor`, and an app that updated itself keeps its old name.
+const APP_BUNDLES: [&str; 2] = [
+    "/Cursor.app/Contents/MacOS/Cursor",
+    "/Grok Build.app/Contents/MacOS/Cursor",
+];
+
+/// The background process that runs the app's agents since 3.33, started detached, so no app is above it.
+/// Node's `process.title` replaces its whole command line with this bare name: a path or an argument that
+/// ends in it is something else. One process for all chats, like the app.
+const AGENTS_PROCESS: &str = "grok-agents";
 
 /// `/\/cursor-agent\/versions\/[^/]+\/[^/]+$/`: the CLI's bundled-node layout, as argv[0].
 fn is_cli_bundled(exe: &str) -> bool {
@@ -257,10 +267,15 @@ fn is_cli_process(command: &str, resolve: &impl Fn(&str) -> Option<String>) -> b
     name == "agent" && resolve(exe).is_some_and(|real| real.contains("/cursor-agent/"))
 }
 
-/// The desktop app: the macOS bundle path, or (Linux) an executable whose basename is `cursor`/`Cursor`.
+/// The desktop app: a macOS bundle path, its background agents process, or (Linux) an executable whose
+/// basename is `cursor`/`Cursor`.
 fn is_app_process(command: &str) -> bool {
-    is_app_main_binary(command, APP_BUNDLE)
-        || matches!(basename(argv0(command)), "cursor" | "Cursor")
+    let exe = argv0(command);
+    APP_BUNDLES
+        .iter()
+        .any(|bundle| is_app_main_binary(command, bundle))
+        || exe == AGENTS_PROCESS
+        || matches!(basename(exe), "cursor" | "Cursor")
 }
 
 /// The process that OWNS this session, out of the hook's ancestor chain (nearest first): the NEAREST
@@ -563,7 +578,9 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str) {
         pid,
         origin_event,
         send_event: None,
+        outcome: None,
         extra: None,
+        proposed_plan: None,
     };
     super::producer::emit(env, &config, &frame, || {
         // The record is rebuilt whole and has no slot for Cursor's own keys: patched on right behind it
@@ -690,6 +707,44 @@ pub(crate) mod tests {
                 other => panic!("unhandled row kind {other}"),
             };
             assert_eq!(got, r["expected"], "{name}");
+        }
+    }
+
+    #[test]
+    fn the_renamed_app_and_its_agents_process_own_a_chat() {
+        let owner = |commands: &[&str]| {
+            let chain: Vec<Ancestor> = (10..)
+                .zip(commands)
+                .map(|(pid, command)| Ancestor {
+                    pid: Pid(pid),
+                    command: Some((*command).to_owned()),
+                })
+                .collect();
+            owner_pid(&chain, &|_: &str| None).map(|p| p.0)
+        };
+        let app = "/Applications/Grok Build.app/Contents/MacOS/Cursor";
+        assert_eq!(owner(&["/bin/zsh", app]), Some(11));
+        assert_eq!(owner(&["/bin/zsh", "grok-agents"]), Some(11));
+        assert_eq!(
+            owner(&["grok-agents", app]),
+            Some(11),
+            "the outermost one, as for the app alone"
+        );
+        assert_eq!(
+            owner(&["cursor-agent", "grok-agents"]),
+            Some(10),
+            "the CLI comes first"
+        );
+        for other in [
+            "vim /Applications/Grok Build.app/Contents/MacOS/Cursor",
+            "/Applications/Grok Build.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper",
+            "/Applications/Grok Bot.app/Contents/MacOS/Grok Bot",
+            "/Users/me/.local/bin/grok",
+            "/tmp/grok-agents",
+            "tail grok-agents",
+            "grok-agents-x",
+        ] {
+            assert_eq!(owner(&[other]), None, "{other}");
         }
     }
 

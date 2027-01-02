@@ -1,9 +1,9 @@
-//! The six agents `nomo setup` knows, and what each one's row says and does.
+//! The seven agents `nomo setup` knows, and what each one's row says and does.
 //!
 //! A BOOTSTRAPPER, NOT A PACKAGE MANAGER. Claude Code and Codex own install AND update through their own
 //! marketplaces, in version-pinned caches they evict on upgrade, so their legs drive the host's own command and
-//! nothing here writes into ~/.claude or ~/.codex. OpenCode, Cursor, Antigravity and Devin install from
-//! `~/.nomo` (a git checkout, or the Nomo app's copy): the checkout's own engine runs its own
+//! nothing here writes into ~/.claude or ~/.codex. OpenCode, Cursor, Antigravity, Devin and Muse Code
+//! install from `~/.nomo` (a git checkout, or the Nomo app's copy): the checkout's own engine runs its own
 //! `nomo setup <agent>-install` leg, so the code that writes the hook lines is always the code those lines run.
 //!
 //! IT UPDATES TOO, BUT ONLY ONE LEG DOES IT FOR YOU. For an agent that already has Nomo the row is an update:
@@ -17,7 +17,8 @@
 use std::path::Path;
 
 use super::ctx::{CLONE_URL, Checkout, Ctx, OnOff, REPO, RunOpts};
-use crate::base::paths::{cursor_home, process_env};
+use crate::base::paths::{MUSE_HOOK_MARKER, cursor_home, muse_config_dir, process_env};
+use crate::base::program::find_muse;
 
 /// `claude plugin <verb> nomo-cc@<marketplace>`, under the key Claude Code lists Nomo by (`installed`, from
 /// `agents::claude::nomo_plugin`: the user may have added the marketplace under another name), else `nomo`.
@@ -37,16 +38,18 @@ pub enum AgentId {
     Cursor,
     Antigravity,
     Devin,
+    Muse,
 }
 
 /// Every agent, in the order the picker and the run show them.
-pub const ALL: [AgentId; 6] = [
+pub const ALL: [AgentId; 7] = [
     AgentId::Claude,
     AgentId::Codex,
     AgentId::OpenCode,
     AgentId::Cursor,
     AgentId::Antigravity,
     AgentId::Devin,
+    AgentId::Muse,
 ];
 
 /// Is Nomo already installed for an agent?
@@ -142,6 +145,7 @@ impl AgentId {
             AgentId::Cursor => "cursor",
             AgentId::Antigravity => "antigravity",
             AgentId::Devin => "devin",
+            AgentId::Muse => "muse",
         }
     }
     pub const fn label(self) -> &'static str {
@@ -152,6 +156,7 @@ impl AgentId {
             AgentId::Cursor => "Cursor",
             AgentId::Antigravity => "Antigravity",
             AgentId::Devin => "Devin",
+            AgentId::Muse => "Muse Code",
         }
     }
     pub fn from_id(id: &str) -> Option<Self> {
@@ -162,7 +167,7 @@ impl AgentId {
     pub const fn skip_undetected_under_all(self) -> bool {
         matches!(
             self,
-            AgentId::Cursor | AgentId::Antigravity | AgentId::Devin
+            AgentId::Cursor | AgentId::Antigravity | AgentId::Devin | AgentId::Muse
         )
     }
     /// Installs from `~/.nomo` (what `--ref` pins).
@@ -176,14 +181,16 @@ impl AgentId {
             AgentId::Cursor => Some("cursor-install"),
             AgentId::Antigravity => Some("antigravity-install"),
             AgentId::Devin => Some("devin-install"),
+            AgentId::Muse => Some("muse-install"),
             AgentId::Claude | AgentId::Codex => None,
         }
     }
     /// Set up by `nomo setup` on Windows too (NOM-333, NOM-334): Claude Code's hooks are exec form, so no
-    /// shell runs them, and OpenCode's plugin starts the engine itself. The others get one line
+    /// shell runs them, OpenCode's plugin starts the engine itself, and Muse Code's line is one quoted program
+    /// (`installer_lines::muse_windows_command`). The others get one line
     /// (`windows::agent_line`).
     pub const fn on_windows(self) -> bool {
-        matches!(self, AgentId::Claude | AgentId::OpenCode)
+        matches!(self, AgentId::Claude | AgentId::OpenCode | AgentId::Muse)
     }
     /// The host's own uninstall, for the agents whose install belongs to their host (Claude Code's under the
     /// key it lists Nomo by: [`claude_plugin_command`]).
@@ -319,6 +326,9 @@ impl Ctx {
             AgentId::Devin => {
                 Self::has_program("devin") || Self::exists(&format!("{home}/.config/devin"))
             }
+            AgentId::Muse => {
+                find_muse(&process_env).is_ok() || Self::exists(&muse_config_dir(&process_env))
+            }
         }
     }
 
@@ -360,6 +370,11 @@ impl Ctx {
                     ))
                 }
             }
+            // The entry's own name: the Windows line names no `.mjs`.
+            AgentId::Muse => yes(file_contains(
+                &format!("{}/settings.json", muse_config_dir(&process_env)),
+                MUSE_HOOK_MARKER,
+            )),
         }
     }
 
@@ -448,6 +463,11 @@ impl Ctx {
                 self.refresh_words()
             )],
             AgentId::Devin => fresh(Vec::new(), "devin-install"),
+            AgentId::Muse if status.installed.yes() => vec![format!(
+                "already installed — {}refreshes settings.json",
+                self.refresh_words()
+            )],
+            AgentId::Muse => fresh(Vec::new(), "muse-install"),
         };
         std::borrow::Cow::Owned(lines)
     }
@@ -494,6 +514,10 @@ impl Ctx {
             AgentId::Antigravity => vec!["Restart Antigravity (and any open agy).".to_owned()],
             AgentId::Devin if status.installed == Installed::DevinPlugin => Vec::new(),
             AgentId::Devin => vec!["Restart devin (and Devin Desktop).".to_owned()],
+            AgentId::Muse => vec![
+                "Restart muse. Its sessions show up once your iPhone has Nomo 2.5.10 or newer."
+                    .to_owned(),
+            ],
         }
     }
 
@@ -509,6 +533,7 @@ impl Ctx {
                 "/nomo:pair in devin"
             }
             AgentId::Devin => "/nomo-pair in devin",
+            AgentId::Muse => "nomo pair in a terminal",
         }
     }
 
@@ -623,6 +648,7 @@ impl Ctx {
                 }
                 self.install_leg(agent, "Devin", &[])
             }
+            AgentId::Muse => self.install_leg(agent, "Muse Code", &[]),
         }
     }
 
@@ -808,7 +834,7 @@ impl Ctx {
         }
     }
 
-    /// Cursor, Antigravity, Devin: the checkout, then its own leg.
+    /// Cursor, Antigravity, Devin, Muse Code: the checkout, then its own leg.
     fn install_leg(&self, agent: AgentId, label: &str, args: &[String]) -> Result<Done, Failure> {
         let leg = agent.leg().unwrap_or_default();
         self.prepare_checkout(label, leg)?;
@@ -886,6 +912,7 @@ impl Ctx {
             AgentId::Cursor => super::cursor::main(self.out, "", &args),
             AgentId::Antigravity => super::antigravity::main(self.out, "", &args),
             AgentId::Devin => super::devin::main(self.out, "", &args),
+            AgentId::Muse => super::muse::main(self.out, "", &args),
             _ => 0,
         };
         (code != 0).then(|| format!("{line}\n  exited {code}"))

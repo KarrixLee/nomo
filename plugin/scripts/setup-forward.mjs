@@ -2,7 +2,7 @@
 // own engine, `<root>/bin/<engine> setup <leg> <args>`, which replaced those scripts in 2.5.8 (NOM-340).
 // Installers from before 2.5.8 (a 2.5.6 global `nomo`, a cached `npx`/`bunx nomo-ai@2.5.6`, the old docs'
 // `node ~/.nomo/plugin/scripts/<agent>-install.mjs --uninstall`) still run those paths after they pull ~/.nomo.
-// No install logic here. Node ≥ 18 or bun, no dependencies. Remove in 2.6.0, with the three scripts.
+// No install logic here. Node ≥ 18 or bun, no dependencies. Remove once those installers are out of use, with the three scripts.
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";

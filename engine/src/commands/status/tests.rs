@@ -470,9 +470,15 @@ fn the_usage_row_says_what_was_read_how_and_when_it_reached_the_phone() {
     );
     assert_eq!(
         usage_rows(&UsageState::default(), false, at(now)),
-        ["Antigravity: not read yet (the watchdog runs `agy usage` while it is up)"]
+        [
+            "Antigravity: not read yet (the watchdog runs `agy usage` while it is up)",
+            "Muse Code: not read yet (the watchdog runs `muse usage` while it is up)"
+        ]
     );
     let mut state = UsageState::default();
+    state
+        .muse
+        .apply(Read::failed(ReadState::NotInstalled, None, None), now);
     state.antigravity.apply(
         Read {
             ver: Some("1.5.22".to_owned()),
@@ -486,6 +492,7 @@ fn the_usage_row_says_what_was_read_how_and_when_it_reached_the_phone() {
         usage_rows(&state, false, at(now)),
         [
             "Antigravity: read 4m ago with agy 1.5.22",
+            "Muse Code: muse not found (checked 0s ago)",
             "sent to your phone 4m ago"
         ]
     );
@@ -499,6 +506,7 @@ fn the_usage_row_says_what_was_read_how_and_when_it_reached_the_phone() {
         usage_rows(&state, false, at(now)),
         [
             "Antigravity: last read failed 1m ago (timeout), retrying within 15 min; last good reading 4m ago",
+            "Muse Code: muse not found (checked 0s ago)",
             "last send to your phone failed 1m ago (HTTP 404), last sent 4m ago"
         ]
     );
@@ -529,6 +537,39 @@ fn the_usage_row_says_what_was_read_how_and_when_it_reached_the_phone() {
             .first()
             .map(String::as_str),
         Some("Antigravity: agy not found (checked 0s ago)")
+    );
+}
+
+/// The same row for Muse Code: too old, no limits yet (not a failure), and a failed read.
+#[test]
+fn the_usage_row_of_muse_code() {
+    use crate::usage::{Read, ReadState, UsageState, Why};
+    let now = 1_765_100_000_000_i64;
+    #[expect(clippy::cast_precision_loss, reason = "test epoch ms")]
+    let at = |ms: i64| ms as f64;
+    let muse = |read: Read| {
+        let mut state = UsageState::default();
+        state.muse.apply(read, now);
+        usage_rows(&state, false, at(now)).into_iter().nth(1)
+    };
+    assert_eq!(
+        muse(Read::failed(
+            ReadState::TooOld,
+            None,
+            Some("1.4.12".to_owned())
+        ))
+        .as_deref(),
+        Some("Muse Code: needs muse 1.4.13 or newer (found 1.4.12) — update muse")
+    );
+    assert_eq!(
+        muse(Read::failed(ReadState::Error, Some(Why::NoData), None)).as_deref(),
+        Some(
+            "Muse Code: no limits from Meta yet (asked 0s ago) — they come after your next message in muse"
+        )
+    );
+    assert_eq!(
+        muse(Read::failed(ReadState::Error, Some(Why::Timeout), None)).as_deref(),
+        Some("Muse Code: last read failed 0s ago (timeout), retrying within 15 min")
     );
 }
 

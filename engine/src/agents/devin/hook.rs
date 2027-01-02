@@ -38,6 +38,7 @@ use crate::base::config::load_config;
 use crate::base::json::{LenientStr, Present};
 use crate::base::paths::{EnvLookup, devin_config_dir};
 use crate::base::procs::Pid;
+use crate::hook::guards::session_hold_is_live;
 use crate::hook::plan::OpPlan;
 use crate::hook::{HookEnv, stamp_liveness};
 use crate::session::SessionId;
@@ -405,6 +406,14 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str, out: &mut imp
     {
         return; // another agent's row is not ours to rewrite
     }
+    // A card is on the phone: a subagent's tool, or one beside the prompt, must not take it down. The hook that
+    // holds it says "working" once it is answered (Devin shows no question of its own meanwhile).
+    if kind == DevinEventKind::Tool
+        && !interrupted
+        && session_hold_is_live(&sessions_dir, &session, now)
+    {
+        return;
+    }
     // An interrupted turn gets no Stop hook, so the tool event that stopped it stands in for one.
     let planned_kind = if interrupted {
         DevinEventKind::Stop
@@ -475,7 +484,9 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str, out: &mut imp
         pid,
         origin_event: hook_event_name,
         send_event: Some(hook_event_name),
+        outcome: None,
         extra: None,
+        proposed_plan: None,
     };
     super::super::producer::emit(env, &config, &frame, || {});
 }

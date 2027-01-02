@@ -3,7 +3,7 @@
 //!
 //! The picker emits no hook and no approval event. The rollout keeps a precise fingerprint instead: the
 //! final assistant message is wrapped in `<proposed_plan>…</proposed_plan>`, then `task_complete` closes
-//! the turn, and while the picker is open no later `task_started`/`user_message` exists. Requiring the
+//! the turn, and while the picker is open no later `task_started` or user message exists. Requiring the
 //! complete wrapper keeps this precision-biased: an ordinary finished turn is never held in
 //! needsAttention because its TUI stays open at the prompt.
 
@@ -12,7 +12,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::rollout;
+use super::rollout::{self, EventPayload};
 use crate::base::fsx;
 use crate::base::json::{LenientStr, from_json_text, from_object_text};
 use crate::base::jsstr::js_trim;
@@ -147,11 +147,6 @@ struct TailAnalysis {
 /// `codexPlanPickerTailAnalysis`: pending / resolved / none over a rollout tail. A later completed plan
 /// supersedes an older resolved one, so repeated Plan turns classify correctly.
 fn tail_analysis(tail: &str) -> TailAnalysis {
-    #[derive(Deserialize)]
-    struct Kind<'a> {
-        #[serde(rename = "type", borrow, default)]
-        kind: LenientStr<'a>,
-    }
     let mut state = PickerState::None;
     let mut plan: Option<String> = None;
     let mut final_plan_in_turn: Option<String> = None;
@@ -173,17 +168,20 @@ fn tail_analysis(tail: &str) -> TailAnalysis {
             continue;
         }
         let mut payload_scratch = None;
-        let ptype = row
+        let Some(event) = row
             .payload
-            .and_then(|p| from_object_text::<Kind<'_>>(p.get(), &mut payload_scratch));
-        match ptype.as_ref().and_then(|p| p.kind.get()) {
+            .and_then(|p| from_object_text::<EventPayload<'_>>(p.get(), &mut payload_scratch))
+        else {
+            continue;
+        };
+        match event.kind.get() {
             Some("task_complete") => {
                 if let Some(p) = final_plan_in_turn.take() {
                     state = PickerState::Pending;
                     plan = Some(p);
                 }
             }
-            Some("task_started" | "user_message") => {
+            kind if kind == Some("task_started") || event.is_user_message() => {
                 if state == PickerState::Pending {
                     state = PickerState::Resolved;
                     plan = None;
@@ -270,6 +268,19 @@ mod tests {
             state_from_tail(&[PLAN, DONE, STARTED, PLAN, DONE].join("\n")),
             PickerState::Pending
         );
+        for (item, state) in [
+            ("UserMessage", PickerState::Resolved),
+            ("Plan", PickerState::Pending),
+        ] {
+            let row = format!(
+                r#"{{"type":"event_msg","payload":{{"type":"item_completed","turn_id":"t","item":{{"type":"{item}"}}}}}}"#
+            );
+            assert_eq!(
+                state_from_tail(&[PLAN, DONE, row.as_str()].join("\n")),
+                state,
+                "{item}"
+            );
+        }
         assert_eq!(state_from_tail(DONE), PickerState::None);
         let incomplete = tail_analysis(PLAN);
         assert!(incomplete.incomplete_final_plan);

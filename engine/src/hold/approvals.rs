@@ -1,6 +1,6 @@
 //! `cc-permission off|on|status` (and the same on `codex-permission`): the one per-computer switch that
 //! pauses remote approvals by creating `<CC_DIR>/no-hold` (`permission.ts` `approvalsCommand`). Both agents
-//! share the flag. Always exits 0.
+//! share the flag, and `nomo approvals` in a terminal is the same switch. Always exits 0.
 
 use std::io::Write;
 
@@ -25,12 +25,61 @@ impl Switch {
             _ => None,
         }
     }
+
+    /// `nomo approvals [on|off|status]`: what a person typed, `status` when nothing. `None`: not one of them. The
+    /// answer runs as `cc-permission <word>`, which every installed copy knows.
+    pub fn typed(args: &[String]) -> Option<&'static str> {
+        match args {
+            [] => Some("status"),
+            [one] => ["on", "off", "status"].into_iter().find(|w| w == one),
+            _ => None,
+        }
+    }
 }
 
-const OFF: &str = "Remote approvals are OFF for this computer — Claude Code permission prompts will appear in the terminal as usual (your phone is not asked).";
-const ON: &str = "Remote approvals are ON for this computer — when a session is on your phone's Live Activity, its permission prompts are sent to the phone to Allow or Deny.";
-const STATUS_OFF: &str = "Remote approvals: OFF (paused locally) — permission prompts appear in the terminal. Run `on` to resume.";
-const STATUS_ON: &str = "Remote approvals: ON — permission prompts for phone-attached sessions are sent to your phone. Run `off` to pause them here.";
+/// The reply to anything else after `approvals`.
+pub const TYPED_USAGE: &str = "usage: nomo approvals [on|off|status]  — send permission prompts to your phone, or keep them on this computer";
+
+/// A Nomo command as a person types it in a terminal: Windows has no short `nomo`.
+#[cfg(windows)]
+macro_rules! typed_command {
+    ($rest:literal) => {
+        concat!("npx nomo-ai ", $rest)
+    };
+}
+#[cfg(not(windows))]
+macro_rules! typed_command {
+    ($rest:literal) => {
+        concat!("nomo ", $rest)
+    };
+}
+pub(crate) use typed_command;
+
+/// The helper tells the relay of a flip at once while a session works (`helper/sweep.rs`).
+macro_rules! phone_follows {
+    () => {
+        " The Nomo app shows the change within seconds while a session is working, otherwise with the next activity."
+    };
+}
+
+const OFF: &str = concat!(
+    "Remote approvals are OFF for this computer — permission prompts will appear in the terminal as usual (your phone is not asked).",
+    phone_follows!()
+);
+const ON: &str = concat!(
+    "Remote approvals are ON for this computer — when a session is on your phone's Live Activity, its permission prompts are sent to the phone to Allow or Deny.",
+    phone_follows!()
+);
+const STATUS_OFF: &str = concat!(
+    "Remote approvals: OFF (paused locally) — permission prompts appear in the terminal. Run `",
+    typed_command!("approvals on"),
+    "` to resume."
+);
+const STATUS_ON: &str = concat!(
+    "Remote approvals: ON — permission prompts for phone-attached sessions are sent to your phone. Run `",
+    typed_command!("approvals off"),
+    "` to pause them here."
+);
 
 /// Run one sub-command and return its line (without the newline).
 ///

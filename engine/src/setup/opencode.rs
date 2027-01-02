@@ -30,6 +30,7 @@ use std::path::Path;
 use super::out::Out;
 use crate::base::jsstr::is_js_line_terminator;
 use crate::base::paths::{home_text, node, opencode_stub_target, opencode_stub_url, process_env};
+use crate::base::places::is_far;
 
 /// Carried by every file this writes, so a re-run can tell "mine, refresh it" from "someone else's nomo.js".
 /// Never change it without a migration.
@@ -120,7 +121,7 @@ fn run(leg: &Leg, root: &str, project: bool) -> Result<(), i32> {
     if root.is_empty() {
         return leg.fail("could not resolve the plugin root from this program's location");
     }
-    if cfg!(windows) && is_unc(root) {
+    if is_far(root) {
         return leg.fail(&format!(
             "the plugin folder is on a network share ({root}), which the OpenCode stub cannot name — put ~/.nomo on a local drive"
         ));
@@ -172,24 +173,13 @@ fn run(leg: &Leg, root: &str, project: bool) -> Result<(), i32> {
     install_commands(leg, root, &templates, &bundle, &stub, &config_dir, project)
 }
 
-/// The plugin root as the stub names it: on Windows (`windows`) in Node's plain form, `C:/Users/…` (no verbatim
-/// `\\?\` prefix, `/` separators); elsewhere as given.
-fn js_root(root: &str, windows: bool) -> String {
+/// The plugin root as the stub (and Muse Code's hook lines) names it: on Windows (`windows`) in Node's plain
+/// form, `C:/Users/…` (no verbatim `\\?\` prefix, `/` separators); elsewhere as given.
+pub(super) fn js_root(root: &str, windows: bool) -> String {
     if windows {
         node::normalize(root)
     } else {
         root.to_owned()
-    }
-}
-
-/// A Windows network path: `\\server\share\…`, or its verbatim form `\\?\UNC\server\share\…` (what
-/// `canonicalize` returns for one). [`js_root`] makes only drive paths plain.
-fn is_unc(root: &str) -> bool {
-    match root.strip_prefix(r"\\?\") {
-        Some(rest) => rest
-            .get(..4)
-            .is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\")),
-        None => root.starts_with(r"\\") || root.starts_with("//"),
     }
 }
 
@@ -363,25 +353,6 @@ mod tests {
         );
         // Elsewhere `%`, `#` and `?` stay allowed, as they always were.
         assert!(!unquotable("/h/a#b%c?d", false));
-    }
-
-    #[test]
-    fn network_roots_are_told_apart_from_drive_roots() {
-        for unc in [
-            r"\\?\UNC\srv\share\u\.nomo\plugin",
-            r"\\?\unc\srv\s",
-            r"\\srv\share\x",
-            "//srv/share/x",
-        ] {
-            assert!(is_unc(unc), "{unc}");
-        }
-        for local in [
-            r"\\?\C:\Users\u\.nomo\plugin",
-            "C:/Users/u",
-            "/home/u/.nomo/plugin",
-        ] {
-            assert!(!is_unc(local), "{local}");
-        }
     }
 
     /// The canonical root Windows hands over (`\\?\C:\…`) becomes Node's plain `C:/…`.

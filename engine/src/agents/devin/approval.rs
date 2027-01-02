@@ -743,6 +743,7 @@ pub fn run_approval(
             grant: Some(grant_text(request.tool_name, &request.tool_input)),
             detail: None,
             card_extra: None,
+            exact: None,
             hold_id: None,
             request_id: None,
             on_granted: None,

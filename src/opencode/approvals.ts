@@ -94,6 +94,8 @@ export interface OcDecisionRequest {
   /** OpenCode's own `questions` array, kept verbatim so the answers round-trip can re-find each
    *  question's original option labels. Questions only. */
   questions?: unknown[];
+  /** OpenCode 2.x: a form the phone cannot answer (see v2.ts ocForm). Shown as waiting, never held. */
+  onComputer?: true;
 }
 
 /** What to send back to OpenCode. `body` absent = a bodyless POST (the question reject route). */
@@ -189,15 +191,41 @@ export function ocDecisionRequest(event: unknown): OcDecisionRequest | null {
     // a prettified label, `question.asked`, or the question text itself would drop the card back to the
     // ordinary Allow/Deny matrix: no answer options, and no turn-ending Dismiss warning.
     //
-    // OpenCode's QuestionInfo is {question, options:[{label, description}]} — field for field what
-    // `usableQuestions` / `answerLine` parse — so the plugin side needs no shape translation either;
-    // permission.ts's `isAnswerTool` simply names this spelling alongside Claude's.
+    // OpenCode's QuestionInfo is {question, header, options:[{label, description}], multiple} — what the
+    // engine's `usable_questions` / `answer_line` parse, but for the name of the last one.
     return {
-      kind: "question", id, sessionID, toolName: OPENCODE_QUESTION_TOOL, toolInput: { questions }, questions,
+      kind: "question", id, sessionID, toolName: OPENCODE_QUESTION_TOOL,
+      toolInput: { questions: questions.map(cardQuestion) }, questions,
+      ...(properties.onComputer === true ? { onComputer: true as const } : {}),
     };
   }
 
   return null;
+}
+
+/** A question's option labels, as OpenCode sent them. */
+function labelsOf(question: Record<string, unknown> | undefined): string[] {
+  return (Array.isArray(question?.options) ? question.options : [])
+    .map((o) => asString(asRecord(o)?.label))
+    .filter((l): l is string => l !== undefined);
+}
+
+/** Does OpenCode take the user's own words here? Its `custom`, which is on unless it says false. */
+const takesText = (question: Record<string, unknown> | undefined): boolean => question?.custom !== false;
+
+/** One OpenCode question as the card reads it: `multiple` is the engine's `multiSelect`, and `custom` its
+ *  `isOther` (the phone may offer a typed answer). The phone joins its
+ *  picks with ", ", so a label with a comma in it cannot be told apart in a joined answer: such a question
+ *  stays single-pick on the phone, where one pick is still a true answer. */
+function cardQuestion(raw: unknown): unknown {
+  const question = asRecord(raw);
+  if (!question) return raw;
+  const multiSelect = question.multiple === true && !labelsOf(question).some((label) => label.includes(","));
+  return {
+    ...question,
+    ...(multiSelect ? { multiSelect } : {}),
+    ...(takesText(question) ? { isOther: true } : {}),
+  };
 }
 
 /** "*" alone → every request of that permission. */
@@ -238,20 +266,30 @@ export function ocResolvedRequestId(event: unknown): string | null {
  *  right when `usableQuestions` skipped an entry (no text, or no usable option).
  *
  *  The whole value is tried as ONE label first, exactly like resolveAnswer: an option label may itself
- *  contain ", ", and splitting it would send OpenCode two labels that never existed. */
-export function ocAnswers(questions: unknown[], map: Record<string, unknown>): string[][] {
-  return questions.map((raw) => {
+ *  contain ", ", and splitting it would send OpenCode two labels that never existed.
+ *
+ *  `typed` holds the user's own words by question text, kept apart from the picks. It joins them as one
+ *  more answer only where the question takes it ([takesText]); otherwise any pick that is not one of that
+ *  question's own options, or a second answer on a single pick, is null. */
+export function ocAnswers(questions: unknown[], map: Record<string, unknown>, typed: Record<string, unknown> = {}): string[][] | null {
+  const answers: string[][] = [];
+  for (const raw of questions) {
     const question = asRecord(raw);
     const text = asString(question?.question);
-    const picked = text === undefined ? undefined : asString(map[text]);
-    if (picked === undefined) return [];
-    const labels = (Array.isArray(question?.options) ? question.options : [])
-      .map((o) => asString(asRecord(o)?.label))
-      .filter((l): l is string => l !== undefined);
-    if (labels.includes(picked)) return [picked];
-    const pieces = picked.split(", ").filter((p) => labels.includes(p));
-    return pieces.length > 0 ? pieces : [picked];
-  });
+    const picked = text !== undefined && Object.hasOwn(map, text) ? asString(map[text]) : undefined;
+    const labels = labelsOf(question);
+    const picks = !picked ? [] : labels.includes(picked) ? [picked] : picked.split(", ");
+    if (!picks.every((pick) => labels.includes(pick))) return null;
+    const own = text !== undefined && Object.hasOwn(typed, text) ? asString(typed[text]) : undefined;
+    if (own) {
+      if (!takesText(question)) return null;
+      if (!picks.includes(own)) picks.push(own);
+    }
+    if (new Set(picks).size !== picks.length) return null;
+    if (picks.length > 1 && question?.multiple !== true) return null;
+    answers.push(picks);
+  }
+  return answers;
 }
 
 /** The message permission.ts's plain-Deny line always carries (DENY_HSO). Not a note. */
@@ -287,7 +325,8 @@ export function ocReplyFor(request: OcDecisionRequest, line: string | undefined)
     if (decision.behavior === "deny") return { path: `question/${request.id}/reject` };
     const answers = asRecord(asRecord(decision.updatedInput)?.answers);
     if (decision.behavior === "allow" && answers) {
-      return { path: `question/${request.id}/reply`, body: { answers: ocAnswers(request.questions ?? [], answers) } };
+      const picks = ocAnswers(request.questions ?? [], answers, asRecord(asRecord(decision.updatedInput)?.typed));
+      return picks && { path: `question/${request.id}/reply`, body: { answers: picks } };
     }
     return null; // a bare allow on a question never reaches here (emitDecision releases it) — belt and braces
   }
@@ -413,6 +452,9 @@ export interface OcApprovalResult {
   /** The local no-hold switch (or a free pairing) stepped the hold aside: the row is the caller's to
    *  paint as plain needsAttention, and OpenCode's own dialog takes the prompt. */
   delegated: boolean;
+  /** The phone decided, but OpenCode did not take it (refused, or the call failed): its prompt may still
+   *  be up, though the hold left the row working. */
+  lost?: true;
 }
 
 /** The card's 2.x tail: `permissionProjectGrant` (omitted when the request saves nothing) + `cardExtra`.
@@ -454,12 +496,16 @@ export async function runOcApproval(request: OcDecisionRequest, o: OcApprovalOpt
   const { granted, delegated } = held;
   const line = held.line ?? undefined;
   const reply = ocReplyFor(request, line);
-  if (!reply) { trace({ event: "oc-no-reply", kind: request.kind, id: request.id }); return { answered: line !== undefined, granted, delegated }; }
+  if (!reply) {
+    trace({ event: "oc-no-reply", kind: request.kind, id: request.id });
+    return { answered: line !== undefined, granted, delegated, ...(line !== undefined ? { lost: true as const } : {}) };
+  }
   const post = ocPost(o.client, o.serverUrl, o.postFn);
-  if (!post) { trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, status: 0, via: "none", error: "NoTransport" }); return { answered: true, granted, delegated }; }
+  if (!post) { trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, status: 0, via: "none", error: "NoTransport" }); return { answered: true, granted, delegated, lost: true }; }
   try {
     const { status } = await post(reply);
     trace({ event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, via: post.via, status });
+    if (status >= 400) return { answered: true, granted, delegated, lost: true };
   } catch (e) {
     // The answer is lost and OpenCode is still blocked — but its own dialog never went away, so the
     // user can still answer at the Mac. Silence is the contract; never surface into the editor.
@@ -468,8 +514,10 @@ export async function runOcApproval(request: OcDecisionRequest, o: OcApprovalOpt
       event: "oc-replied", kind: request.kind, id: request.id, path: reply.path, status: 0,
       via: post.via,
       error: (e as { name?: string })?.name ?? "Error",
-      message: String((e as { message?: unknown })?.message ?? "").slice(0, 200),
+      // A question's error can quote the answer or the options: its name is enough.
+      ...(request.kind === "question" ? {} : { message: String((e as { message?: unknown })?.message ?? "").slice(0, 200) }),
     });
+    return { answered: true, granted, delegated, lost: true };
   }
   return { answered: true, granted, delegated };
 }

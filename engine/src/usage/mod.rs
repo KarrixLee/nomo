@@ -1,7 +1,8 @@
 //! The usage collector (NOM-307; no TypeScript original): the helper asks each provider's own tool for the
 //! account's usage limits and sends the reading to the phone sealed (`blob.rs`). One adapter per provider
-//! (an enum and a `match`, no registry): Antigravity's `agy usage --json` first (`antigravity.rs`), Claude
-//! Code and Codex later. One child at a time, locked down (`sandbox.rs`).
+//! (an enum and a `match`, no registry): Antigravity's `agy usage --json` (`antigravity.rs`) and Muse Code's
+//! `muse usage --json` (`muse.rs`), Claude Code and Codex later. One child at a time, locked down
+//! (`sandbox.rs`).
 //!
 //! NEVER IN A HOOK: only the helper runs it, as its own task, so no agent ever waits for a read. And only
 //! while the helper runs (an agent session open, and its idle grace after): a quiet computer stops
@@ -17,7 +18,9 @@
 
 pub mod antigravity;
 pub mod blob;
+pub mod muse;
 pub mod sandbox;
+pub mod tool;
 
 use std::path::Path;
 
@@ -47,6 +50,8 @@ pub const BACKOFF_MAX_MS: i64 = 6 * HOUR_MS;
 /// Signed out, the back-off stops here: signing back in shows within the hour even without a refresh (and
 /// at the next wake once the `agy` CLI was launched after the signed-out read, [`cli_launched_since`]).
 pub const SIGNED_OUT_BACKOFF_MAX_MS: i64 = HOUR_MS;
+/// The tool works but had no numbers yet: they come with the next use, so the back-off stops here.
+pub const NO_DATA_BACKOFF_MAX_MS: i64 = HOUR_MS;
 /// Never two scheduled reads closer than this, whatever asks (a reset time, a changed binary).
 pub const MIN_READ_GAP_MS: i64 = 5 * MINUTE_MS;
 /// An unchanged reading is uploaded again after this long, so the phone can tell "quiet" from "gone".
@@ -70,15 +75,17 @@ pub fn bounded_str(s: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
     Antigravity,
+    Muse,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 1] = [Provider::Antigravity];
+    pub const ALL: [Provider; 2] = [Provider::Antigravity, Provider::Muse];
 
     /// The blob's `p`.
     pub const fn id(self) -> &'static str {
         match self {
             Provider::Antigravity => "antigravity",
+            Provider::Muse => "muse",
         }
     }
 
@@ -86,6 +93,7 @@ impl Provider {
     pub const fn source(self) -> &'static str {
         match self {
             Provider::Antigravity => "agy-usage",
+            Provider::Muse => "muse-usage",
         }
     }
 
@@ -93,6 +101,7 @@ impl Provider {
     fn last_used(self, paths: &StatePaths, home: &str) -> Option<i64> {
         match self {
             Provider::Antigravity => antigravity::last_used(paths, home),
+            Provider::Muse => muse::last_used(&process_env),
         }
     }
 
@@ -100,6 +109,7 @@ impl Provider {
     fn cli_launched_at(self, home: &str) -> Option<i64> {
         match self {
             Provider::Antigravity => antigravity::cli_launched_at(home),
+            Provider::Muse => muse::cli_launched_at(&process_env),
         }
     }
 
@@ -107,6 +117,7 @@ impl Provider {
     fn binary(self, env: &dyn Fn(&str) -> Option<String>) -> Option<BinId> {
         match self {
             Provider::Antigravity => antigravity::locate(env).and_then(|bin| BinId::of(&bin)),
+            Provider::Muse => muse::locate(env).and_then(|bin| muse::installed(&bin)),
         }
     }
 
@@ -119,6 +130,7 @@ impl Provider {
     ) -> Read {
         match self {
             Provider::Antigravity => antigravity::read(cache, tmp, env, note).await,
+            Provider::Muse => muse::read(cache, tmp, env, note).await,
         }
     }
 }
@@ -144,6 +156,10 @@ pub enum Why {
     Status,
     TooLarge,
     Spawn,
+    /// The tool answered that it has no numbers right now.
+    NoData,
+    /// The tool answered that the account has no allowance to report.
+    NoAllowance,
 }
 
 /// One limit: the provider's raw id (the app maps it), its window, the fraction left (0…1), the reset time
@@ -177,6 +193,10 @@ pub struct Read {
     pub ver: Option<String>,
     /// The numbers (`ok` only).
     pub groups: Vec<Group>,
+    /// The plan's name, when the tool prints one (`ok` only).
+    pub plan: Option<String>,
+    /// When the numbers are from (epoch ms), when the tool says; otherwise they are from the read itself.
+    pub at: Option<i64>,
 }
 
 impl Read {
@@ -186,6 +206,8 @@ impl Read {
             why: None,
             ver: None,
             groups,
+            plan: None,
+            at: None,
         }
     }
 
@@ -195,6 +217,8 @@ impl Read {
             why,
             ver,
             groups: Vec::new(),
+            plan: None,
+            at: None,
         }
     }
 }
@@ -214,7 +238,7 @@ impl BinId {
         Some(BinId {
             path: path.to_str()?.to_owned(),
             len: meta.len(),
-            mtime: antigravity::system_ms(meta.modified().ok()?)?,
+            mtime: tool::system_ms(meta.modified().ok()?)?,
         })
     }
 }
@@ -236,6 +260,52 @@ impl VersionCache {
     }
 }
 
+/// The version `spec` (`<tool> --version`) prints, asked once per install: `cache` keeps it for `id`.
+/// `name`: what the tool's own answer starts with, when another program may have its file name. `Ok(None)`:
+/// it is such a program, and must not be asked anything else. `cache` then keeps `id` alone, so it is looked
+/// at again as a missing tool is: once a day, or when it changes.
+///
+/// # Errors
+///
+/// The `why` of a run that failed or printed no version.
+async fn tool_version(
+    cache: &mut VersionCache,
+    id: BinId,
+    spec: &sandbox::ChildSpec<'_>,
+    name: Option<&str>,
+    tmp: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    note: &dyn Fn(sandbox::Note),
+) -> Result<Option<String>, Why> {
+    if let Some(ver) = cache.version_for(&id) {
+        return Ok(Some(ver.to_owned()));
+    }
+    let out = sandbox::run_sandboxed(spec, tmp, env, note)
+        .await
+        .map_err(tool::run_why)?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let ran = out.code == Some(0);
+    // A failed run tells nothing of a tool that gave its name before (a broken update): that is an error.
+    if name.is_some_and(|name| !text.starts_with(name)) && (ran || cache.ver.is_none()) {
+        *cache = VersionCache {
+            bin: Some(id),
+            ver: None,
+        };
+        return Ok(None);
+    }
+    if !ran {
+        return Err(Why::Exit);
+    }
+    let (_, ver) = tool::parse_version(&text).ok_or(Why::BadJson)?;
+    let ver = bounded_str(ver);
+    // Cloned on purpose: the cache keeps it across reads and the reading carries it (a few bytes).
+    *cache = VersionCache {
+        bin: Some(id),
+        ver: Some(ver.clone()),
+    };
+    Ok(Some(ver))
+}
+
 /// One provider's cadence and last reading, kept in `usage-state.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -251,6 +321,9 @@ pub struct ProviderState {
     pub at: Option<i64>,
     /// The last good numbers (kept through an `error`, dropped on any other failure).
     pub groups: Vec<Group>,
+    /// The plan those numbers are for, when the tool names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     pub cache: VersionCache,
 }
 
@@ -266,21 +339,26 @@ impl ProviderState {
         match read.state {
             ReadState::Ok => {
                 self.fails = 0;
-                self.at = Some(now);
+                self.at = Some(read.at.map_or(now, |at| at.min(now)));
                 self.groups = read.groups;
+                self.plan = read.plan;
             }
             ReadState::Error => self.fails = self.fails.saturating_add(1),
             ReadState::SignedOut => {
                 self.fails = self.fails.saturating_add(1);
-                self.at = None;
-                self.groups.clear();
+                self.forget_numbers();
             }
             ReadState::NotInstalled | ReadState::TooOld => {
                 self.fails = 0;
-                self.at = None;
-                self.groups.clear();
+                self.forget_numbers();
             }
         }
+    }
+
+    fn forget_numbers(&mut self) {
+        self.at = None;
+        self.groups.clear();
+        self.plan = None;
     }
 
     /// Re-apply the parser's caps to numbers read back from disk (the file is ours, but a hostile input).
@@ -305,6 +383,7 @@ impl ProviderState {
         }
         self.groups.retain(|g| !g.buckets.is_empty());
         self.ver = self.ver.as_deref().map(bounded_str);
+        self.plan = self.plan.as_deref().map(bounded_str);
         self.cache.ver = self.cache.ver.as_deref().map(bounded_str);
     }
 }
@@ -333,6 +412,7 @@ pub struct UploadState {
 #[serde(default, rename_all = "camelCase")]
 pub struct UsageState {
     pub antigravity: ProviderState,
+    pub muse: ProviderState,
     pub upload: UploadState,
 }
 
@@ -340,6 +420,7 @@ impl UsageState {
     pub fn parse(text: &str) -> Self {
         let mut state: UsageState = serde_json::from_str(text).unwrap_or_default();
         state.antigravity.bound();
+        state.muse.bound();
         state
     }
 
@@ -359,12 +440,14 @@ impl UsageState {
     pub fn provider(&self, p: Provider) -> &ProviderState {
         match p {
             Provider::Antigravity => &self.antigravity,
+            Provider::Muse => &self.muse,
         }
     }
 
     fn provider_mut(&mut self, p: Provider) -> &mut ProviderState {
         match p {
             Provider::Antigravity => &mut self.antigravity,
+            Provider::Muse => &mut self.muse,
         }
     }
 }
@@ -377,6 +460,16 @@ pub fn backoff_ms(fails: u32) -> i64 {
     BACKOFF_FIRST_MS
         .saturating_mul(1_i64 << doublings)
         .min(BACKOFF_MAX_MS)
+}
+
+/// The wait after an `error`: [`backoff_ms`], at most [`NO_DATA_BACKOFF_MAX_MS`] when the tool had no numbers.
+pub fn error_backoff_ms(st: &ProviderState) -> i64 {
+    let max = if st.why == Some(Why::NoData) {
+        NO_DATA_BACKOFF_MAX_MS
+    } else {
+        BACKOFF_MAX_MS
+    };
+    backoff_ms(st.fails).min(max)
 }
 
 /// The next blob's `gen`: now, but always after the last one (a clock that stepped back must not make the
@@ -410,7 +503,7 @@ pub fn next_read_at(st: &ProviderState, used_at: Option<i64>, now: i64) -> i64 {
     };
     let due = match state {
         ReadState::NotInstalled | ReadState::TooOld => checked + ABSENT_EVERY_MS,
-        ReadState::Error => checked + backoff_ms(st.fails),
+        ReadState::Error => checked + error_backoff_ms(st),
         ReadState::SignedOut => checked + backoff_ms(st.fails).min(SIGNED_OUT_BACKOFF_MAX_MS),
         ReadState::Ok => {
             let used = used_at.is_some_and(|u| now - u <= USED_WINDOW_MS);
@@ -612,6 +705,9 @@ impl Collector {
     }
 
     /// One pass: read every due provider (all when `forced`), upload when due, save. Unpaired: nothing.
+    ///
+    /// A slow or hung tool holds back nobody else's reading: each is saved as soon as it is read, and on the
+    /// phone's refresh, where somebody is waiting, uploaded too. A scheduled pass has one upload, at its end.
     async fn pass(&mut self, forced: bool) {
         let Some(config) = load_config(&self.paths) else {
             return;
@@ -643,20 +739,48 @@ impl Collector {
             let st = self.state.provider_mut(p);
             let read = p.read(&mut st.cache, &tmp, &process_env, &note).await;
             let took = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-            lines.push((p, read.state, read.why, took));
+            let (state, why) = (read.state, read.why);
             let now = self.now();
             self.state.provider_mut(p).apply(read, now);
+            // Best effort, here and below: a failed save only means the next start reads once more.
+            let _ = self.state.save(&self.paths.usage_state());
+            let (upload, status) = if forced {
+                // A tool that is not there has nothing new to say: it asks for no upload of its own.
+                let new = state != ReadState::NotInstalled;
+                self.send_reading(&config, new).await
+            } else {
+                (None, None)
+            };
+            lines.push(ReadLine {
+                event: "usage-read",
+                provider: p.id(),
+                state,
+                why,
+                ms: took,
+                forced,
+                upload,
+                status,
+            });
         }
         let _ = std::fs::remove_dir_all(&tmp);
+        if !forced {
+            self.send_scheduled(&config, &mut lines).await;
+        }
+        let _ = self.state.save(&self.paths.usage_state());
+        for line in lines {
+            self.trace.write(self.seams.clock.now(), &line);
+        }
+    }
+
+    /// A scheduled pass's one upload, when due, noted in the lines of its reads (or in one of its own).
+    async fn send_scheduled(&mut self, config: &Config, lines: &mut [ReadLine<'_>]) {
         // A reading the current pairing has not got (re-paired, or the last upload failed) goes up even
         // when nothing was read: the cached one, never a read out of cadence.
         let now = self.now();
         let owed = self
             .upload_owed_at(config.pairing_id.as_str(), now)
             .is_some_and(|at| at <= now);
-        let (upload, status) = self.send_reading(&config, forced || owed).await;
-        // Best effort: a failed save only means the next start reads once more.
-        let _ = self.state.save(&self.paths.usage_state());
+        let (upload, status) = self.send_reading(config, owed).await;
         // Only an attempt is worth a line ("unchanged" did nothing): sent, failed, or the blob not built.
         if lines.is_empty()
             && let Some(upload) = upload.filter(|u| *u != "unchanged")
@@ -670,20 +794,9 @@ impl Collector {
                 },
             );
         }
-        for (p, state, why, ms) in lines {
-            self.trace.write(
-                self.seams.clock.now(),
-                &ReadLine {
-                    event: "usage-read",
-                    provider: p.id(),
-                    state,
-                    why,
-                    ms,
-                    forced,
-                    upload,
-                    status,
-                },
-            );
+        for line in lines {
+            line.upload = upload;
+            line.status = status;
         }
     }
 
@@ -932,6 +1045,23 @@ mod tests {
         assert_eq!(st.at, Some(NOW), "an error keeps the last good numbers");
         st.apply(Read::ok(Vec::new()), NOW + 1);
         assert_eq!((st.fails, st.why), (0, None));
+    }
+
+    /// A tool with no numbers yet is asked at least hourly: they come with the next use.
+    #[test]
+    fn no_data_backs_off_to_an_hour_only() {
+        let st = |why| ProviderState {
+            why: Some(why),
+            ..read_at(ReadState::Error, NOW, 9)
+        };
+        assert_eq!(
+            next_read_at(&st(Why::NoData), None, NOW),
+            NOW + NO_DATA_BACKOFF_MAX_MS
+        );
+        assert_eq!(
+            next_read_at(&st(Why::NoAllowance), None, NOW),
+            NOW + BACKOFF_MAX_MS
+        );
     }
 
     #[test]

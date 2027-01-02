@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::base::clock::UnixMillis;
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
-use crate::base::json::{LenientNumber, LenientStr, from_object_text, to_js_json};
+use crate::base::json::{JsonObject, LenientNumber, LenientStr, from_object_text, to_js_json};
 use crate::base::procs::Pid;
+use crate::crypto::kdf::sha256_hex;
 
 use super::{ConversationId, SessionId};
 
@@ -48,6 +49,17 @@ pub struct DecisionHold<'a> {
     /// holder dies without its `finally`.
     #[serde(rename = "requestId", skip_serializing_if = "Option::is_none")]
     pub request_id: Option<&'a str>,
+    /// APPEND-LAST: [`held_call`] of the tool call that is being asked about, where its question can also be
+    /// answered in the terminal (Claude Code). That call's own `PostToolUse` then says the question is over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<&'a str>,
+}
+
+/// One tool call as a hold marker names it: a hash of its name and its input (the keys in any order). Claude
+/// Code gives a `PermissionRequest` no call id.
+pub fn held_call(tool_name: &str, tool_input: &JsonObject) -> Option<String> {
+    let keys: std::collections::BTreeMap<_, _> = tool_input.iter().collect();
+    Some(sha256_hex(&to_js_json(&(tool_name, keys)).ok()?))
 }
 
 /// What a hold marker on disk says, read leniently: the readers only trust each field when it has the
@@ -64,6 +76,8 @@ pub struct HoldMarker<'a> {
     pub hold_id: LenientStr<'a>,
     #[serde(rename = "requestId", borrow, default)]
     pub request_id: LenientStr<'a>,
+    #[serde(borrow, default)]
+    pub call: LenientStr<'a>,
 }
 
 /// Stamp a live hold beside its session record.
@@ -254,6 +268,18 @@ pub const DEVIN_GRANTS_SUFFIX: &str = ".devin-allow";
 /// A Devin session's grants file.
 pub fn devin_grants_path(sessions_dir: &Path, session_id: &SessionId) -> std::path::PathBuf {
     sessions_dir.join(format!("{}{DEVIN_GRANTS_SUFFIX}", session_id.as_str()))
+}
+
+/// The lock of the one process that has a Muse session's pending requests on the phone (`agents/muse/ask.rs`).
+pub const MUSE_ASK_LOCK_SUFFIX: &str = ".muse-ask";
+
+pub fn muse_ask_lock_path(sessions_dir: &Path, session_id: &SessionId) -> std::path::PathBuf {
+    sessions_dir.join(format!("{}{MUSE_ASK_LOCK_SUFFIX}", session_id.as_str()))
+}
+
+/// The row is gone: its lock file goes with it.
+pub fn forget_muse_ask_lock(record_path: &Path) {
+    crate::base::fsx::remove_if_present(&record_path.with_extension("muse-ask"));
 }
 
 /// Forget the grants of the session whose RECORD is at `record_path` (`<dir>/<id>.json`): a grant never
@@ -480,6 +506,7 @@ mod tests {
                     pid: u32::try_from(h["pid"].as_u64().unwrap()).unwrap(),
                     hold_id: h["holdId"].as_str(),
                     request_id: h["requestId"].as_str(),
+                    call: None,
                 };
                 write_decision_hold(d, &sid("s1"), &hold).unwrap();
                 assert_eq!(
@@ -559,6 +586,7 @@ mod tests {
             pid,
             hold_id,
             request_id: None,
+            call: None,
         };
         write_decision_hold(d, &sid("s"), &hold(7, None)).unwrap();
         let mut ran = false;
@@ -602,6 +630,7 @@ mod tests {
             pid,
             hold_id,
             request_id: None,
+            call: None,
         };
         for (theirs, ours_id) in [(hold(8, None), None), (hold(7, Some("h2")), Some("h1"))] {
             write_decision_hold(d, &sid("s"), &hold(7, ours_id)).unwrap();

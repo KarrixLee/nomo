@@ -212,6 +212,9 @@ fn item(id: &'static str, text: &'static str, enabled: bool) -> Entry {
     })
 }
 
+/// The version the person is running, a grey line above Quit.
+const VERSION_TEXT: &str = concat!("Nomo ", env!("NOMO_PLUGIN_VERSION"));
+
 /// THE MENU, top to bottom, for `view`: the same items and states on macOS and Windows.
 pub fn entries(view: View) -> Vec<Entry> {
     let View {
@@ -310,6 +313,7 @@ pub fn entries(view: View) -> Vec<Entry> {
     entries.extend([
         item("help", "Help", true),
         Entry::Separator,
+        item("version", VERSION_TEXT, false),
         item("quit", "Quit Nomo", true),
     ]);
     entries
@@ -393,6 +397,7 @@ const fn agent_ids(agent: AgentId) -> (&'static str, &'static str) {
         AgentId::Cursor => ("agent-cursor", "setup-cursor"),
         AgentId::Antigravity => ("agent-antigravity", "setup-antigravity"),
         AgentId::Devin => ("agent-devin", "setup-devin"),
+        AgentId::Muse => ("agent-muse", "setup-muse"),
     }
 }
 
@@ -654,6 +659,7 @@ mod mapping {
                 "reset",
                 "login",
                 "help",
+                "version",
                 "quit"
             ]
         );
@@ -662,6 +668,12 @@ mod mapping {
         assert!(!status.enabled);
         assert_eq!(find(view(FACTS), "usage").unwrap().checked, Some(true));
         assert_eq!(find(view(FACTS), "login").unwrap().checked, Some(true));
+        let version = find(view(FACTS), "version").unwrap();
+        assert_eq!(
+            version.text,
+            format!("Nomo {}", crate::base::version::PLUGIN_VERSION)
+        );
+        assert!(!version.enabled);
         // Unpair takes two steps: a submenu, then its item.
         assert!(entries(view(FACTS)).iter().any(|e| matches!(
             e,
@@ -711,7 +723,10 @@ mod mapping {
         let update = find(by_hand, "update").unwrap();
         assert!(update.enabled && update.text.starts_with("Update available"));
         let ids: Vec<&str> = items(by_hand).iter().map(|i| i.id).collect();
-        assert_eq!(ids[ids.len() - 4..], ["update", "login", "help", "quit"]);
+        assert_eq!(
+            ids[ids.len() - 5..],
+            ["update", "login", "help", "version", "quit"]
+        );
     }
 
     #[test]

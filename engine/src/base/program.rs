@@ -1,4 +1,4 @@
-//! Every program the engine runs by name (`codex`, `osascript`, `herdr`, `git`, `xdg-open`, `agy`) is
+//! Every program the engine runs by name (`codex`, `osascript`, `herdr`, `git`, `xdg-open`, `agy`, `muse`) is
 //! resolved here to an absolute path, through ABSOLUTE `PATH` entries only (security review F3, plan D86).
 //!
 //! WHY: `execvp` reads an empty or relative `PATH` entry (`PATH=:/usr/bin`, `PATH=.:…`, `PATH=bin:…`)
@@ -138,6 +138,51 @@ pub fn find_program(name: &str, env: &impl EnvLookup) -> io::Result<PathBuf> {
         .ok_or_else(not_found)
 }
 
+/// Muse Code's own program, for everything that runs it (usage limits, messages, answers, setup). On Windows
+/// Meta's installer puts only `muse.cmd` on `PATH`, a batch file [`find_program`] never chooses; the program it
+/// starts in the end is looked up as Muse's launcher does ([`meta_muse`]), after any `muse.exe` on `PATH`.
+///
+/// # Errors
+///
+/// As [`find_program`].
+pub fn find_muse(env: &impl EnvLookup) -> io::Result<PathBuf> {
+    let found = find_program("muse", env);
+    #[cfg(windows)]
+    let found = found.or_else(|none| {
+        env("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|base| base.is_absolute())
+            .and_then(|base| meta_muse(&base.join(r"Programs\muse")))
+            .ok_or(none)
+    });
+    found
+}
+
+/// The file in Muse's install folder that names the version in use.
+pub const MUSE_VERSION_FILE: &str = ".muse-version";
+
+/// `muse-bin-<version>.exe` in Muse's install folder, for the version [`MUSE_VERSION_FILE`] names. That file is
+/// read as untrusted text: what it says can only be part of a file name, and the file must be a real one there.
+#[cfg(any(windows, test))]
+fn meta_muse(dir: &Path) -> Option<PathBuf> {
+    const VERSION_MAX: usize = 64;
+    let text = super::fsx::read_limited(&dir.join(MUSE_VERSION_FILE), 256).ok()?;
+    let version = text.trim_start_matches('\u{feff}').trim();
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+    if version.is_empty()
+        || version.len() > VERSION_MAX
+        || !version.bytes().all(plain)
+        || version.contains("..")
+    {
+        return None;
+    }
+    let program = dir.join(format!("muse-bin-{version}.exe"));
+    // Not through a link: it could lead out of the folder.
+    std::fs::symlink_metadata(&program)
+        .is_ok_and(|m| m.is_file())
+        .then_some(program)
+}
+
 /// The extensions `CreateProcess` starts directly, without `cmd.exe`.
 #[cfg(windows)]
 const DIRECT_EXTS: [&str; 2] = [".com", ".exe"];
@@ -183,6 +228,90 @@ pub fn is_executable_file(path: &Path) -> bool {
         && path
             .to_str()
             .is_some_and(|p| rustix::fs::access(p, rustix::fs::Access::EXEC_OK).is_ok())
+}
+
+#[cfg(test)]
+mod muse_tests {
+    use super::*;
+    use crate::base::fsx::testdir::TestDir;
+
+    /// The version file is only ever a part of one file name in that folder.
+    #[test]
+    fn muses_version_file_names_a_program_beside_it_or_nothing() {
+        let dir = TestDir::new("program-muse");
+        let muse = dir.path().join("muse");
+        std::fs::create_dir_all(muse.join("muse-bin-x")).unwrap();
+        assert_eq!(meta_muse(&muse), None, "no version file");
+        let program = muse.join("muse-bin-1.5.5-R1.2.exe");
+        let long = "1".repeat(65);
+        std::fs::write(dir.path().join("evil.exe"), "MZ").unwrap();
+        for planted in ["", "1 2", "1..2", &long] {
+            std::fs::write(muse.join(format!("muse-bin-{planted}.exe")), "MZ").unwrap();
+        }
+        let set = |text: &str| std::fs::write(muse.join(MUSE_VERSION_FILE), text).unwrap();
+        set("1.5.5-R1.2\r\n");
+        assert_eq!(meta_muse(&muse), None, "the program is not there");
+        std::fs::write(&program, "MZ").unwrap();
+        for good in ["1.5.5-R1.2", "1.5.5-R1.2\r\n", "\u{feff}1.5.5-R1.2\n"] {
+            set(good);
+            assert_eq!(meta_muse(&muse), Some(program.clone()), "{good:?}");
+        }
+        for bad in [
+            "",
+            " \n",
+            "x/../../evil",
+            r"x\..\..\evil",
+            "/../../evil",
+            "1..2",
+            "1 2",
+            "1.5.5-R1.2.exe:stream",
+            "1.5.5-R1.2\nmore",
+            "1.5.5\u{2011}R1",
+            &long,
+            &"9".repeat(300),
+        ] {
+            set(bad);
+            assert_eq!(meta_muse(&muse), None, "{bad:?}");
+        }
+        set("folder");
+        std::fs::create_dir(muse.join("muse-bin-folder.exe")).unwrap();
+        assert_eq!(meta_muse(&muse), None, "a folder is no program");
+        #[cfg(unix)]
+        {
+            set("link");
+            std::os::unix::fs::symlink(&program, muse.join("muse-bin-link.exe")).unwrap();
+            assert_eq!(meta_muse(&muse), None, "a link is not followed");
+        }
+    }
+
+    /// Meta's standard install on Windows: `muse.cmd` is on `PATH` and never chosen; a `muse.exe` there wins.
+    #[cfg(windows)]
+    #[test]
+    fn a_standard_windows_install_is_found_behind_its_batch_file() {
+        let dir = TestDir::new("program-muse-win");
+        let muse = dir.path().join(r"Programs\muse");
+        let own = dir.path().join("own");
+        std::fs::create_dir_all(&muse).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let path = format!("{};{}", muse.display(), own.display());
+        let env = |k: &str| match k {
+            "PATH" => Some(path.clone()),
+            "PATHEXT" => Some(".COM;.EXE;.BAT;.CMD".to_owned()),
+            "LOCALAPPDATA" => Some(dir.path().display().to_string()),
+            _ => None,
+        };
+        std::fs::write(muse.join("muse.cmd"), "@exit /b 9").unwrap();
+        assert_eq!(find_muse(&env).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let program = muse.join("muse-bin-1.5.5-R1.exe");
+        std::fs::write(&program, "MZ").unwrap();
+        std::fs::write(muse.join(MUSE_VERSION_FILE), "1.5.5-R1\n").unwrap();
+        assert_eq!(find_muse(&env).unwrap(), program);
+        let relative = |k: &str| (k == "LOCALAPPDATA").then(|| "AppData".to_owned());
+        assert!(find_muse(&relative).is_err());
+        let exe = own.join("muse.exe");
+        std::fs::write(&exe, "MZ").unwrap();
+        assert_eq!(find_muse(&env).unwrap(), exe);
+    }
 }
 
 #[cfg(test)]

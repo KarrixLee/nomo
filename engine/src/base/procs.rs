@@ -368,7 +368,9 @@ fn kept_bare_executable(exe: &str) -> bool {
             | "agent"
             | "cursor"
             | "Cursor"
+            | "grok-agents"
             | "devin"
+            | "muse"
             | "agy"
             | "antigravity"
     )

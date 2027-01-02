@@ -19,8 +19,13 @@ pub const PLAIN_MAX: usize = 16 * 1024;
 /// The upload's whole-exchange timeout, as the activity summary's.
 pub const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// One provider's entry, keys in the schema's order (`acct` is reserved between `at` and `groups`, not
-/// sent in 2.5.8). A missing optional key is left out, never `null`.
+/// The account as far as the tool names it: only the plan (no tool here prints an email or an id).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Acct<'a> {
+    pub plan: &'a str,
+}
+
+/// One provider's entry, keys in the schema's order (`acct` since 2.5.10, only when the tool names a plan). A missing optional key is left out, never `null`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Entry<'a> {
     pub p: &'static str,
@@ -30,6 +35,8 @@ pub struct Entry<'a> {
     pub ver: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acct: Option<Acct<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub groups: Option<&'a [Group]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,6 +63,11 @@ impl<'a> Entry<'a> {
             src: provider.source(),
             ver: st.ver.as_deref(),
             at: st.at.filter(|_| numbers),
+            acct: st
+                .plan
+                .as_deref()
+                .filter(|_| numbers)
+                .map(|plan| Acct { plan }),
             groups: numbers.then_some(st.groups.as_slice()),
             checked: st.checked,
             why: st.why.filter(|_| state == ReadState::Error),
@@ -115,7 +127,7 @@ fn hashed_groups(groups: &[Group]) -> Vec<(&str, Vec<HashedBucket<'_>>)> {
         .collect()
 }
 
-/// The plaintext and the hash of what it says (machine name and id, state, version, numbers and reason;
+/// The plaintext and the hash of what it says (machine name and id, state, version, plan, numbers and reason;
 /// never a timestamp, nor a full bucket's reset time), so an unchanged reading is not uploaded again before
 /// the heartbeat, and a renamed computer or a new machine id reaches the phone on the next read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +163,7 @@ pub fn build(
                 state: ReadState::Error,
                 why: Some(Why::TooLarge),
                 at: None,
+                acct: None,
                 groups: None,
                 ..*e
             };
@@ -159,7 +172,10 @@ pub fn build(
     }
     let said: Vec<_> = hash_of
         .iter()
-        .map(|e| (e.p, e.state, e.ver, e.groups.map(hashed_groups), e.why))
+        .map(|e| {
+            let groups = e.groups.map(hashed_groups);
+            (e.p, e.state, e.ver, e.acct, groups, e.why)
+        })
         .collect();
     let hash = crate::crypto::kdf::sha256_hex(&to_js_json(&(mid, machine, said)).ok()?);
     Some(Built { text, hash })
@@ -457,5 +473,34 @@ mod tests {
             crate::crypto::blob::open(&crate::crypto::SymmetricKey::from_array([8; 32]), blob)
                 .is_err()
         );
+    }
+
+    /// Muse Code's entry, byte for byte as the app reads it: the plan in `acct`, only beside numbers, and a
+    /// changed plan is a change.
+    #[test]
+    fn a_muse_entry_carries_the_plan() {
+        let answer = br#"{"schemaVersion":1,"allowance":{"tier":"Muse Code Everyday Usage","window":{"usedPercent":130,"resetsAtMs":1798859920000},"weekly":{"usedPercent":20,"resetsAtMs":1799020800000},"asOfMs":1798842007883,"source":"mint"},"reason":null,"hint":null}"#;
+        let mut st = ProviderState::default();
+        let mut read = crate::usage::muse::parse_usage(answer).unwrap();
+        read.ver = Some("1.5.5".to_owned());
+        st.apply(read, 1_798_842_008_000);
+        let built = |st: &ProviderState| {
+            build(1, None, "Mac", &[Entry::of(Provider::Muse, st).unwrap()]).unwrap()
+        };
+        let ok = built(&st);
+        assert_eq!(
+            ok.text,
+            r#"{"v":1,"kind":"usage","gen":1,"machine":"Mac","providers":[{"p":"muse","state":"ok","src":"muse-usage","ver":"1.5.5","at":1798842007883,"acct":{"plan":"Muse Code Everyday Usage"},"groups":[{"name":"Muse Code","buckets":[{"id":"muse-5h","window":"5h","left":0,"resets":"2027-01-02T03:18:40Z"},{"id":"muse-weekly","window":"weekly","left":0.8,"resets":"2027-01-04T00:00:00Z"}]}],"checked":1798842008000}]}"#
+        );
+        let other = ProviderState {
+            plan: Some("Another plan".to_owned()),
+            ..st.clone()
+        };
+        assert_ne!(ok.hash, built(&other).hash);
+        st.apply(
+            crate::usage::Read::failed(ReadState::SignedOut, None, None),
+            1_798_842_009_000,
+        );
+        assert!(!built(&st).text.contains("acct"));
     }
 }

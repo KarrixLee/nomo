@@ -179,7 +179,7 @@ impl StatePaths {
     }
 
     /// THE STATE-FOLDER GUARD (plan D93, D94), which `cli::run` applies once before any entry reads or
-    /// writes here: the root, then `sessions/` and `cursor-ignored/`, must each be a real folder (never a
+    /// writes here: the root, then `sessions/`, `sessions-waiting/` and `cursor-ignored/`, must each be a real folder (never a
     /// link) owned by `uid`, and a folder of ours that other users can enter is tightened to 0700 first
     /// ([`fsx::secure_own_dir`]). Root first: once it is 0700 nobody but its owner (and root) can reach, let
     /// alone swap, anything below it. Absent folders pass (they are created 0700, plan D88). `outbox/` and
@@ -231,6 +231,7 @@ impl StatePaths {
         }
         check("state", &self.root)?;
         check("sessions", &self.sessions_dir())?;
+        check("sessions-waiting", &self.sessions_waiting_dir())?;
         check("cursor-ignored", &self.cursor_ignored_dir())?;
         Ok(opened)
     }
@@ -284,6 +285,11 @@ impl StatePaths {
     }
     pub fn sessions_dir(&self) -> PathBuf {
         self.file("sessions")
+    }
+
+    /// The rows of an agent the phone's app cannot draw yet (`agents/app_gate.rs`), in the form of `sessions/`.
+    pub fn sessions_waiting_dir(&self) -> PathBuf {
+        self.root.join("sessions-waiting")
     }
     pub fn session_trace(&self) -> PathBuf {
         self.file("session-trace.log")
@@ -339,6 +345,10 @@ impl StatePaths {
     /// one `<folder> <old mode>` line each. `status-cmd` reads it; a new pairing deletes it.
     pub fn folder_was_open(&self) -> PathBuf {
         self.file("folder-was-open")
+    }
+    /// Which newer agents the paired iPhone app said it can draw (`agents/app_gate.rs`).
+    pub fn app_agents(&self) -> PathBuf {
+        self.file("app-agents.json")
     }
     pub fn command_nonces(&self) -> PathBuf {
         self.file("command-nonces.json")
@@ -443,6 +453,11 @@ pub fn codex_home(env: &impl EnvLookup) -> String {
     non_empty(env, "CODEX_HOME").unwrap_or_else(|| format!("{}/.codex", home_text(env)))
 }
 
+/// `$XDG_DATA_HOME` when set and non-empty, else `$HOME/.local/share`.
+pub fn data_home(env: &impl EnvLookup) -> String {
+    non_empty(env, "XDG_DATA_HOME").unwrap_or_else(|| format!("{}/.local/share", home_text(env)))
+}
+
 /// `$CURSOR_CONFIG_DIR` when set and non-empty, else `$HOME/.cursor`.
 pub fn cursor_home(env: &impl EnvLookup) -> String {
     non_empty(env, "CURSOR_CONFIG_DIR").unwrap_or_else(|| format!("{}/.cursor", home_text(env)))
@@ -458,6 +473,14 @@ pub fn devin_config_dir(env: &impl EnvLookup) -> String {
     format!("{}/.config/devin", home_text(env))
 }
 
+/// Muse Code's user config dir (holds the `settings.json` whose `hooks` key the installer merges into):
+/// `$XDG_CONFIG_HOME/muse` when that is set and non-empty, else `<home>/.config/muse` (Windows too).
+pub fn muse_config_dir(env: &impl EnvLookup) -> String {
+    let base =
+        non_empty(env, "XDG_CONFIG_HOME").unwrap_or_else(|| format!("{}/.config", home_text(env)));
+    format!("{base}/muse")
+}
+
 /// The shared Codex app-server control socket (`codexAppServerSocketPath`).
 pub fn codex_app_server_socket(env: &impl EnvLookup) -> String {
     format!(
@@ -470,6 +493,8 @@ pub fn codex_app_server_socket(env: &impl EnvLookup) -> String {
 pub const CURSOR_HOOK_MARKER: &str = "cursor-status.mjs";
 pub const ANTIGRAVITY_HOOK_MARKER: &str = "antigravity-hook.sh";
 pub const DEVIN_HOOK_MARKER: &str = "devin-status.mjs";
+/// In every line Nomo writes for Muse Code, the Windows one included.
+pub const MUSE_HOOK_MARKER: &str = "muse-status";
 pub const CODEX_HOOK_MARKER: &str = "codex-status.mjs";
 
 /// Where a GLOBAL OpenCode plugin stub lives, newest name first: `plugins/` is what the installer writes
@@ -887,7 +912,7 @@ mod tests {
     /// keep-list, so a new variable cannot be read in a release build until someone decides it should be.
     #[test]
     fn every_nomo_variable_in_the_engine_is_a_seam_or_kept() {
-        const KEPT: [&str; 17] = [
+        const KEPT: [&str; 18] = [
             // Read in a release build on purpose: the state folder (the shell launchers read it too), the
             // markers our own launchers set for their children, the user's settings.
             "NOMO_CC_DIR",
@@ -898,6 +923,7 @@ mod tests {
             "NOMO_ALLOW_ELEVATED",
             // Gated on their own (`SEAMS_HONOURED`, `DEV_BUILD`), or test code only.
             "NOMO_AGY_BIN",
+            "NOMO_MUSE_BIN",
             "NOMO_UPDATE_MANIFEST_URL",
             "NOMO_CQ_*",
             // Compile time (`env!`), never read from a running process.

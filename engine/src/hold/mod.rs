@@ -379,6 +379,7 @@ mod vector_tests {
                 request_id,
                 grant: i["grant"].as_str(),
                 card_extra: None,
+                exact: None,
                 detail: None,
                 marker_dbg: &format_decision_hold_debug(request_id, pid, None),
             })

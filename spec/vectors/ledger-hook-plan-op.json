@@ -1,7 +1,7 @@
 {
   "family": "ledger-hook-plan-op",
   "source": "src/core/hook.ts planOp(hookName, input, sentDone), detailForHook(hookName, toolName, toolInput), isPermissionNotification(input), yieldsToLiveHold(hookName, input)",
-  "note": "planOp expected null = the event sends nothing. detailForHook expected detail null = no detail key. isPermissionNotification / yieldsToLiveHold expected is the boolean.",
+  "note": "planOp expected null = the event sends nothing. detailForHook expected detail null = no detail key. isPermissionNotification / yieldsToLiveHold expected is the boolean. PreToolUse / PostToolUse yield since plugin 2.5.10 (the TypeScript let them land).",
   "rows": [
     {
       "name": "planOp stop carrying a blocking tool_name AskUserQuestion is done",
@@ -1057,6 +1057,16 @@
         "hookName": "PreToolUse",
         "input": {}
       },
+      "expected": true
+    },
+    {
+      "name": "yieldsToLiveHold PreToolUse {\"tool_name\":\"AskUserQuestion\"}",
+      "input": {
+        "hookName": "PreToolUse",
+        "input": {
+          "tool_name": "AskUserQuestion"
+        }
+      },
       "expected": false
     },
     {
@@ -1064,6 +1074,16 @@
       "input": {
         "hookName": "PostToolUse",
         "input": {}
+      },
+      "expected": true
+    },
+    {
+      "name": "yieldsToLiveHold PostToolUse {\"tool_name\":\"AskUserQuestion\"}",
+      "input": {
+        "hookName": "PostToolUse",
+        "input": {
+          "tool_name": "AskUserQuestion"
+        }
       },
       "expected": false
     },

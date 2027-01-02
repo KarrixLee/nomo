@@ -72,6 +72,11 @@ fn main() {
         started.elapsed().as_millis(),
         saved.is_ok()
     );
+    let _ = writeln!(
+        out,
+        "upload: {} chars before sealing",
+        state.build_payload(now, None).text.len()
+    );
     if args.iter().any(|a| a == "--wait") {
         let _ = writeln!(out, "done {}", std::process::id());
         let _ = out.flush();

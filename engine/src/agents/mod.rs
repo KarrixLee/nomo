@@ -6,6 +6,7 @@
 //! dispatched once by [`Agent`] in `hook/run.rs` and `hook/guards.rs` (no trait with one caller).
 
 pub mod antigravity;
+pub mod app_gate;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
@@ -14,6 +15,7 @@ pub mod cursor_question;
 pub mod devin;
 pub mod installer_lines;
 pub mod locate;
+pub mod muse;
 pub mod owner;
 pub mod phone_interrupt;
 pub mod producer;
@@ -34,16 +36,19 @@ pub enum Agent {
     Cursor,
     Antigravity,
     Devin,
+    /// Muse Code. Its rows wait for an app that can draw them ([`app_gate`]).
+    Muse,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 6] = [
+    pub const ALL: [Agent; 7] = [
         Agent::Claude,
         Agent::Codex,
         Agent::OpenCode,
         Agent::Cursor,
         Agent::Antigravity,
         Agent::Devin,
+        Agent::Muse,
     ];
 
     /// The frozen wire literal.
@@ -55,6 +60,7 @@ impl Agent {
             Agent::Cursor => "cursor",
             Agent::Antigravity => "antigravity",
             Agent::Devin => "devin",
+            Agent::Muse => "muse",
         }
     }
 
@@ -90,7 +96,8 @@ impl Agent {
         match self {
             Agent::Claude | Agent::OpenCode => InterruptMode::HookFlag,
             Agent::Codex => InterruptMode::AppServer,
-            Agent::Cursor | Agent::Antigravity | Agent::Devin => InterruptMode::None,
+            // Muse's is the helper's own short connection (`agents/muse/control.rs`), not its status hook.
+            Agent::Cursor | Agent::Antigravity | Agent::Devin | Agent::Muse => InterruptMode::None,
         }
     }
 }
@@ -149,13 +156,13 @@ pub fn clip_detail(text: &str) -> String {
 pub enum AnswerExtras {
     /// Typed "Other" text and per-question notes.
     All,
-    /// Typed "Other" only (Codex, NOM-63: the app-server answer has no notes field).
+    /// Typed "Other" only (Codex, NOM-63: the app-server answer has no notes field; OpenCode likewise).
     OtherOnly,
     /// Neither.
     None,
 }
 
-/// The approval-hold capabilities (M4), as exhaustive matches: a seventh agent must fail to compile here
+/// The approval-hold capabilities (M4), as exhaustive matches: an eighth agent must fail to compile here
 /// rather than inherit whichever answer it happened to fall into (`HOLD_BLOCKS_DIALOG`'s rule).
 impl Agent {
     /// `HOLD_BLOCKS_DIALOG`: does a hold on this agent freeze a user-facing dialog while it runs? It
@@ -163,7 +170,9 @@ impl Agent {
     /// dialog is frozen behind it; always where nothing waits on it).
     pub const fn hold_blocks_dialog(self) -> bool {
         match self {
-            Agent::Claude | Agent::Codex | Agent::Antigravity | Agent::Devin => true,
+            // Muse: true for the hook hold; over its session connection its own dialog is on screen, and one
+            // POST that is not retried after a timeout costs nothing there.
+            Agent::Claude | Agent::Codex | Agent::Antigravity | Agent::Devin | Agent::Muse => true,
             // OpenCode's own prompt is already on screen; Cursor never holds.
             Agent::OpenCode | Agent::Cursor => false,
         }
@@ -178,9 +187,9 @@ impl Agent {
     /// `AgentAdapter.answerExtras`.
     pub const fn answer_extras(self) -> AnswerExtras {
         match self {
-            Agent::Claude | Agent::Devin => AnswerExtras::All,
-            Agent::Codex => AnswerExtras::OtherOnly,
-            Agent::OpenCode | Agent::Cursor | Agent::Antigravity => AnswerExtras::None,
+            Agent::Claude | Agent::Devin | Agent::Muse => AnswerExtras::All,
+            Agent::Codex | Agent::OpenCode => AnswerExtras::OtherOnly,
+            Agent::Cursor | Agent::Antigravity => AnswerExtras::None,
         }
     }
 }

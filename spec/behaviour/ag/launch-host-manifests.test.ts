@@ -47,6 +47,8 @@ spec("BS-AG-31", "the Claude and Codex hook manifests: events, matchers, entries
     ["Elicitation", undefined, "cc-status", 10],
     ["ElicitationResult", undefined, "cc-status", undefined],
   ]);
+  // Its own file: an older Claude Code drops a whole file over one unknown event name.
+  expect(table(join(PLUGIN, "hooks", "interrupt-hooks.json"))).toEqual([["Interrupt", undefined, "cc-status", undefined]]);
   const codex = join(PLUGIN, "hooks", "codex-hooks.json");
   expect(table(codex)).toEqual([
     ["SessionStart", undefined, "codex-status", 30],

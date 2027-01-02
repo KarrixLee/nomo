@@ -26,6 +26,9 @@ const STDIN_ENTRIES: &[&str] = &[
     "antigravity-approve",
     "devin-status",
     "devin-approve",
+    "muse-status",
+    "muse-approve",
+    "muse-ask",
 ];
 
 /// Entries this build really implements, one per line on `nomo --entries` (the M2 contract with the
@@ -42,6 +45,9 @@ const IMPLEMENTED: &[&str] = &[
     "devin-status",
     "antigravity-status",
     "devin-approve",
+    "muse-status",
+    "muse-approve",
+    "muse-ask",
     "antigravity-approve",
     "pair",
     "unpair",
@@ -68,6 +74,9 @@ const ENTRIES: &[&str] = &[
     "antigravity-approve",
     "devin-status",
     "devin-approve",
+    "muse-status",
+    "muse-approve",
+    "muse-ask",
     "cc-watchdog",
     "pair",
     "unpair",
@@ -142,9 +151,9 @@ fn entry_name(typed: &str) -> &str {
 /// The one stderr line for an unknown or missing entry, shown only to a person at a terminal.
 fn unknown_command_line(entry: Option<&str>) -> String {
     let commands = if cfg!(windows) {
-        "pair, unpair, reset, status, usage, update"
+        "pair, unpair, reset, status, usage, approvals, update"
     } else {
-        "pair, unpair, reset, status, usage"
+        "pair, unpair, reset, status, usage, approvals"
     };
     match entry {
         Some(name) => format!("nomo: unknown command '{name}' — the commands are {commands}"),
@@ -162,7 +171,22 @@ fn unknown_entry(entry: Option<&str>) -> i32 {
     0
 }
 
+/// `approvals [on|off|status]` typed at the engine itself, as the short `nomo` command takes it.
+fn typed_approvals(args: impl Iterator<Item = OsString>) -> i32 {
+    use crate::hold::approvals::{Switch, TYPED_USAGE};
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    if let Some(word) = Switch::typed(&args) {
+        return run(Some("cc-permission"), std::iter::once(OsString::from(word)));
+    }
+    let mut err = std::io::stderr().lock();
+    let _ = std::io::Write::write_all(&mut err, format!("{TYPED_USAGE}\n").as_bytes());
+    2
+}
+
 pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
+    if entry == Some("approvals") {
+        return typed_approvals(args);
+    }
     let entry = entry.map(entry_name);
     // THE STATE-FOLDER GUARD (plan D93, D94), before anything reads or writes there (the shim upkeep and
     // the panic hook's trace line included): one check for every entry instead of one per caller.
@@ -220,22 +244,15 @@ pub fn run(entry: Option<&str>, args: impl Iterator<Item = OsString>) -> i32 {
             0
         }
         Some("devin-status") => {
-            let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
-            if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock())
-                // The native plugin's copy goes quiet while `nomo-ai --devin`'s is installed.
-                && !crate::agents::devin::hook::plugin_stands_down(&args, &process_env)
-            {
-                crate::agents::devin::hook::run_hook(
-                    &crate::hook::HookEnv::from_process(),
-                    &process_env,
-                    &raw,
-                    &mut std::io::stdout().lock(),
-                );
-            }
+            devin_status_entry(args);
             0
         }
         Some("devin-approve") => {
             devin_approve_entry(args);
+            0
+        }
+        Some(name @ ("muse-status" | "muse-approve" | "muse-ask")) => {
+            muse_entry(name);
             0
         }
         Some("cursor-approve") => cursor_approve_entry(),
@@ -469,6 +486,7 @@ fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
             grant: None,
             detail: None,
             card_extra: None,
+            exact: None,
             hold_id: None,
             request_id: None,
             on_granted: None,
@@ -569,6 +587,91 @@ fn devin_approve_entry(args: impl Iterator<Item = OsString>) {
         &process_env,
         &raw,
         &plugin_root(),
+        &mut abandoned,
+        deadline,
+    );
+    print_and_exit(&line);
+}
+
+/// `devin-status`.
+fn devin_status_entry(args: impl Iterator<Item = OsString>) {
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock())
+        // The native plugin's copy goes quiet while `nomo-ai --devin`'s is installed.
+        && !crate::agents::devin::hook::plugin_stands_down(&args, &process_env)
+    {
+        crate::agents::devin::hook::run_hook(
+            &crate::hook::HookEnv::from_process(),
+            &process_env,
+            &raw,
+            &mut std::io::stdout().lock(),
+        );
+    }
+}
+
+/// The three hook lines of Muse Code (`agents/muse/`).
+fn muse_entry(name: &str) {
+    use crate::agents::muse::{approval, ask, hook};
+    match name {
+        "muse-approve" => muse_hold_entry(
+            approval::run_approval,
+            approval::ENTRY_CAP_MS,
+            approval::HOLD_DEADLINE_MS,
+        ),
+        "muse-ask" => muse_hold_entry(
+            |env, lookup, raw, gone, deadline| {
+                ask::run_ask(env, lookup, raw, gone, deadline);
+                String::new()
+            },
+            ask::ENTRY_CAP_MS,
+            ask::HOLD_DEADLINE_MS,
+        ),
+        _ => {
+            if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) {
+                hook::run_hook(&crate::hook::HookEnv::from_process(), &process_env, &raw);
+            }
+        }
+    }
+}
+
+/// A Muse Code hook that may wait for the phone: `(env, lookup, stdin, gone, deadline_ms) -> line`.
+type MuseHold = fn(
+    &crate::hook::HookEnv,
+    &dyn Fn(&str) -> Option<String>,
+    &str,
+    &mut dyn FnMut() -> bool,
+    f64,
+) -> String;
+
+/// `muse-approve` and `muse-ask`: at most one decision line (never one from `muse-ask`), and NOTHING on every
+/// path without a phone answer, the entry's own cap included. No signal handler: the hold owns the one signal
+/// path. Muse gives up by ending the shell in between (Esc, the session's end), which shows as our parent
+/// going away.
+fn muse_hold_entry(run: MuseHold, cap_ms: u32, deadline_ms: u32) -> ! {
+    let parent_at_start = crate::base::procs::ParentAtStart::read();
+    let cap = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_ENTRY_CAP_MS",
+        f64::from(cap_ms),
+    );
+    start_entry_cap(cap, "");
+    let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
+        print_and_exit("");
+    };
+    let deadline = crate::base::seams::lower_only_ms(
+        &process_env,
+        "NOMO_APPROVE_HOLD_DEADLINE_MS",
+        f64::from(deadline_ms),
+    );
+    let mut gone = false;
+    let mut abandoned = || {
+        gone = gone || parent_at_start.gone();
+        gone
+    };
+    let line = run(
+        &crate::hook::HookEnv::from_process(),
+        &process_env,
+        &raw,
         &mut abandoned,
         deadline,
     );
@@ -763,7 +866,7 @@ mod tests {
     fn an_unknown_command_names_the_commands() {
         let line = unknown_command_line(Some("statsu"));
         assert!(
-            line.starts_with("nomo: unknown command 'statsu' — the commands are pair, unpair, reset, status, usage"),
+            line.starts_with("nomo: unknown command 'statsu' — the commands are pair, unpair, reset, status, usage, approvals"),
             "{line}"
         );
         assert_eq!(line.ends_with(", update"), cfg!(windows), "{line}");

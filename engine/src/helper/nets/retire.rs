@@ -22,7 +22,7 @@ use crate::base::clock::UnixMillis;
 use crate::base::json::JsonObject;
 use crate::base::procs::{self, Pid};
 use crate::session::SessionId;
-use crate::session::marker::forget_devin_grants;
+use crate::session::marker::{forget_devin_grants, forget_muse_ask_lock};
 use crate::session::record::Record;
 
 use super::Retire;
@@ -194,6 +194,7 @@ pub async fn retire_done_stale(
         // Already gone (a SessionEnd hook raced us) is fine.
         let _ = std::fs::remove_file(path);
         forget_devin_grants(path);
+        forget_muse_ask_lock(path);
     }
     let (verdict, line) = if outcome == PostOutcome::Delivered {
         (Retire::Retired, "retired")

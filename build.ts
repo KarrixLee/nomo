@@ -65,6 +65,7 @@ const ENTRY_NAMES = [
   "cc-status", "cc-permission", "codex-status", "codex-permission", "codex-notify", "cc-watchdog",
   "pair", "unpair", "reset", "status-cmd", "opencode-update", "cursor-status", "antigravity-status",
   "antigravity-approve", "devin-status", "devin-approve", "opencode-bridge", "cursor-approve",
+  "muse-status", "muse-ask", "muse-approve",
   "usage",
 ];
 

@@ -4,6 +4,8 @@
 //! `ensure_helper` once and `send_hook_frame`. The plan, title, owner and every agent rule stay in the
 //! agent's module; this is only the order of the shared pieces (plan 3.5 steps 7–10).
 
+use std::path::Path;
+
 use serde::Serialize;
 
 use super::Agent;
@@ -14,10 +16,12 @@ use crate::base::procs::Pid;
 use crate::base::version::PLUGIN_VERSION;
 use crate::helper::ownership::ensure_helper;
 use crate::hook::plan::{HookEvent, OpPlan};
-use crate::hook::{HookEnv, HookInput, seal_frame};
+use crate::hook::run::{FullTextKind, start_full_text_upload};
+use crate::hook::{HookEnv, HookInput, SealedFrame, seal_frame};
 use crate::outbox::deliver::{SendEnv, SendMeta, send_hook_frame};
 use crate::session::SessionId;
-use crate::session::record::{Origin, Record, SessionOrigin, Track, track_session_at};
+use crate::session::record::{Origin, Outcome, Record, SessionOrigin, Track, track_session_at};
+use crate::wire::blob::full_text_for_record;
 use crate::wire::envelope::{Op, next_envelope_ts};
 
 /// One frame a producer has fully decided.
@@ -45,8 +49,13 @@ pub struct Frame<'a> {
     /// The frame's `event` for the hand-over: `None` = the ROW's origin event for every frame (Cursor,
     /// Antigravity); Devin names the current event.
     pub send_event: Option<&'a str>,
+    /// How a done ended, for the record (Muse Code); its blob keys are the caller's, in `extra`.
+    pub outcome: Option<Outcome>,
     /// Append-last blob keys (Antigravity's `surface` and `replies`).
     pub extra: Option<&'a JsonObject>,
+    /// A plan that waits for the person (Muse Code). Shortened to fit; the whole one is kept on the record and,
+    /// when it was cut, uploaded sealed.
+    pub proposed_plan: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -127,6 +136,20 @@ pub enum Emitted {
     Sent,
 }
 
+/// The row alone, in the folder `dir`: sealed and written as [`emit`] does, and nothing is sent. For an agent
+/// the app cannot draw yet.
+pub fn keep(
+    env: &HookEnv,
+    config: &Config,
+    frame: &Frame<'_>,
+    dir: &Path,
+    after_record: impl FnOnce(),
+) {
+    if record(env, config, frame, dir).is_some() {
+        after_record();
+    }
+}
+
 /// Seal, record, trace, hand over. `after_record` runs right behind the record write, before the trace
 /// and the hand-over (Cursor patches its own keys there). Never fails.
 pub fn emit(
@@ -135,71 +158,24 @@ pub fn emit(
     frame: &Frame<'_>,
     after_record: impl FnOnce(),
 ) -> Emitted {
-    let clock = env.seams.clock;
-    let now = clock.now();
-    // The envelope ts never at or below the last one this session sealed.
-    let envelope_ts = next_envelope_ts(frame.record.and_then(Record::last_env_ts), now);
-    let input = HookInput {
-        session_id: LenientStr(Some(frame.session.as_str().into())),
-        cwd: LenientStr(frame.cwd.map(Into::into)),
-        hook_event_name: LenientStr(frame.hook_event_name.map(Into::into)),
-        ..HookInput::default()
-    };
-    let event = HookEvent {
-        input: &input,
-        agent: frame.agent,
-        machine: frame.machine,
-        title: frame.title,
-        now: envelope_ts,
-        sent_done: false,
-        started_at: Some(frame.started_at),
-        turn_started_at: frame.turn_started_at,
-        pin: frame.record.map(Record::folder_pin),
-        model: frame.model,
-        plan_override: Some(frame.plan),
-        attention_override: None,
-        proposed_plan: None,
-        dbg_override: None,
-        detail_override: None,
-        extra: frame.extra,
-    };
-    let Ok(Some(sealed)) = seal_frame(&event, &config.e2e_key) else {
+    let Some((sealed, origin)) = record(env, config, frame, &env.paths.sessions_dir()) else {
         return Emitted::Nothing;
     };
-    let origin = origin_value(frame, env.hook_pid);
-    // Best effort: a record that could not be written is traced by nobody, as in TypeScript.
-    let _ = track_session_at(
-        &env.paths.sessions_dir(),
-        frame.session,
-        &Track {
-            pid: frame.pid,
-            machine: frame.machine,
-            folder: &sealed.frame.folder,
-            now: clock.now(),
-            transcript: frame.transcript,
-            op: frame.plan.op,
-            prio: frame.plan.prio,
-            status: frame.plan.status,
-            blob: Some(&sealed.sealed),
-            agent: frame.agent,
-            plugin_version: PLUGIN_VERSION,
-            session_started_at: Some(frame.started_at),
-            turn_started_at: frame.turn_started_at,
-            turn_id: frame.turn_id,
-            title: frame.title,
-            pairing_id: Some(config.pairing_id.as_str()),
-            model: frame.model,
-            pending_plan_picker: false,
-            plan_picker_verification_pending: false,
-            dbg: None,
-            origin: origin.as_ref().map(Origin::Existing),
-            attention_kind: None,
-            plan_full: None,
-            awaiting_prompt: false,
-            last_env_ts: Some(envelope_ts),
-        },
-    );
     after_record();
+    // Started before the hand-over, in parallel with it, and joined at the end.
+    let upload = start_full_text_upload(
+        &env.paths,
+        config,
+        env.seams.clock,
+        frame.session.as_str(),
+        FullTextKind::Plan,
+        full_text_for_record(
+            frame.proposed_plan,
+            sealed.frame.blob.fitted_plan.as_deref(),
+        )
+        .as_deref(),
+        None,
+    );
     // The frame's `event` is the ROW's origin event for every later frame, not the current one.
     let origin_event = origin
         .as_ref()
@@ -226,7 +202,84 @@ pub fn emit(
         },
         || {},
     );
+    if let Some(upload) = upload {
+        let _ = upload.join();
+    }
     Emitted::Sent
+}
+
+/// Seal one frame and write its row into `dir`. Returns the sealed frame and the row's origin.
+fn record(
+    env: &HookEnv,
+    config: &Config,
+    frame: &Frame<'_>,
+    dir: &Path,
+) -> Option<(SealedFrame, Option<serde_json::Value>)> {
+    let clock = env.seams.clock;
+    let now = clock.now();
+    // The envelope ts never at or below the last one this session sealed.
+    let envelope_ts = next_envelope_ts(frame.record.and_then(Record::last_env_ts), now);
+    let input = HookInput {
+        session_id: LenientStr(Some(frame.session.as_str().into())),
+        cwd: LenientStr(frame.cwd.map(Into::into)),
+        hook_event_name: LenientStr(frame.hook_event_name.map(Into::into)),
+        ..HookInput::default()
+    };
+    let event = HookEvent {
+        input: &input,
+        agent: frame.agent,
+        machine: frame.machine,
+        title: frame.title,
+        now: envelope_ts,
+        sent_done: false,
+        started_at: Some(frame.started_at),
+        turn_started_at: frame.turn_started_at,
+        pin: frame.record.map(Record::folder_pin),
+        model: frame.model,
+        plan_override: Some(frame.plan),
+        attention_override: None,
+        proposed_plan: frame.proposed_plan,
+        dbg_override: None,
+        detail_override: None,
+        extra: frame.extra,
+    };
+    let sealed = seal_frame(&event, &config.e2e_key).ok().flatten()?;
+    let origin = origin_value(frame, env.hook_pid);
+    // Best effort: a record that could not be written is traced by nobody, as in TypeScript.
+    let _ = track_session_at(
+        dir,
+        frame.session,
+        &Track {
+            pid: frame.pid,
+            machine: frame.machine,
+            folder: &sealed.frame.folder,
+            now: clock.now(),
+            transcript: frame.transcript,
+            op: frame.plan.op,
+            prio: frame.plan.prio,
+            status: frame.plan.status,
+            blob: Some(&sealed.sealed),
+            agent: frame.agent,
+            plugin_version: PLUGIN_VERSION,
+            session_started_at: Some(frame.started_at),
+            turn_started_at: frame.turn_started_at,
+            turn_id: frame.turn_id,
+            title: frame.title,
+            pairing_id: Some(config.pairing_id.as_str()),
+            model: frame.model,
+            pending_plan_picker: false,
+            plan_picker_verification_pending: false,
+            dbg: None,
+            origin: origin.as_ref().map(Origin::Existing),
+            attention_kind: None,
+            plan_full: full_text_for_record(frame.proposed_plan, None).as_deref(),
+            awaiting_prompt: false,
+            last_env_ts: Some(envelope_ts),
+            outcome: frame.outcome,
+            approvals: None,
+        },
+    );
+    Some((sealed, origin))
 }
 
 #[cfg(test)]
@@ -297,7 +350,9 @@ mod tests {
                 pid: Pid(std::process::id()),
                 origin_event: event,
                 send_event: Some(event),
+                outcome: None,
                 extra: None,
+                proposed_plan: None,
             };
             emit(&self.env, &self.config, &frame, || {})
         }

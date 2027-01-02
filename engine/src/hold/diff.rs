@@ -9,12 +9,14 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::base::json::JsonObject;
 use crate::base::jsstr::{is_js_line_terminator, js_trim, utf16_len};
+use crate::base::places::{DISK, Disk};
 
 use super::questions::cap_wire_text;
 
@@ -401,7 +403,24 @@ enum Overwritten {
 /// `file_path` is agent input: stat first (follows a link, opens nothing), open only a regular file under
 /// the cap, `O_NONBLOCK` so a path swapped for a FIFO after the stat still cannot block the hook, re-check
 /// the opened file, then strict UTF-8 with no NUL.
+///
+/// Nobody has said yes to this path yet: on Windows one that leads to another computer is not looked up at all
+/// (`base/places.rs`).
 fn read_overwritten_text(path: &str) -> Overwritten {
+    read_overwritten_on(path, DISK)
+}
+
+fn read_overwritten_on(path: &str, disk: Disk<'_>) -> Overwritten {
+    let real;
+    let path = if disk.on_windows {
+        let Ok(there) = disk.follow(Path::new(path)) else {
+            return Overwritten::Unread;
+        };
+        real = there;
+        real.as_path()
+    } else {
+        Path::new(path)
+    };
     // ENOENT and ENOTDIR are exactly the errors std calls `NotFound` and `NotADirectory` (on Windows, a
     // missing file or folder), so the kind says it on every platform.
     let gone = |e: &std::io::Error| match e.kind() {
@@ -767,6 +786,31 @@ mod tests {
         let fresh = build_permission_diff("Write", &input(&dir.path().join("new.txt"))).unwrap();
         assert_eq!(fresh[0].kind, FileKind::Added);
         assert_eq!((fresh[0].added, fresh[0].removed), (1, Some(0)));
+    }
+
+    /// As on Windows: a Write to another computer, also through a link in the project, is never looked up, so it has no
+    /// diff (it is not a new file). Every other file is read as before.
+    #[test]
+    fn a_write_to_another_computer_is_not_looked_up() {
+        let dir = crate::base::fsx::testdir::TestDir::new("diff-far");
+        let link = |p: &Path| (p.file_name()? == "link").then(|| "//evil.example/s".into());
+        let disk = Disk {
+            on_windows: true,
+            link: &link,
+        };
+        let read = |path: &str| read_overwritten_on(path, disk);
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        for far in [
+            r"\\evil.example\x",
+            "//evil.example/x",
+            &at("link"),
+            &at("link/a"),
+        ] {
+            assert!(matches!(read(far), Overwritten::Unread), "{far}");
+        }
+        std::fs::write(at("here"), "old").unwrap();
+        assert!(matches!(read(&at("here")), Overwritten::Text(t) if t == "old"));
+        assert!(matches!(read(&at("new")), Overwritten::Absent));
     }
 
     #[test]

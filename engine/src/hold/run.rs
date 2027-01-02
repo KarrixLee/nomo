@@ -44,9 +44,10 @@ use crate::hook::plan::{HookEvent, OpPlan, compose_frame};
 use crate::outbox::frame::NewResolveFrame;
 use crate::outbox::resolve::{Claim, QueuedResolve, RESOLVE_CLAIM_POLL, Refused, queue_resolve};
 use crate::session::SessionId;
-use crate::session::marker::{DecisionHold, clear_decision_hold, write_decision_hold};
+use crate::session::marker::{DecisionHold, clear_decision_hold, held_call, write_decision_hold};
 use crate::session::record::{
     FieldValue, PermissionFull, Record, settle_decision_hold_record_at, stamp_permission_full_at,
+    turn_keys,
 };
 use crate::wire::blob::{Status, format_decision_hold_debug, record_full_text_is_complete};
 use crate::wire::envelope::{Op, Prio};
@@ -120,6 +121,8 @@ pub struct HoldCall<'a> {
     pub detail: Option<String>,
     /// Extra card keys sealed last (OpenCode 2.x); `controls` also rides the plain frames.
     pub card_extra: Option<JsonObject>,
+    /// What gives way first when the card is full (Muse Code).
+    pub exact: Option<super::card::ExactCard>,
     /// A per-hold discriminator for holds that share one process (OpenCode).
     pub hold_id: Option<String>,
     /// The decision id, when the CALLER minted it so it can retire the card later (OpenCode: the plugin
@@ -381,6 +384,9 @@ struct PermissionFields<'a> {
     /// As `cursor_version`: `!("transcript_path" in input)` is the Devin check.
     #[serde(default)]
     transcript_path: Present,
+    /// As `cursor_version`: `"sessionId" in input` is the Grok check.
+    #[serde(default, rename = "sessionId")]
+    camel_session_id: Present,
 }
 
 /// Why the hold ended with an error (traced by class, never by message).
@@ -742,6 +748,11 @@ impl<'h, 'c> Hold<'h, 'c> {
         {
             return Ok(Step::Done); // a Devin payload: Devin's own prompt
         }
+        if agent == Agent::Claude
+            && crate::agents::claude::grok_invocation(fields.camel_session_id.0, &env.env)
+        {
+            return Ok(Step::Done); // a Grok payload: Grok's own prompt
+        }
         // D14: a session id that is not a safe file name is no session id.
         let Some(session) = input.session_id.non_empty().and_then(SessionId::parse) else {
             self.exit(Exit::reason("no-session-id"));
@@ -864,6 +875,15 @@ impl<'h, 'c> Hold<'h, 'c> {
         let now = self.now();
         let record = Record::read(&env.paths.sessions_dir(), &session);
         let machine = crate::hook::machine(&env.seams, config.machine_name.as_deref());
+        // Codex's questions and MCP tools reach the phone in a turn it reviews by itself too.
+        let turn_id = input.turn_id.non_empty();
+        let extra = turn_keys(
+            None,
+            record
+                .as_ref()
+                .filter(|r| agent == Agent::Codex && turn_id.is_some() && r.turn_id() == turn_id)
+                .and_then(Record::approvals),
+        );
         let frame = compose_frame(&HookEvent {
             input: &input,
             agent,
@@ -884,7 +904,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             proposed_plan: None,
             dbg_override: None,
             detail_override: None,
-            extra: None,
+            extra: Some(&extra),
         })?
         .ok_or(HoldError::Json)?;
         let base = parse_object(&frame.blob.text).ok_or(HoldError::Json)?;
@@ -899,6 +919,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             request_id: &request_id,
             grant: grant.as_deref(),
             card_extra,
+            exact: self.call.exact.as_ref(),
             detail: self.call.detail.as_deref(),
             marker_dbg: &format_decision_hold_debug(&request_id, pid, None),
         })?;
@@ -1073,6 +1094,10 @@ impl<'h, 'c> Hold<'h, 'c> {
         if let Some(granted) = self.call.on_granted.as_mut() {
             granted();
         }
+        // Only Claude Code can be answered in the terminal while its hook holds the card.
+        let call = (self.call.agent == Agent::Claude)
+            .then(|| held_call(tool_name, tool_input))
+            .flatten();
         // Best-effort: a failed stamp costs the phone the LAN card; the worker poll still carries it.
         let _ = write_decision_hold(
             &env.paths.sessions_dir(),
@@ -1083,6 +1108,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                 pid,
                 hold_id: self.call.hold_id.as_deref(),
                 request_id: Some(&request_id),
+                call: call.as_deref(),
             },
         );
         // The process that owns the hold owns the record's exit from it (field reports R2/R3).
@@ -1125,12 +1151,16 @@ impl<'h, 'c> Hold<'h, 'c> {
                 let settled_at = self.now();
                 // A WORKING settle also claims a record (prio 0 or start-only) no hook touched since the hold
                 // began, for the agents with no hook that flips it to needsAttention (Antigravity, Devin,
-                // Codex, Cursor; NOM-96, NOM-246 H8, NOM-289). Claude's `Notification` hook flips it;
+                // Codex, Cursor, Muse; NOM-96, NOM-246 H8, NOM-289). Claude's `Notification` hook flips it;
                 // OpenCode repaints its own.
                 let held_since = (settle == Settle::Working
                     && matches!(
                         agent,
-                        Agent::Antigravity | Agent::Devin | Agent::Codex | Agent::Cursor
+                        Agent::Antigravity
+                            | Agent::Devin
+                            | Agent::Codex
+                            | Agent::Cursor
+                            | Agent::Muse
                     ))
                 .then_some(fin.hold_at);
                 match settle {
@@ -2077,6 +2107,7 @@ mod tests {
                 grant: None,
                 detail: None,
                 card_extra: None,
+                exact: None,
                 hold_id: None,
                 request_id: None,
                 on_granted: None,

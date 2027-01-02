@@ -4,9 +4,24 @@
 //! A forked rollout starts with a copy of its parent's token events under its own session id: those are
 //! skipped while they match the parent's (`fork`/`skip` below). A subagent's tokens count under its
 //! parent's session and its "turns" are not the person's.
+//!
+//! The Codex app also imports other agents' chats as rollouts, stamped with the import's time: their turns
+//! and their zero-usage token events are no Codex work and never count. The file itself is not skipped,
+//! because a person can go on with an imported chat.
+//!
+//! TOKENS come from two rows. Since 0.176 Codex writes a `token_usage_record` for every model request, and
+//! still a `token_count` once the request's tools have run. A request is counted once, at its `token_count`
+//! and under that row's id (the running total), with the record's numbers when there is one. So a rollout
+//! read again, by this engine or an older one, or moved or compressed by Codex, never counts it twice. Only
+//! a request whose record no `token_count` follows (compaction: that row has zero usage) counts by its
+//! response id.
+
+mod imports;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::io;
 
 use serde::Deserialize;
 
@@ -15,8 +30,9 @@ use super::scan::{
     Capped, Cursor, LineBuffers, Scan, for_each_line, list_files, scan_file, zstd_reader,
 };
 use super::sqlite::{ScanDb, SqlValue};
-use super::state::{h12, push_json_str};
-use super::{Agent, Event, Kind, Tokens};
+use super::state::{State, h12, push_json_str};
+use super::{Agent, Event, Kind, Timing, Tokens};
+use crate::agents::codex::rollout::is_import_turn;
 use crate::agents::title::parse_iso_ms;
 use crate::base::json::{LenientNumber, LenientStr, from_object_text, js_number_text};
 
@@ -28,7 +44,7 @@ pub const FORK_PARENT_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// thread's model, whether it is a subagent (whose "turns" are not the person's), and, for a fork, the
 /// thread it was forked from and whether its copied head is still being skipped. An older cursor entry
 /// has none of the optional parts (a fork it was already part-way through then counts in full).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CodexFileState {
     pub sid: String,
     pub m: Option<String>,
@@ -36,6 +52,46 @@ pub struct CodexFileState {
     pub parent: Option<String>,
     pub fork: Option<String>,
     pub skip: bool,
+    /// The last usage record, until its `token_count` row comes: a tool can run between the two for longer
+    /// than the hour between two scans.
+    pub rec: Option<UsageRecord>,
+    /// The running total of the last `token_count` with usage. Codex repeats that row, also after the next
+    /// request's record: only a new total is that request's row.
+    pub total: Option<f64>,
+}
+
+/// One model request from a `token_usage_record`, as its event will count it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageRecord {
+    /// The event id it counts under when no `token_count` follows: `cx:r:<response id>`.
+    pub id: String,
+    pub ts: f64,
+    pub m: Option<String>,
+    pub tokens: Tokens,
+}
+
+impl UsageRecord {
+    /// `{"id", "ts", "i", "o", "cw", "cr", "r", "m"?}`.
+    fn push_json(&self, out: &mut String) {
+        out.push_str("{\"id\":");
+        push_json_str(out, &self.id);
+        let t = &self.tokens;
+        for (key, n) in [
+            ("ts", self.ts),
+            ("i", t.i),
+            ("o", t.o),
+            ("cw", t.cw),
+            ("cr", t.cr),
+            ("r", t.r),
+        ] {
+            let _ = write!(out, ",\"{key}\":{}", js_number_text(n));
+        }
+        if let Some(m) = &self.m {
+            out.push_str(",\"m\":");
+            push_json_str(out, m);
+        }
+        out.push('}');
+    }
 }
 
 impl CodexFileState {
@@ -46,8 +102,24 @@ impl CodexFileState {
         }
     }
 
-    /// `{"sid", "fork"?, "skip"?:1, "sub"?:1, "parent"?, "m"?}`: the order TypeScript writes for a
-    /// rollout read from its first line (`session_meta` sets fork/skip then sub/parent, `turn_context` `m`).
+    /// The file is fed again from its first line: what waits or is compared with its last lines starts over.
+    pub fn rewind(&mut self) {
+        self.rec = None;
+        self.total = None;
+    }
+
+    /// The session its events count under: a subagent's is its parent's.
+    fn session(&self) -> &str {
+        if self.sub {
+            self.parent.as_deref().unwrap_or("")
+        } else {
+            &self.sid
+        }
+    }
+
+    /// `{"sid", "fork"?, "skip"?:1, "sub"?:1, "parent"?, "m"?, "rec"?, "total"?}`: the order TypeScript writes
+    /// for a rollout read from its first line (`session_meta` sets fork/skip then sub/parent, `turn_context`
+    /// `m`), then the keys it never had.
     pub fn push_json(&self, out: &mut String) {
         out.push_str("{\"sid\":");
         push_json_str(out, &self.sid);
@@ -68,6 +140,13 @@ impl CodexFileState {
         if let Some(m) = &self.m {
             out.push_str(",\"m\":");
             push_json_str(out, m);
+        }
+        if let Some(rec) = &self.rec {
+            out.push_str(",\"rec\":");
+            rec.push_json(out);
+        }
+        if let Some(total) = self.total {
+            let _ = write!(out, ",\"total\":{}", js_number_text(total));
         }
         out.push('}');
     }
@@ -97,6 +176,12 @@ struct Payload<'a> {
     turn_id: JsPrim<'a>,
     #[serde(borrow, default)]
     info: JsObj<Info<'a>>,
+    #[serde(borrow, default)]
+    thread_id: LenientStr<'a>,
+    #[serde(borrow, default)]
+    response_id: LenientStr<'a>,
+    #[serde(borrow, default)]
+    usage: JsObj<Usage<'a>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -140,10 +225,38 @@ struct Usage<'a> {
     cache_write_input_tokens: LenientNumber,
 }
 
+impl Usage<'_> {
+    /// Input or output was used.
+    fn any(&self) -> bool {
+        self.input_tokens.num() + self.output_tokens.num() != 0.0
+    }
+
+    fn tokens(&self) -> Tokens {
+        let cached = self.cached_input_tokens.num();
+        let r = num(self.reasoning_output_tokens);
+        Tokens {
+            i: (self.input_tokens.num() - cached).max(0.0),
+            o: (self.output_tokens.num() - r).max(0.0),
+            cw: num(self.cache_write_input_tokens),
+            cr: cached,
+            r,
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 struct Total<'a> {
     #[serde(borrow, default)]
     total_tokens: JsPrim<'a>,
+}
+
+/// The longest response id or model name kept: both are copied into the cursor file, and real ones are far
+/// shorter.
+const NAME_MAX_BYTES: usize = 200;
+
+/// `name`, unless it is longer than any real one.
+fn short(name: &str) -> Option<&str> {
+    (name.len() <= NAME_MAX_BYTES).then_some(name)
 }
 
 const UNDEFINED: JsPrim<'static> = JsPrim::Undefined;
@@ -193,8 +306,9 @@ fn session_meta(p: &Payload<'_>, st: &mut CodexFileState) {
 }
 
 /// `parseCodexLine`. `fork_keys(id)` is the token-key set of thread `id`'s rollout, or `None` when it
-/// cannot be read (the fork then counts in full). While `skip` lasts, a token event matching the parent,
-/// or carrying no usage, is dropped; the first one that does neither ends the skip for good.
+/// cannot be read (the fork then counts in full). A token event with no input and no output is no work and
+/// is always dropped. While `skip` lasts, so is one matching the parent; the first that does not ends the
+/// skip for good.
 #[expect(clippy::implicit_hasher, reason = "one caller, the std hasher")]
 pub fn parse_codex_line<'a, 'k>(
     line: &'a str,
@@ -218,7 +332,7 @@ pub fn parse_codex_line<'a, 'k>(
         }
         Some("turn_context") => {
             if let Some(m) = p.model.get() {
-                st.m = Some(m.to_owned());
+                st.m = short(m).map(str::to_owned);
             }
             return None;
         }
@@ -233,7 +347,7 @@ pub fn parse_codex_line<'a, 'k>(
     )]
     let ts = parse_iso_ms(stamp)? as f64;
     match p.ty.get() {
-        Some("task_started") if !st.sub => {
+        Some("task_started") if !st.sub && !p.turn_id.as_str().is_some_and(is_import_turn) => {
             let st: &'a CodexFileState = st;
             let id = if p.turn_id.is_nullish() {
                 format!("cx:t:{}:{stamp}", st.sid)
@@ -242,6 +356,7 @@ pub fn parse_codex_line<'a, 'k>(
             };
             Some(Event {
                 ts,
+                timing: Timing::Own,
                 agent: Agent::Codex,
                 session_id: Cow::Borrowed(&st.sid),
                 kind: Kind::Turn,
@@ -260,51 +375,160 @@ pub fn parse_codex_line<'a, 'k>(
                 return None;
             };
             let usage = last.get();
-            let input = usage.map_or(0.0, |u| u.input_tokens.num());
-            let output = usage.map_or(0.0, |u| u.output_tokens.num());
+            // An imported chat carries one such event, with only a running total: it would mark a session
+            // and active time at the moment of the import.
+            if !usage.is_some_and(Usage::any) {
+                return None;
+            }
+            let repeated = st.total == Some(total);
+            st.total = Some(total);
             if st.skip {
                 let keys = st.fork.as_deref().and_then(fork_keys);
-                if let Some(keys) = keys
-                    && (keys.contains(&token_key(info)) || input + output == 0.0)
-                {
+                if keys.is_some_and(|keys| keys.contains(&token_key(info))) {
                     return None;
                 }
                 st.skip = false;
             }
+            // A repeat is the previous request's row: the waiting record's own is still to come.
+            let recorded = if repeated { None } else { st.rec.take() };
             let st: &'a CodexFileState = st;
-            let session_id = if st.sub {
-                Cow::Borrowed(st.parent.as_deref().unwrap_or(""))
-            } else {
-                Cow::Borrowed(st.sid.as_str())
-            };
-            let cached = usage.map_or(0.0, |u| u.cached_input_tokens.num());
-            let r = usage.map_or(0.0, |u| num(u.reasoning_output_tokens));
             Some(Event {
                 ts,
+                timing: Timing::Own,
                 agent: Agent::Codex,
-                session_id,
+                session_id: Cow::Borrowed(st.session()),
                 kind: Kind::Assistant,
                 id: format!("cx:u:{}:{}", st.sid, js_number_text(total)),
                 model: st.m.as_deref().map(Cow::Borrowed),
-                tokens: Some(Tokens {
-                    i: (input - cached).max(0.0),
-                    o: (output - r).max(0.0),
-                    cw: usage.map_or(0.0, |u| num(u.cache_write_input_tokens)),
-                    cr: cached,
-                    r,
-                }),
+                tokens: recorded.map(|r| r.tokens).or(usage.map(Usage::tokens)),
             })
         }
         _ => None,
     }
 }
 
+/// The request of a usage record that turned out to have no `token_count` of its own: the next record, a new
+/// turn or a zero-usage `token_count` came first. Call it with every line, before [`parse_codex_line`], which
+/// takes the record for the `token_count` it belongs to. A record of another thread is not this file's.
+pub fn unpaired_record(line: &str, st: &mut CodexFileState) -> Option<Event<'static>> {
+    if !line.contains("\"token_usage_record\"")
+        && (st.rec.is_none()
+            || (!line.contains("\"task_started\"") && !line.contains("\"token_count\"")))
+    {
+        return None;
+    }
+    let mut scratch = None;
+    let o = from_object_text::<Line<'_>>(line, &mut scratch)?;
+    let p = o.payload.get()?;
+    let unpaired = match (o.ty.get(), p.ty.get()) {
+        (Some("token_usage_record"), _) => {
+            let stamp = o.timestamp.as_str()?;
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "epoch milliseconds are far inside f64's exact range"
+            )]
+            let ts = parse_iso_ms(stamp)? as f64;
+            let usage = p.usage.get().filter(|u| u.any())?;
+            if p.thread_id.get() != Some(st.sid.as_str()) {
+                return None;
+            }
+            let id = p.response_id.non_empty().and_then(short).map_or_else(
+                || format!("cx:r:{}:{stamp}", st.sid),
+                |response| format!("cx:r:{response}"),
+            );
+            let before = st.rec.take().filter(|r| r.id != id);
+            st.rec = Some(UsageRecord {
+                id,
+                ts,
+                m: p.model
+                    .get()
+                    .and_then(short)
+                    .map(str::to_owned)
+                    .or_else(|| st.m.clone()),
+                tokens: usage.tokens(),
+            });
+            before
+        }
+        (Some("event_msg"), Some("task_started")) => st.rec.take(),
+        (Some("event_msg"), Some("token_count")) => {
+            let last = p.info.get().map(|i| &i.last_token_usage);
+            // Without usage at all it only tells the rate limits, and says nothing about the request.
+            let zero = last.and_then(JsObj::get).is_some_and(|u| !u.any());
+            if zero { st.rec.take() } else { None }
+        }
+        _ => None,
+    }?;
+    Some(Event {
+        ts: unpaired.ts,
+        timing: Timing::Own,
+        agent: Agent::Codex,
+        session_id: Cow::Owned(st.session().to_owned()),
+        kind: Kind::Assistant,
+        id: unpaired.id,
+        model: unpaired.m.map(Cow::Owned),
+        tokens: Some(unpaired.tokens),
+    })
+}
+
+/// The requests without a row of their own (compactions) met while a rollout is read from the top, until it is
+/// known whether an earlier read passed over them. An engine that did not know records did, and they stay out:
+/// a file Codex moves or compresses must not change days already sent.
+///
+/// Each is decided by the next `token_count` row: when that row was counted before, the earlier read went past
+/// the record too; when it is new, the record is new as well.
+// ponytail: after the last row nothing tells. The record then goes with that row, so a compaction made since the
+// last scan, in a file moved before the next one and with no request after it, is not counted.
+#[derive(Default)]
+struct Undecided {
+    waiting: Vec<Event<'static>>,
+    last_row: String,
+    read_before: bool,
+}
+
+impl Undecided {
+    /// The next row, and whether it counted. A repeat of the row before it (Codex repeats rows) says nothing.
+    fn row(&mut self, id: String, counted: bool, state: &mut State) {
+        if id != self.last_row {
+            self.last_row = id;
+            self.read_before = !counted;
+            self.decide(state);
+        }
+    }
+
+    fn decide(&mut self, state: &mut State) {
+        for ev in self.waiting.drain(..) {
+            if !self.read_before {
+                state.add_event(&ev);
+            }
+        }
+    }
+}
+
+/// Feed every line of one rollout to `take`, STREAMED: never the whole file in memory, never more than
+/// `max_bytes` of decompressed text (then an error, after the lines before it).
 #[expect(
     clippy::case_sensitive_file_extension_comparisons,
     reason = "TypeScript's `.endsWith(\".zst\")` was case-sensitive"
 )]
-/// `readForkKeys`: the token-key set of one rollout, STREAMED (never the whole file in memory, never more
-/// than `max_bytes` of decompressed text), or `None` when it cannot be read in full.
+fn each_rollout_line(
+    path: &str,
+    max_bytes: u64,
+    bufs: &mut ForkBuffers,
+    take: &mut dyn FnMut(&str),
+) -> io::Result<()> {
+    let file = std::fs::File::open(path)?;
+    let ForkBuffers { lines, zstd } = bufs;
+    if path.ends_with(".zst") {
+        let text = Capped::new(zstd_reader(file, zstd), max_bytes);
+        for_each_line(text, true, lines, take)?;
+    } else {
+        for_each_line(Capped::new(file, max_bytes), true, lines, take)?;
+    }
+    Ok(())
+}
+
+/// `readForkKeys`: the token-key set of one rollout ([`each_rollout_line`]), or `None` when it cannot be read
+/// in full.
 pub fn read_fork_keys(
     path: &str,
     max_bytes: u64,
@@ -322,7 +546,6 @@ pub fn read_fork_keys(
         #[serde(borrow, default)]
         info: JsObj<Info<'a>>,
     }
-    let file = std::fs::File::open(path).ok()?;
     let mut keys = HashSet::new();
     let mut take = |line: &str| {
         if !line.contains("\"token_count\"") {
@@ -337,22 +560,12 @@ pub fn read_fork_keys(
             keys.insert(token_key(p.info.get()));
         }
     };
-    let ForkBuffers { lines, zstd } = bufs;
-    let read = if path.ends_with(".zst") {
-        for_each_line(
-            Capped::new(zstd_reader(file, zstd), max_bytes),
-            true,
-            lines,
-            &mut take,
-        )
-    } else {
-        for_each_line(Capped::new(file, max_bytes), true, lines, &mut take)
-    };
-    read.ok().map(|_| keys)
+    each_rollout_line(path, max_bytes, bufs, &mut take).ok()?;
+    Some(keys)
 }
 
-/// The buffers fork-parent reads reuse: their own, because a parent is read while the fork's own file is
-/// mid-read with the scan's.
+/// The buffers fork-parent reads (and the import clean-up) reuse: their own, because a parent is read while
+/// the fork's own file is mid-read with the scan's.
 pub struct ForkBuffers {
     lines: LineBuffers,
     zstd: ruzstd::decoding::FrameDecoder,
@@ -407,6 +620,7 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
         &format!("{home}/archived_sessions"),
         is_rollout_name,
     ));
+    imports::clean(&files, scan);
     let by_id: HashMap<&str, &str> = files
         .iter()
         .filter_map(|f| rollout_uuid(f).map(|id| (id, f.as_str())))
@@ -444,14 +658,28 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
             .state
             .hot_holds(Agent::Codex, &h12(&format!("cx:th:{sid}")));
         let state = &mut *scan.state;
+        let mut undecided = Undecided::default();
         let read = scan_file(f, cursor, &mut scan.bufs, &mut |line, e| {
             let cx = e.cx.get_or_insert_with(|| CodexFileState::new(sid));
+            if let Some(ev) = unpaired_record(line, cx)
+                && !backfilled
+            {
+                // The offset is where this read began: only one from the top can meet rows counted before.
+                if e.offset == 0.0 {
+                    undecided.waiting.push(ev);
+                } else {
+                    state.add_event(&ev);
+                }
+            }
             {
                 let lookup = |id: &str| parents.get(id).and_then(Option::as_ref);
                 if let Some(ev) = parse_codex_line(line, cx, &lookup)
                     && !(backfilled && ev.kind == Kind::Assistant)
                 {
-                    state.add_event(&ev);
+                    let counted = state.add_event(&ev);
+                    if ev.kind == Kind::Assistant {
+                        undecided.row(ev.id, counted, state);
+                    }
                 }
             }
             if let Some(fork) = cx.fork.as_deref()
@@ -462,6 +690,7 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
             }
         });
         if let Ok(n) = read {
+            undecided.decide(state);
             scan.progress(n, cursor);
         }
         scan.saw(f.clone());
@@ -473,7 +702,8 @@ pub fn read_codex(home: &str, cursor: &mut Cursor, scan: &mut Scan<'_>, since_ms
 /// (`tokens_used` is a lifetime total, filed under input, the only split the table keeps) plus its turns
 /// (`cx:t` ids, shared with the rollout path, so dedupe covers them). A rollout read EARLIER and gone now
 /// already counted its tokens under `cx:u` ids; `tokens_used` equals its last cumulative total, so a hot
-/// row holding `cx:u:<id>:<tokens_used>` means it is counted.
+/// row holding `cx:u:<id>:<tokens_used>` means it is counted. A thread that used no tokens (an imported chat
+/// nobody went on with) adds no event of its own, and imported turns never count.
 // ponytail: a rollout read only PART-way before it became unreadable still double-counts that part.
 fn backfill(home: &str, scan: &mut Scan<'_>, since_ms: f64) {
     let Some(state_db) = ScanDb::open(&format!("{home}/state_5.sqlite")) else {
@@ -501,6 +731,9 @@ fn backfill(home: &str, scan: &mut Scan<'_>, since_ms: f64) {
             if let Some(key) = SqlKey::of(id) {
                 orphans.insert(key, sub);
             }
+            if tokens_used.num() == 0.0 {
+                return;
+            }
             let id_text = id.template();
             if scan
                 .state
@@ -510,6 +743,7 @@ fn backfill(home: &str, scan: &mut Scan<'_>, since_ms: f64) {
             }
             scan.sink(&Event {
                 ts: created_at.to_number() * 1000.0,
+                timing: Timing::Guessed, // the thread's start; its tokens are one lifetime total
                 agent: Agent::Codex,
                 session_id: if sub { Cow::Borrowed("") } else { id.as_session() },
                 kind: Kind::Assistant,
@@ -539,12 +773,17 @@ fn backfill(home: &str, scan: &mut Scan<'_>, since_ms: f64) {
             if SqlKey::of(thread_id).and_then(|k| orphans.get(&k)) != Some(&false) {
                 return;
             }
+            let turn = turn_id.template();
+            if is_import_turn(&turn) {
+                return;
+            }
             scan.sink(&Event {
                 ts: started_at.to_number() * 1000.0,
+                timing: Timing::Own,
                 agent: Agent::Codex,
                 session_id: thread_id.as_session(),
                 kind: Kind::Turn,
-                id: format!("cx:t:{}", turn_id.template()),
+                id: format!("cx:t:{turn}"),
                 model: None,
                 tokens: None,
             });
@@ -682,15 +921,183 @@ mod tests {
         );
         let tc = line(
             "event_msg",
-            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":5},"last_token_usage":5}}"#,
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":5},"last_token_usage":{"input_tokens":4,"output_tokens":1}}}"#,
         );
         let ev = parse_codex_line(&tc, &mut st, &none).unwrap();
         assert_eq!(ev.session_id, "P");
-        assert_eq!(
-            ev.tokens,
-            Some(Tokens::default()),
+        let not_an_object = line(
+            "event_msg",
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":6},"last_token_usage":5}}"#,
+        );
+        assert!(
+            parse_codex_line(&not_an_object, &mut st, &none).is_none(),
             "a truthy non-object usage has no counts"
         );
+    }
+
+    /// A chat the Codex app imported from another agent: its turns and its zero-usage token event count for
+    /// nothing, and what the person then does in the same file counts.
+    #[test]
+    fn an_imported_chat_counts_only_what_was_added_in_codex() {
+        let mut st = CodexFileState::new(ID);
+        let none = |_: &str| None;
+        for payload in [
+            r#"{"type":"task_started","turn_id":"external-import-turn-1"}"#,
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":900},"last_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":900}}}"#,
+        ] {
+            let imported = line("event_msg", payload);
+            assert!(
+                parse_codex_line(&imported, &mut st, &none).is_none(),
+                "{payload}"
+            );
+        }
+        for payload in [
+            r#"{"type":"task_started","turn_id":"own-turn"}"#,
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":930},"last_token_usage":{"input_tokens":20,"output_tokens":10}}}"#,
+        ] {
+            let own = line("event_msg", payload);
+            assert!(
+                parse_codex_line(&own, &mut st, &none).is_some(),
+                "{payload}"
+            );
+        }
+    }
+
+    fn record(response: &str, input: u32, output: u32) -> String {
+        line(
+            "token_usage_record",
+            &format!(
+                r#"{{"thread_id":"{ID}","response_id":"{response}","model":"gpt-6","usage":{{"input_tokens":{input},"cached_input_tokens":0,"output_tokens":{output},"reasoning_output_tokens":0}}}}"#
+            ),
+        )
+    }
+
+    fn count(total: u32, input: u32, output: u32) -> String {
+        line(
+            "event_msg",
+            &format!(
+                r#"{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":{total}}},"last_token_usage":{{"input_tokens":{input},"output_tokens":{output}}}}}}}"#
+            ),
+        )
+    }
+
+    /// The events of `lines` as the scan takes them: the id and input of each.
+    fn events(st: &mut CodexFileState, lines: &[String]) -> Vec<(String, f64)> {
+        let none = |_: &str| None;
+        let mut out = Vec::new();
+        for l in lines {
+            let unpaired = unpaired_record(l, st);
+            out.extend(unpaired.map(|e| (e.id, e.tokens.unwrap().i)));
+            let row = parse_codex_line(l, st, &none);
+            out.extend(row.map(|e| (e.id, e.tokens.map_or(0.0, |t| t.i))));
+        }
+        out
+    }
+
+    #[test]
+    fn a_request_counts_once_and_a_compaction_by_its_record() {
+        let turn = line("event_msg", r#"{"type":"task_started","turn_id":"t"}"#);
+        let rate_limits = line("event_msg", r#"{"type":"token_count","info":null}"#);
+        let row = |total: u32| format!("cx:u:{ID}:{total}");
+        let mut st = CodexFileState::new(ID);
+        let lines = [
+            count(10, 9, 1), // before Codex wrote records
+            record("a", 20, 1),
+            rate_limits,
+            count(31, 20, 1),
+            count(31, 20, 1), // repeated
+            record("compaction", 500, 5),
+            count(31, 0, 0),
+            record("b", 40, 1),
+            count(72, 40, 1),
+            record("cut-off", 60, 1), // the turn ended before its row
+            turn,
+        ];
+        let want = [
+            (row(10), 9.0),
+            (row(31), 20.0),
+            (row(31), 20.0), // the same id: a duplicate for the state
+            ("cx:r:compaction".to_owned(), 500.0),
+            (row(72), 40.0),
+            ("cx:r:cut-off".to_owned(), 60.0),
+            ("cx:t:t".to_owned(), 0.0),
+        ];
+        assert_eq!(events(&mut st, &lines), want);
+        assert_eq!(st.rec, None);
+
+        // Another thread's record is not this file's, and its row counts by itself.
+        let copied = record("c", 7, 1).replace(ID, "22222222-2222-4222-8222-222222222222");
+        assert_eq!(
+            events(&mut st, &[copied, count(80, 7, 1)]),
+            [(row(80), 7.0)]
+        );
+    }
+
+    /// Codex repeats the last row after the next request's record too: the record waits on for its own row.
+    #[test]
+    fn a_repeated_row_does_not_take_the_next_requests_record() {
+        let mut st = CodexFileState::new(ID);
+        let turn = line("event_msg", r#"{"type":"task_started","turn_id":"t"}"#);
+        let lines = [
+            record("a", 20, 1),
+            count(21, 20, 1),
+            record("b", 40, 1),
+            count(21, 20, 1), // repeated
+            count(62, 39, 1), // b's row; the record's numbers count
+            record("cut-off", 60, 1),
+            count(62, 39, 1), // repeated
+            turn,
+        ];
+        let row = |total: u32| format!("cx:u:{ID}:{total}");
+        let want = [
+            (row(21), 20.0),
+            (row(21), 20.0), // the same id: a duplicate for the state
+            (row(62), 40.0),
+            (row(62), 39.0),
+            ("cx:r:cut-off".to_owned(), 60.0),
+            ("cx:t:t".to_owned(), 0.0),
+        ];
+        assert_eq!(events(&mut st, &lines), want);
+    }
+
+    /// An id or a model name longer than any real one is not kept: the cursor file holds both.
+    #[test]
+    fn overlong_names_never_reach_the_cursor() {
+        let long = "x".repeat(NAME_MAX_BYTES + 1);
+        let mut st = CodexFileState::new(ID);
+        let context = |model: &str| line("turn_context", &format!(r#"{{"model":"{model}"}}"#));
+        events(&mut st, &[context("gpt-5"), record(&long, 20, 1)]);
+        let rec = st.rec.as_ref().unwrap();
+        assert_eq!(rec.id, format!("cx:r:{ID}:2026-11-03T01:00:00.000Z"));
+        let renamed = record("a", 20, 1).replace("gpt-6", &long);
+        events(&mut st, &[renamed]);
+        assert_eq!(st.rec.as_ref().unwrap().m.as_deref(), Some("gpt-5"));
+        events(&mut st, &[context(&long)]);
+        assert_eq!(st.m, None);
+    }
+
+    #[test]
+    fn a_record_waits_for_its_row_across_two_scans() {
+        use super::super::scan::{CursorEntry, parse_cursor, serialize_cursor};
+        let mut st = CodexFileState::new(ID);
+        events(&mut st, &[count(1, 1, 0)]);
+        assert_eq!(events(&mut st, &[record("a", 20, 1)]).len(), 0);
+        assert!(st.rec.is_some() && st.total == Some(1.0));
+        let entry = CursorEntry {
+            cx: Some(st),
+            offset: 1.0,
+            ino: super::super::scan::Ino::Exact(1),
+            ..CursorEntry::default()
+        };
+        let cursor = Cursor::from_iter([("f".to_owned(), entry)]);
+        let mut read = parse_cursor(&serialize_cursor(&cursor));
+        assert_eq!(read, cursor);
+        let mut st = read.swap_remove("f").unwrap().cx.unwrap();
+        assert_eq!(
+            events(&mut st, &[count(21, 20, 1)]),
+            [(format!("cx:u:{ID}:21"), 20.0)]
+        );
+        assert_eq!(st.rec, None);
     }
 
     #[test]

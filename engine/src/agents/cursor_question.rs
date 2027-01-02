@@ -213,12 +213,15 @@ impl Unavailable {
 }
 
 /// Cursor's version for the drift trace: `CFBundleShortVersionString` of the macOS app (XML plist, as
-/// Cursor ships it). `None` elsewhere or when unreadable.
+/// Cursor ships it), under its old name or the new installs' "Grok Build". `None` elsewhere or when
+/// unreadable.
 pub fn cursor_version(env: &impl crate::base::paths::EnvLookup) -> Option<String> {
     let home = env("HOME").unwrap_or_default();
     [
         "/Applications/Cursor.app".to_owned(),
         format!("{home}/Applications/Cursor.app"),
+        "/Applications/Grok Build.app".to_owned(),
+        format!("{home}/Applications/Grok Build.app"),
     ]
     .iter()
     .find_map(|app| crate::base::version::bundle_version(Path::new(app)))
@@ -872,7 +875,8 @@ mod tests {
             "<dict>\n\t<key>CFBundleShortVersionString</key>\n\t<string>3.33.7</string>\n</dict>",
         )
         .unwrap();
-        if !Path::new("/Applications/Cursor.app").exists() {
+        let installed = ["/Applications/Cursor.app", "/Applications/Grok Build.app"];
+        if !installed.iter().any(|app| Path::new(app).exists()) {
             assert_eq!(cursor_version(&env).as_deref(), Some("3.33.7"));
             std::fs::write(
                 &plist,
@@ -880,6 +884,15 @@ mod tests {
             )
             .unwrap();
             assert_eq!(cursor_version(&env), None);
+
+            let renamed = dir.path().join("Applications/Grok Build.app/Contents");
+            std::fs::create_dir_all(&renamed).unwrap();
+            std::fs::write(
+                renamed.join("Info.plist"),
+                "<key>CFBundleShortVersionString</key><string>3.36.4</string>",
+            )
+            .unwrap();
+            assert_eq!(cursor_version(&env).as_deref(), Some("3.36.4"));
         }
     }
 

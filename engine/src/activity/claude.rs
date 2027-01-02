@@ -10,7 +10,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use super::js::{JsObj, JsPrim, num};
 use super::scan::{Cursor, Scan, list_files, scan_file};
-use super::{Agent, Event, Kind, Tokens};
+use super::{Agent, Event, Kind, Timing, Tokens};
 use crate::agents::title::parse_iso_ms;
 use crate::base::json::{LenientNumber, LenientStr, from_object_text};
 use crate::base::jsstr::js_trim;
@@ -194,6 +194,7 @@ pub fn parse_claude_line(line: &str) -> Option<Event<'_>> {
         };
         return Some(Event {
             ts,
+            timing: Timing::Own,
             agent: Agent::Claude,
             session_id: session(),
             kind: Kind::Assistant,
@@ -229,6 +230,7 @@ pub fn parse_claude_line(line: &str) -> Option<Event<'_>> {
     };
     Some(Event {
         ts,
+        timing: Timing::Own,
         agent: Agent::Claude,
         session_id: session(),
         kind: Kind::Turn,

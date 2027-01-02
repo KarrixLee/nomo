@@ -16,12 +16,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::agents::antigravity::hook::Surface;
+use crate::agents::cursor::UNKNOWN_OWNER_PID;
 use crate::base::clock::UnixMillis;
 use crate::base::config::PairingId;
 use crate::base::procs::{self, Pid};
 use crate::outbox::courier::ResolveState;
 use crate::session::SessionId;
-use crate::session::marker::forget_devin_grants;
+use crate::session::marker::{forget_devin_grants, forget_muse_ask_lock};
 use crate::session::record::Record;
 
 use super::envelope;
@@ -91,6 +92,11 @@ pub fn classify_session(
     if record.agent_literal() == Some("antigravity")
         && Surface::of(record.transcript()) == Some(Surface::Cli)
     {
+        return Verdict::Keep;
+    }
+    // A Muse whose process nobody found (pid 1: on Windows never a process) is not a dead one. The idle clocks
+    // end such a row.
+    if record.agent_literal() == Some("muse") && record.pid() == Some(UNKNOWN_OWNER_PID) {
         return Verdict::Keep;
     }
     // A precision-correlated Codex TUI owns the session; its app-server pid is no evidence.
@@ -194,6 +200,28 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
     }
 }
 
+/// [`sweep_paired`], after the rows an app could not draw so far were put where they belong: one whose app has
+/// just said that it knows the agent goes out with this very sweep. Those that still wait keep the helper alive.
+pub async fn sweep_with_waiting(cx: &mut Cycle<'_>) -> SweepResult {
+    let waiting = cx.state.waiting.sync(
+        &cx.env.paths,
+        &cx.config.pairing_id,
+        cx.env.now(),
+        &procs::alive,
+        &mut cx.state.records,
+    );
+    match sweep_paired(cx).await {
+        SweepResult::Done {
+            remaining,
+            delivered,
+        } => SweepResult::Done {
+            remaining: remaining + waiting,
+            delivered,
+        },
+        SweepResult::Revoked => SweepResult::Revoked,
+    }
+}
+
 /// The paired sweep, every net in the fixed order.
 #[expect(
     clippy::too_many_lines,
@@ -227,6 +255,10 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     // The one-shot greet beat for a pairing this helper has not yet fed. Claimed only on DELIVERY.
     let mut greet_delivered = false;
     let mut greets_owed = HashSet::new();
+    // `approvals on|off` since the last beat: one working session's beat tells the relay, in its header. What a
+    // helper finds at its start goes out with its greet.
+    let paused = crate::base::fsx::flag_exists(&cx.env.paths.no_hold());
+    let mut flip_untold = *cx.state.paused_told.get_or_insert(paused) != paused;
     let lan_config = post::lan_keyed(cx).then_some(cx.config);
     // Re-armed below by any kept Cursor session: the question tick runs only while one is live.
     cx.state.cursor_questions.live = false;
@@ -274,7 +306,7 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 id,
                 record,
                 now,
-                greet_due,
+                greet_due || flip_untold,
                 lan_config.is_some(),
             )
             .await;
@@ -289,7 +321,11 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                     remaining += 1;
                     delivered |= d;
                     greet_delivered |= greeted;
-                    if greet_owed {
+                    if d && flip_untold {
+                        flip_untold = false;
+                        cx.state.paused_told = Some(paused);
+                    }
+                    if greet_owed && greet_due {
                         greets_owed.insert(id.clone());
                     }
                 }
@@ -618,6 +654,7 @@ fn remove_session(state: &mut HelperState, entry: &Entry) {
     // Already gone (raced with another sweep or a SessionEnd hook) is fine.
     let _ = std::fs::remove_file(&entry.path);
     forget_devin_grants(&entry.path);
+    forget_muse_ask_lock(&entry.path);
 }
 
 #[expect(

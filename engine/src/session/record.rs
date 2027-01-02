@@ -340,10 +340,156 @@ impl Record {
     pub fn pid_number(&self) -> Option<f64> {
         self.number("pid").filter(|n| n.is_finite())
     }
+    /// How the done this record describes ended ([`Track::outcome`]); `None` while it describes no done.
+    pub fn outcome(&self) -> Option<Outcome> {
+        Outcome::of(self).filter(|_| self.op() == Some(Op::Done))
+    }
+    /// Who reviews the record's own turn ([`Track::approvals`]).
+    pub fn approvals(&self) -> Option<Approvals> {
+        match self.text("approvals")? {
+            "auto" => Some(Approvals::Auto),
+            "other" => Some(Approvals::Other),
+            "unknown" => Some(Approvals::Unknown),
+            _ => None,
+        }
+    }
+    /// [`turn_keys`] for a frame rebuilt from this record; how it ended only on a `done` one.
+    pub fn turn_keys(&self, done: bool) -> JsonObject {
+        turn_keys(self.outcome().filter(|_| done), self.approvals())
+    }
+    /// Did the turn this record belongs to stop on a failure, whatever the row shows since? A "press Enter"
+    /// attention lands on a failed turn and keeps the fact, so the event that goes on opens a new turn.
+    pub fn turn_failed(&self) -> bool {
+        matches!(Outcome::of(self), Some(Outcome::Failed(_)))
+    }
+    /// Set how the done ended, replacing what the record said (the helper's corrective done).
+    pub fn set_outcome(&mut self, outcome: Option<Outcome>) {
+        self.patch(&[
+            ("outcome", FieldValue::Absent),
+            ("outcomeReason", FieldValue::Absent),
+            ("stopCode", FieldValue::Absent),
+            ("resetAt", FieldValue::Absent),
+        ]);
+        for (key, value) in outcome.map_or_default(Outcome::blob_extra) {
+            self.set_value(&key, value);
+        }
+    }
     /// The first creator's provenance, kept verbatim (it is an open object written by any version).
     /// `null` reads as absent (`record.origin ?? …`).
     pub fn origin(&self) -> Option<&serde_json::Value> {
         self.obj.get("origin").filter(|v| !v.is_null())
+    }
+}
+
+/// Who reviews this Codex turn's approvals, once its rollout was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approvals {
+    /// Codex's own reviewer: sealed as `approvals:"auto"` on every frame of the turn.
+    Auto,
+    /// Known, and not that one (the user, or no approvals at all). Never sealed: it is written down so the
+    /// turn's later hooks do not read the rollout again.
+    Other,
+    /// The rollout did not say, though the turn was already running. Never sealed, and written down for the
+    /// same reason.
+    Unknown,
+}
+
+impl Approvals {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Other => "other",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// The append-last blob keys of one turn, in their sealed order: how a done ended, then `approvals`. The ONE
+/// builder for the hook's frame, the helper's rebuilt ones and the LAN's, whose texts must be identical.
+pub fn turn_keys(outcome: Option<Outcome>, approvals: Option<Approvals>) -> JsonObject {
+    let mut keys = outcome.map_or_default(Outcome::blob_extra);
+    if approvals == Some(Approvals::Auto) {
+        keys.insert("approvals".to_owned(), Approvals::Auto.as_str().into());
+    }
+    keys
+}
+
+/// How a done ended, when it was not a plain finish: the sealed `outcome` key, which phones since 2.5.3 show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The user cut the turn off (Esc).
+    Interrupted,
+    /// The request failed and the turn ended with it.
+    Failed(Failure),
+}
+
+/// Why a turn failed, as far as the agent names a documented code. The agent's error TEXT is never read into
+/// this: it can quote a prompt, a path or an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// A usage or rate limit, with the time it resets when the agent wrote one down.
+    Limit { reset_at: Option<UnixSeconds> },
+    /// The sign-in is no longer accepted.
+    SignIn,
+    /// Anything else (a server error, billing): the phone shows "Failed" and no reason.
+    Other,
+}
+
+impl Failure {
+    /// The closed `error` code of a `StopFailure` (Claude Code's; Muse Code names the same ones).
+    pub fn of_code(code: Option<&str>) -> Self {
+        match code {
+            Some("rate_limit") => Self::Limit { reset_at: None },
+            Some("authentication_failed") => Self::SignIn,
+            _ => Self::Other,
+        }
+    }
+}
+
+impl Outcome {
+    /// The outcome a record's own keys spell. An unknown `stopCode` is a failure without a reason.
+    fn of(record: &Record) -> Option<Self> {
+        match record.text("outcome")? {
+            "interrupted" => Some(Self::Interrupted),
+            "failed" => Some(Self::Failed(match record.text("stopCode") {
+                Some("limit") => Failure::Limit {
+                    reset_at: record.number("resetAt").and_then(UnixSeconds::from_js),
+                },
+                Some("signIn") => Failure::SignIn,
+                _ => Failure::Other,
+            })),
+            _ => None,
+        }
+    }
+
+    /// The append-last blob keys, as `BlobFields::extra`: `outcome, outcomeReason?, stopCode?, resetAt?`.
+    /// `outcomeReason` is one of two fixed sentences, for the apps that do not know `stopCode`.
+    pub fn blob_extra(self) -> JsonObject {
+        let mut extra = JsonObject::new();
+        let mut put = |key: &str, value: serde_json::Value| {
+            extra.insert(key.to_owned(), value);
+        };
+        match self {
+            Self::Interrupted => put("outcome", "interrupted".into()),
+            Self::Failed(failure) => {
+                put("outcome", "failed".into());
+                match failure {
+                    Failure::Limit { reset_at } => {
+                        put("outcomeReason", "Limit reached".into());
+                        put("stopCode", "limit".into());
+                        if let Some(at) = reset_at {
+                            put("resetAt", at.0.into());
+                        }
+                    }
+                    Failure::SignIn => {
+                        put("outcomeReason", "Sign in again".into());
+                        put("stopCode", "signIn".into());
+                    }
+                    Failure::Other => {}
+                }
+            }
+        }
+        extra
     }
 }
 
@@ -413,6 +559,11 @@ pub struct Track<'a> {
     pub awaiting_prompt: bool,
     /// The `ts` of the envelope this record goes with: the next hook's stamp must exceed it.
     pub last_env_ts: Option<UnixMillis>,
+    /// How this turn ended when it did not simply finish: frames rebuilt from the record keep saying so,
+    /// until the next hook rebuilds the record without it.
+    pub outcome: Option<Outcome>,
+    /// Codex only: who reviews this turn's approvals. Belongs to `turn_id`; a new turn starts without it.
+    pub approvals: Option<Approvals>,
 }
 
 /// JavaScript truthiness of a JSON value (`if (origin)`).
@@ -542,6 +693,12 @@ impl Track<'_> {
         }
         if let Some(v) = self.last_env_ts {
             put("lastEnvTs", v.0.into());
+        }
+        for (key, value) in self.outcome.map_or_default(Outcome::blob_extra) {
+            put(&key, value);
+        }
+        if let Some(a) = self.approvals {
+            put("approvals", a.as_str().into());
         }
         Ok(Record { obj })
     }
@@ -779,6 +936,22 @@ mod tests {
         v[key].as_str()
     }
 
+    /// A vector's `folder`: a bare label, or the whole identity.
+    fn vector_folder(folder: &serde_json::Value) -> FolderIdentity {
+        match folder {
+            serde_json::Value::String(label) => FolderIdentity {
+                label: label.clone(),
+                ..FolderIdentity::default()
+            },
+            f => FolderIdentity {
+                label: f["label"].as_str().unwrap().to_owned(),
+                folder_key: s(f, "folderKey").map(str::to_owned),
+                cwd: s(f, "cwd").map(str::to_owned),
+                git_dir: s(f, "gitDir").map(str::to_owned),
+            },
+        }
+    }
+
     #[test]
     fn track_vectors() {
         for r in rows("m2-record.json")
@@ -806,18 +979,7 @@ mod tests {
                 }
                 std::fs::write(record_path(&sessions, id), format!("{{{agent_key}}}")).unwrap();
             }
-            let folder = match &a["folder"] {
-                serde_json::Value::String(label) => FolderIdentity {
-                    label: label.clone(),
-                    ..FolderIdentity::default()
-                },
-                f => FolderIdentity {
-                    label: f["label"].as_str().unwrap().to_owned(),
-                    folder_key: s(f, "folderKey").map(str::to_owned),
-                    cwd: s(f, "cwd").map(str::to_owned),
-                    git_dir: s(f, "gitDir").map(str::to_owned),
-                },
-            };
+            let folder = vector_folder(&a["folder"]);
             let origin_json = &a["origin"];
             let origin = origin_json.is_object().then(|| {
                 Origin::New(SessionOrigin {
@@ -865,6 +1027,8 @@ mod tests {
                 plan_full: s(a, "planFull"),
                 awaiting_prompt: a["awaitingPrompt"] == true,
                 last_env_ts: a["lastEnvTs"].as_i64().map(UnixMillis),
+                outcome: None,
+                approvals: None,
             };
             track_session_at(&sessions, id, &track).unwrap();
             let text = std::fs::read_to_string(record_path(&sessions, id)).ok();
@@ -921,6 +1085,8 @@ mod tests {
                 plan_full: None,
                 awaiting_prompt: false,
                 last_env_ts: None,
+                outcome: None,
+                approvals: None,
             };
             let refused = track_session_at(&sessions, id, &track).map_err(|e| e.kind());
             assert_eq!(refused, Err(std::io::ErrorKind::PermissionDenied), "{op:?}");
@@ -936,6 +1102,73 @@ mod tests {
             };
             assert!(track_session_at(&sessions, id, &own).is_ok(), "{op:?}");
         }
+    }
+
+    #[test]
+    fn only_codex_reviewing_by_itself_is_sealed() {
+        let text = |approvals: &str, op: &str, done| {
+            let record = Record::parse(&format!(
+                r#"{{"op":"{op}","outcome":"failed","approvals":"{approvals}"}}"#
+            ));
+            serde_json::to_string(&record.unwrap().turn_keys(done)).unwrap()
+        };
+        for op in ["update", "done"] {
+            assert_eq!(text("auto", op, false), r#"{"approvals":"auto"}"#);
+        }
+        assert_eq!(
+            text("auto", "done", true),
+            r#"{"outcome":"failed","approvals":"auto"}"#
+        );
+        for unknown in ["other", "later", ""] {
+            assert_eq!(text(unknown, "update", false), "{}");
+        }
+    }
+
+    #[test]
+    fn an_outcome_is_read_back_from_a_done_record() {
+        let reset = UnixSeconds(1_798_370_400);
+        for (outcome, text) in [
+            (Outcome::Interrupted, r#"{"outcome":"interrupted"}"#),
+            (Outcome::Failed(Failure::Other), r#"{"outcome":"failed"}"#),
+            (
+                Outcome::Failed(Failure::SignIn),
+                r#"{"outcome":"failed","outcomeReason":"Sign in again","stopCode":"signIn"}"#,
+            ),
+            (
+                Outcome::Failed(Failure::Limit { reset_at: None }),
+                r#"{"outcome":"failed","outcomeReason":"Limit reached","stopCode":"limit"}"#,
+            ),
+            (
+                Outcome::Failed(Failure::Limit {
+                    reset_at: Some(reset),
+                }),
+                r#"{"outcome":"failed","outcomeReason":"Limit reached","stopCode":"limit","resetAt":1798370400}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&outcome.blob_extra()).unwrap(), text);
+            let mut record = Record::parse(
+                r#"{"op":"done","outcome":"failed","outcomeReason":"Limit reached","stopCode":"limit","resetAt":1}"#,
+            )
+            .unwrap();
+            record.set_outcome(Some(outcome));
+            assert_eq!(record.outcome(), Some(outcome), "nothing old is left over");
+            assert_eq!(
+                record.turn_failed(),
+                outcome != Outcome::Interrupted,
+                "{text}"
+            );
+            // An attention over the failed turn is no failed done, and the turn has still failed.
+            record.patch(&[("op", FieldValue::Text("update"))]);
+            assert_eq!(record.outcome(), None);
+            assert_eq!(record.turn_failed(), outcome != Outcome::Interrupted);
+        }
+        let unknown = Record::parse(r#"{"op":"done","outcome":"failed","stopCode":"later"}"#);
+        assert_eq!(
+            unknown.unwrap().outcome(),
+            Some(Outcome::Failed(Failure::Other))
+        );
+        let foreign = Record::parse(r#"{"op":"done","outcome":"later"}"#).unwrap();
+        assert_eq!((foreign.outcome(), foreign.turn_failed()), (None, false));
     }
 
     #[test]

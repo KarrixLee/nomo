@@ -777,7 +777,9 @@ pub fn run_hook(
         pid,
         origin_event,
         send_event: None,
+        outcome: None,
         extra: (!extra.is_empty()).then_some(&extra),
+        proposed_plan: None,
     };
     super::super::producer::emit(env, &config, &frame, || {});
 }
