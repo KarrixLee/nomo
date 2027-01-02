@@ -41,6 +41,9 @@ pub const AFTER_DONE_KEY: &str = "museAfterDone";
 /// The record key of a turn that ended with a plan waiting for a go-ahead (`waiting_plan.rs`).
 pub const PLAN_WAITS_KEY: &str = "musePlanWaits";
 
+/// The record key that says the row's last frame was that plan, and not "needs you" about a request.
+pub const PLAN_SHOWN_KEY: &str = "musePlanShown";
+
 /// The tag in every command and window that Nomo asks Muse's own protocol for.
 pub const CLIENT_NAME: &str = "nomo";
 

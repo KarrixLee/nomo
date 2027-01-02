@@ -538,6 +538,15 @@ fn the_usage_row_says_what_was_read_how_and_when_it_reached_the_phone() {
             .map(String::as_str),
         Some("Antigravity: agy not found (checked 0s ago)")
     );
+}
+
+/// The same row for Muse Code: too old, no limits yet (not a failure), and a failed read.
+#[test]
+fn the_usage_row_of_muse_code() {
+    use crate::usage::{Read, ReadState, UsageState, Why};
+    let now = 1_765_100_000_000_i64;
+    #[expect(clippy::cast_precision_loss, reason = "test epoch ms")]
+    let at = |ms: i64| ms as f64;
     let muse = |read: Read| {
         let mut state = UsageState::default();
         state.muse.apply(read, now);

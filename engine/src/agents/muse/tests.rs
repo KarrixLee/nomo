@@ -293,6 +293,12 @@ fn a_plan_waits_until_the_next_turn_an_interrupt_or_the_end() {
     for e in [with_plan("Stop", T1), event("Stop", T1), late] {
         assert_eq!(planned(&e, Some(&row)), None, "{e}");
     }
+    // Unless its request was asked about since: the plan that still waits is shown again.
+    row["museAfterDone"] = true.into();
+    let mut late = event("PostToolUse", T2);
+    late["agent_id"] = "a1".into();
+    assert_eq!(planned(&late, Some(&row)), waits);
+    row["museAfterDone"] = false.into();
     // An older turn's tool too.
     row["turnId"] = T2.into();
     assert_eq!(planned(&event("PostToolUse", T1), Some(&row)), None);

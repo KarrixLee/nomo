@@ -38,7 +38,7 @@ use serde_json::value::RawValue;
 
 use super::msp::Muse;
 use super::waiting_plan::waiting_plan;
-use super::{AFTER_DONE_KEY, ATTACH_KEY, PLAN_WAITS_KEY};
+use super::{AFTER_DONE_KEY, ATTACH_KEY, PLAN_SHOWN_KEY, PLAN_WAITS_KEY};
 use crate::agents::antigravity::inbox;
 use crate::agents::cursor::{KEEPALIVE_MS, UNKNOWN_OWNER_PID};
 use crate::agents::owner::{Ancestor, ancestor_chain, argv0};
@@ -55,7 +55,7 @@ use crate::hook::guards::session_hold_is_live;
 use crate::hook::plan::OpPlan;
 use crate::hook::{HookEnv, stamp_liveness};
 use crate::session::marker::muse_ask_lock_path;
-use crate::session::record::{Failure, Outcome, Record, record_path, turn_keys};
+use crate::session::record::{Failure, FieldValue, Outcome, Record, record_path, turn_keys};
 use crate::session::{ConversationId, SessionId};
 use crate::wire::blob::{Status, full_text_for_record};
 use crate::wire::envelope::{Op, Prio};
@@ -259,9 +259,13 @@ pub fn plan<'a>(
             turn: named,
         }),
         MuseEvent::Tool => {
-            // The subagent's request is over, and its turn was before it.
+            // The subagent's request is over, and its turn was before it: with a plan that still waits, or not.
             if input.subagent() && (!done || plan_waits) && record.flag(AFTER_DONE_KEY) {
-                return carried(op_plan(Op::Done, Prio::Normal, Status::Done));
+                return carried(if plan_waits {
+                    op_plan(Op::Update, Prio::High, Status::NeedsAttention)
+                } else {
+                    op_plan(Op::Done, Prio::Normal, Status::Done)
+                });
             }
             if done {
                 // Muse gives a turn that failed or was interrupted up for good: this is a tool ending late.
@@ -552,9 +556,15 @@ pub fn emit(
     let extra = extra_keys(&sessions, session, outcome, reachable, now);
     let after_done = event == MuseEvent::Attention
         && record.is_some_and(|r| is_done(r) || r.flag(AFTER_DONE_KEY));
-    let waiting_plan = input
-        .waiting_plan()
-        .filter(|_| event == MuseEvent::Stop && plan.plan.status == Status::NeedsAttention);
+    let earlier_plan = record.and_then(noted_plan);
+    let waiting_plan = match event {
+        MuseEvent::Stop => input.waiting_plan(),
+        MuseEvent::Tool => earlier_plan,
+        _ => None,
+    }
+    .filter(|_| plan.plan.status == Status::NeedsAttention);
+    // A request is asked about while a plan waits: the plan is kept for after it.
+    let kept_plan = earlier_plan.filter(|_| event == MuseEvent::Attention);
     let frame = producer::Frame {
         agent: Agent::Muse,
         session,
@@ -580,9 +590,13 @@ pub fn emit(
         (ATTACH_KEY, attach),
         (AFTER_DONE_KEY, after_done),
         (PLAN_WAITS_KEY, waiting_plan.is_some()),
+        (PLAN_SHOWN_KEY, waiting_plan.is_some()),
     ];
     let after = |dir: &std::path::Path| {
         set_notes(dir, session, &notes);
+        if kept_plan.is_some() {
+            keep_plan(dir, session, kept_plan);
+        }
         if plan.plan.op == Op::Start {
             turn_is_open(dir, session);
         }
@@ -620,16 +634,38 @@ fn set_notes(sessions: &std::path::Path, session: &SessionId, notes: &[(&str, bo
     }
 }
 
+/// The whole plan that waits, as the row's record keeps it.
+fn noted_plan(record: &Record) -> Option<&str> {
+    record.plan_full().filter(|_| record.flag(PLAN_WAITS_KEY))
+}
+
+/// Note the plan that waits, or that none does any more.
+fn note_plan(record: &mut Record, plan: Option<&str>) {
+    let plan = full_text_for_record(plan, None);
+    record.patch(&[
+        (PLAN_WAITS_KEY, FieldValue::Bool(plan.is_some())),
+        (
+            "planFull",
+            plan.as_deref().map_or(FieldValue::Absent, FieldValue::Text),
+        ),
+    ]);
+}
+
+fn keep_plan(dir: &std::path::Path, session: &SessionId, plan: Option<&str>) {
+    if let Some(mut record) = Record::read(dir, session) {
+        note_plan(&mut record, plan);
+        // Best effort: without it the row reads "done" after the request.
+        let _ = record.write(dir, session);
+    }
+}
+
 /// `turn` ended while a request waits: the row is about it from now on, and is finished after the request. The
-/// `plan` it ended with is kept for then ([`say`]).
+/// `plan` it ended with is kept for then ([`say`]), and an earlier turn's waits no more.
 fn note_end(sessions: &std::path::Path, session: &SessionId, turn: &str, plan: Option<&str>) {
     if let Some(mut record) = Record::read(sessions, session) {
         record.set_value("turnId", turn.into());
         record.set_value(AFTER_DONE_KEY, true.into());
-        if let Some(plan) = full_text_for_record(plan, None) {
-            record.set_value(PLAN_WAITS_KEY, true.into());
-            record.set_value("planFull", plan.into());
-        }
+        note_plan(&mut record, plan);
         // Best effort: without it the row works until the helper's idle guess.
         let _ = record.write(sessions, session);
     }
@@ -666,17 +702,17 @@ fn say(
         _ => "PostToolUse",
     };
     let turn = turn.or_else(|| ready.record.as_ref().and_then(Record::turn_id));
-    let noted_plan = ready
+    let plan = ready
         .record
         .as_ref()
-        .filter(|r| event == MuseEvent::Stop && r.flag(PLAN_WAITS_KEY))
-        .and_then(Record::plan_full);
+        .filter(|_| event == MuseEvent::Stop)
+        .and_then(noted_plan);
     let own = MuseInput {
         hook_event_name: LenientStr(Some(name.into())),
         turn_id: LenientStr(turn.map(Into::into)),
         cwd: LenientStr(input.cwd.get().map(Into::into)),
         model: LenientStr(input.model.get().map(Into::into)),
-        last_assistant_message: LenientStr(noted_plan.map(Into::into)),
+        last_assistant_message: LenientStr(plan.map(Into::into)),
         ..MuseInput::default()
     };
     let attach = attach_known(ready.record.as_ref());
@@ -723,7 +759,7 @@ pub fn after_request(env: &HookEnv, input: &MuseInput<'_>, session: &SessionId) 
     };
     let event = if record.flag(AFTER_DONE_KEY) {
         MuseEvent::Stop
-    } else if record.last_event() == Some("needsAttention") && !record.flag(PLAN_WAITS_KEY) {
+    } else if record.last_event() == Some("needsAttention") && !record.flag(PLAN_SHOWN_KEY) {
         MuseEvent::Tool
     } else {
         return;
@@ -755,8 +791,7 @@ pub fn needs_you(env: &HookEnv, input: &MuseInput<'_>, session: &SessionId, atta
     };
     let known = attach_known(Some(record));
     // "Needs you" about a plan says nothing of a request that comes after it.
-    let said = record.last_event() == Some("needsAttention")
-        && (!record.flag(PLAN_WAITS_KEY) || record.flag(AFTER_DONE_KEY));
+    let said = record.last_event() == Some("needsAttention") && !record.flag(PLAN_SHOWN_KEY);
     if said && known == attach {
         return;
     }
