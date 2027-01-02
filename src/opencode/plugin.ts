@@ -114,7 +114,8 @@ interface OcContext {
 function ocExtraFields(ctx: OcContext, frame: OcFrame): Record<string, unknown> | undefined {
   if (!ctx.controls) return undefined;
   return {
-    ...(ctx.controls.length > 0 ? { controls: ctx.controls } : {}),
+    // A closed session takes no message. Never an empty list: the app keeps the last one it knew.
+    ...(frame.op === "end" ? { controls: ["denyNote"] } : ctx.controls.length > 0 ? { controls: ctx.controls } : {}),
     ...(frame.phase ? { phase: frame.phase } : {}),
     ...(frame.retryAt !== undefined ? { retryAt: frame.retryAt } : {}),
     ...(frame.retryReason ? { retryReason: frame.retryReason } : {}),

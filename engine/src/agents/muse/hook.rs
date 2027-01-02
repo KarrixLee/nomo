@@ -520,7 +520,9 @@ pub fn emit(
     });
     let name = input.hook_event_name.non_empty().unwrap_or("");
     let outcome = outcome(event, input);
-    let extra = extra_keys(&sessions, session, outcome, attach, now);
+    // A closed session takes no message: its last frame says so, and the next `start` says what works again.
+    let reachable = attach && event != MuseEvent::End;
+    let extra = extra_keys(&sessions, session, outcome, reachable, now);
     let after_done = event == MuseEvent::Attention
         && record.is_some_and(|r| is_done(r) || r.flag(AFTER_DONE_KEY));
     let frame = producer::Frame {

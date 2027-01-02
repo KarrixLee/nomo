@@ -130,6 +130,7 @@ spec("BS-NEW-3100", "a Muse Code turn: prompt, tools, interrupt and end reach th
   }
   await run(hook("SessionEnd", { reason: "exit" }));
   expect(sb.relay.events().at(-1)).toMatchObject({ op: "end" });
+  expect(await lastBlob(sb)).toMatchObject({ controls: ["denyNote"] }); // closed: nothing to reply to
   for (const e of sb.relay.events()) expect(JSON.stringify(await sb.phone.open(e.blob))).not.toContain("secret");
 });
 

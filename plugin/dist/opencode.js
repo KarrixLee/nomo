@@ -1466,7 +1466,7 @@ function ocExtraFields(ctx, frame) {
   if (!ctx.controls)
     return;
   return {
-    ...ctx.controls.length > 0 ? { controls: ctx.controls } : {},
+    ...frame.op === "end" ? { controls: ["denyNote"] } : ctx.controls.length > 0 ? { controls: ctx.controls } : {},
     ...frame.phase ? { phase: frame.phase } : {},
     ...frame.retryAt !== undefined ? { retryAt: frame.retryAt } : {},
     ...frame.retryReason ? { retryReason: frame.retryReason } : {},
