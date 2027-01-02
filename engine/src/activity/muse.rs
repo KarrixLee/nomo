@@ -23,7 +23,7 @@ use serde_json::value::RawValue;
 
 use super::js::{JsObj, num};
 use super::scan::{Cursor, Scan, list_files, scan_file};
-use super::{Agent, Event, Kind, Tokens};
+use super::{Agent, Event, Kind, Timing, Tokens};
 use crate::base::json::{LenientNumber, LenientStr, from_object_text};
 
 const LOG_NAME: &str = "session.jsonl";
@@ -181,6 +181,7 @@ pub fn parse_muse_line<'a>(line: &str, log: Log<'a>, started: &mut bool) -> Opti
     let id = o.id.non_empty()?;
     let event = |kind, id, model: Option<String>, tokens| Event {
         ts,
+        timing: Timing::Own,
         agent: Agent::Muse,
         session_id: Cow::Borrowed(log.session),
         kind,
@@ -524,6 +525,39 @@ mod tests {
         );
         assert_eq!(fx.scan(), only(1, 1, [14.0, 4.0, 1.0, 1.0]));
         assert_eq!(fx.scan(), only(1, 1, [14.0, 4.0, 1.0, 1.0]), "nothing new");
+    }
+
+    /// A record says when it was made, so every token has its quarter hour. The files of a build without them go
+    /// on: nothing is lost or counted twice, and what is new gets its own.
+    #[test]
+    fn tokens_have_their_quarter_hour_also_after_an_update() {
+        let quarters = |text: &str| {
+            let state = State::parse(text, Zone::named("UTC").unwrap());
+            let row = state.rows().next().unwrap();
+            let sums: Vec<_> = row.hot.as_ref().unwrap().q.values().copied().collect();
+            (row.quarters_add_up(), sums)
+        };
+        let mut fx = Fixture::new("muse-quarters");
+        fx.log(
+            "s1",
+            &[started("1"), prompt("2"), completed("3", 10, 0, 2, 0)],
+        );
+        assert_eq!(fx.scan(), only(1, 1, [10.0, 2.0, 0.0, 0.0]));
+        assert_eq!(
+            quarters(&fx.state),
+            (true, vec![tokens(10.0, 2.0, 0.0, 0.0)])
+        );
+
+        let before = State::parse(&fx.state, Zone::named("UTC").unwrap()).without_quarters();
+        fx.state = before.serialize();
+        assert!(!fx.state.contains(r#""q":"#), "{}", fx.state);
+        assert_eq!(fx.scan(), only(1, 1, [10.0, 2.0, 0.0, 0.0]), "nothing new");
+        fx.log("s1", &[completed("4", 5, 0, 1, 0)]);
+        assert_eq!(fx.scan(), only(1, 1, [15.0, 3.0, 0.0, 0.0]));
+        assert_eq!(
+            quarters(&fx.state),
+            (false, vec![tokens(5.0, 1.0, 0.0, 0.0)])
+        );
     }
 
     /// A fork's log opens with copies of the original's records (new ids), then its own `session.started`.

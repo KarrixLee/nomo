@@ -207,7 +207,7 @@ fn the_frame_and_state_wire_shapes_keep_their_key_order() {
 #[test]
 fn carried_keys_follow_the_status_rules() {
     let carried = parse_object(
-        r#"{"status":"done","controls":1,"outcome":"failed","phase":"x","replies":[1],"surface":"s"}"#,
+        r#"{"status":"done","controls":1,"outcome":"failed","stopCode":"limit","resetAt":1798370400,"phase":"x","replies":[1],"surface":"s"}"#,
     )
     .unwrap();
     let keys = |status: &str| -> Vec<String> {
@@ -217,7 +217,10 @@ fn carried_keys_follow_the_status_rules() {
             .map(|(k, _)| k)
             .collect()
     };
-    assert_eq!(keys("done"), ["controls", "outcome", "replies"]);
+    assert_eq!(
+        keys("done"),
+        ["controls", "outcome", "stopCode", "resetAt", "replies"]
+    );
     assert_eq!(
         keys("working"),
         ["controls", "replies"],

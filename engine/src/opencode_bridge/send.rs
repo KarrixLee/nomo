@@ -247,6 +247,9 @@ fn record<'a>(
         plan_full,
         awaiting_prompt: false,
         last_env_ts: None,
+        // OpenCode sends its own outcome, sealed in the blob the record keeps.
+        outcome: None,
+        approvals: None,
     }
 }
 

@@ -229,3 +229,25 @@ spec("BS-AG-204", "an unanswered hold ends with the fallback at its deadline; th
   expect(capped.ms).toBeLessThan(8000);
   expect(sb.relay.find("GET /v1/cc/decision/:id").length).toBeGreaterThan(polls); // the cap cut a live hold
 });
+
+spec("BS-AG-833", "with Auto saved in agy's settings a call gets no card and no opinion; a phone Stop still denies, Nomo's own folder and any doubt still ask", { entries: ["antigravity-approve"] }, async (sb) => {
+  established(sb);
+  const transcriptPath = sb.path("~/.gemini/antigravity-cli/brain/x/transcript_full.jsonl");
+  const run = { ...RUN, transcriptPath };
+  const settings = (s: object) => sb.write("~/.gemini/antigravity-cli/settings.json", s);
+  settings({ agentMode: "auto" });
+  expect(await unheld(sb, run)).toEqual({ out: FALLBACK, card: false });
+  expect((await unheld(sb, RUN)).card).toBe(true); // which app's conversation is not known
+  const own = { ...run, toolCall: { name: "write_file", args: { TargetFile: sb.path("config.json") } } };
+  expect((await unheld(sb, own)).card).toBe(true);
+
+  sb.write(`sessions/${CONV}.agy-interrupt`, { at: Date.now() });
+  const stopped = await sb.run("antigravity-approve", { stdin: run, env: fast });
+  expect(stopped.stdout).toBe(STOP);
+  rmSync(sb.path(`sessions/${CONV}.agy-interrupt`), { force: true });
+
+  for (const s of [{ agentMode: "" }, { agentMode: "auto", toolPermission: "strict" }, {}]) {
+    settings(s);
+    expect([s, (await unheld(sb, run)).card]).toEqual([s, true]);
+  }
+});

@@ -8,5 +8,6 @@
   },
   "homepage": "https://github.com/KarrixLee/nomo",
   "repository": "https://github.com/KarrixLee/nomo",
-  "keywords": ["claude-code", "codex", "openai", "live-activity", "dynamic-island", "ios", "pairing", "e2e"]
+  "keywords": ["claude-code", "codex", "openai", "live-activity", "dynamic-island", "ios", "pairing", "e2e"],
+  "hooks": "./hooks/interrupt-hooks.json"
 }

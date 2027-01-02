@@ -162,6 +162,23 @@ fn a_goals_own_turn_opens_with_its_first_tool_and_ends_with_its_stop() {
     }
 }
 
+/// Muse gives up a turn that failed or was interrupted: its last tool, ending late, does not wake the row. The
+/// helper's idle guess says neither, and its turn may go on.
+#[test]
+fn a_turn_that_failed_or_was_cut_off_stays_over() {
+    for outcome in ["failed", "interrupted"] {
+        let mut row = done(T1);
+        row["outcome"] = outcome.into();
+        for name in ["PostToolUse", "PostToolUseFailure"] {
+            assert_eq!(planned(&event(name, T1), Some(&row)), None, "{name}");
+            let next = planned(&event(name, T2), Some(&row));
+            assert!(next.is_some_and(|(.., fresh, _)| fresh), "{name}");
+        }
+    }
+    let goes_on = planned(&event("PostToolUse", T1), Some(&done(T1)));
+    assert!(goes_on.is_some_and(|(op, ..)| op == Op::Update));
+}
+
 /// Between a goal's turns Muse asks itself whether to go on: a later turn id, no `agent_id`, one tool.
 #[test]
 fn the_goal_reminder_changes_nothing() {

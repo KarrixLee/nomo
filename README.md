@@ -68,6 +68,8 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   The connection test's `ping` command does nothing but acknowledge: it names no session, and the
   watchdog only answers it with a sealed receipt (at most 10 a minute). The usage `usage-refresh`
   command (2.5.8) names no session either: it only asks for one fresh usage reading, at most once a minute.
+  `activity-refresh` is the same for the daily activity summary: one scan and one upload, at most
+  once a minute and 8 an hour.
   `app-agents` (2.5.10) tells this computer which agents your app can draw, and nothing else.
 - **Usage limits come from the tool itself, sealed.** Since 2.5.8 the watchdog (never a hook) runs
   Antigravity's own `agy usage --json` about every 15 minutes while you use Antigravity, and since 2.5.10
@@ -95,14 +97,19 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   with the list at the release tag on GitHub. [Runtime and launch](#runtime-and-launch)
 - **Windows: per user, guarded, not yet signed.** Two programs in your own `%LOCALAPPDATA%`, no
   administrator rights; the state folder stays inside your user folder; one sign-in entry you can switch
-  off in Task Manager; self-update only from a file signed by the owner's key (off until the key is built
-  in). The `.exe` files carry no Authenticode signature yet: check them with `SHA256SUMS` and
-  `gh attestation verify`. [Windows](#windows)
+  off in Task Manager; self-update only from a file signed by the owner's key. The `.exe` files carry no
+  Authenticode signature yet: check them with `SHA256SUMS` and `gh attestation verify`. [Windows](#windows)
 - **Open source (MIT), zero npm dependencies.** The engine is built from `engine/` (Rust, `Cargo.lock`
   committed, `cargo deny` and `cargo audit` on every push); `plugin/dist/` holds the OpenCode plugin and
   small forwarding files. [Development](#development)
 
 ## Install
+
+**Nomo for your computer** is a free app for Mac and Windows, downloaded from
+[nomo.gg/download](https://nomo.gg/download), no terminal. It lives in the menu bar on a Mac and in the
+system tray on Windows, and sets Nomo up for the coding agents it finds. Steps:
+[Mac](https://docs.nomo.gg/setup/mac), [Windows](https://docs.nomo.gg/setup/windows). Linux has no app: use
+the command below. The command works on a Mac and on Windows too (`npx nomo-ai` there, in PowerShell).
 
 **Works on** macOS 12 or newer (one universal engine for Apple silicon and Intel) and Linux on x86_64 and
 arm64 (static builds, no glibc version to match). On Windows 10 and 11 (x86_64), `npx nomo-ai` (PowerShell
@@ -264,7 +271,7 @@ valid. The page is deleted when pairing completes.
 | Your iPhone, on the same network (only if LAN is turned on in the app) | commands and answers | `POST /v1/lan`, sealed under `K_lan` |
 | `github.com/KarrixLee/nomo` via `git` | `bunx nomo-ai` (OpenCode, Cursor, Antigravity, Devin, Muse Code legs) and `/nomo-update`; never when `~/.nomo` is the Nomo app's copy | clone / fetch / pull of this repo |
 | `raw.githubusercontent.com/KarrixLee/nomo` | `bunx nomo-ai`, when the installer program for this computer is not cached yet | `GET /v<version>/plugin/bin/<engine>` of the release the npm package came from; run only if its SHA-256 matches the package's `SHA256SUMS` |
-| `nomo.gg`, then `raw.githubusercontent.com/KarrixLee/nomo`; on the Mac also `github.com` (the release's app zip, redirected to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`) | `nomo update` on Windows (plugin 2.5.8) and in the Mac app (`GET /update/v1/macos-universal.signed`, then the version's `nomo-desktop-macos.zip`; the Mac app's zip alone follows up to 3 redirects to GitHub's hosts), run by you or by the installed Nomo app (a few minutes after it starts, then about once a day, only while no session is busy; `nomo update --off` stops the automatic checks at once, `NOMO_DISABLE_AUTOUPDATE=1` from the next sign-in), beside any agent plugin (none updates itself by default there), and only once the owner's release signing key is built in (until then it refuses without a network call) | `GET /update/v1/windows-x86_64.signed`, a file signed by the owner's key; when it offers a newer version, the two programs of that version from the signed host, installed only after their size and SHA-256 match the signed ones. No Nomo header, id or pairing data; no other redirect followed |
+| `nomo.gg`, then `raw.githubusercontent.com/KarrixLee/nomo`; on the Mac also `github.com` (the release's app zip, redirected to `release-assets.githubusercontent.com` or `objects.githubusercontent.com`) | `nomo update` on Windows (plugin 2.5.8) and in the Mac app (`GET /update/v1/macos-universal.signed`, then the version's `nomo-desktop-macos.zip`; the Mac app's zip alone follows up to 3 redirects to GitHub's hosts), run by you or by the installed Nomo app (a few minutes after it starts, then about once a day, only while no session is busy; `nomo update --off` stops the automatic checks at once, `NOMO_DISABLE_AUTOUPDATE=1` from the next sign-in), beside any agent plugin (none updates itself by default there) | `GET /update/v1/windows-x86_64.signed`, a file signed by the owner's key; when it offers a newer version, the two programs of that version from the signed host, installed only after their size and SHA-256 match the signed ones. No Nomo header, id or pairing data; no other redirect followed |
 | The npm registry, via your package manager | `bunx nomo-ai`, for the short `nomo` command (skip with `--no-global`) | `bun add -g nomo-ai` or `npm install -g nomo-ai` |
 
 Nothing else: no analytics, no crash reporting, no reads of agent credentials.
@@ -277,7 +284,8 @@ and per event the
 session id, the op (`start` / `update` / `done` / `end`), a priority, timestamps, and — for a Codex
 `request_user_input` question only — `attentionKind: "userInput"`. **Sealed**: everything else —
 title, machine name, folder, status, model, tool name, command, file path, plan text, questions,
-answers, and which agent produced the event. The diff on an edit approval (patch or edit content,
+answers, and which agent produced the event. The title is the agent's own name for the session or your first
+prompt; in Claude Code, a name you give it with `/rename` replaces both and is sent, sealed, the same way. The diff on an edit approval (patch or edit content,
 line counts) is sealed the same way as a command, in the card and in a full-text pull. For an
 overwrite (a whole-file write onto an existing file) the plugin reads that file from disk — a regular
 UTF-8 text file up to 2 MiB, never a device, FIFO or directory — so the diff also carries the current
@@ -296,7 +304,10 @@ history read-only — Claude Code transcripts (`~/.claude/projects`, and Claude 
 `.claude/projects` folders, found without following links and at most three folders deep), Codex rollouts and its
 `state_5.sqlite` / `thread_history_1.sqlite`, OpenCode's `opencode.db`, and since 2.5.10 Muse Code's session
 logs (`~/.local/share/muse/sessions/**/session.jsonl`, macOS and Linux) — and builds one row per day per
-agent: session count, prompt count, which 5-minute slots had activity, and token totals per model. The
+agent: session count, prompt count, which 5-minute slots had activity, and token totals per model.
+The last 40 days also carry those token totals per 15 minutes, so the summary says how many
+tokens each agent and model used in each quarter hour; like the rest it is numbers only and sealed end to
+end, so only your phone can read it. The
 folders under those roots are listed without following a link to another folder; a history file that is itself
 a link is read, except Muse Code's, which is skipped. A compressed `.jsonl.zst` rollout is decoded as it is read and at most 256 MB of it (a larger one
 counts nothing). The scan runs off the watchdog's main loop, so it never holds up approvals. It
@@ -308,7 +319,10 @@ them as Claude's. Rows are kept in
 `~/.config/cc-status/activity-days.json` (at most 400 days) and, at most every 6 hours and only when
 changed, sealed and uploaded to `/v1/cc/full` (`what: "activity"`); right after pairing a new phone the
 existing rows go up once within about a minute, and after a plugin update new rows go up at the next
-scan instead of waiting the 6 hours. To send it right away, run `nomo reset` (or reset inside your
+scan instead of waiting the 6 hours. The watchdog also sends changed rows once before it stops
+for being idle, the relay's answer to an upload may ask for the next one sooner (every 1 to 6 hours, then
+also when nothing changed), and your phone can ask for one with its sealed `activity-refresh`. To send it
+right away, run `nomo reset` (or reset inside your
 agent: `/nomo-cc:reset`, `$nomo-reset`, `/nomo-reset`): it scans and uploads once, then says whether it
 was sent. The relay cannot read them and deletes them after
 **35 days**. The summary carries a random per-computer id (`mid`) so the phone does not count a
@@ -575,7 +589,9 @@ real installs never set it, and anything that can set your agent's environment c
   with the session. It never widens the suggestion: the whole-tool rule (e.g. plain `Read`) is used only
   when nothing was suggested; if everything suggested was dropped, the tap is a one-time allow.
 - Inside Devin (which also runs `~/.claude` hooks), Nomo's Claude Code hooks stand down, so a Devin
-  session is never a Claude Code row and never answered by them.
+  session is never a Claude Code row and never answered by them. The same inside Grok's CLI, which loads
+  Claude Code plugins: they stand down when `GROK_SESSION_ID` is set and the event has Grok's own
+  `sessionId` field. A `claude` you start from inside Devin or Grok is reported as usual.
 
 ### Codex hooks
 
@@ -605,8 +621,21 @@ real installs never set it, and anything that can set your agent's environment c
   OpenCode label says "until OpenCode restarts", keeps hiding Always. A note rides on the reject as
   OpenCode's `message`: the model reads it and keeps working (a plain Deny ends the step). A Deny
   rejects that request and every other one OpenCode raised in the same step (the same assistant
-  message). Questions are 2.x forms, which plugins have no way to answer: the phone shows the session
-  as waiting and you answer on the computer.
+  message).
+- **OpenCode 2.x questions.** From OpenCode 2.4.5 the phone can answer the question tool, through
+  OpenCode's in-process `ctx.session.form.reply` (a Deny is `form.cancel`, which ends the step). This puts
+  your phone's answer into the session, so the plugin checks it again after the usual seal and request
+  checks: the question must still be open and be one it sent to your phone itself; it is answered once;
+  every question needs an answer; and each pick must be, word for word, one of that question's own options
+  (one, or several different ones where the question allows it). Where the question also takes your own
+  words (OpenCode's `custom`), one answer you typed on your phone is passed on as you wrote it (spaces at the ends cut), on 1.x too:
+  it reaches the agent like text typed on the computer. Elsewhere text that is not an option is never passed
+  on. A refused, late or expired answer changes
+  nothing: the question stays open on the computer. If you answer there first, the card goes away and a
+  phone answer still on its way is dropped. Forms from MCP servers or other plugins, a question with
+  anything the card cannot show (a condition, a limit, a link, two equal options), and every question
+  before 2.4.5 are never sent: the phone shows the session as waiting and you answer on the computer. No
+  answer, question or option is written to a log.
 - **OpenCode 2.x remote control — Reply and Interrupt.** These are new powers for your phone: **Reply**
   types a message into a session (as if you typed it in OpenCode), and **Interrupt** stops its running
   turn. Both arrive only as commands sealed by your paired phone and pass the watchdog's usual gates
@@ -707,8 +736,9 @@ real installs never set it, and anything that can set your agent's environment c
   Nomo never signals the `agy` process.
 - **The approval hook can only defer, approve what you approved, or deny what you denied or
   interrupted.** One `PreToolUse` entry, matched only to `run_command`, `write_file`, `write_to_file`,
-  `edit_file`, `replace_file_content`, `multi_replace_file_content`. Antigravity treats a failing
-  `PreToolUse` hook as a block, so `antigravity-approve.sh` passes through only Nomo's three replies
+  `edit_file`, `replace_file_content`, `multi_replace_file_content`. Antigravity up to 1.5.24 treats a
+  failing `PreToolUse` hook as a block (later versions carry on with their own checks), so
+  `antigravity-approve.sh` passes through only Nomo's three replies
   (`allow`, `auto_approve`, `deny` with a reason) and answers `{"decision":"allow"}` — "no opinion":
   Antigravity's own settings and prompt — for anything else (crash, no engine for this system, malformed output,
   missing script, or a hold outliving its internal kill guard, which fires before the 24 h timeout). A
@@ -716,6 +746,17 @@ real installs never set it, and anything that can set your agent's environment c
   for an Allow sealed by your paired phone for that exact request id. Nomo never sends
   `permissionOverrides`, `overwrite` or a changed tool input. An interrupt flag makes it answer `deny`
   ("Stopped from phone").
+- **In Auto mode Antigravity decides, not your phone.** When `~/.gemini/antigravity-cli/settings.json`
+  says `"agentMode": "auto"`, the hook sends no card and answers "no opinion": `agy` runs what its Auto
+  mode allows and asks **on the computer** about the rest, so nothing it would ask is approved by Nomo,
+  and nothing waits for the phone. A pending Stop from the phone still answers `deny`, and a write into
+  Nomo's own checkout or state folder, also through a link or in another letter case, still asks your phone. Anything unclear keeps the card: no saved
+  mode, an unreadable file, any other value, a `toolPermission` other than `request-review`,
+  `always-proceed` or `proceed-in-sandbox`, a conversation not known to be
+  the CLI's, the desktop app. The hook is not told the mode a session really runs in, so Nomo **cannot
+  see** a mode switched with Shift+Tab or given with `--mode`: with Auto saved, a session you switch to a
+  stricter mode, or one where `agy` can't offer Auto, asks on the computer only; without it saved, one you switch to Auto (or that starts in
+  Auto, `agy`'s default since 1.5.7) still sends cards.
 - **Your `permissions` rules come first** (`settings.json` in that conversation's Antigravity data dir;
   both CLI and desktop dirs when unclear; read-only), in Antigravity's order Deny > Ask > Allow. Deny
   and ask rules are read **loosely**: a command rule matches when its command appears anywhere as
@@ -1038,7 +1079,9 @@ section is what runs and how it is kept safe.
 - **Unsigned for now** (NOM-329). The two `.exe` files carry no Authenticode signature yet; a code-signing
   certificate comes later. `npx nomo-ai` downloads them with Node (or Windows' own curl), so they carry no
   "downloaded from the internet" mark and SmartScreen usually stays quiet. Defender, another antivirus or
-  Smart App Control may still flag or block a new unsigned program. Check the files as below; never turn
+  Smart App Control may still flag or block a new unsigned program. The installer downloaded from
+  [nomo.gg/download](https://nomo.gg/download) does carry that mark, so SmartScreen shows "Windows protected
+  your PC": choose More info, then Run anyway. Check the files as below; never turn
   your antivirus off for Nomo.
 - **WSL.** A plugin inside WSL is the Linux plugin and pairs as its own computer.
 
@@ -1189,7 +1232,14 @@ State lives under `~/.config/cc-status/`. `NOMO_WORKER_URL` at pair time points 
 
 Hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`,
 `PermissionRequest`, `Stop`, `SessionEnd`, `StopFailure`, `PostToolUseFailure`, `PreCompact`,
-`PostCompact`, `Elicitation`, `ElicitationResult` — wired by the plugin. Claude Code auto-updates
+`PostCompact`, `Elicitation`, `ElicitationResult`, and on Claude Code **≥ 2.1.335** `Interrupt` — wired by
+the plugin. `Interrupt` tells the phone about an Esc at once and shows the turn as Interrupted; without it
+(older versions) the watchdog finds the Esc in the transcript a little later and shows the same. It sits in its
+own file, `plugin/hooks/interrupt-hooks.json`, because older versions reject a whole hooks file over one
+event name they do not know. `StopFailure` shows the turn as Failed; its error code adds "Limit reached" or
+"Sign in again", our own words, sealed like the rest: the agent's error text is never read into a frame.
+When Claude Code's own wait for a limit is over, its `Notification` shows the row working again, or asks for
+Enter on the computer. Claude Code auto-updates
 third-party marketplaces only when their `autoUpdate` flag is on (off by default), so
 `claude plugin update nomo-cc@nomo` is what moves an install.
 
@@ -1197,9 +1247,14 @@ third-party marketplaces only when their `autoUpdate` flag is on (off by default
 
 Codex **≥ 0.142** native plugin `nomo`, sharing `plugin/` with the Claude manifest. Hooks:
 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`,
-`SessionEnd`, `PreCompact`, `PostCompact`, `Interrupt`. Its blob is tagged `agent: "codex"` inside the
-seal. `request_user_input` questions need the Codex task and the Nomo watchdog to share one app-server
-process. Codex has no plugin update verb: with a `local` marketplace (`source_type` in
+`SessionEnd`, `PreCompact`, `PostCompact`, `Interrupt` (an Esc shows as Interrupted; the watchdog finds
+one no hook told about in the session file). A request that fails fires no hook, so the watchdog
+reads the end of the session file and closes the row as Failed, with "Limit reached" (and the reset time when
+the file has one) or "Sign in again"; it reads the error's code, never its text. In a turn Codex reviews
+by itself ("Approve for me") every frame says so (`approvals: "auto"`), from the turn's first tool call on:
+most prompts then never reach the phone, but questions and MCP tools still do. Its blob is tagged
+`agent: "codex"` inside the seal. `request_user_input` questions need the Codex task and the Nomo watchdog
+to share one app-server process. Codex has no plugin update verb: with a `local` marketplace (`source_type` in
 `~/.codex/config.toml`, the common case) Codex reads the plugin live from the path; with `git`,
 `codex plugin marketplace upgrade <marketplace>` refreshes the snapshot.
 
@@ -1242,7 +1297,8 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   way, and a running turn is left alone. A background subagent can still be running after the parent's
   turn shows done; the done frame counts them (`bgAgents`). Other 2.x states ride sealed too: a retry's
   next attempt time and whether it is rate limiting (`retryAt`, `retryReason`), compaction (`phase`), and
-  a failed or interrupted turn (`outcome`); see
+  a failed or interrupted turn (`outcome`, and for a used-up limit or a refused sign-in `stopCode` with the
+  time the limit resets, `resetAt`); see
   [docs/opencode-2x-remote-contract.md](docs/opencode-2x-remote-contract.md). 2.x only produces todos when its `todo` flag is on (`OPENCODE_FLAGS=todo` or
   `experimental.todo: true`).
 
@@ -1311,6 +1367,8 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   on `Notification` (in the background, 24 h) and, on Windows only, `muse-approve` on `PermissionRequest`
   (5 minutes). Muse Code has no Nomo skills: use `nomo pair`,
   `nomo status muse` and `nomo approvals on` (or `off`) in a terminal.
+- `StopFailure` shows the turn as Failed; its `error` code adds "Limit reached" or "Sign in again", our own words.
+  `error_details` is never read.
 - With `/goal`, Muse goes on by itself after a turn. Such a turn has a later `turn_id` and no prompt, so the
   row works again from its first tool on, and one that uses no tool stays "done". The reminder Muse runs in
   between (`submit_reminder_decision`) changes nothing. A session that starts with `/goal` has no title until
@@ -1356,8 +1414,9 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
   `NOMO_ALLOW_ELEVATED=1` to go ahead anyway. `nomo-ai uninstall` removes OpenCode's stub, prints Claude
   Code's own `claude plugin uninstall nomo-cc@nomo` when Claude Code lists Nomo, stops the Nomo app and the
   helper, removes the sign-in entry (in-process, no `reg.exe`) and the install folder; the pairing stays
-  (`unpair` ends it). **The Windows installer** (`Nomo-Setup-<version>.exe`, NOM-341; unsigned for now)
-  is the same install without a terminal: per user, no administrator prompt, `/VERYSILENT` for a silent run. It
+  (`unpair` ends it). **The Windows installer** (`Nomo-Setup-<version>.exe`, NOM-341; unsigned for now;
+  `nomo-desktop-setup-windows-x86_64.exe` on the GitHub release and nomo.gg/download) is the same install
+  without a terminal: per user, no administrator prompt, `/VERYSILENT` for a silent run. It
   unpacks the two programs into its own temp folder and runs that engine's `setup --desktop-only --json`, which
   installs them into the folder above (each copy checked against the SHA-256 built into the installer); once
   Setup's own files are in place, the installed engine starts the Nomo app (`setup --desktop-only --start-only`).

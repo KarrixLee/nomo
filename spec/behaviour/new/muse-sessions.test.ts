@@ -115,6 +115,19 @@ spec("BS-NEW-3100", "a Muse Code turn: prompt, tools, interrupt and end reach th
   await run(hook("UserPromptSubmit", { turn_id: "t2", prompt: "again" }));
   await run(hook("Interrupt", { turn_id: "t2" }));
   expect(await lastBlob(sb)).toMatchObject({ status: "done", outcome: "interrupted" });
+  for (const [turn_id, error, why] of [
+    ["t3", "rate_limit", { outcomeReason: "Limit reached", stopCode: "limit" }],
+    ["t4", "authentication_failed", { outcomeReason: "Sign in again", stopCode: "signIn" }],
+    ["t5", "server_error", {}],
+  ] as const) {
+    await run(hook("UserPromptSubmit", { turn_id, prompt: "again" }));
+    await run(hook("StopFailure", { turn_id, error, error_details: "a made-up secret account" }));
+    const { status, outcome, outcomeReason, stopCode } = await lastBlob(sb) as Record<string, unknown>;
+    expect({ status, outcome, outcomeReason, stopCode }).toEqual({ status: "done", outcome: "failed", outcomeReason: undefined, stopCode: undefined, ...why });
+    const sent = sb.relay.events().length;
+    await run(hook("PostToolUse", { turn_id })); // a tool that ends late
+    expect(sb.relay.events().length).toBe(sent);
+  }
   await run(hook("SessionEnd", { reason: "exit" }));
   expect(sb.relay.events().at(-1)).toMatchObject({ op: "end" });
   for (const e of sb.relay.events()) expect(JSON.stringify(await sb.phone.open(e.blob))).not.toContain("secret");

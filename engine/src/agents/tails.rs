@@ -18,8 +18,10 @@
 
 use serde_json::{Map, Value};
 
+use crate::base::clock::UnixSeconds;
 use crate::base::json::parse_object;
 use crate::base::jsstr::{is_js_whitespace, js_trim};
+use crate::session::record::Failure;
 
 /// How Claude Code's interrupt marker BEGINS ("[Request interrupted by user]" or "…for tool use]").
 const INTERRUPT_MARKER: &str = "[Request interrupted by user";
@@ -105,6 +107,85 @@ pub fn codex_last_turn_event(text: &str) -> Option<&'static str> {
     })
 }
 
+/// Did the rollout's LAST turn end on an error, and which? Codex runs no `Stop` hook when a request fails;
+/// it only writes `task_complete.error` (`TurnCompleteEvent`, codex-rs 0.180.0). `turn_id` is the turn the
+/// session's record belongs to, when known: another turn's failure says nothing about it.
+///
+/// Only the closed code (`codex_error_info`) is read. `error.message` can quote the account or a path, and
+/// neither leaves this Mac nor reaches a log.
+///
+/// `now` is what a limit's reset time is checked against ([`codex_limit_reset`]).
+pub fn codex_turn_failure(tail: &str, turn_id: Option<&str>, now: UnixSeconds) -> Option<Failure> {
+    let (_, row) =
+        rows_newest_first(tail, |line| line.contains("event_msg")).find(|(_, row)| {
+            codex_event(row).is_some_and(|(kind, _)| CODEX_TURN_EVENTS.contains(&kind))
+        })?;
+    let ("task_complete", payload) = codex_event(&row)? else {
+        return None;
+    };
+    if let (Some(ours), Some(theirs)) = (turn_id, str_of(payload, "turn_id"))
+        && ours != theirs
+    {
+        return None;
+    }
+    let info = payload.get("error")?.as_object()?.get("codex_error_info");
+    // A plain code is a string; one with details is an object with the code as its only key.
+    let code = match info {
+        Some(Value::String(code)) => code.as_str(),
+        Some(Value::Object(tagged)) => tagged.keys().next().map_or("", String::as_str),
+        _ => "",
+    };
+    match code {
+        // Codex itself does not count these as the turn failing (`affects_turn_status`).
+        "active_turn_not_steerable" | "thread_rollback_failed" => None,
+        "unauthorized" => Some(Failure::SignIn),
+        "usage_limit_exceeded" | "rate_limit_exceeded" => Some(Failure::Limit {
+            reset_at: codex_limit_reset(tail, now),
+        }),
+        code if code.ends_with("_spend_limit_exceeded") => Some(Failure::Limit {
+            reset_at: codex_limit_reset(tail, now),
+        }),
+        _ => Some(Failure::Other),
+    }
+}
+
+/// The payload type and payload of an `event_msg` row.
+fn codex_event(row: &Map<String, Value>) -> Option<(&str, &Map<String, Value>)> {
+    if str_of(row, "type") != Some("event_msg") {
+        return None;
+    }
+    let payload = row.get("payload")?.as_object()?;
+    Some((str_of(payload, "type")?, payload))
+}
+
+/// No limit resets later than this from now (the longest window is a month): a time further ahead is wrong.
+const RESET_MAX_AHEAD_S: i64 = 60 * 24 * 60 * 60;
+
+/// When the limit that is used up resets: `resets_at` of a full window in the tail's newest rate-limit
+/// snapshot, the later one when both are full. `None` when no window is full (the limit is another one). A time
+/// that is over, or more than [`RESET_MAX_AHEAD_S`] ahead, is no reset time.
+fn codex_limit_reset(tail: &str, now: UnixSeconds) -> Option<UnixSeconds> {
+    rows_newest_first(tail, |line| line.contains("rate_limits"))
+        .find_map(|(_, row)| {
+            let (_, payload) = codex_event(&row).filter(|(kind, _)| *kind == "token_count")?;
+            payload.get("rate_limits")?.as_object().cloned()
+        })
+        .and_then(|limits| {
+            ["primary", "secondary"]
+                .into_iter()
+                .filter_map(|name| limits.get(name)?.as_object())
+                .filter(|window| {
+                    window
+                        .get("used_percent")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|used| used >= 100.0)
+                })
+                .filter_map(|window| UnixSeconds::from_js(window.get("resets_at")?.as_f64()?))
+                .filter(|at| (1..=RESET_MAX_AHEAD_S).contains(&at.0.saturating_sub(now.0)))
+                .max()
+        })
+}
+
 /// `tailShowsInterrupt(tail, agent)` = `adapterFor(agent).detectInterrupt(tail)`. Only Claude (also an
 /// absent/empty agent, read as Claude by the caller) and Codex have a transcript format; every other
 /// agent, a future one included, answers "no interrupt seen" — running CLAUDE's marker detection over a
@@ -159,6 +240,13 @@ enum CodexDecisive {
     Resolved,
 }
 
+/// Is this `item_completed` payload the user's own message? Codex writes that message either so or as
+/// `user_message`; the other items (tool calls, answers) say nothing about a pending question.
+fn is_user_item(payload: &Map<String, Value>) -> bool {
+    let item = payload.get("item").and_then(Value::as_object);
+    item.and_then(|i| str_of(i, "type")) == Some(super::codex::rollout::USER_ITEM)
+}
+
 fn codex_decisive(tail: &str) -> Option<CodexDecisive> {
     rows_newest_first(tail, |line| {
         line.contains("event_msg") || line.contains("response_item")
@@ -170,7 +258,10 @@ fn codex_decisive(tail: &str) -> Option<CodexDecisive> {
             Some("event_msg") if CODEX_APPROVAL_REQUEST_EVENTS.contains(&kind) => {
                 Some(CodexDecisive::ApprovalRequest)
             }
-            Some("event_msg") if CODEX_APPROVAL_RESOLUTION_EVENTS.contains(&kind) => {
+            Some("event_msg")
+                if CODEX_APPROVAL_RESOLUTION_EVENTS.contains(&kind)
+                    || (kind == "item_completed" && is_user_item(payload)) =>
+            {
                 Some(CodexDecisive::Resolved)
             }
             Some("response_item")
@@ -290,6 +381,86 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_codex_turn_names_its_code_and_the_reset_of_a_full_window() {
+        const NOW: UnixSeconds = UnixSeconds(1000);
+        let complete = |error: &str| {
+            format!(
+                r#"{{"type":"event_msg","payload":{{"type":"task_complete","turn_id":"t1","error":{error}}}}}"#
+            )
+        };
+        let coded = |code: &str| {
+            complete(&format!(
+                r#"{{"message":"a@b.c reached the limit","codex_error_info":{code}}}"#
+            ))
+        };
+        let snapshot = |primary: &str, secondary: &str| {
+            format!(
+                r#"{{"type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"primary":{primary},"secondary":{secondary}}}}}}}"#
+            )
+        };
+        let limit = |reset_at: Option<i64>| {
+            Some(Failure::Limit {
+                reset_at: reset_at.map(UnixSeconds),
+            })
+        };
+        for (error, failure) in [
+            (r#""usage_limit_exceeded""#, limit(None)),
+            (r#""rate_limit_exceeded""#, limit(None)),
+            (r#""workspace_spend_limit_exceeded""#, limit(None)),
+            (r#""unauthorized""#, Some(Failure::SignIn)),
+            (r#""server_overloaded""#, Some(Failure::Other)),
+            (
+                r#"{"http_connection_failed":{"http_status_code":502}}"#,
+                Some(Failure::Other),
+            ),
+            ("null", Some(Failure::Other)),
+            (r#""thread_rollback_failed""#, None),
+            (
+                r#"{"active_turn_not_steerable":{"turn_kind":"review"}}"#,
+                None,
+            ),
+        ] {
+            assert_eq!(
+                codex_turn_failure(&coded(error), Some("t1"), NOW),
+                failure,
+                "{error}"
+            );
+        }
+        let used_up = coded(r#""usage_limit_exceeded""#);
+        let full = r#"{"used_percent":100.0,"resets_at":2000}"#;
+        let over = r#"{"used_percent":104,"resets_at":3000}"#;
+        let free = r#"{"used_percent":40,"resets_at":9000}"#;
+        let at = |at: i64| format!(r#"{{"used_percent":100,"resets_at":{at}}}"#);
+        let last = NOW.0 + RESET_MAX_AHEAD_S;
+        for (limits, reset) in [
+            (snapshot(full, free), Some(2000)),
+            (snapshot(full, over), Some(3000)),
+            (snapshot(free, "null"), None),
+            (snapshot(r#"{"used_percent":100}"#, "null"), None),
+            (snapshot(&at(NOW.0), "null"), None),
+            (snapshot(&at(last), "null"), Some(last)),
+            (snapshot(&at(last + 1), full), Some(2000)),
+            // The newest snapshot decides.
+            (
+                [snapshot(full, free), snapshot(free, free)].join("\n"),
+                None,
+            ),
+        ] {
+            let tail = [limits, used_up.clone()].join("\n");
+            assert_eq!(codex_turn_failure(&tail, None, NOW), limit(reset), "{tail}");
+        }
+        // Another turn's failure, a turn that ended well, one that was aborted, and one already begun.
+        assert_eq!(codex_turn_failure(&used_up, Some("t2"), NOW), None);
+        assert_eq!(codex_turn_failure(&complete("null"), Some("t1"), NOW), None);
+        for next in ["task_started", "turn_aborted"] {
+            let later = format!(r#"{{"type":"event_msg","payload":{{"type":"{next}"}}}}"#);
+            let tail = [used_up.clone(), later].join("\n");
+            assert_eq!(codex_turn_failure(&tail, Some("t1"), NOW), None, "{next}");
+        }
+        assert_eq!(codex_turn_failure("not json", None, NOW), None);
+    }
+
+    #[test]
     fn the_interrupt_marker_is_a_parsed_user_text() {
         let user =
             |content: &str| format!(r#"{{"type":"user","message":{{"content":{content}}}}}"#);
@@ -360,6 +531,21 @@ mod tests {
             Some(PendingUserInput { detail: None }),
             "the kind survives unreadable arguments"
         );
+        // The user's own message answers it, in either form; another finished item does not.
+        let item = |ty: &str| {
+            format!(
+                r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{{"type":"{ty}"}}}}}}"#
+            )
+        };
+        for (row, pending) in [
+            (ev("user_message"), false),
+            (item("UserMessage"), false),
+            (item("AgentMessage"), true),
+            (ev("item_completed"), true),
+        ] {
+            let tail = format!("{ask}\n{row}");
+            assert_eq!(codex_tail_pending_approval(&tail), pending, "{row}");
+        }
         assert_eq!(ApprovalTail::of("cursor"), None);
     }
 }

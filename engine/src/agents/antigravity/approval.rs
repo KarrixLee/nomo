@@ -5,20 +5,26 @@
 //!
 //! THE WIRE (verified against agy 1.4.8, 2026-10-27): `{"decision":"auto_approve"}` runs the tool where the
 //! default policy would prompt; `{"decision":"deny","reason":"…"}` blocks it; `{"decision":"allow"}` is no
-//! opinion (Antigravity's own policy). FAIL-CLOSED: `{}`, a non-zero exit, garbage or the hook timeout all
-//! BLOCK the tool, so every path without a phone answer answers [`FALLBACK_LINE`], and the shell wrapper
-//! re-validates whatever is printed against exactly these bytes.
+//! opinion (Antigravity's own policy). What a bad answer means changed: up to agy 1.5.24 `{}`, a non-zero
+//! exit, garbage or the hook timeout BLOCKED the tool; since 1.5.25 (an empty answer: 1.5.30) the call goes on
+//! to agy's own policy. So every path without a phone answer answers [`FALLBACK_LINE`], which means the same
+//! on all of them, and the shell wrapper re-validates whatever is printed against exactly these bytes.
 //!
 //! WHAT GOES TO THE PHONE: the installer's matcher limits the hook to [`CARD_TOOLS`] (shell + file writes),
 //! and a call the user's own settings.json `permissions` decide passes untouched: anything a `deny` rule may
 //! match (Deny > Ask > Allow: the phone never overrides a local deny), or a plain-prefix `allow` no `ask`
 //! rule touches. Workspace writes are NOT exempt (agy 1.4.8 prompted for one in the spike).
 //!
+//! AUTO MODE: when agy's settings.json saves `"agentMode": "auto"`, agy decides itself and asks on the
+//! computer about what it finds risky, so no card is made ([`auto_mode_saved`]). A phone Stop still denies,
+//! and a write into Nomo's own folders still goes to the phone. The hook is not told the mode: one chosen
+//! with Shift+Tab or `--mode` is invisible, and so is Auto as agy's default when none is saved.
+//!
 //! "ALWAYS ALLOW" IS NOT OFFERED: `permissionOverrides` persistence is undocumented. A phone that sends
 //! `allow_always` anyway gets a plain `auto_approve`.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -28,7 +34,7 @@ use super::hook::{AgyInput, STOP_REASON};
 use crate::agents::Agent;
 use crate::base::clock::UnixMillis;
 use crate::base::config::load_config;
-use crate::base::json::{js_number_text, parse_object, to_js_json};
+use crate::base::json::{JsonObject, js_number_text, parse_object, to_js_json};
 use crate::base::jsstr::{is_js_whitespace, js_to_number, js_trim};
 use crate::base::paths::{EnvLookup, node};
 use crate::hold::run::{HoldCall, HoldEnv, Stdin, Stop, run_hold, trace_exit_event};
@@ -95,6 +101,40 @@ pub struct Rules {
 /// A settings.json is a few KB; anything far larger is not read.
 const SETTINGS_READ_LIMIT: usize = 4 * 1024 * 1024;
 
+/// The settings.json of one Antigravity data dir; `None` when absent, unreadable or not an object. Read-only.
+fn settings(dir: &str) -> Option<JsonObject> {
+    let path = format!("{dir}/settings.json");
+    let text =
+        crate::base::fsx::read_limited_following(Path::new(&path), SETTINGS_READ_LIMIT).ok()?;
+    parse_object(&text)
+}
+
+/// The `toolPermission` values under which Auto decides by itself. agy documents one more, `strict`, which it
+/// ranks above Auto; a value it adds later may do so too.
+const LENIENT_PERMISSIONS: [&str; 3] = ["request-review", "always-proceed", "proceed-in-sandbox"];
+
+/// Does agy's own settings.json say it runs this conversation in Auto mode? Only a plain `"agentMode":
+/// "auto"`, for a conversation of the CLI (the desktop app keeps its mode elsewhere), with no
+/// `toolPermission` or one of [`LENIENT_PERMISSIONS`]. Anything else, a file that cannot be read and a
+/// setting of an unknown shape included, is "no": the card is shown.
+pub fn auto_mode_saved(transcript_path: Option<&str>, env: &impl EnvLookup) -> bool {
+    let [_, cli] = crate::activity::sqlite::antigravity_data_dirs(env);
+    if crate::activity::sqlite::antigravity_data_dir_for(transcript_path, env).as_ref()
+        != Some(&cli)
+    {
+        return false;
+    }
+    let Some(settings) = settings(&cli) else {
+        return false;
+    };
+    let lenient = match settings.get("toolPermission") {
+        None => true,
+        Some(Value::String(policy)) => LENIENT_PERMISSIONS.contains(&policy.as_str()),
+        Some(_) => false,
+    };
+    lenient && settings.get("agentMode").and_then(Value::as_str) == Some("auto")
+}
+
 /// The rules from the settings.json beside this conversation's data dir (the CLI keeps them in
 /// `~/.gemini/antigravity-cli/settings.json`; the desktop app in its UI), or, when the transcript does not
 /// say which, the union of both dirs, which is safe: every rule only ever makes us answer "no opinion".
@@ -106,14 +146,7 @@ pub fn load_rules(transcript_path: Option<&str>, env: &impl EnvLookup) -> Rules 
         None => crate::activity::sqlite::antigravity_data_dirs(env).to_vec(),
     };
     for dir in dirs {
-        let Ok(text) = crate::base::fsx::read_limited_following(
-            Path::new(&format!("{dir}/settings.json")),
-            SETTINGS_READ_LIMIT,
-        ) else {
-            continue;
-        };
-        // A non-object root has no `permissions` (`null.permissions` threw): no rules from this dir.
-        let Some(root) = parse_object(&text) else {
+        let Some(root) = settings(&dir) else {
             continue;
         };
         let Some(permissions) = root.get("permissions").filter(|p| !p.is_null()) else {
@@ -395,6 +428,9 @@ pub struct ApprovalRequest<'a> {
     /// The card name the phone sees.
     pub tool_name: CardTool,
     pub tool_input: CardInput<'a>,
+    /// A write into one of the protected dirs: always the phone's to decide.
+    #[serde(skip)]
+    pub protected: bool,
 }
 
 fn serialize_session<S: serde::Serializer>(id: &SessionId, s: S) -> Result<S::Ok, S::Error> {
@@ -449,6 +485,55 @@ impl ToolCall {
     }
 }
 
+/// How many links to missing targets one path is followed through (a loop has no end).
+const MAX_DANGLING_LINKS: usize = 16;
+
+/// The file a write to `path` would really land in: the nearest part that exists, resolved through links, and
+/// the missing rest as named. A link whose target is missing is followed too, because the write creates it.
+fn real_target(path: &Path) -> PathBuf {
+    let mut path = path.to_path_buf();
+    for _ in 0..MAX_DANGLING_LINKS {
+        let Some((found, real)) = path.ancestors().find_map(|part| {
+            std::fs::canonicalize(part)
+                .or_else(|_| {
+                    let link = std::fs::read_link(part)?;
+                    Ok::<_, std::io::Error>(part.parent().unwrap_or(part).join(link))
+                })
+                .ok()
+                .map(|real| (part, real))
+        }) else {
+            break;
+        };
+        let rest = path.strip_prefix(found).unwrap_or(Path::new(""));
+        let next = real.join(rest);
+        if next == path {
+            break;
+        }
+        path = next;
+    }
+    path
+}
+
+/// Is `path` this folder or in it? The file systems of macOS and Windows ignore case.
+fn is_in(path: &Path, dir: &Path) -> bool {
+    if cfg!(any(target_os = "macos", windows)) {
+        let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        fold(path).starts_with(fold(dir))
+    } else {
+        path.starts_with(dir)
+    }
+}
+
+/// Would a write to `target` land in one of the `protected` dirs, by its name or through a link?
+fn writes_into(target: &str, protected: &[&str]) -> bool {
+    let named = PathBuf::from(node::resolve(".", target));
+    let real = real_target(&named);
+    protected.iter().any(|dir| {
+        let dir = PathBuf::from(node::resolve("/", dir));
+        is_in(&named, &dir) || is_in(&real, &real_target(&dir))
+    })
+}
+
 /// The phone request for one `PreToolUse` payload, or `None` = not ours to hold (answer the fallback at
 /// once): an unknown tool, no conversation id, no command/path, or a call the user's own rules decide.
 /// `protected` are the dirs whose writes always go to the phone, even under an allow rule (the plugin
@@ -497,15 +582,7 @@ pub fn approval_request<'a>(
     if hit(&rules.deny, false) {
         return None;
     }
-    let is_protected = action == "write_file"
-        && protected.iter().any(|d| {
-            let r = node::resolve("/", d);
-            let resolved = node::resolve(".", &target);
-            *target == *r
-                || resolved
-                    .strip_prefix(r.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
-        });
+    let is_protected = action == "write_file" && writes_into(&target, protected);
     if !is_protected && !hit(&rules.ask, false) && hit(&rules.allow, true) {
         return None;
     }
@@ -516,6 +593,7 @@ pub fn approval_request<'a>(
         agy_tool,
         tool_name,
         tool_input,
+        protected: is_protected,
     })
 }
 
@@ -854,6 +932,9 @@ pub fn run_approval(
     {
         return Cow::Borrowed(AUTO_APPROVE_LINE);
     }
+    if !request.protected && auto_mode_saved(request.transcript_path, &lookup) {
+        return Cow::Borrowed(FALLBACK_LINE);
+    }
     let Ok(stdin) = to_js_json(&request.stdin()) else {
         return Cow::Borrowed(FALLBACK_LINE);
     };
@@ -1085,6 +1166,89 @@ mod tests {
                 deny: vec![]
             }
         );
+    }
+
+    /// Another case (where the file system ignores it) and any link reach the same folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_into_a_protected_dir_is_seen_through_links_and_case() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::base::fsx::testdir::TestDir::new("agyprotected");
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir_all(at("Nomo/state")).unwrap();
+        symlink(at("Nomo"), at("alias")).unwrap();
+        symlink(at("Nomo/state/new.json"), at("dangling")).unwrap();
+        symlink("loop", at("loop")).unwrap();
+        let state = at("Nomo/state");
+        let hit = |target: &str| writes_into(&at(target), &[state.as_str()]);
+        for target in [
+            "Nomo/state",
+            "Nomo/state/config.json",
+            "Nomo/state/not/there/yet",
+            "alias/state/config.json",
+            "dangling",
+        ] {
+            assert!(hit(target), "{target}");
+        }
+        for target in ["Nomo/state2/x", "Nomo/x", "loop/x", "elsewhere/state/x"] {
+            assert!(!hit(target), "{target}");
+        }
+        // The protected dir itself can be named through the link.
+        assert!(writes_into(
+            &at("Nomo/state/x"),
+            &[at("alias/state").as_str()]
+        ));
+        assert_eq!(hit("nomo/STATE/x"), cfg!(target_os = "macos"));
+    }
+
+    #[cfg(unix)] // Windows: the transcript folders are Unix paths, not built yet
+    #[test]
+    fn only_a_plainly_saved_auto_mode_counts() {
+        let dir = crate::base::fsx::testdir::TestDir::new("agymode");
+        let home = dir.path().to_string_lossy().into_owned();
+        let transcript = |app: &str| format!("{home}/.gemini/{app}/brain/x/t.jsonl");
+        let env = |k: &str| (k == "HOME").then(|| home.clone());
+        let cli = transcript("antigravity-cli");
+        assert!(!auto_mode_saved(Some(&cli), &env), "no settings file");
+        for app in ["antigravity", "antigravity-cli"] {
+            std::fs::create_dir_all(dir.path().join(".gemini").join(app)).unwrap();
+        }
+        let save = |app: &str, body: &str| {
+            let path = dir.path().join(".gemini").join(app).join("settings.json");
+            std::fs::write(path, body).unwrap();
+        };
+        for (body, auto) in [
+            (r#"{"agentMode":"auto"}"#, true),
+            (
+                r#"{"agentMode":"auto","toolPermission":"request-review"}"#,
+                true,
+            ),
+            (
+                r#"{"agentMode":"auto","toolPermission":"always-proceed"}"#,
+                true,
+            ),
+            (r#"{"agentMode":"auto","toolPermission":"strict"}"#, false),
+            (r#"{"agentMode":"auto","toolPermission":"Strict"}"#, false),
+            (r#"{"agentMode":"auto","toolPermission":"later"}"#, false),
+            (r#"{"agentMode":"auto","toolPermission":null}"#, false),
+            (r#"{"agentMode":"auto","toolPermission":1}"#, false),
+            (r#"{"agentMode":""}"#, false),
+            (r#"{"agentMode":"accept-edits"}"#, false),
+            (r#"{"agentMode":"Auto"}"#, false),
+            (r#"{"agentMode":["auto"]}"#, false),
+            ("{}", false),
+            (r#"{"agentMode":"auto""#, false),
+            (r#"["auto"]"#, false),
+        ] {
+            save("antigravity-cli", body);
+            assert_eq!(auto_mode_saved(Some(&cli), &env), auto, "{body}");
+        }
+        save("antigravity-cli", r#"{"agentMode":"auto"}"#);
+        save("antigravity", r#"{"agentMode":"auto"}"#);
+        let desktop = transcript("antigravity");
+        for other in [None, Some("/nowhere/t.jsonl"), Some(desktop.as_str())] {
+            assert!(!auto_mode_saved(other, &env), "{other:?}");
+        }
     }
 
     #[test]

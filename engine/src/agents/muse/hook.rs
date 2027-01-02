@@ -11,7 +11,8 @@
 //!                                      while Muse still waits); opens a turn nobody typed (see below)
 //!   Notification                       ask.rs: the phone answers; needs-attention when it cannot
 //!   PermissionRequest                  approval.rs: nothing, or the fallback hold
-//!   Stop / StopFailure / Interrupt     done (`outcome`: absent / failed / interrupted)
+//!   Stop / StopFailure / Interrupt     done (`outcome`: absent / failed / interrupted; a limit or a refused
+//!                                      sign-in adds its `stopCode`)
 //!   SessionEnd                         end (row retired)
 //! ```
 //!
@@ -47,7 +48,7 @@ use crate::helper::ownership::ensure_helper;
 use crate::hook::plan::OpPlan;
 use crate::hook::{HookEnv, stamp_liveness};
 use crate::session::marker::muse_ask_lock_path;
-use crate::session::record::{Record, record_path};
+use crate::session::record::{Failure, Outcome, Record, record_path, turn_keys};
 use crate::session::{ConversationId, SessionId};
 use crate::wire::blob::Status;
 use crate::wire::envelope::{Op, Prio};
@@ -77,6 +78,9 @@ pub struct MuseInput<'a> {
     pub tool_name: LenientStr<'a>,
     #[serde(borrow, default)]
     pub tool_input: Option<&'a RawValue>,
+    /// Why a `StopFailure` ended the turn: a closed code, compared and never shown.
+    #[serde(borrow, default)]
+    pub error: LenientStr<'a>,
 }
 
 /// The prompt and the tool's input are user content: `Debug` says only whether they are there.
@@ -232,6 +236,10 @@ pub fn plan<'a>(
                 return carried(op_plan(Op::Done, Prio::Normal, Status::Done));
             }
             if done {
+                // Muse gives a turn that failed or was interrupted up for good: this is a tool ending late.
+                if record.outcome().is_some() {
+                    return None;
+                }
                 // The same turn went on after all (the helper's idle guess); anything else is a straggler.
                 return (!input.subagent() && named.is_some() && named == turn)
                     .then(|| carried(working))
@@ -475,7 +483,8 @@ pub fn emit(
             .unwrap_or(UNKNOWN_OWNER_PID)
     });
     let name = input.hook_event_name.non_empty().unwrap_or("");
-    let extra = extra_keys(&sessions, session, event, attach, now);
+    let outcome = outcome(event, input);
+    let extra = extra_keys(&sessions, session, outcome, attach, now);
     let after_done = event == MuseEvent::Attention
         && record.is_some_and(|r| is_done(r) || r.flag(AFTER_DONE_KEY));
     let frame = producer::Frame {
@@ -495,6 +504,7 @@ pub fn emit(
         pid,
         origin_event: name,
         send_event: Some(name),
+        outcome,
         extra: Some(&extra),
     };
     let notes = [(ATTACH_KEY, attach), (AFTER_DONE_KEY, after_done)];
@@ -641,24 +651,25 @@ pub fn needs_you(env: &HookEnv, input: &MuseInput<'_>, session: &SessionId, atta
     }
 }
 
-/// The append-last blob keys: what the phone may do, what became of its messages, how the turn ended.
+/// How the turn ended, when it did not just finish.
+fn outcome(event: MuseEvent, input: &MuseInput<'_>) -> Option<Outcome> {
+    match event {
+        MuseEvent::Failed => Some(Outcome::Failed(Failure::of_code(input.error.get()))),
+        MuseEvent::Interrupted => Some(Outcome::Interrupted),
+        _ => None,
+    }
+}
+
+/// The append-last blob keys: how the turn ended, what the phone may do, what became of its messages.
 fn extra_keys(
     sessions: &std::path::Path,
     session: &SessionId,
-    event: MuseEvent,
+    outcome: Option<Outcome>,
     attach: bool,
     now: UnixMillis,
 ) -> JsonObject {
-    let mut extra = JsonObject::new();
+    let mut extra = turn_keys(outcome, None);
     extra.insert("controls".to_owned(), controls(attach));
-    let outcome = match event {
-        MuseEvent::Failed => Some("failed"),
-        MuseEvent::Interrupted => Some("interrupted"),
-        _ => None,
-    };
-    if let Some(outcome) = outcome {
-        extra.insert("outcome".to_owned(), outcome.into());
-    }
     if let Some(conv) = ConversationId::parse(session.as_str()) {
         let replies = inbox::replies_object(&inbox::read_receipts(sessions, &conv, now));
         if !replies.is_empty() {

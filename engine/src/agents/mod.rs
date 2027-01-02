@@ -156,7 +156,7 @@ pub fn clip_detail(text: &str) -> String {
 pub enum AnswerExtras {
     /// Typed "Other" text and per-question notes.
     All,
-    /// Typed "Other" only (Codex, NOM-63: the app-server answer has no notes field).
+    /// Typed "Other" only (Codex, NOM-63: the app-server answer has no notes field; OpenCode likewise).
     OtherOnly,
     /// Neither.
     None,
@@ -188,8 +188,8 @@ impl Agent {
     pub const fn answer_extras(self) -> AnswerExtras {
         match self {
             Agent::Claude | Agent::Devin | Agent::Muse => AnswerExtras::All,
-            Agent::Codex => AnswerExtras::OtherOnly,
-            Agent::OpenCode | Agent::Cursor | Agent::Antigravity => AnswerExtras::None,
+            Agent::Codex | Agent::OpenCode => AnswerExtras::OtherOnly,
+            Agent::Cursor | Agent::Antigravity => AnswerExtras::None,
         }
     }
 }

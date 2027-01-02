@@ -28,13 +28,18 @@ spec("BS-HK-05", "inside Cursor (env CURSOR_VERSION, even empty, or a cursor_ver
   expectInert(sb);
 });
 
-spec("BS-HK-06", "inside Devin (DEVIN_PROJECT_DIR and no transcript_path key) the Claude entry does nothing", { env: { DEVIN_PROJECT_DIR: "/x", NOMO_OUTBOX: "0" } }, async (sb) => {
+spec("BS-HK-06", "inside Devin (DEVIN_PROJECT_DIR and no transcript_path key) or Grok (GROK_SESSION_ID and a sessionId key) the Claude entry does nothing", { env: { DEVIN_PROJECT_DIR: "/x", NOMO_OUTBOX: "0" } }, async (sb) => {
   const devin = await sb.run("cc-status", { stdin: base });
   expect(devin.exitCode).toBe(0);
   expectInert(sb);
 
-  // A real claude launched from a Devin exec inherits the env var but always sends transcript_path.
-  await sb.run("cc-status", { stdin: { ...base, transcript_path: "" } });
+  const inGrok = { GROK_SESSION_ID: "g1" };
+  const grok = await sb.run("cc-status", { stdin: { ...base, sessionId: "s1", hookEventName: "user_prompt_submit", transcript_path: "" }, env: inGrok });
+  expect(grok.exitCode).toBe(0);
+  expectInert(sb);
+
+  // A real claude launched from a Devin exec or a Grok tool inherits the env var but sends Claude's payload.
+  await sb.run("cc-status", { stdin: { ...base, transcript_path: "" }, env: inGrok });
   expect(sb.file("sessions/s1.json").exists).toBe(true);
   expect(sb.relay.find("POST /v1/cc/event")).toHaveLength(1);
 });

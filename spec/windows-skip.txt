@@ -553,6 +553,7 @@ BS-AG-196  Antigravity is deferred on Windows
 BS-AG-197  Antigravity is deferred on Windows
 BS-AG-198  Antigravity is deferred on Windows
 BS-AG-205  Antigravity is deferred on Windows
+BS-AG-833  Antigravity is deferred on Windows
 BS-AG-208  Antigravity is deferred on Windows
 BS-AG-209  Antigravity is deferred on Windows
 BS-AG-210  Antigravity is deferred on Windows

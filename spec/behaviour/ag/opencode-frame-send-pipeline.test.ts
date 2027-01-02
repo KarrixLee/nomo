@@ -116,7 +116,7 @@ spec("BS-AG-315", "2.x honest states ride append-last blob keys in a fixed order
       v2ev("session.compaction.started", { sessionID: S }),
       v2ev("session.created", { sessionID: "ses_315c", parentID: S, title: "child" }, D),
       v2ev("session.execution.started", { sessionID: "ses_315c" }),
-      v2ev("session.execution.failed", { sessionID: S, error: { message: "bad\nkey" } }),
+      v2ev("session.execution.failed", { sessionID: S, error: { type: "provider.quota", message: "bad\nkey" } }),
       v2ev("session.execution.started", { sessionID: S }),
       v2ev("session.execution.interrupted", { sessionID: S }),
       { sleep: 100 },
@@ -127,11 +127,11 @@ spec("BS-AG-315", "2.x honest states ride append-last blob keys in a fixed order
   const [, retry, compact, failed, , interrupted] = frames;
   expect(retry).toMatchObject({ detail: "retrying", retryAt: 1795478151, retryReason: "rateLimited" });
   expect(compact).toMatchObject({ phase: "compacting" });
-  expect(failed).toMatchObject({ outcome: "failed", outcomeReason: "bad key", bgAgents: 1 });
+  expect(failed).toMatchObject({ outcome: "failed", outcomeReason: "bad key", stopCode: "limit", bgAgents: 1 });
   expect(interrupted).toMatchObject({ outcome: "interrupted" });
   expect(interrupted).not.toHaveProperty("outcomeReason");
 
-  const ORDER = ["controls", "phase", "retryAt", "retryReason", "outcome", "outcomeReason", "bgAgents", "replies"];
+  const ORDER = ["controls", "phase", "retryAt", "retryReason", "outcome", "outcomeReason", "stopCode", "resetAt", "bgAgents", "replies"];
   for (const f of frames.slice(0, 6)) {
     const keys = Object.keys(f);
     const extras = keys.filter((k) => ORDER.includes(k));

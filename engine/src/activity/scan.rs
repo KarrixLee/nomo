@@ -14,12 +14,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use indexmap::IndexMap;
 use serde::Deserialize;
 
-use super::codex::CodexFileState;
-use super::js::{JsObj, JsPrim, js_eq};
+use super::codex::{CodexFileState, UsageRecord};
+use super::js::{JsObj, JsPrim, js_eq, num};
 use super::state::{State, push_json_str};
-use super::{Agent, Event, Roots};
+use super::{Agent, Event, Roots, Tokens};
 use crate::base::fsx;
-use crate::base::json::{LenientStr, from_object_text, js_number_text};
+use crate::base::json::{LenientNumber, LenientStr, from_object_text, js_number_text};
 use crate::base::jsstr::js_exact_integer;
 
 /// Read size of one chunk of a transcript (TypeScript read 2 MiB at a time; the size changes nothing
@@ -145,6 +145,48 @@ struct FileCx<'a> {
     fork: LenientStr<'a>,
     #[serde(borrow, default)]
     skip: JsPrim<'a>,
+    #[serde(borrow, default)]
+    rec: JsObj<FileRecord<'a>>,
+    #[serde(default)]
+    total: LenientNumber,
+}
+
+#[derive(Deserialize, Default)]
+struct FileRecord<'a> {
+    #[serde(borrow, default)]
+    id: LenientStr<'a>,
+    #[serde(borrow, default)]
+    m: LenientStr<'a>,
+    #[serde(default)]
+    ts: LenientNumber,
+    #[serde(default)]
+    i: LenientNumber,
+    #[serde(default)]
+    o: LenientNumber,
+    #[serde(default)]
+    cw: LenientNumber,
+    #[serde(default)]
+    cr: LenientNumber,
+    #[serde(default)]
+    r: LenientNumber,
+}
+
+impl FileRecord<'_> {
+    /// `None` without an id or a time.
+    fn into_record(self) -> Option<UsageRecord> {
+        Some(UsageRecord {
+            id: self.id.non_empty()?.to_owned(),
+            ts: self.ts.0?,
+            m: self.m.get().map(str::to_owned),
+            tokens: Tokens {
+                i: num(self.i),
+                o: num(self.o),
+                cw: num(self.cw),
+                cr: num(self.cr),
+                r: num(self.r),
+            },
+        })
+    }
 }
 
 /// `JSON.parse(text) ?? {}`; anything unreadable is the empty cursor (D50: so is a non-object one, and
@@ -172,6 +214,8 @@ pub fn parse_cursor(text: &str) -> Cursor {
                 parent: own(&cx.parent),
                 fork: own(&cx.fork),
                 skip: cx.skip.truthy(),
+                rec: cx.rec.obj.and_then(FileRecord::into_record),
+                total: cx.total.0,
             })
         });
         cursor.insert(
@@ -336,6 +380,7 @@ pub fn scan_all(
     stop: &AtomicBool,
     checkpoint: &mut dyn FnMut(&State, &Cursor),
 ) {
+    state.scan_started(now);
     let mut scan = Scan::new(state, stop, checkpoint);
     let since = |scan: &Scan<'_>, agent: Agent| {
         if scan.state.has_agent(agent) {
@@ -486,6 +531,9 @@ fn scan_file_capped(
         let fed = checked.and_then(|_| {
             let entry = entry_for(cursor, path, fresh.as_mut());
             entry.offset = 0.0;
+            if let Some(cx) = entry.cx.as_mut() {
+                cx.rewind();
+            }
             let mut fed = |text: &str| on_line(text, &mut *entry);
             for_each_line(
                 Capped::new(zstd_reader(&mut file, zstd), zst_cap),
@@ -1163,6 +1211,254 @@ mod tests {
         );
         assert!(state.has_agent(Agent::Claude));
         assert_eq!(cursor.len(), 1, "{cursor:?}");
+    }
+
+    /// On a fresh scan every row's quarter hours add up to its day, but for the thread whose transcript is
+    /// gone: only its start and one lifetime total are known.
+    #[test]
+    fn a_fresh_scan_has_every_quarter_except_of_guessed_times() {
+        let dir = TestDir::new("scan-quarters");
+        let home = dir.path().join("home").to_string_lossy().into_owned();
+        let write = |folder: &str, name: &str, lines: &[String]| {
+            let folder = format!("{home}/{folder}");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(format!("{folder}/{name}"), lines.join("\n") + "\n").unwrap();
+        };
+        let reply = |at: &str, id: &str, out: u32| {
+            format!(
+                r#"{{"type":"assistant","sessionId":"s","requestId":"r","timestamp":"2026-01-01T{at}.000Z","message":{{"id":"{id}","model":"m","usage":{{"input_tokens":3,"output_tokens":{out},"cache_read_input_tokens":7}}}}}}"#
+            )
+        };
+        write(
+            ".claude/projects/p",
+            "s.jsonl",
+            &[
+                reply("00:14:59", "a", 5),
+                reply("00:15:01", "a", 9),
+                reply("09:00:00", "b", 1),
+            ],
+        );
+        let used = |at: &str, total: u32| {
+            format!(
+                r#"{{"timestamp":"2026-01-01T{at}.000Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":{total}}},"last_token_usage":{{"input_tokens":100,"cached_input_tokens":40,"output_tokens":30,"reasoning_output_tokens":10}}}}}}}}"#
+            )
+        };
+        write(
+            ".codex/sessions/2026/01/01",
+            "rollout-2026-01-01T00-00-00-11111111-1111-4111-8111-111111111111.jsonl",
+            &[used("01:00:00", 130), used("02:00:00", 260)],
+        );
+        let env = |name: &str| (name == "HOME" || name == "USERPROFILE").then(|| home.clone());
+        let roots = Roots::from_env(&env);
+        let scan = || {
+            let zone = super::super::state::Zone::named("UTC").unwrap();
+            let mut state = super::super::state::State::empty(zone);
+            scan_all(
+                &mut state,
+                &mut Cursor::new(),
+                &roots,
+                0.0,
+                &AtomicBool::new(false),
+                &mut |_, _| {},
+            );
+            state
+        };
+        let state = scan();
+        assert!(state.has_agent(Agent::Claude) && state.has_agent(Agent::Codex));
+        for row in state.rows() {
+            assert!(row.quarters_add_up(), "{row:?}");
+            assert_eq!(row.hot.as_ref().unwrap().q.len(), 2, "{row:?}");
+        }
+
+        let db = rusqlite::Connection::open(format!("{home}/.codex/state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "create table threads (id text, rollout_path text, created_at integer, tokens_used integer, model text, source text);
+             insert into threads values ('gone', '/nowhere/rollout.jsonl', 1767268800, 500, 'm', 'cli');",
+        )
+        .unwrap();
+        drop(db);
+        let state = scan();
+        for row in state.rows() {
+            assert_eq!(row.quarters_add_up(), row.a == "claude", "{row:?}");
+        }
+    }
+
+    /// Chats the Codex app imported from another agent leave no trace in the day table, whether their
+    /// rollout is there or only their database rows are; a turn added to one in Codex counts.
+    #[test]
+    fn imported_codex_chats_are_not_activity() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = TestDir::new("scan-imports");
+        let home = dir.path().join("home").to_string_lossy().into_owned();
+        let folder = format!("{home}/.codex/sessions/2026/01/01");
+        std::fs::create_dir_all(&folder).unwrap();
+        let rollout = format!("{folder}/rollout-2026-01-01T00-00-00-{ID}.jsonl");
+        let row = |payload: &str| {
+            format!(
+                "{{\"timestamp\":\"2026-01-01T01:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{payload}}}\n"
+            )
+        };
+        let mut text = row(r#"{"type":"task_started","turn_id":"external-import-turn-1"}"#);
+        text += &row(
+            r#"{"type":"token_count","info":{"total_token_usage":{"total_tokens":900},"last_token_usage":{"input_tokens":0,"output_tokens":0}}}"#,
+        );
+        std::fs::write(&rollout, &text).unwrap();
+        let db = |name: &str, sql: &str| {
+            rusqlite::Connection::open(format!("{home}/.codex/{name}"))
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
+        };
+        // An imported thread whose rollout is gone.
+        db(
+            "state_5.sqlite",
+            "create table threads (id text, rollout_path text, created_at integer, tokens_used integer, model text, source text);
+             insert into threads values ('gone', '/nowhere/rollout.jsonl', 1767268800, 0, null, 'vscode');",
+        );
+        db(
+            "thread_history_1.sqlite",
+            "create table thread_turns (thread_id text, turn_id text, started_at integer);
+             insert into thread_turns values ('gone', 'external-import-turn-1', 1767268800);",
+        );
+        let env = |name: &str| (name == "HOME" || name == "USERPROFILE").then(|| home.clone());
+        let roots = Roots::from_env(&env);
+        let scan = || {
+            let zone = super::super::state::Zone::named("UTC").unwrap();
+            let mut state = super::super::state::State::empty(zone);
+            scan_all(
+                &mut state,
+                &mut Cursor::new(),
+                &roots,
+                0.0,
+                &AtomicBool::new(false),
+                &mut |_, _| {},
+            );
+            state
+        };
+        assert!(!scan().has_agent(Agent::Codex), "imports only");
+
+        text += &row(r#"{"type":"task_started","turn_id":"own-turn"}"#);
+        std::fs::write(&rollout, &text).unwrap();
+        let state = scan();
+        let days: Vec<_> = state.rows().map(|r| (r.s, r.t)).collect();
+        assert_eq!(days, [(1, 1)], "one session with one turn of its own");
+    }
+
+    /// A compaction's request is only in its usage record. It counts once; what an engine without records
+    /// counted stays as it is when the file is read again from the top, and new requests count from there.
+    #[test]
+    fn codex_usage_records_add_the_compactions_and_never_count_twice() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = TestDir::new("scan-records");
+        let home = dir.path().to_string_lossy().into_owned();
+        std::fs::create_dir_all(format!("{home}/sessions")).unwrap();
+        let rollout = format!("{home}/sessions/rollout-1-{ID}.jsonl");
+        let roots = Roots {
+            codex: home,
+            ..Roots::default()
+        };
+        let line = |ty: &str, payload: &str| {
+            format!(
+                "{{\"timestamp\":\"2026-01-01T01:00:00.000Z\",\"type\":\"{ty}\",\"payload\":{payload}}}\n"
+            )
+        };
+        let record = |response: &str, input: u32| {
+            let payload = format!(
+                r#"{{"thread_id":"{ID}","response_id":"{response}","usage":{{"input_tokens":{input},"output_tokens":0}}}}"#
+            );
+            line("token_usage_record", &payload)
+        };
+        let count = |total: u32, input: u32| {
+            let payload = format!(
+                r#"{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":{total}}},"last_token_usage":{{"input_tokens":{input},"output_tokens":0}}}}}}"#
+            );
+            line("event_msg", &payload)
+        };
+        let scan = |state: &mut super::super::state::State, cursor: &mut Cursor| {
+            let stop = AtomicBool::new(false);
+            scan_all(state, cursor, &roots, 0.0, &stop, &mut |_, _| {});
+        };
+        let empty = || {
+            let zone = super::super::state::Zone::named("UTC").unwrap();
+            super::super::state::State::empty(zone)
+        };
+        let input = |state: &super::super::state::State| {
+            assert!(state.rows().all(super::super::state::Row::quarters_add_up));
+            let sums = state.rows().flat_map(|r| &r.u).map(|(_, m)| m.i);
+            js_number_text(sums.sum())
+        };
+
+        let rows = count(100, 100) + &count(120, 20);
+        let mut text = count(100, 100) + &record("a", 20) + &count(120, 20);
+        text += &(record("compaction", 5000) + &count(120, 0));
+        // As an engine without records left it: the two rows, read to the end of the file.
+        std::fs::write(&rollout, &rows).unwrap();
+        let (mut old, mut old_cursor) = (empty(), Cursor::new());
+        scan(&mut old, &mut old_cursor);
+        assert_eq!(input(&old), "120");
+        std::fs::write(&rollout, &text).unwrap();
+        old_cursor[0].offset = js_num(u64::try_from(text.len()).unwrap());
+
+        let (mut new, mut cursor) = (empty(), Cursor::new());
+        scan(&mut new, &mut cursor);
+        assert_eq!(input(&new), "5120");
+        scan(&mut new, &mut Cursor::new());
+        assert_eq!(input(&new), "5120", "read again from the top");
+
+        scan(&mut old, &mut Cursor::new());
+        assert_eq!(input(&old), "120", "what was counted stays");
+        text += &(record("b", 7) + &count(127, 7) + &record("compaction-2", 1000) + &count(127, 0));
+        std::fs::write(&rollout, &text).unwrap();
+        scan(&mut old, &mut old_cursor);
+        assert_eq!(input(&old), "1127", "from now on both kinds count");
+        scan(&mut old, &mut Cursor::new());
+        assert_eq!(input(&old), "1127");
+
+        // Codex moved the file and went on in it before the next scan: new requests and compactions count, the
+        // compaction an engine without records passed over still does not.
+        text += &(record("compaction-3", 300) + &count(127, 0) + &record("c", 3) + &count(130, 3));
+        text += &(record("compaction-4", 40) + &count(130, 0));
+        std::fs::write(&rollout, &text).unwrap();
+        scan(&mut old, &mut Cursor::new());
+        assert_eq!(input(&old), "1470");
+        scan(&mut old, &mut Cursor::new());
+        assert_eq!(input(&old), "1470");
+    }
+
+    /// The passed-over compaction can be the first thing in the file, before any row.
+    #[test]
+    fn a_compaction_an_older_engine_passed_over_stays_out_wherever_it_is() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = TestDir::new("scan-records-first");
+        let home = dir.path().to_string_lossy().into_owned();
+        std::fs::create_dir_all(format!("{home}/sessions")).unwrap();
+        let rollout = format!("{home}/sessions/rollout-1-{ID}.jsonl");
+        let at = "2026-01-01T01:00:00.000Z";
+        let record = format!(
+            r#"{{"timestamp":"{at}","type":"token_usage_record","payload":{{"thread_id":"{ID}","response_id":"r","usage":{{"input_tokens":5000,"output_tokens":0}}}}}}"#
+        );
+        let count = |total: u32, input: u32| {
+            format!(
+                r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":{total}}},"last_token_usage":{{"input_tokens":{input},"output_tokens":0}}}}}}}}"#
+            )
+        };
+        let roots = Roots {
+            codex: home,
+            ..Roots::default()
+        };
+        let zone = super::super::state::Zone::named("UTC").unwrap();
+        let mut state = super::super::state::State::empty(zone);
+        for text in [
+            format!("{}\n", count(100, 100)),
+            format!("{record}\n{}\n{}\n", count(0, 0), count(100, 100)),
+        ] {
+            std::fs::write(&rollout, text).unwrap();
+            let stop = AtomicBool::new(false);
+            let mut cursor = Cursor::new();
+            scan_all(&mut state, &mut cursor, &roots, 0.0, &stop, &mut |_, _| {});
+        }
+        let sums = state.rows().flat_map(|r| &r.u).map(|(_, m)| m.i);
+        assert_eq!(js_number_text(sums.sum()), "100");
     }
 
     /// A zstd frame holding `text` (256..65791 bytes) as one raw block: single segment, a 2-byte content

@@ -16,6 +16,7 @@ use crate::base::fsx;
 use crate::base::json::{LenientStr, from_object_text};
 use crate::base::jsstr::{is_js_line_terminator, is_js_whitespace};
 use crate::base::paths::node::basename;
+use crate::session::record::Approvals;
 
 /// The rollout head that must carry `session_meta` (the hook input must not point at another task's file).
 const CODEX_ROLLOUT_HEAD_BYTES: usize = 1024 * 1024;
@@ -170,6 +171,35 @@ pub fn load_turn_policy(
         &fsx::read_suffix(&rollout, CODEX_POLICY_TAIL_BYTES).ok()?,
         turn_id,
     )
+}
+
+/// How much of the rollout's end the display hint below searches. `turn_context` is written when the turn
+/// starts, so at its first tool call it is close to the end; every hook reads this, so it stays small.
+const REVIEWER_TAIL_BYTES: usize = 256 * 1024;
+
+/// Who reviews this turn's approvals, for the phone's "Codex reviews by itself" line. `None` = not known
+/// (yet): no context for this turn in reach, or a file that is not this session's.
+///
+/// A DISPLAY HINT, never a decision: whether a prompt is held is [`load_turn_policy`]'s, which also proves
+/// where the file lives. `head` is the rollout's start as the hook already read it.
+pub fn turn_reviewer(
+    transcript_path: &str,
+    turn_id: &str,
+    session_id: &str,
+    head: &str,
+) -> Option<Approvals> {
+    if turn_id.is_empty()
+        || !is_rollout_name(basename(transcript_path))
+        || rollout_session_id(head).as_deref() != Some(session_id)
+    {
+        return None;
+    }
+    let tail = fsx::read_suffix(Path::new(transcript_path), REVIEWER_TAIL_BYTES).ok()?;
+    let policy = turn_policy_from_rollout(&tail, turn_id)?;
+    Some(match pass_through(Some(&policy)) {
+        Some(PassThrough::AutoReview) => Approvals::Auto,
+        Some(PassThrough::FullAccess | PassThrough::ContextUnknown) | None => Approvals::Other,
+    })
 }
 
 /// Why a Codex prompt passes straight back to Codex (the `exit` reason), or `None` to hold.
@@ -476,6 +506,39 @@ mod tests {
         assert!(is_rollout_name("rollout-2026-x.jsonl"));
         assert!(!is_rollout_name("rollout-a\nb.jsonl"));
         assert!(!is_rollout_name("x-rollout.jsonl"));
+    }
+
+    #[test]
+    fn the_reviewer_hint_is_only_for_codex_reviewing_by_itself() {
+        let dir = crate::base::fsx::testdir::TestDir::new("turn-reviewer");
+        let head = r#"{"type":"session_meta","payload":{"id":"c1"}}"#;
+        let contexts = [
+            ("auto", r#""on-request","approvals_reviewer":"auto_review""#),
+            ("manual", r#""on-request","approvals_reviewer":"user""#),
+            ("full", r#""never","approvals_reviewer":"auto_review""#),
+            ("unclear", r#""on-request""#),
+        ]
+        .map(|(turn, policy)| {
+            format!(
+                r#"{{"type":"turn_context","payload":{{"turn_id":"{turn}","approval_policy":{policy}}}}}"#
+            )
+        });
+        let path = dir.path().join("rollout-x.jsonl");
+        std::fs::write(&path, [head, &contexts.join("\n")].join("\n")).unwrap();
+        let path = path.to_str().unwrap();
+        let of = |turn: &str| turn_reviewer(path, turn, "c1", head);
+        assert_eq!(of("auto"), Some(Approvals::Auto));
+        for turn in ["manual", "full", "unclear"] {
+            assert_eq!(of(turn), Some(Approvals::Other), "{turn}");
+        }
+        for turn in ["not-written-yet", ""] {
+            assert_eq!(of(turn), None, "{turn}");
+        }
+        assert_eq!(turn_reviewer(path, "auto", "c2", head), None);
+        assert_eq!(
+            turn_reviewer("/none/rollout-y.jsonl", "auto", "c1", head),
+            None
+        );
     }
 
     /// `approval_policy` as the gate reads it (string, object, or anything else).

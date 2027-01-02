@@ -17,6 +17,10 @@
 //                     each `ctx.permission.reply` is logged as `reply <sessionID> <requestID> <decision>`
 //   - sessions        v2: what `ctx.session.get` returns per sessionID (the bare Info, as 2.4.1 does);
 //                     absent ids throw NotFound
+//   - form            v2: give the context `session.form` ("settled": every call rejects as already over);
+//                     logged as `form.reply <sid> <formID> <answer json>` / `form.cancel <sid> <formID>`
+//   - answers         with `answer: "answer"`, the phone's picks by question text
+//   - holdDelayMs     how long the fake phone takes to answer
 //   The bridge's lines are the fake bridge's log (its header lists them); `ctx.session.prompt` /
 //   `.interrupt` are logged as `prompt <sid> <text> <delivery> <id>` / `interrupt <sid>`, a 1.x client reply
 //   as `post <url>`.
@@ -29,6 +33,7 @@ type Step = { ev: unknown } | { waitFor: string; count: number } | { release: tr
 const scenario = JSON.parse(process.argv[2] ?? "{}") as {
   hold?: boolean; gateFirstEvent?: boolean; steps: Step[]; v2?: boolean; answer?: string; answerMessage?: string;
   sessions?: Record<string, unknown>; waiting?: Record<string, unknown>;
+  form?: "ok" | "settled"; answers?: Record<string, string>; typed?: Record<string, string>; holdDelayMs?: number;
 };
 
 const dir = mkdtempSync(join(process.env.HOME ?? tmpdir(), "fake-bridge-"));
@@ -40,7 +45,8 @@ process.env.NOMO_FAKE_BRIDGE_LOG = bridgeLog;
 process.env.NOMO_FAKE_BRIDGE = JSON.stringify({
   hold: scenario.hold === true, gateFirstSend: scenario.gateFirstEvent === true,
   ...(scenario.answer ? { answer: scenario.answer } : {}), ...(scenario.answerMessage ? { answerMessage: scenario.answerMessage } : {}),
-  ...(scenario.waiting ? { waiting: scenario.waiting } : {}),
+  ...(scenario.waiting ? { waiting: scenario.waiting } : {}), ...(scenario.answers ? { answers: scenario.answers } : {}), ...(scenario.typed ? { typed: scenario.typed } : {}),
+  ...(scenario.holdDelayMs ? { holdDelayMs: scenario.holdDelayMs } : {}),
 });
 
 const { default: plugin } = await import("../opencode/plugin");
@@ -64,6 +70,10 @@ async function* stream(signal: AbortSignal): AsyncGenerator<unknown> {
   }
 }
 const host = (line: string): void => { pull(); log.push(line); };
+const formCall = (line: string): void => {
+  host(line);
+  if (scenario.form === "settled") throw Object.assign(new Error("already answered: secret words"), { name: "Form.AlreadySettledError" });
+};
 const v2Cleanup = scenario.v2 ? await plugin.setup({
   location: { directory: "/tmp/oc-driver" },
   event: { subscribe: ({ signal }) => stream(signal) },
@@ -75,6 +85,10 @@ const v2Cleanup = scenario.v2 ? await plugin.setup({
     },
     prompt: async (input) => { host(`prompt ${input.sessionID} ${input.text} ${input.delivery} ${input.id}`); return {}; },
     interrupt: async (input) => { host(`interrupt ${input.sessionID}`); return { interrupted: true }; },
+    ...(scenario.form ? { form: {
+      reply: async (i) => formCall(`form.reply ${i.sessionID} ${i.formID} ${JSON.stringify(i.answer)}`),
+      cancel: async (i) => formCall(`form.cancel ${i.sessionID} ${i.formID}${Object.keys(i).length > 2 ? " EXTRA" : ""}`),
+    } } : {}),
   },
   permission: {
     reply: async (input) => {

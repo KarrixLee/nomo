@@ -19,7 +19,7 @@ use crate::hook::plan::{HookEvent, OpPlan};
 use crate::hook::{HookEnv, HookInput, SealedFrame, seal_frame};
 use crate::outbox::deliver::{SendEnv, SendMeta, send_hook_frame};
 use crate::session::SessionId;
-use crate::session::record::{Origin, Record, SessionOrigin, Track, track_session_at};
+use crate::session::record::{Origin, Outcome, Record, SessionOrigin, Track, track_session_at};
 use crate::wire::envelope::{Op, next_envelope_ts};
 
 /// One frame a producer has fully decided.
@@ -47,6 +47,8 @@ pub struct Frame<'a> {
     /// The frame's `event` for the hand-over: `None` = the ROW's origin event for every frame (Cursor,
     /// Antigravity); Devin names the current event.
     pub send_event: Option<&'a str>,
+    /// How a done ended, for the record (Muse Code); its blob keys are the caller's, in `extra`.
+    pub outcome: Option<Outcome>,
     /// Append-last blob keys (Antigravity's `surface` and `replies`).
     pub extra: Option<&'a JsonObject>,
 }
@@ -251,6 +253,8 @@ fn record(
             plan_full: None,
             awaiting_prompt: false,
             last_env_ts: Some(envelope_ts),
+            outcome: frame.outcome,
+            approvals: None,
         },
     );
     Some((sealed, origin))
@@ -324,6 +328,7 @@ mod tests {
                 pid: Pid(std::process::id()),
                 origin_event: event,
                 send_event: Some(event),
+                outcome: None,
                 extra: None,
             };
             emit(&self.env, &self.config, &frame, || {})
