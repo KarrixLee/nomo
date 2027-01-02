@@ -9,6 +9,7 @@
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/cursor-dark.png"><img src="assets/cursor-light.png" height="26" alt="Cursor"></picture>&nbsp;&nbsp;
 <img src="assets/antigravity.png" height="26" alt="Antigravity">&nbsp;&nbsp;
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/devin-dark.png"><img src="assets/devin-light.png" height="26" alt="Devin"></picture>&nbsp;&nbsp;
+<img src="assets/muse.png" height="26" alt="Muse Code">&nbsp;&nbsp;
 <img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT">
 </p>
 
