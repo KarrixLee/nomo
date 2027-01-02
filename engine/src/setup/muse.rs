@@ -23,12 +23,14 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::jsonfile::{self, Failure, Policy};
+use super::opencode::js_root;
 use super::out::Out;
 use crate::agents::installer_lines::{CMD_SPECIAL, muse_command, muse_entry, muse_windows_command};
 use crate::agents::muse::approval::APPROVE_TIMEOUT_S;
 use crate::agents::muse::ask::ASK_TIMEOUT_S;
 use crate::base::json::remove_key;
 use crate::base::paths::{muse_config_dir, process_env};
+use crate::base::places::is_far;
 
 /// Seconds for the status hook: one awaited 2 s POST, and at a prompt one look at Muse's session list (3 s).
 const STATUS_TIMEOUT: u32 = 10;
@@ -216,6 +218,16 @@ fn take_out(out: Out, settings: &str) -> Result<i32, Failure> {
 }
 
 fn put_in(out: Out, root: &str, settings: &str) -> Result<i32, Failure> {
+    if is_far(root) {
+        return Ok(fail(
+            out,
+            &format!(
+                "the plugin folder is on a network share ({root}) — put ~/.nomo on a local drive"
+            ),
+        ));
+    }
+    // Windows hands the root over as `\\?\C:\…`, where `/` separates nothing: no file under it would be found.
+    let root = &js_root(root, cfg!(windows));
     // The root is written inside quotes in the hook commands.
     let unsafe_root = if cfg!(windows) {
         root.contains(CMD_SPECIAL)

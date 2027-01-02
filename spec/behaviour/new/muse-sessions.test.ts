@@ -325,6 +325,8 @@ spec("BS-NEW-3111", "setup adds, repairs and removes only Nomo's lines in Muse's
   expect(Object.keys(installed.hooks).sort()).toEqual(["Interrupt", "Notification", ...(WINDOWS ? ["PermissionRequest"] : []), "PostToolUse", "PostToolUseFailure", "SessionEnd", "Stop", "StopFailure", "UserPromptSubmit"]);
   expect({ ...installed, hooks: undefined }).toEqual({ ...settings, hooks: undefined });
   expect(installed.hooks.Stop[0]).toEqual(settings.hooks.Stop[0]);
+  // A plain path: Windows' own `\\?\C:\…` form is not one cmd.exe should get.
+  expect(installed.hooks.Stop[1].hooks[0].command).not.toContain("?");
   expect((await setup()).stdout).toBe("muse-install: already set up — nothing changed\n");
   installed.hooks.Stop.push(installed.hooks.Stop[1]); // written twice
   delete installed.hooks.Notification; // and damaged

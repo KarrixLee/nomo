@@ -173,9 +173,9 @@ fn run(leg: &Leg, root: &str, project: bool) -> Result<(), i32> {
     install_commands(leg, root, &templates, &bundle, &stub, &config_dir, project)
 }
 
-/// The plugin root as the stub names it: on Windows (`windows`) in Node's plain form, `C:/Users/…` (no verbatim
-/// `\\?\` prefix, `/` separators); elsewhere as given.
-fn js_root(root: &str, windows: bool) -> String {
+/// The plugin root as the stub (and Muse Code's hook lines) names it: on Windows (`windows`) in Node's plain
+/// form, `C:/Users/…` (no verbatim `\\?\` prefix, `/` separators); elsewhere as given.
+pub(super) fn js_root(root: &str, windows: bool) -> String {
     if windows {
         node::normalize(root)
     } else {
