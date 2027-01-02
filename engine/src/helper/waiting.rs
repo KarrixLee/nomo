@@ -143,11 +143,18 @@ fn move_row(from: &Path, to: &Path, id: &SessionId, record: &Record, owed: Optio
             return; // it stays where it is, and the next cycle tries again
         }
         if !source.exists() {
-            // Its session ended right now: it must not come back.
-            fsx::remove_if_present(&record_path(to, id));
+            take_back(&record_path(to, id), &moved);
         }
     }
     fsx::remove_if_present(&source);
+}
+
+/// The session of the row just written ended right then: that row must not come back. One that a hook has written
+/// there since is the session's next turn, and stays.
+fn take_back(target: &Path, written: &Record) {
+    if record_unmoved_at(target, written) {
+        fsx::remove_if_present(target);
+    }
 }
 
 #[cfg(test)]
@@ -216,6 +223,21 @@ mod tests {
         assert_eq!(sync(), 2);
         assert_eq!(names(&sessions), ["other.json"]);
         assert_eq!(names(&waiting), ["over.json", "runs.json"]);
+    }
+
+    #[test]
+    fn only_the_row_just_written_is_taken_back() {
+        let dir = TestDir::new("waiting-back");
+        row(dir.path(), "s", "muse", "working", NOW.0);
+        let id = SessionId::parse("s").unwrap();
+        let target = record_path(dir.path(), &id);
+        let written = Record::read(dir.path(), &id).unwrap();
+        row(dir.path(), "s", "muse", "working", NOW.0 + 5);
+        take_back(&target, &written);
+        assert_eq!(names(dir.path()), ["s.json"], "a hook's own");
+        row(dir.path(), "s", "muse", "working", NOW.0);
+        take_back(&target, &written);
+        assert_eq!(names(dir.path()), [""; 0]);
     }
 
     /// 30 minutes without an event: the turn is over and counts no more. 75 minutes: the row is gone. One whose
