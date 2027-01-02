@@ -883,7 +883,9 @@ real installs never set it, and anything that can set your agent's environment c
   exactly that; a rule that also lets its commands run outside Muse's sandbox says so on the card, in a field of
   its own. Just before choosing it Nomo asks Muse once more, and saves nothing if the rule is no longer the one the
   card named. It is never there for a program that runs whatever it is given (a shell, an interpreter, `env`, `sudo`,
-  `find`, `npx`, `npm exec` and the like) or for Nomo itself.
+  `find`, `watch`, `npx`, `npm exec` and the like) or for Nomo itself. Outside the sandbox it is there only for
+  `touch`, `mkdir`, `ls`, `pwd`, `stat`, `wc`, `du` and `df`, by that bare name: `make`, `npm test` or a script would
+  run what Muse can edit in your project. Every other command outside the sandbox has Allow for this once.
 - **The card shows the thing itself, alone.** The command, the change, the target, or for a tool Nomo does not
   know all its arguments: nothing else stands in that place, and the headline is the command's first line or
   the target, never Muse's own description. What Muse says about the request (a protected

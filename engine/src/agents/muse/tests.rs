@@ -498,11 +498,13 @@ fn kind(tool: &str, args: &Value, subject: Value) -> Value {
 /// A rule that leaves Muse's sandbox says so in a field of its own; inside it that key is absent.
 #[test]
 fn a_rule_outside_the_sandbox_says_so() {
-    let mut v = shell("git push && make x");
+    let mut v = shell("touch a");
+    v["subject"]["stages"] = json!([{ "requirementId": { "approvalId": "ap1", "sourceIndex": 0 },
+        "argv": ["touch", "a"], "suggestedPrefix": { "argvPrefix": ["touch"] } }]);
     v["availableChoices"][1]["rulePreview"] =
-        "Always allow outside the sandbox in this workspace: git push ...".into();
+        "Always allow outside the sandbox in this workspace: touch ...".into();
     let card = sealed(&card_of(v));
-    assert_eq!(card["permissionProjectGrant"], "cmd:git push");
+    assert_eq!(card["permissionProjectGrant"], "cmd:touch");
     assert_eq!(card["permissionProjectFolder"], at("/w"));
     assert_eq!(card["permissionProjectOutsideSandbox"], true);
 }
@@ -1219,18 +1221,24 @@ fn a_later_parts_card_says_what_it_covers() {
     assert_eq!(parts(&three(7)), vec![7]);
 }
 
+/// The rule on the card of a command of these words, when Muse says `preview`: what it allows, and whether outside the sandbox.
+fn rule(argv: Value, preview: Option<&str>, folder: Value) -> Option<(String, bool)> {
+    let mut v = shell("x");
+    v["subject"]["stages"][0]["argv"] = argv.clone();
+    v["subject"]["stages"][0]["suggestedPrefix"]["argvPrefix"] = argv;
+    v["availableChoices"][1]["rulePreview"] = preview.into();
+    v["subject"]["workspaceRoot"] = folder;
+    card_of(v).project.map(|r| (r.grant, r.outside_sandbox))
+}
+
+/// The same in `/w`.
+fn grant(argv: Value, preview: Option<&str>) -> Option<(String, bool)> {
+    rule(argv, preview, at("/w").into())
+}
+
 /// Always allow is on the phone only with a rule that can be shown for what it is.
 #[test]
 fn a_rule_is_offered_only_when_it_says_what_it_allows() {
-    let rule = |argv: Value, preview: Option<&str>, folder: Value| {
-        let mut v = shell("x");
-        v["subject"]["stages"][0]["argv"] = argv.clone();
-        v["subject"]["stages"][0]["suggestedPrefix"]["argvPrefix"] = argv;
-        v["availableChoices"][1]["rulePreview"] = preview.into();
-        v["subject"]["workspaceRoot"] = folder;
-        card_of(v).project.map(|r| (r.grant, r.outside_sandbox))
-    };
-    let grant = |argv: Value, preview: Option<&str>| rule(argv, preview, at("/w").into());
     let git = || json!(["git", "push"]);
     for preview in [
         "Always allow in this workspace: git push ...",
@@ -1238,9 +1246,11 @@ fn a_rule_is_offered_only_when_it_says_what_it_allows() {
     ] {
         let inside = Some(("cmd:git push".to_owned(), false));
         assert_eq!(grant(git(), Some(preview)), inside);
-        let preview = preview.replace("allow in", "allow outside the sandbox in");
-        let outside = Some(("cmd:git push".to_owned(), true));
-        assert_eq!(grant(git(), Some(&preview)), outside);
+        let preview = preview
+            .replace("allow in", "allow outside the sandbox in")
+            .replace("git push", "touch a");
+        let outside = Some(("cmd:touch a".to_owned(), true));
+        assert_eq!(grant(json!(["touch", "a"]), Some(&preview)), outside);
     }
     // Without Muse's own words, or the folder the rule counts in, nobody knows what would be saved.
     assert_eq!(grant(git(), None), None);
@@ -1248,30 +1258,36 @@ fn a_rule_is_offered_only_when_it_says_what_it_allows() {
         let said = Some("Always allow in this workspace: git push");
         assert_eq!(rule(git(), said, folder.clone()), None, "{folder}");
     }
-    for preview in [
-        "Always allow in this workspace: git ...",
-        "Always allow outside the sandbox in this workspace: git ...",
-        "Always allow outside the sandbox: git push ...",
-        "Always allow without the sandbox in this workspace: git push ...",
-        "always allow outside the sandbox in this workspace: git push ...",
-        "Always allow outside the sandbox in this workspace: Always allow in this workspace: git push ...",
-        "git push",
-        "",
-    ] {
+    for preview in ["Always allow in this workspace: git ...", "git push", ""] {
         assert_eq!(grant(git(), Some(preview)), None, "{preview}");
     }
-    // Muse's own words are right for each of these; the words themselves decide.
+    for preview in [
+        "Always allow outside the sandbox in this workspace: touch b ...",
+        "Always allow outside the sandbox: touch a ...",
+        "Always allow without the sandbox in this workspace: touch a ...",
+        "always allow outside the sandbox in this workspace: touch a ...",
+        "Always allow outside the sandbox in this workspace: Always allow in this workspace: touch a ...",
+    ] {
+        let touch = json!(["touch", "a"]);
+        assert_eq!(grant(touch, Some(preview)), None, "{preview}");
+    }
+    let mut partly = shell("git push");
+    partly["subject"]["stages"][0]["argvComplete"] = false.into();
+    assert_eq!(card_of(partly).project, None);
+}
+
+/// Muse's own words are right for each of these; the program decides, inside the sandbox and outside it.
+#[test]
+fn a_rule_outside_the_sandbox_is_only_for_harmless_programs() {
     let offered = |words: &str| {
         let argv: Vec<&str> = words.split('|').collect();
-        let offered = ["", "outside the sandbox "].map(|place| {
+        ["", "outside the sandbox "].map(|place| {
             let said = format!(
                 "Always allow {place}in this workspace: {} ...",
                 argv.join(" ")
             );
             grant(json!(argv), Some(&said)).is_some()
-        });
-        assert_eq!(offered[0], offered[1], "{words}");
-        offered[0]
+        })
     };
     for words in [
         "bash|-c",
@@ -1302,15 +1318,67 @@ fn a_rule_is_offered_only_when_it_says_what_it_allows() {
         "npx",
         "bunx",
         "uvx",
+        "watch",
+        "Watch.exe|ls",
+        "parallel",
+        "tmux",
+        "screen",
+        "expect",
+        "xargs",
+        "nohup",
+        "time",
+        "timeout|5",
+        "nice",
+        "script",
     ] {
-        assert!(!offered(words), "{words}");
+        assert_eq!(offered(words), [false, false], "{words}");
     }
-    for words in ["npm|test", "cargo", "git|push"] {
-        assert!(offered(words), "{words}");
+    // What runs the project's own files, reads or writes any file, or has hooks: only inside the sandbox.
+    for words in [
+        "npm|test",
+        "npm.cmd|run",
+        "npm|install",
+        "make",
+        "make.exe",
+        "just",
+        "gradle",
+        "cargo",
+        "cargo|test",
+        "go|run",
+        "pytest",
+        "docker|run",
+        "kubectl|exec",
+        "poetry|run",
+        "git|push",
+        "git|status",
+        "./run.sh",
+        "scripts/touch",
+        "./touch",
+        "/bin/ls",
+        "cat",
+        "cp",
+        "mv",
+        "tee",
+        "echo",
+        "crontab",
+        "touch2",
+    ] {
+        assert_eq!(offered(words), [true, false], "{words}");
     }
-    let mut partly = shell("git push");
-    partly["subject"]["stages"][0]["argvComplete"] = false.into();
-    assert_eq!(card_of(partly).project, None);
+    for words in [
+        "touch",
+        "touch.exe",
+        "TOUCH.CMD",
+        "mkdir|-p",
+        "ls",
+        "pwd",
+        "stat",
+        "wc|-l",
+        "du",
+        "df",
+    ] {
+        assert_eq!(offered(words), [true, true], "{words}");
+    }
 }
 
 /// Labels with commas: the one way to read the answer, or no answer. Muse's own limits on the number of picks.

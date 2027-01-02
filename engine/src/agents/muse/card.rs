@@ -762,23 +762,42 @@ const RUN_ANYTHING: &[&str] = &[
     "node", "nodejs", "bun", "bunx", "npx", "tsx", "deno", "ruby", "perl", "php", "lua", "python", "pypy",
     "osascript", "tclsh", "rscript", "awk", "gawk", "mawk", "nawk", "find", "env", "sudo", "doas", "su", "xargs",
     "nohup", "nice", "time", "timeout", "setsid", "stdbuf", "caffeinate", "xcrun", "command", "exec", "eval",
-    "source", "uv", "uvx", "pipx", "ssh", "script", "nomo",
+    "source", "uv", "uvx", "pipx", "ssh", "script", "nomo", "watch", "parallel", "tmux", "screen", "zellij",
+    "expect", "unbuffer", "entr", "hyperfine", "chroot", "unshare", "nsenter", "flock", "ionice", "taskset", "chrt",
+    "strace", "ltrace", "gdb", "lldb", "arch", "sandbox-exec", "pkexec", "runas", "start", "at", "batch", "builtin",
+    "ts-node", "cscript", "wscript", "mshta",
 ];
+
+/// The only programs a rule OUTSIDE Muse's sandbox may be for. They run nothing and print no file's contents, with
+/// whatever arguments; the worst is an empty file or folder in another place. A list of what is refused could never
+/// be complete there: `make`, `npm test` or `git` run what Muse itself can write in the project.
+const HARMLESS: &[&str] = &["touch", "mkdir", "ls", "pwd", "stat", "wc", "du", "df"];
+
+/// A program's file name in lower case, without Windows' ending.
+fn program_name(program: &str) -> String {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.to_lowercase();
+    [".exe", ".cmd", ".bat", ".ps1"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .unwrap_or(&name)
+        .to_owned()
+}
+
+/// May a rule for commands that start with `words` leave Muse's sandbox? Only a program of [`HARMLESS`] by its bare
+/// name: a path may lead to a script in the project.
+fn harmless(words: &[String]) -> bool {
+    words.first().is_some_and(|program| {
+        !program.contains(['/', '\\']) && HARMLESS.contains(&program_name(program).as_str())
+    })
+}
 
 /// Is a rule for commands that start with `words` a rule for everything?
 fn runs_anything(words: &[String]) -> bool {
     let Some(program) = words.first() else {
         return true;
     };
-    let name = program
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(program)
-        .to_lowercase();
-    let name = [".exe", ".cmd", ".bat", ".ps1"]
-        .iter()
-        .find_map(|end| name.strip_suffix(end))
-        .unwrap_or(&name);
+    let name = program_name(program);
     // `python3.12`, `perl5.34`, and `.` itself.
     let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
     // A package manager fetches and runs any program, unless its next word says that it does something else.
@@ -822,6 +841,9 @@ fn rule(approval: &Approval, preview: Option<&str>) -> Option<Rule> {
         Some(said) => (said, false),
         None => (preview.strip_prefix(SAVES_OUTSIDE)?, true),
     };
+    if outside_sandbox && !harmless(words) {
+        return None;
+    }
     let said = said
         .strip_suffix(" ...")
         .or_else(|| said.strip_suffix(" …"))
