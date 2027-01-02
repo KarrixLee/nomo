@@ -34,7 +34,7 @@ use super::msp::Muse;
 use super::{AFTER_DONE_KEY, ATTACH_KEY};
 use crate::agents::antigravity::inbox;
 use crate::agents::cursor::{KEEPALIVE_MS, UNKNOWN_OWNER_PID};
-use crate::agents::owner::{Ancestor, ancestor_chain, argv0, basename};
+use crate::agents::owner::{Ancestor, ancestor_chain, argv0};
 use crate::agents::{Agent, app_gate, hook_safe_id, producer};
 use crate::base::clock::{UnixMillis, UnixSeconds};
 use crate::base::config::{Config, load_config};
@@ -257,21 +257,57 @@ pub fn plan<'a>(
 /// The session's owner out of the hook's ancestor chain (nearest first): the `muse` in the terminal. A session
 /// that can be attached to runs in a host (`muse… serve …`) started by it, and that host may outlive its
 /// closed terminal, so the host's own parent is taken when it is a `muse` too.
+///
+/// On Windows Muse's launcher is `muse.cmd`, which runs PowerShell, which runs `muse-bin-<version>.exe`
+/// (Muse's installer, January 2027). That last one is the session, and the other two only wait for it.
 pub fn owner_pid(chain: &[Ancestor]) -> Option<Pid> {
-    let is_muse = |a: &Ancestor| {
-        a.command.as_deref().is_some_and(|c| {
-            let name = basename(argv0(c));
-            name == "muse" || name.starts_with("muse-bin")
+    let (at, args) = chain
+        .iter()
+        .enumerate()
+        .find_map(|(at, a)| Some((at, muse_args(a.command.as_deref()?)?)))?;
+    let host = args.split_whitespace().next() == Some("serve");
+    let terminal = chain
+        .get(at + 1)
+        .filter(|a| host && a.command.as_deref().and_then(muse_args).is_some());
+    terminal.or(chain.get(at)).map(|a| a.pid)
+}
+
+/// The arguments of a `muse` command line; `None` for another program.
+fn muse_args(command: &str) -> Option<&str> {
+    let (program, args) = program_and_args(command.trim_start());
+    let name = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    (name == "muse" || name.starts_with("muse-bin")).then_some(args)
+}
+
+/// A command line's program and the rest. On Windows its path may have spaces in it, with or without quotes
+/// around it (`C:\Users\John Doe\…\muse.exe serve`): then it ends at its `.exe`.
+fn program_and_args(command: &str) -> (&str, &str) {
+    for quote in ['"', '\''] {
+        if let Some(parts) = command
+            .strip_prefix(quote)
+            .and_then(|c| c.split_once(quote))
+        {
+            return parts;
+        }
+    }
+    let first = argv0(command);
+    let windows = first.get(1..3) == Some(":\\") || first.starts_with("\\\\");
+    let whole = command
+        .to_ascii_lowercase()
+        .match_indices(".exe")
+        .map(|(at, exe)| at + exe.len())
+        .find(|end| {
+            command
+                .get(*end..)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
         })
-    };
-    let at = chain.iter().position(is_muse)?;
-    let nearest = chain.get(at)?;
-    let host = nearest
-        .command
-        .as_deref()
-        .is_some_and(|c| c.split_whitespace().nth(1) == Some("serve"));
-    let terminal = chain.get(at + 1).filter(|a| host && is_muse(a));
-    Some(terminal.unwrap_or(nearest).pid)
+        .and_then(|end| command.split_at_checked(end))
+        // `C:\vim C:\muse.exe` is two paths.
+        .filter(|(program, _)| {
+            windows && !program.contains(" \\\\") && program.matches(':').count() < 2
+        });
+    whole.unwrap_or_else(|| command.split_at(first.len()))
 }
 
 /// What the phone may offer on this session. A reply and an Interrupt need a session that can be attached to.
@@ -360,11 +396,21 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str) {
     if event == MuseEvent::End {
         fsx::remove_if_present(&muse_ask_lock_path(&sessions, &session));
     }
-    let Some(ready) = row(env, &session) else {
+    let ready = row(env, &session);
+    if event == MuseEvent::End {
+        // Whatever the app knows: an ended session must not come back out of it (`helper/waiting.rs`).
+        fsx::remove_if_present(&record_path(&env.paths.sessions_waiting_dir(), &session));
+    }
+    let Some(ready) = ready else {
         return;
     };
     if event == MuseEvent::End && !ready.shown {
-        fsx::remove_if_present(&record_path(&env.paths.sessions_waiting_dir(), &session));
+        // Not moved yet since the app last knew Muse. Nothing may be sent about it now.
+        if Record::read(&sessions, &session)
+            .is_some_and(|r| r.agent_literal() == Some(Agent::Muse.as_str()))
+        {
+            fsx::remove_if_present(&record_path(&sessions, &session));
+        }
         return;
     }
     // Another tool is over, and Muse waits all the same: the process that has the request on the phone says
