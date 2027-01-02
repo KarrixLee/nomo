@@ -255,6 +255,10 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
     // The one-shot greet beat for a pairing this helper has not yet fed. Claimed only on DELIVERY.
     let mut greet_delivered = false;
     let mut greets_owed = HashSet::new();
+    // `approvals on|off` since the last beat: one working session's beat tells the relay, in its header. What a
+    // helper finds at its start goes out with its greet.
+    let paused = crate::base::fsx::flag_exists(&cx.env.paths.no_hold());
+    let mut flip_untold = *cx.state.paused_told.get_or_insert(paused) != paused;
     let lan_config = post::lan_keyed(cx).then_some(cx.config);
     // Re-armed below by any kept Cursor session: the question tick runs only while one is live.
     cx.state.cursor_questions.live = false;
@@ -302,7 +306,7 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                 id,
                 record,
                 now,
-                greet_due,
+                greet_due || flip_untold,
                 lan_config.is_some(),
             )
             .await;
@@ -317,7 +321,11 @@ pub async fn sweep_paired(cx: &mut Cycle<'_>) -> SweepResult {
                     remaining += 1;
                     delivered |= d;
                     greet_delivered |= greeted;
-                    if greet_owed {
+                    if d && flip_untold {
+                        flip_untold = false;
+                        cx.state.paused_told = Some(paused);
+                    }
+                    if greet_owed && greet_due {
                         greets_owed.insert(id.clone());
                     }
                 }

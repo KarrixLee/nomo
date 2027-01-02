@@ -113,11 +113,7 @@ const fn ui(agent: Agent) -> Ui {
         Agent::Muse => Ui {
             name: "Muse Code",
             pair: "nomo pair",
-            approvals_on: if cfg!(windows) {
-                "npx nomo-ai approvals on"
-            } else {
-                "nomo approvals on"
-            },
+            approvals_on: crate::hold::approvals::typed_command!("approvals on"),
             status: "nomo status muse",
         },
     }

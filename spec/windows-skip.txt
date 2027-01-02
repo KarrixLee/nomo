@@ -630,5 +630,6 @@ BS-NEW-3120  muse attach is not on Windows
 BS-NEW-3121  muse attach is not on Windows
 BS-NEW-3122  muse attach is not on Windows
 BS-NEW-3124  muse attach is not on Windows
+BS-NEW-3126  muse attach is not on Windows
 BS-NEW-3125  muse attach is not on Windows
 BS-NEW-3109  the shell between Muse and the hold is /bin/sh here

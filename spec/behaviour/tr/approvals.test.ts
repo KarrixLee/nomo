@@ -2,10 +2,12 @@
 import { expect } from "bun:test";
 import { spec } from "../../harness";
 
-const OFF = "Remote approvals are OFF for this computer — permission prompts will appear in the terminal as usual (your phone is not asked).";
-const ON = "Remote approvals are ON for this computer — when a session is on your phone's Live Activity, its permission prompts are sent to the phone to Allow or Deny.";
-const STATUS_OFF = "Remote approvals: OFF (paused locally) — permission prompts appear in the terminal. Run `on` to resume.";
-const STATUS_ON = "Remote approvals: ON — permission prompts for phone-attached sessions are sent to your phone. Run `off` to pause them here.";
+const NOMO = process.platform === "win32" ? "npx nomo-ai" : "nomo"; // as a person types it
+
+const OFF = "Remote approvals are OFF for this computer — permission prompts will appear in the terminal as usual (your phone is not asked). The Nomo app shows the change within seconds while a session is working, otherwise with the next activity.";
+const ON = "Remote approvals are ON for this computer — when a session is on your phone's Live Activity, its permission prompts are sent to the phone to Allow or Deny. The Nomo app shows the change within seconds while a session is working, otherwise with the next activity.";
+const STATUS_OFF = `Remote approvals: OFF (paused locally) — permission prompts appear in the terminal. Run \`${NOMO} approvals on\` to resume.`;
+const STATUS_ON = `Remote approvals: ON — permission prompts for phone-attached sessions are sent to your phone. Run \`${NOMO} approvals off\` to pause them here.`;
 
 spec("BS-TR-64", "cc-permission off|status|on|status prints the exact lines, toggles no-hold, and the next hook reports approvals off", async (sb) => {
   const hook = () => sb.run("cc-status", { stdin: { session_id: "s1", hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: "/tmp/p", transcript_path: "" } });

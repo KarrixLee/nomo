@@ -579,6 +579,67 @@ spec("BS-NEW-3124", "Muse still waits: a tool that ends beside it leaves the row
   expect(last().lastEvent).toBe("working");
 });
 
+spec("BS-NEW-3126", "a card is on the phone: nothing that happens beside it takes it away, and the row goes on once it is answered", { ...S0, entries: ["muse-ask", "muse-status"] }, async (sb) => {
+  const m = muse(sb, { approvals: [shell("ap1", "ls"), shell("ap2", "pwd")] });
+  const long = { ts: Date.now() - 60_000, turnId: T1 }; // past the keep-alive pause
+  const status = (payload: object) => sb.run("muse-status", { stdin: payload });
+  const sent = () => sb.relay.events().length;
+  const beside = async (...more: object[]) => {
+    const before = sent();
+    for (const e of [hook("PostToolUse", { turn_id: T1, tool_name: "bash" }), hook("PostToolUseFailure", { turn_id: T1, tool_name: "bash" }), hook("PostToolUse", { turn_id: T2, tool_name: "bash", agent_id: "tester" }), hook("UserPromptSubmit", { turn_id: T1, prompt: "also this" }), ...more]) await status(e);
+    expect(sent()).toBe(before);
+  };
+  row(sb, long);
+  const ask = sb.start("muse-ask", { stdin: asks });
+  const first = await sb.relay.waitFor("POST /v1/cc/decision");
+  await beside();
+  sb.relay.answer(first.json.requestId, await sb.phone.answer({ requestId: first.json.requestId, decision: "allow" }));
+  await sb.waitFor(() => sb.relay.find("POST /v1/cc/decision").length === 2, { what: "the second card" });
+  await sb.waitFor(() => sb.file("sessions/s1.hold").exists, { what: "its marker" });
+  await beside(hook("Stop", { turn_id: T1 })); // a subagent's request outlives the turn
+  expect(sb.relay.find("POST /v1/cc/decision/resolve")).toEqual([]);
+  m.set({ over: ["ap1", "ap2"], news: [resolved("ap2")] }); // answered on the computer
+  await ask.done;
+  expect(sb.relay.find("POST /v1/cc/decision/resolve")).toHaveLength(1);
+  expect(await lastBlob(sb)).toMatchObject({ status: "done" });
+  expect(sb.file("sessions/s1.json").json()).toMatchObject({ lastEvent: "done", turnId: T1 });
+
+  // Answered with nothing else going on: the next tool is told as ever.
+  m.set({ approvals: [shell("ap3", "ls")] });
+  row(sb, long);
+  const again = sb.start("muse-ask", { stdin: asks });
+  await sb.phone.answerNextDecision({ decision: "allow" }, { count: 3 });
+  await again.done;
+  const before = sent();
+  row(sb, long);
+  await status(hook("PostToolUse", { turn_id: T1, tool_name: "bash" }));
+  expect(sent()).toBe(before + 1);
+  expect(await lastBlob(sb)).toMatchObject({ status: "working" });
+
+  // No answer in time: the terminal asks, and says so.
+  m.set({ approvals: [shell("ap4", "ls")] });
+  row(sb, long);
+  const late = sb.start("muse-ask", { stdin: asks, env: { NOMO_APPROVE_HOLD_DEADLINE_MS: "2500" } });
+  await sb.waitFor(() => sb.relay.find("POST /v1/cc/decision").length === 4, { what: "the last card" });
+  await beside();
+  await late.done;
+  expect(await lastBlob(sb)).toMatchObject({ status: "needsAttention" });
+});
+
+spec("BS-NEW-3127", "the held hook (Windows): a subagent's tool and the turn's end leave its card alone", { ...HELD, entries: ["muse-approve", "muse-status"] }, async (sb) => {
+  openGate(sb);
+  row(sb, { museAttach: false, turnId: T1, ts: Date.now() - 60_000 });
+  const held = sb.start("muse-approve", { stdin: hook("PermissionRequest", { turn_id: T2, agent_id: "tester", tool_name: "bash", tool_input: { command: "ls" } }) });
+  const post = await sb.relay.waitFor("POST /v1/cc/decision");
+  await sb.relay.waitFor("GET /v1/cc/decision/:id");
+  const sent = sb.relay.events().length;
+  for (const e of [hook("PostToolUse", { turn_id: T1, tool_name: "bash" }), hook("PostToolUse", { turn_id: T2, agent_id: "tester", tool_name: "bash" }), hook("Stop", { turn_id: T1 })]) await sb.run("muse-status", { stdin: e });
+  expect(sb.relay.events().length).toBe(sent);
+  sb.relay.answer(post.json.requestId, await sb.phone.answer({ requestId: post.json.requestId, decision: "allow" }));
+  expect((await held.done).stdout).toContain('"allow"');
+  expect(await lastBlob(sb)).toMatchObject({ status: "done" });
+});
+
 spec("BS-NEW-3125", "a helper that dies with a message waiting: the phone's next try is said, the one under way is not said twice, an Interrupt stops what was sent before it", { ...S0, entries: ["cc-watchdog"] }, async (sb) => {
   const m = muse(sb, { hang: ["turn/start"] });
   row(sb);

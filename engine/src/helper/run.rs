@@ -163,6 +163,8 @@ pub struct HelperState {
     /// `greetedPairingId`: the one-shot greet beat, claimed per pairing, owed per held-off session
     /// ([`sweep::GreetLedger`]). BOUND: its owed set is a subset of the latest sweep's listing.
     pub greet: sweep::GreetLedger,
+    /// Whether approvals were paused here when a beat last told the relay (every POST's header says it).
+    pub paused_told: Option<bool>,
     /// `waitingBeatAt`: the last delivered waiting-session beat (one clock for all waiting sessions).
     pub waiting_beat_at: Option<UnixMillis>,
     /// `codexBridgeDown`, published each cycle from the bridge supervisor (step 5).
@@ -200,6 +202,7 @@ impl HelperState {
             idle_reap_in_flight: HashSet::new(),
             resend: Rc::new(Cell::new(ResendBackoff::default())),
             greet: sweep::GreetLedger::default(),
+            paused_told: None,
             waiting_beat_at: None,
             codex_bridge_down: false,
             agy_runs: RunStateCache::default(),

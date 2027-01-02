@@ -26,7 +26,8 @@
 //!
 //! A REQUEST AFTER STOP (a subagent that is still running) raises the yellow hand on a finished row;
 //! [`AFTER_DONE_KEY`] remembers that, and the row is finished again once the request is over. Every frame of a
-//! turn writes the record anew, without that note: a turn that began meanwhile is left alone.
+//! turn writes the record anew, without that note: a turn that began meanwhile is left alone. A turn that ends
+//! while a request waits gets the same note ([`beside_a_request`]).
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -45,6 +46,7 @@ use crate::base::paths::EnvLookup;
 use crate::base::procs::Pid;
 use crate::base::program::find_muse;
 use crate::helper::ownership::ensure_helper;
+use crate::hook::guards::session_hold_is_live;
 use crate::hook::plan::OpPlan;
 use crate::hook::{HookEnv, stamp_liveness};
 use crate::session::marker::muse_ask_lock_path;
@@ -421,15 +423,7 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str) {
         }
         return;
     }
-    // Another tool is over, and Muse waits all the same: the process that has the request on the phone says
-    // when it does not (`after_request`).
-    if event == MuseEvent::Tool
-        && ready
-            .record
-            .as_ref()
-            .is_some_and(|r| r.last_event() == Some("needsAttention"))
-        && super::ask::is_asking(env, &session)
-    {
+    if beside_a_request(env, &ready, &input, &session, event) {
         return;
     }
     // Asked once per prompt, while Muse is not waiting for a tool: this turn's requests then know who answers.
@@ -439,6 +433,45 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str) {
         attach_known(ready.record.as_ref())
     };
     emit(env, &ready, &input, &session, event, attach);
+}
+
+/// Is a request of this session being handled, on the phone or as "needs you"? The process that has it says itself
+/// when nothing waits any more ([`after_request`]).
+fn has_request(env: &HookEnv, session: &SessionId) -> bool {
+    super::ask::is_asking(env, session) || card_is_up(env, session)
+}
+
+fn card_is_up(env: &HookEnv, session: &SessionId) -> bool {
+    session_hold_is_live(&env.paths.sessions_dir(), session, env.seams.clock.now())
+}
+
+/// Muse waits for a person while something else happens: another tool or a subagent's ends, a message joins the
+/// running turn, or the turn ends with a subagent's request still open. None of it may be said now: any frame
+/// that is not the card's own takes the card off the phone. A turn's end is noted, and said after the request.
+/// An Interrupt, a failure, a new turn's prompt and the session's end are never held back: they end the request.
+fn beside_a_request(
+    env: &HookEnv,
+    ready: &Ready,
+    input: &MuseInput<'_>,
+    session: &SessionId,
+    event: MuseEvent,
+) -> bool {
+    let rows_turn = ready.record.as_ref().and_then(Record::turn_id);
+    let own_turn = !input.subagent() && rows_turn.is_some_and(|t| input.turn_id.get() == Some(t));
+    match event {
+        MuseEvent::Tool => has_request(env, session),
+        MuseEvent::Prompt => own_turn && has_request(env, session),
+        MuseEvent::Stop if own_turn && has_request(env, session) => {
+            set_notes(
+                &env.paths.sessions_dir(),
+                session,
+                &[(AFTER_DONE_KEY, true)],
+            );
+            // Over in this very moment, and perhaps before the note: then it is said here.
+            has_request(env, session)
+        }
+        _ => false,
+    }
 }
 
 /// Does Muse's host offer to be attached to, for this session?
@@ -614,6 +647,10 @@ pub fn before_request(
 
 /// Nothing waits for a person any more: a finished row is finished again, a yellow one works.
 pub fn after_request(env: &HookEnv, input: &MuseInput<'_>, session: &SessionId) {
+    // Another request of the session has its card up (two hooks at once on Windows): that one's end says it.
+    if card_is_up(env, session) {
+        return;
+    }
     let Some(ready) = ready(env, session) else {
         return;
     };
@@ -628,6 +665,19 @@ pub fn after_request(env: &HookEnv, input: &MuseInput<'_>, session: &SessionId) 
         return;
     };
     say(env, &ready, input, session, event, None);
+}
+
+/// The turn ended just as the last request did, too late for [`after_request`]: say it, unless the next request is
+/// being handled already.
+pub fn say_noted_end(env: &HookEnv, input: &MuseInput<'_>, session: &SessionId) {
+    let noted = || {
+        ready(env, session)
+            .and_then(|r| r.record)
+            .is_some_and(|r| r.flag(AFTER_DONE_KEY))
+    };
+    if noted() && !has_request(env, session) {
+        after_request(env, input, session);
+    }
 }
 
 /// Somebody has to answer in the terminal. Said once, and again only when the phone's buttons change

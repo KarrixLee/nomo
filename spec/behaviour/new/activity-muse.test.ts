@@ -39,7 +39,11 @@ spec("BS-NEW-3091", "Muse Code: each request counts once, a subagent for its par
   log("s2", [{ kind: "session.fork.turn" }, prompt(), started(), prompt(), completed(5, 1, 0, 0)]);
   const first = await upload();
   expect(first.days).toEqual([]); // an app before 2.5.10 reads `days` only: it shows nothing for Muse Code
-  expect(first.more).toEqual([{
+  // Every token also has its quarter hour: they add up to the day, model by model.
+  const quarters = (r: any) => r.u.map((_: unknown, at: number) => r.q.filter((q: number[]) => q[1] === at).reduce((sum: number[], q: number[]) => sum.map((n, i) => n + q[i + 2]!), [0, 0, 0, 0, 0]));
+  const sums = (r: any) => r.u.map((u: any) => [u.i, u.o, u.cw, u.cr, u.r ?? 0]);
+  expect(quarters(first.more[0])).toEqual(sums(first.more[0]));
+  expect(first.more.map(({ q, ...row }: any) => row)).toEqual([{
     d: expect.any(String), a: "muse", s: 2, t: 2, b: expect.any(String),
     u: [{ m: "muse-test-1", i: 55, o: 23, cw: 0, cr: 60, r: 10 }, { m: "unknown", i: 60, o: 10, cw: 0, cr: 40, r: 6 }],
   }]);
@@ -48,5 +52,6 @@ spec("BS-NEW-3091", "Muse Code: each request counts once, a subagent for its par
   // A resumed session: one more `session.started` in the same log, read from where the last scan stopped.
   log("s2", [prompt(), started(), prompt(), completed(1, 1, 0, 0)]);
   const [row] = (await upload()).more;
+  expect(quarters(row)).toEqual(sums(row));
   expect([row.s, row.t, row.u[0].i, row.u[0].o]).toEqual([2, 4, 56, 24]);
 });

@@ -404,7 +404,7 @@ pub fn run_ask(
         }
         return;
     }
-    let Some(_lock) = lock(env, &session) else {
+    let Some(lock) = lock(env, &session) else {
         trace(env, &session, "already-asking", None);
         return;
     };
@@ -423,7 +423,8 @@ pub fn run_ask(
         terminal_only: HashSet::new(),
         refused: 0,
     };
-    match visit.run(&record) {
+    let end = visit.run(&record);
+    match end {
         End::Clear => hook::after_request(env, &input, &session),
         End::NeedsYou => {
             let attach =
@@ -432,6 +433,10 @@ pub fn run_ask(
         }
         End::NoAttach => hook::needs_you(env, &input, &session, false),
         End::Ended => {}
+    }
+    drop(lock);
+    if matches!(end, End::Clear | End::Ended) {
+        hook::say_noted_end(env, &input, &session);
     }
 }
 
