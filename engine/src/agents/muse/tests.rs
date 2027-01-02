@@ -13,9 +13,10 @@ use crate::agents::owner::Ancestor;
 use crate::base::clock::UnixMillis;
 use crate::base::json::JsonObject;
 use crate::base::procs::Pid;
+use crate::crypto::blob::sealed_blob_chars;
 use crate::hold::card::{CardInput, ExactCard, assemble};
 use crate::session::record::Record;
-use crate::wire::blob::Status;
+use crate::wire::blob::{BLOB_FIT_CHARS, Status};
 use crate::wire::envelope::Op;
 
 const NOW: UnixMillis = UnixMillis(1_800_000_100_000);
@@ -361,6 +362,7 @@ fn sealed(card: &Card) -> Value {
         marker_dbg: "",
     })
     .unwrap();
+    assert!(sealed_blob_chars(made.card.len()) <= BLOB_FIT_CHARS);
     let mut card: Value = serde_json::from_str(&made.card).unwrap();
     for own in [
         "status",
@@ -537,6 +539,7 @@ fn arguments_cannot_pass_for_facts_or_hide_the_command() {
     v["reviewerReason"] = "because".into();
     let card = sealed(&card_of(v));
     assert_eq!(card["permissionFacts"], json!([{ "k": "protected" }]));
+    assert_eq!(card["permissionFactsOmitted"], 1, "the reviewer's reason");
     assert_eq!(card.get("permissionArgs"), None);
     assert!(card["permissionArgsOmitted"].as_u64().unwrap() > 50_000);
     let shown = card["permissionDetail"].as_str().unwrap();
@@ -770,6 +773,29 @@ fn file_tools_show_the_change_they_make() {
 fn card_of(v: Value) -> Card {
     let a = approval(v);
     approval_card(&a, &choices(&a).unwrap(), "/w").unwrap()
+}
+
+/// Seven long facts share 1,200 characters: the ones without room are counted, and a card with room says nothing.
+#[test]
+fn facts_without_room_are_counted() {
+    let long = "z".repeat(400);
+    let mut v = shell("git push && make x");
+    v["reviewerReason"] = long.as_str().into();
+    v["subagentOrigin"] = json!({ "subagentId": long });
+    v["subject"]["origin"] = json!({ "kind": "url", "url": long });
+    v["rawArgs"] =
+        json!({ "command": "git push && make x", "description": "why", "workdir": format!("/{long}") })
+            .to_string()
+            .into();
+    let card = card_of(v);
+    let kinds: Vec<&str> = card.facts.iter().map(|f| f.k).collect();
+    assert_eq!(kinds, ["reviewer", "subagent", "origin", "folder"]);
+    assert_eq!(card.extra(4, 0)["permissionFactsOmitted"], 2);
+    assert_eq!(card.extra(3, 0)["permissionFactsOmitted"], 3);
+    assert_eq!(
+        sealed(&card_of(shell("ls"))).get("permissionFactsOmitted"),
+        None
+    );
 }
 
 /// What Muse says about a request: in the contract's order, and as plain text.

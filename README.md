@@ -814,7 +814,7 @@ real installs never set it, and anything that can set your agent's environment c
   file, its reviewer's reason, the subagent or page it comes from, another folder, its own description) and the
   call's other arguments are sealed as fields of their own, and the app writes their labels, so no argument can
   pass for a warning or for the command. When a card is full the arguments give way first, then what Muse says,
-  and the command last; what is cut from the command or the arguments is counted. A tool that merely has the
+  and the command last; whatever is cut or left out is counted. A tool that merely has the
   name of one of Nomo's cards says "(tool)". Everything read from Muse is untrusted: counts and ids are capped,
   and characters that hide, turn text around or look like other letters in a name are written out (`⟨U+202E⟩`).
 - **No card when nobody could judge it**: no tool name, arguments Nomo cannot read, nothing to show, a kind of

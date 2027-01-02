@@ -6,7 +6,7 @@
 //! [`Fact`]s, and what else the call was given are [`Arg`]s: fields of their own, whose labels the app writes, so
 //! no text from Muse can pass for a command or for Nomo's own words. Every text passes [`shown`].
 //!
-//! NOTHING IS CUT SILENTLY: what does not fit the detail or the arguments is counted. When the card is full the
+//! NOTHING IS CUT SILENTLY: what does not fit of the detail, the facts or the arguments is counted. When the card is full the
 //! arguments go first, then the facts except "protected", and the detail is cut last
 //! ([`crate::hold::card::ExactCard`]).
 //!
@@ -67,6 +67,8 @@ pub struct Card {
     pub summary: Option<String>,
     pub detail: Option<String>,
     pub facts: Vec<Fact>,
+    /// Facts there was no room for among the others.
+    pub facts_omitted: usize,
     pub args: Vec<Arg>,
     /// Characters cut from the arguments.
     pub args_omitted: usize,
@@ -97,6 +99,10 @@ impl Card {
         let mut extra = JsonObject::new();
         if facts > 0 && !self.facts.is_empty() {
             extra.insert("permissionFacts".to_owned(), list(&self.facts, facts));
+        }
+        let facts_out = self.facts_omitted + self.facts.len().saturating_sub(facts);
+        if facts_out > 0 {
+            extra.insert("permissionFactsOmitted".to_owned(), facts_out.into());
         }
         if args > 0 && !self.args.is_empty() {
             extra.insert("permissionArgs".to_owned(), list(&self.args, args));
@@ -430,6 +436,7 @@ fn call(tool: &str, mut args: JsonObject, folder: &str) -> Option<Thing> {
 struct Facts {
     list: Vec<Fact>,
     left: usize,
+    omitted: usize,
 }
 
 impl Facts {
@@ -437,12 +444,14 @@ impl Facts {
         Self {
             list: Vec::new(),
             left: FACTS_MAX,
+            omitted: 0,
         }
     }
 
     /// `k` with its text, cleaned and cut. An empty text says only `k`.
     fn add(&mut self, k: &'static str, text: &str) {
         if self.left == 0 {
+            self.omitted += 1;
             return;
         }
         let text = capped(&shown_line(text), FACT_MAX.min(self.left));
@@ -510,6 +519,7 @@ fn finish(thing: Thing, mut facts: Facts, project: Option<Rule>, controls: Value
         summary: thing.summary,
         detail: Some(thing.detail),
         facts: facts.list,
+        facts_omitted: facts.omitted,
         args,
         args_omitted,
         project,

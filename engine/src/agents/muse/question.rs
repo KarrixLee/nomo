@@ -89,6 +89,7 @@ pub fn question_card(asked: &UserInput) -> Option<Card> {
         summary: None,
         detail: None,
         facts: Vec::new(),
+        facts_omitted: 0,
         args: Vec::new(),
         args_omitted: 0,
         project: None,
