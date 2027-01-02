@@ -571,6 +571,8 @@ async function oldFilesAreRead(m: Machine, copy: string) {
     "  Questions   unavailable (Cursor's app data not found)",
     // NOM-347 (2.5.8): with the answer-polls no longer counted, this sandbox's phone never came over LAN.
     "              phone has NEVER reached this Mac — LAN has not worked yet on this machine",
+    // 2.5.10: the Usage row's second line (the sandbox has no muse).
+    "              Muse Code: not read yet (the watchdog runs `muse usage` while it is up)",
   ]);
   // NOM-307 (2.5.8): the Usage row (the sandbox has no agy, so it says "not read yet").
   const newRow = /^(Engine|Usage)\s/;
