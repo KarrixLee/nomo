@@ -14,7 +14,7 @@
 //! request tries to attach again.
 
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,7 @@ use crate::base::fsx::{self, MODE_OWNER_ONLY};
 use crate::base::json::{JsonObject, from_object_text, to_js_json};
 use crate::base::jsstr::utf16_prefix;
 use crate::base::program::find_program;
+use crate::hold::card::ExactCard;
 use crate::hold::run::{HoldCall, HoldEnv, Stdin, random_uuid, run_hold, trace_exit_event};
 use crate::hook::HookEnv;
 use crate::session::SessionId;
@@ -166,11 +167,7 @@ pub fn hold(
     }) else {
         return Held::NoAnswer;
     };
-    let mut extra = JsonObject::new();
-    if let Some(grant) = &card.project_grant {
-        extra.insert("permissionProjectGrant".to_owned(), grant.as_str().into());
-    }
-    extra.insert("controls".to_owned(), card.controls.clone());
+    let extra = card.full();
     let mut line = None;
     let mut left = false;
     let mut late = false;
@@ -199,6 +196,11 @@ pub fn hold(
             grant: Some(String::new()),
             detail: card.detail.clone(),
             card_extra: Some(extra),
+            exact: Some(ExactCard {
+                // Cloned: the hold owns its texts, and the same card may be asked about again.
+                summary: card.summary.clone(),
+                less: card.less(),
+            }),
             hold_id: None,
             request_id: random_uuid(),
             on_granted: None,
@@ -313,6 +315,14 @@ fn answer_question(
 }
 
 // ---- the hook -----------------------------------------------------------------------------------------
+
+/// Does a `muse-ask` process have this session's requests right now? It says itself when nothing waits any more.
+pub fn is_asking(env: &HookEnv, session: &SessionId) -> bool {
+    OpenOptions::new()
+        .write(true)
+        .open(muse_ask_lock_path(&env.paths.sessions_dir(), session))
+        .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+}
 
 /// One process per session has its requests on the phone. Held until dropped; `None`: another one has it, and
 /// it hears of this request over its connection.
@@ -501,9 +511,10 @@ impl Visit<'_> {
             if waiting == 0 {
                 return End::Clear;
             }
-            let end = match self.first(&pending) {
-                Some((request, card)) => self.ask(&mut connection, &request, &card),
-                None => self.wait(&mut connection),
+            let end = if let Some((request, card)) = self.first(&pending) {
+                self.ask(&mut connection, &request, &card)
+            } else {
+                self.wait(&mut connection, pending_turn(&pending, self.session))
             };
             if let Some(end) = end {
                 return end;
@@ -529,13 +540,25 @@ impl Visit<'_> {
     }
 
     /// Everything that is left is the terminal's: say so, and wait for Muse's word that something changed.
-    fn wait(&mut self, connection: &mut Connection) -> Option<End> {
+    /// `turn`: the session's own turn that asks, which a goal may have begun without a word.
+    fn wait(&mut self, connection: &mut Connection, turn: Option<&str>) -> Option<End> {
+        hook::before_request(self.env, self.input, self.session, turn);
         hook::needs_you(self.env, self.input, self.session, true);
         let left = self.deadline_at.0 - self.env.seams.clock.now().0;
-        let left = Duration::from_millis(u64::try_from(left).unwrap_or(0));
+        let mut left = Duration::from_millis(u64::try_from(left).unwrap_or(0));
         trace(self.env, self.session, "left-to-the-terminal", None);
-        if !connection.news(left) {
-            return Some(End::NeedsYou);
+        loop {
+            if (self.parent_gone)() {
+                return Some(End::Ended);
+            }
+            let step = left.min(PARENT_CHECK);
+            if connection.news(step) {
+                break;
+            }
+            left -= step;
+            if left.is_zero() {
+                return Some(End::NeedsYou);
+            }
         }
         connection.is_closed().then_some(End::Ended)
     }
@@ -548,7 +571,7 @@ impl Visit<'_> {
         card: &Card,
     ) -> Option<End> {
         let (env, session) = (self.env, self.session);
-        hook::before_request(env, self.input, session, request.own_turn());
+        hook::before_request(env, self.input, session, request.own_turn(session));
         let folder = self.input.cwd.get().unwrap_or("");
         let parent_gone = &mut self.parent_gone;
         let held = hold(
@@ -575,7 +598,7 @@ impl Visit<'_> {
         let now = env.seams.clock.now();
         let sent = match request {
             Request::Approval(a, offered) => {
-                let rule = card.project_grant.is_some();
+                let rule = card.project.is_some();
                 answer_approval(connection, a, offered, rule, &said, now)
             }
             Request::Question(q) => answer_question(connection, q, &said, now),
@@ -603,6 +626,9 @@ impl Visit<'_> {
     }
 }
 
+/// How often a wait looks whether the Muse that asked is still there.
+const PARENT_CHECK: Duration = Duration::from_secs(2);
+
 /// The request whose card is on the phone. Its id is the only one the answer can reach.
 enum Request<'a> {
     Approval(&'a Approval, Choices),
@@ -624,10 +650,40 @@ impl Request<'_> {
         }
     }
 
-    /// The turn that asks, when Muse says so and it is not a subagent's.
-    fn own_turn(&self) -> Option<&str> {
-        self.approval()
-            .filter(|a| a.subagent_origin.as_ref().is_none_or(Value::is_null))
-            .and_then(|a| a.turn.as_deref())
+    fn own_turn(&self, session: &SessionId) -> Option<&str> {
+        match self {
+            Request::Approval(a, _) => approval_turn(a),
+            Request::Question(q) => question_turn(q, session),
+        }
     }
+}
+
+/// The turn that asks, when Muse says so and it is not a subagent's.
+fn approval_turn(asked: &Approval) -> Option<&str> {
+    asked
+        .turn
+        .as_deref()
+        .filter(|_| asked.subagent_origin.as_ref().is_none_or(Value::is_null))
+}
+
+/// The same for a question, which has no word about a subagent: it must name this very session as its owner.
+fn question_turn<'a>(asked: &'a UserInput, session: &SessionId) -> Option<&'a str> {
+    asked
+        .turn
+        .as_deref()
+        .filter(|_| asked.session.as_deref() == Some(session.as_str()))
+}
+
+/// The session's own turn that is waiting, when one of the requests says so.
+fn pending_turn<'a>(pending: &'a msp::Pending, session: &SessionId) -> Option<&'a str> {
+    pending
+        .approvals
+        .iter()
+        .find_map(approval_turn)
+        .or_else(|| {
+            pending
+                .questions
+                .iter()
+                .find_map(|q| question_turn(q, session))
+        })
 }

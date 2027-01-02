@@ -120,6 +120,8 @@ pub struct HoldCall<'a> {
     pub detail: Option<String>,
     /// Extra card keys sealed last (OpenCode 2.x); `controls` also rides the plain frames.
     pub card_extra: Option<JsonObject>,
+    /// What gives way first when the card is full (Muse Code).
+    pub exact: Option<super::card::ExactCard>,
     /// A per-hold discriminator for holds that share one process (OpenCode).
     pub hold_id: Option<String>,
     /// The decision id, when the CALLER minted it so it can retire the card later (OpenCode: the plugin
@@ -899,6 +901,7 @@ impl<'h, 'c> Hold<'h, 'c> {
             request_id: &request_id,
             grant: grant.as_deref(),
             card_extra,
+            exact: self.call.exact.as_ref(),
             detail: self.call.detail.as_deref(),
             marker_dbg: &format_decision_hold_debug(&request_id, pid, None),
         })?;
@@ -2081,6 +2084,7 @@ mod tests {
                 grant: None,
                 detail: None,
                 card_extra: None,
+                exact: None,
                 hold_id: None,
                 request_id: None,
                 on_granted: None,

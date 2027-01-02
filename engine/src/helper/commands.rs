@@ -626,7 +626,7 @@ pub async fn drain(cx: &mut Cycle<'_>) -> usize {
             }
         }
         if let Some(job) = line.later {
-            cx.state.muse.start(cx.env, base, job, now);
+            cx.state.muse.start(cx.env, base, job);
         } else {
             cx.env.trace(&base);
         }
@@ -715,7 +715,7 @@ async fn execute(
 
     let agent = record_agent(&record);
     match kind {
-        Kind::Interrupt => interrupt_session(cx, dir, agent, &id, &record, now).await,
+        Kind::Interrupt => interrupt_session(cx, dir, agent, &id, &record, payload.ts, now).await,
         Kind::Reply(reply) => {
             reply_command(cx, dir, agent, &id, &record, reply, &payload, now).await
         }
@@ -955,6 +955,7 @@ async fn interrupt_session(
     agent: &str,
     id: &SessionId,
     record: &Record,
+    sent: f64,
     now: UnixMillis,
 ) -> Line {
     // The turn is already over: a flag stamped now would sit until the NEXT turn and stop that instead.
@@ -994,6 +995,8 @@ async fn interrupt_session(
                 later: Some(MuseJob {
                     // Cloned: the job outlives this drain.
                     session: id.clone(),
+                    pairing: cx.config.pairing_id.clone(),
+                    sent,
                     act: Act::Interrupt { turn },
                     message: None,
                 }),
@@ -1054,8 +1057,9 @@ async fn reply_command(
 }
 
 /// A phone message for a Muse Code session. It is said at once or not at all: nothing waits on this computer,
-/// so there is never one to cancel. At most once: the `w` receipt is on disk before Muse is asked, so a helper
-/// that dies in between never says it twice.
+/// so there is never one to cancel. At most once: the `w` receipt is on disk before Muse is asked
+/// (`muse_work.rs`), so a helper that dies in between never says it twice. One that dies before that has left no
+/// receipt, and the phone's next try is not mistaken for a repeat.
 async fn muse_reply(
     cx: &mut Cycle<'_>,
     dir: &Path,
@@ -1068,8 +1072,11 @@ async fn muse_reply(
     let (Some(mid), ReplyKind::Send) = (reply_message_id(payload.mid.as_ref()), kind) else {
         return Line::agent(name, Outcome::Unsupported);
     };
-    if read_receipt(dir, &conv, &mid).is_some() {
+    let told = read_receipt(dir, &conv, &mid).is_some();
+    if told {
         replies::publish_reply_receipts(cx, id, dir).await;
+    }
+    if told || cx.state.muse.is_queued(id, &mid) {
         return Line::agent(name, Outcome::Reply(ReplyResult::Duplicate))
             .with("mid", payload.mid.clone());
     }
@@ -1079,10 +1086,12 @@ async fn muse_reply(
         .and_then(Value::as_str)
         .and_then(reply_text);
     match text {
-        Some(text) if write_receipt(dir, &conv, &mid, Receipt::Waking).is_ok() => Line {
+        Some(text) => Line {
             later: Some(MuseJob {
                 // Cloned: the job outlives this drain.
                 session: id.clone(),
+                pairing: cx.config.pairing_id.clone(),
+                sent: payload.ts,
                 act: Act::Say(text.to_owned()),
                 message: Some((conv, mid)),
             }),

@@ -179,7 +179,7 @@ impl StatePaths {
     }
 
     /// THE STATE-FOLDER GUARD (plan D93, D94), which `cli::run` applies once before any entry reads or
-    /// writes here: the root, then `sessions/` and `cursor-ignored/`, must each be a real folder (never a
+    /// writes here: the root, then `sessions/`, `sessions-waiting/` and `cursor-ignored/`, must each be a real folder (never a
     /// link) owned by `uid`, and a folder of ours that other users can enter is tightened to 0700 first
     /// ([`fsx::secure_own_dir`]). Root first: once it is 0700 nobody but its owner (and root) can reach, let
     /// alone swap, anything below it. Absent folders pass (they are created 0700, plan D88). `outbox/` and
@@ -231,6 +231,7 @@ impl StatePaths {
         }
         check("state", &self.root)?;
         check("sessions", &self.sessions_dir())?;
+        check("sessions-waiting", &self.sessions_waiting_dir())?;
         check("cursor-ignored", &self.cursor_ignored_dir())?;
         Ok(opened)
     }
@@ -284,6 +285,11 @@ impl StatePaths {
     }
     pub fn sessions_dir(&self) -> PathBuf {
         self.file("sessions")
+    }
+
+    /// The rows of an agent the phone's app cannot draw yet (`agents/app_gate.rs`), in the form of `sessions/`.
+    pub fn sessions_waiting_dir(&self) -> PathBuf {
+        self.root.join("sessions-waiting")
     }
     pub fn session_trace(&self) -> PathBuf {
         self.file("session-trace.log")

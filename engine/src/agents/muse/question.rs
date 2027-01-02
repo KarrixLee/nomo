@@ -86,8 +86,13 @@ pub fn question_card(asked: &UserInput) -> Option<Card> {
     Some(Card {
         tool_name: "AskUserQuestion".to_owned(),
         tool_input: input,
+        summary: None,
         detail: None,
-        project_grant: None,
+        facts: Vec::new(),
+        facts_omitted: 0,
+        args: Vec::new(),
+        args_omitted: 0,
+        project: None,
         controls: hook::controls(true),
     })
 }

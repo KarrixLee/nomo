@@ -179,6 +179,8 @@ pub struct HelperState {
     /// The parsed session records, each reused only while its file is the same version (reconcile, the
     /// sweep and the settle tick). BOUND: pruned to the latest sweep's listing (`record_cache.rs`).
     pub records: RecordCache,
+    /// The rows of an agent the app cannot draw yet. BOUND: as `records`, for their own folder.
+    pub waiting: super::waiting::WaitingRows,
     /// The Cursor question tick (NOM-292). BOUND: one entry per live Cursor session
     /// (`agents/cursor_question.rs`).
     pub cursor_questions: nets::cursor_question::CursorQuestions,
@@ -204,6 +206,7 @@ impl HelperState {
             lan_commands: None,
             socket_commands: None,
             records: RecordCache::default(),
+            waiting: super::waiting::WaitingRows::default(),
             cursor_questions: nets::cursor_question::CursorQuestions::new(),
             hold_resolves: nets::hold_prune::ResolveRetries::default(),
             muse: super::muse_work::MuseWork::new(),
@@ -657,7 +660,7 @@ impl Lane {
                     "sweep",
                 )
                 .await;
-                let result = sweep::sweep_paired(&mut cx).await;
+                let result = sweep::sweep_with_waiting(&mut cx).await;
                 drop(gate);
                 // Right behind the sweep that just listed the live Cursor sessions (also the one tick a
                 // `--sweep-once` run gets); then every 300 ms in the pause.

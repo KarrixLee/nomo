@@ -7,7 +7,8 @@
 //!   UserPromptSubmit                   start (no row yet) / update · working; asks Muse whether this session
 //!                                      can be attached to (ATTACH_KEY)
 //!   PostToolUse / PostToolUseFailure   update · working, keep-alive ≤ every 15 s; clears a needs-attention
-//!                                      row at once; opens a turn nobody typed (see below)
+//!                                      row at once, unless ask.rs is at work on it (a tool beside it may end
+//!                                      while Muse still waits); opens a turn nobody typed (see below)
 //!   Notification                       ask.rs: the phone answers; needs-attention when it cannot
 //!   PermissionRequest                  approval.rs: nothing, or the fallback hold
 //!   Stop / StopFailure / Interrupt     done (`outcome`: absent / failed / interrupted)
@@ -33,7 +34,7 @@ use super::msp::Muse;
 use super::{AFTER_DONE_KEY, ATTACH_KEY};
 use crate::agents::antigravity::inbox;
 use crate::agents::cursor::{KEEPALIVE_MS, UNKNOWN_OWNER_PID};
-use crate::agents::owner::{Ancestor, ancestor_chain, argv0, basename};
+use crate::agents::owner::{Ancestor, ancestor_chain, argv0};
 use crate::agents::{Agent, app_gate, hook_safe_id, producer};
 use crate::base::clock::{UnixMillis, UnixSeconds};
 use crate::base::config::{Config, load_config};
@@ -46,7 +47,7 @@ use crate::helper::ownership::ensure_helper;
 use crate::hook::plan::OpPlan;
 use crate::hook::{HookEnv, stamp_liveness};
 use crate::session::marker::muse_ask_lock_path;
-use crate::session::record::Record;
+use crate::session::record::{Record, record_path};
 use crate::session::{ConversationId, SessionId};
 use crate::wire::blob::Status;
 use crate::wire::envelope::{Op, Prio};
@@ -256,21 +257,57 @@ pub fn plan<'a>(
 /// The session's owner out of the hook's ancestor chain (nearest first): the `muse` in the terminal. A session
 /// that can be attached to runs in a host (`muse… serve …`) started by it, and that host may outlive its
 /// closed terminal, so the host's own parent is taken when it is a `muse` too.
+///
+/// On Windows Muse's launcher is `muse.cmd`, which runs PowerShell, which runs `muse-bin-<version>.exe`
+/// (Muse's installer, January 2027). That last one is the session, and the other two only wait for it.
 pub fn owner_pid(chain: &[Ancestor]) -> Option<Pid> {
-    let is_muse = |a: &Ancestor| {
-        a.command.as_deref().is_some_and(|c| {
-            let name = basename(argv0(c));
-            name == "muse" || name.starts_with("muse-bin")
+    let (at, args) = chain
+        .iter()
+        .enumerate()
+        .find_map(|(at, a)| Some((at, muse_args(a.command.as_deref()?)?)))?;
+    let host = args.split_whitespace().next() == Some("serve");
+    let terminal = chain
+        .get(at + 1)
+        .filter(|a| host && a.command.as_deref().and_then(muse_args).is_some());
+    terminal.or(chain.get(at)).map(|a| a.pid)
+}
+
+/// The arguments of a `muse` command line; `None` for another program.
+fn muse_args(command: &str) -> Option<&str> {
+    let (program, args) = program_and_args(command.trim_start());
+    let name = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    (name == "muse" || name.starts_with("muse-bin")).then_some(args)
+}
+
+/// A command line's program and the rest. On Windows its path may have spaces in it, with or without quotes
+/// around it (`C:\Users\John Doe\…\muse.exe serve`): then it ends at its `.exe`.
+fn program_and_args(command: &str) -> (&str, &str) {
+    for quote in ['"', '\''] {
+        if let Some(parts) = command
+            .strip_prefix(quote)
+            .and_then(|c| c.split_once(quote))
+        {
+            return parts;
+        }
+    }
+    let first = argv0(command);
+    let windows = first.get(1..3) == Some(":\\") || first.starts_with("\\\\");
+    let whole = command
+        .to_ascii_lowercase()
+        .match_indices(".exe")
+        .map(|(at, exe)| at + exe.len())
+        .find(|end| {
+            command
+                .get(*end..)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
         })
-    };
-    let at = chain.iter().position(is_muse)?;
-    let nearest = chain.get(at)?;
-    let host = nearest
-        .command
-        .as_deref()
-        .is_some_and(|c| c.split_whitespace().nth(1) == Some("serve"));
-    let terminal = chain.get(at + 1).filter(|a| host && is_muse(a));
-    Some(terminal.unwrap_or(nearest).pid)
+        .and_then(|end| command.split_at_checked(end))
+        // `C:\vim C:\muse.exe` is two paths.
+        .filter(|(program, _)| {
+            windows && !program.contains(" \\\\") && program.matches(':').count() < 2
+        });
+    whole.unwrap_or_else(|| command.split_at(first.len()))
 }
 
 /// What the phone may offer on this session. A reply and an Interrupt need a session that can be attached to.
@@ -298,6 +335,9 @@ pub fn attach_known(record: Option<&Record>) -> bool {
 pub struct Ready {
     pub config: Config,
     pub record: Option<Record>,
+    /// The app can draw this row. If not, it is kept in `sessions-waiting/` and nothing is sent: it counts in
+    /// "coding now", and appears once the app says that it knows Muse (`helper/waiting.rs`).
+    shown: bool,
 }
 
 impl std::fmt::Debug for Ready {
@@ -310,20 +350,36 @@ impl std::fmt::Debug for Ready {
 
 /// The gates every Muse hook passes before it does anything for the phone.
 pub fn ready(env: &HookEnv, session: &SessionId) -> Option<Ready> {
+    row(env, session).filter(|r| r.shown)
+}
+
+/// [`ready`], and for a row the app cannot draw yet too.
+fn row(env: &HookEnv, session: &SessionId) -> Option<Ready> {
     let config = load_config(&env.paths)?;
-    if !app_gate::open(&env.paths, &config.pairing_id, Agent::Muse) {
+    let shown = app_gate::open(&env.paths, &config.pairing_id, Agent::Muse);
+    if !shown {
         // The phone says so in a command, which only a running helper can receive.
         let _ = ensure_helper(&env.paths.watchdog_pid(), env.seams.skip_helper);
-        return None;
     }
-    let record = Record::read(&env.paths.sessions_dir(), session);
+    let (sessions, waiting) = (env.paths.sessions_dir(), env.paths.sessions_waiting_dir());
+    let (own, other) = if shown {
+        (sessions, waiting)
+    } else {
+        (waiting, sessions)
+    };
+    // In the other folder until the helper's next look at the two.
+    let record = Record::read(&own, session).or_else(|| Record::read(&other, session));
     if record
         .as_ref()
         .is_some_and(|r| r.agent_literal() != Some(Agent::Muse.as_str()))
     {
         return None;
     }
-    Some(Ready { config, record })
+    Some(Ready {
+        config,
+        record,
+        shown,
+    })
 }
 
 /// One hook invocation, start to finish.
@@ -340,9 +396,34 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str) {
     if event == MuseEvent::End {
         fsx::remove_if_present(&muse_ask_lock_path(&sessions, &session));
     }
-    let Some(ready) = ready(env, &session) else {
+    let ready = row(env, &session);
+    if event == MuseEvent::End {
+        // Whatever the app knows: an ended session must not come back out of it (`helper/waiting.rs`).
+        fsx::remove_if_present(&record_path(&env.paths.sessions_waiting_dir(), &session));
+    }
+    let Some(ready) = ready else {
         return;
     };
+    if event == MuseEvent::End && !ready.shown {
+        // Not moved yet since the app last knew Muse. Nothing may be sent about it now.
+        if Record::read(&sessions, &session)
+            .is_some_and(|r| r.agent_literal() == Some(Agent::Muse.as_str()))
+        {
+            fsx::remove_if_present(&record_path(&sessions, &session));
+        }
+        return;
+    }
+    // Another tool is over, and Muse waits all the same: the process that has the request on the phone says
+    // when it does not (`after_request`).
+    if event == MuseEvent::Tool
+        && ready
+            .record
+            .as_ref()
+            .is_some_and(|r| r.last_event() == Some("needsAttention"))
+        && super::ask::is_asking(env, &session)
+    {
+        return;
+    }
     // Asked once per prompt, while Muse is not waiting for a tool: this turn's requests then know who answers.
     let attach = if event == MuseEvent::Prompt && !input.subagent() {
         can_attach(env, lookup, &session)
@@ -416,13 +497,19 @@ pub fn emit(
         send_event: Some(name),
         extra: Some(&extra),
     };
-    producer::emit(env, &ready.config, &frame, || {
-        set_notes(
-            &sessions,
-            session,
-            &[(ATTACH_KEY, attach), (AFTER_DONE_KEY, after_done)],
-        );
-    });
+    let notes = [(ATTACH_KEY, attach), (AFTER_DONE_KEY, after_done)];
+    let after = |dir: &std::path::Path| {
+        set_notes(dir, session, &notes);
+        if plan.plan.op == Op::Start {
+            turn_is_open(dir, session);
+        }
+    };
+    if ready.shown {
+        producer::emit(env, &ready.config, &frame, || after(&sessions));
+    } else {
+        let waiting = env.paths.sessions_waiting_dir();
+        producer::keep(env, &ready.config, &frame, &waiting, || after(&waiting));
+    }
 }
 
 fn is_done(record: &Record) -> bool {
@@ -444,6 +531,15 @@ fn set_notes(sessions: &std::path::Path, session: &SessionId, notes: &[(&str, bo
     if changed {
         // Best effort: without them the phone offers less, and a finished row may read "working" for a while.
         let _ = record.write(sessions, session);
+    }
+}
+
+/// A new row reads "just opened", but Muse's begins with a prompt: its turn runs, and counts in "coding now".
+fn turn_is_open(dir: &std::path::Path, session: &SessionId) {
+    if let Some(mut record) = Record::read(dir, session) {
+        record.set_value("lastEvent", "working".into());
+        // Best effort: without it the row counts from its first tool on.
+        let _ = record.write(dir, session);
     }
 }
 

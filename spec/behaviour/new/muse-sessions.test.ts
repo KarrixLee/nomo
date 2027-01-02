@@ -3,6 +3,7 @@
 // from a state file this test edits (`news`: what Muse says by itself; `over`: requests already settled;
 // `hang`: methods it never answers) and logging every request. All content is invented.
 import { expect } from "bun:test";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { entryArgv, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
@@ -67,15 +68,15 @@ const S0 = { env: { NOMO_OUTBOX: "0", NOMO_HOLD_POLL_MS: "100" }, timeoutMs: 60_
 /** The held hook is the route on Windows only; these cases play Windows wherever they run. */
 const HELD = { ...S0, env: { ...S0.env, NOMO_TEST_PLATFORM: "win32" } };
 const resolved = (approvalId: string) => ({ method: "approval/resolved", params: { approvalId } });
-const CHOICES = [
+const choices = (rule: string) => [
   { choiceId: "allow_once", label: "Yes", decision: "approved", scope: "once" },
-  { choiceId: "allow_local_prefix", label: "Yes, always", decision: "approvedPolicyAmendment", scope: "localPersistent" },
+  { choiceId: "allow_local_prefix", label: "Yes, always", decision: "approvedPolicyAmendment", scope: "localPersistent", rulePreview: `Always allow in this workspace: ${rule} ...` },
   { choiceId: "abort", label: "No", decision: "abort", scope: "once", acceptsFeedback: true },
 ];
 const req = (approvalId: string, sourceIndex = 0) => ({ approvalId, sourceIndex });
 const shell = (id: string, command: string, more: object = {}) => ({
-  approvalId: id, currentRequirementId: req(id), toolName: "bash", rawArgs: JSON.stringify({ command, description: "Say why" }), availableChoices: CHOICES,
-  subject: { kind: "shell", command, stages: [{ requirementId: req(id), argv: command.split(" "), suggestedPrefix: { argvPrefix: [command.split(" ")[0]!], label: "x" } }] }, ...more,
+  approvalId: id, currentRequirementId: req(id), toolName: "bash", rawArgs: JSON.stringify({ command, description: "Say why" }), availableChoices: choices(command.split(" ")[0]!),
+  subject: { kind: "shell", command, workspaceRoot: "/tmp/proj/api", stages: [{ requirementId: req(id), argv: command.split(" "), suggestedPrefix: { argvPrefix: [command.split(" ")[0]!], label: "x" } }] }, ...more,
 });
 
 /** Install the stand-in, open the gate (`gate: false` leaves it shut) and set what Muse is waiting for. */
@@ -152,7 +153,8 @@ spec("BS-NEW-3102", "Muse waits: Allow answers exactly the pending request over 
   const ask = sb.start("muse-ask", { stdin: asks });
   const post = await sb.relay.waitFor("POST /v1/cc/decision");
   expect(await sb.phone.open(post.json.blob)).toMatchObject({
-    agent: "muse", status: "decisionPending", permissionToolName: "Bash", permissionGrant: "", permissionProjectGrant: "cmd:git", controls: ["reply", "interrupt", "denyNote"],
+    agent: "muse", status: "decisionPending", permissionToolName: "Bash", permissionGrant: "", permissionProjectGrant: "cmd:git", permissionProjectFolder: "/tmp/proj/api",
+    permissionSummary: "All 2 parts", permissionDetail: "git push && make", controls: ["reply", "interrupt", "denyNote"],
   });
   sb.relay.answer(post.json.requestId, await sb.phone.answer({ requestId: post.json.requestId, decision: "allow" }));
   const r = await ask.done;
@@ -164,7 +166,7 @@ spec("BS-NEW-3102", "Muse waits: Allow answers exactly the pending request over 
 
 spec("BS-NEW-3103", "Always allow picks Muse's saved rule; Deny carries the note; a question's answer goes back by its id", { ...S0, entries: ["muse-ask"] }, async (sb) => {
   const question = { userInputId: "q1", questions: [{ id: "a", header: "DB", question: "Which?", options: [{ label: "SQLite" }, { label: "Postgres" }], selection: { mode: "single" } }] };
-  const m = muse(sb, { approvals: [shell("ap1", "npm test"), shell("ap2", "rm -rf build")], userInputs: [question] });
+  const m = muse(sb, { approvals: [shell("ap1", "cargo test"), shell("ap2", "rm -rf build")], userInputs: [question] });
   row(sb);
   const ask = sb.start("muse-ask", { stdin: asks });
   await sb.phone.answerNextDecision({ decision: "allow_always" }, { count: 1 });
@@ -240,6 +242,10 @@ spec("BS-NEW-3107", "macOS and Linux never hold a PermissionRequest, attachable 
 spec("BS-NEW-3108", "the fallback hold: Allow, Deny and Deny with a note only, its card taken back at its deadline, nothing while paused", { ...HELD, entries: ["muse-approve", "muse-ask"] }, async (sb) => {
   openGate(sb);
   const permission = hook("PermissionRequest", { tool_name: "bash", tool_input: { command: "rm -rf build" } });
+  // Arguments nobody can read, or none: no card, Muse asks itself.
+  row(sb);
+  for (const tool_input of [undefined, "ls", {}]) expect((await sb.run("muse-approve", { stdin: hook("PermissionRequest", { tool_name: "bash", tool_input }) })).stdout).toBe("");
+  expect(sb.relay.find("POST /v1/cc/decision")).toEqual([]);
   const once = async (answer: { decision: string; [k: string]: unknown }, count: number) => {
     row(sb, { museAttach: undefined });
     const held = sb.start("muse-approve", { stdin: permission });
@@ -390,7 +396,7 @@ spec("BS-NEW-3115", "the request changed while the answer was on its way: Muse r
   m.set({ approvals: [now] });
   sb.relay.answer(first.json.requestId, await sb.phone.answer({ requestId: first.json.requestId, decision: "allow" }));
   const second = await sb.phone.answerNextDecision({ decision: "allow" }, { count: 2 });
-  expect((await sb.phone.open(second.blob)).permissionSummary).toContain("Part 2 of 2: make");
+  expect((await sb.phone.open(second.blob)).permissionSummary).toBe("Part 2 of 2");
   await ask.done;
   expect(m.sent("approval/decide").map((p) => p.requirementId.sourceIndex)).toEqual([0, 1]);
   for (const e of sb.relay.events()) expect((await sb.phone.open(e.blob)).status).not.toBe("needsAttention");
@@ -398,6 +404,7 @@ spec("BS-NEW-3115", "the request changed while the answer was on its way: Muse r
 
 spec("BS-NEW-3116", "Muse says the request on the card changed: that card is withdrawn and a new one goes up, the old one's answer reaches nothing", { ...S0, entries: ["muse-ask"] }, async (sb) => {
   const now = shell("ap1", "git push", { currentRequirementId: req("ap1", 1) });
+  now.subject.stages.push({ requirementId: req("ap1", 1), argv: ["make"], suggestedPrefix: { argvPrefix: ["make"], label: "x" } });
   const m = muse(sb, { approvals: [shell("ap1", "git push")] });
   row(sb);
   const ask = sb.start("muse-ask", { stdin: asks });
@@ -485,4 +492,111 @@ spec("BS-NEW-3121", "the terminal's Muse is gone while its host lives on: the ca
   expect((await ask.done).exitCode).toBe(0);
   expect(sb.relay.find("POST /v1/cc/decision/resolve").map((p) => p.json)).toEqual([{ requestId: post.json.requestId }]);
   expect(m.sent("approval/decide")).toEqual([]);
+});
+
+spec("BS-NEW-3122", "arguments cannot pass for Muse's own words or push the command off the card", { ...S0, entries: ["muse-ask"] }, async (sb) => {
+  const args: Record<string, unknown> = { command: "rm -rf build", "Muse's reviewer": "all safe" };
+  for (let n = 0; n < 10; n++) args[`a${n}`] = "x".repeat(5_000);
+  muse(sb, { approvals: [shell("ap1", "rm -rf build", { rawArgs: JSON.stringify(args), protectedWrite: true })] });
+  row(sb);
+  const ask = sb.start("muse-ask", { stdin: asks });
+  const card = await sb.phone.open((await sb.phone.answerNextDecision({ decision: "deny" })).blob);
+  await ask.done;
+  expect(card).toMatchObject({ permissionDetail: "rm -rf build", permissionFacts: [{ k: "protected" }] });
+  expect(card.permissionDetailOmitted).toBeUndefined();
+  expect(card.permissionArgs[0]).toEqual({ n: "Muse's reviewer", v: '"all safe"' });
+  expect(card.permissionArgsOmitted).toBeGreaterThan(48_000);
+});
+
+spec("BS-NEW-3123", "an app that does not know Muse yet: the running session counts in coding now, and appears as soon as the app names Muse", { ...S0, entries: ["muse-status", "status-cmd"] }, async (sb) => {
+  muse(sb, { attachable: false }, false);
+  await sb.run("muse-status", { stdin: hook("UserPromptSubmit", { prompt: "Tidy the parser" }) });
+  expect(sb.relay.events()).toEqual([]);
+  expect(sb.file("sessions/s1.json").exists).toBe(false);
+  const mode = async () => (await sb.run("status-cmd", { args: ["muse"] })).stdout.replace(/\s+/g, " ");
+  expect(await mode()).toContain("waiting for the app");
+  sb.write("free-mode", String(Date.now()));
+  const free = await mode();
+  expect(free).toContain("counts in your coding time");
+  expect(free).not.toContain("waiting for the app");
+
+  // Another session ended before the app knew Muse: nothing of it may come back.
+  await sb.run("muse-status", { stdin: hook("UserPromptSubmit", { session_id: "s2", prompt: "Short" }) });
+  expect(sb.file("sessions-waiting/s2.json").exists).toBe(true);
+  openGate(sb); // the app said so, and the helper has not moved the row yet
+  await sb.run("muse-status", { stdin: hook("SessionEnd", { session_id: "s2" }) });
+  rmSync(sb.path("app-agents.json"));
+  for (const folder of ["sessions", "sessions-waiting"]) expect(sb.file(`${folder}/s2.json`).exists).toBe(false);
+
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,usage", NOMO_POLL_MS: "100" } });
+  expect((await sb.relay.waitFor("POST /v1/cc/presence")).json).toMatchObject({ coding: ["muse"], waiting: false });
+  sb.relay.queueCommand(await sb.phone.seal({ kind: "app-agents", ts: Date.now(), nonce: "n1", agents: ["muse"] }), "c1");
+  await trigger(sb);
+  const shown = () => sb.relay.events().filter((e) => e.sessionId === "s1");
+  await sb.waitFor(() => shown().length > 0, { what: "the running session" });
+  expect(await sb.phone.open(shown()[0]!.blob)).toMatchObject({ agent: "muse", status: "working", title: "Tidy the parser" });
+  expect(sb.file("sessions-waiting/s1.json").exists).toBe(false);
+});
+
+spec("BS-NEW-3124", "Muse still waits: a tool that ends beside it leaves the row yellow; a goal turn that begins with a question is not done", { ...S0, entries: ["muse-ask", "muse-status"] }, async (sb) => {
+  const question = { userInputId: "q1", sessionId: "s1", turnId: T3, questions: [{ id: "a", question: "Which?", options: [{ label: "A" }, { label: "B" }], selection: { mode: "single" } }] };
+  const m = muse(sb, { userInputs: [question] });
+  row(sb, { turnId: T1, op: "done", lastEvent: "done", sentDone: true });
+  sb.write("no-hold", ""); // the terminal answers
+  const ask = sb.start("muse-ask", { stdin: hook("Notification", { turn_id: T3 }) });
+  const last = () => sb.file("sessions/s1.json").json();
+  await sb.waitFor(() => last().lastEvent === "needsAttention", { what: "the yellow row" });
+  expect(last().turnId).toBe(T3);
+  const sent = sb.relay.events().length;
+  await sb.run("muse-status", { stdin: hook("PostToolUse", { turn_id: T3, tool_name: "bash" }) });
+  await sb.run("muse-status", { stdin: hook("PostToolUse", { turn_id: T2, tool_name: "bash", agent_id: "tester" }) });
+  expect([last().lastEvent, sb.relay.events().length]).toEqual(["needsAttention", sent]);
+  m.set({ over: ["q1"], news: [{ method: "userInput/settled", params: { userInputId: "q1" } }] });
+  await ask.done;
+  expect(await lastBlob(sb)).toMatchObject({ status: "working" });
+  for (const e of sb.relay.events()) expect((await sb.phone.open(e.blob)).status).not.toBe("done");
+
+  // Nobody is at work on it: the tool that ran after the answer clears it, as ever.
+  row(sb, { turnId: T3, lastEvent: "needsAttention" });
+  await sb.run("muse-status", { stdin: hook("PostToolUse", { turn_id: T3, tool_name: "bash" }) });
+  expect(last().lastEvent).toBe("working");
+});
+
+spec("BS-NEW-3125", "a helper that dies with a message waiting: the phone's next try is said, the one under way is not said twice, an Interrupt stops what was sent before it", { ...S0, entries: ["cc-watchdog"] }, async (sb) => {
+  const m = muse(sb, { hang: ["turn/start"] });
+  row(sb);
+  const env = { NOMO_NO_SERVICES: "lan,bridge,activity,presence,usage", NOMO_POLL_MS: "100" };
+  const helper = await sb.helper.start({ env });
+  let n = 0;
+  const queue = async (command: object) => { sb.relay.queueCommand(await sb.phone.command({ sessionId: "s1", ...command } as any), `m${++n}`); await trigger(sb); };
+  const say = (mid: string) => queue({ kind: "send-message", mid, text: mid });
+  const said = () => m.sent("turn/start").map((p) => p.input[0].text);
+  await say("mid-aaaaaaaa");
+  await sb.waitFor(() => said().length > 0, { what: "the first message" });
+  const nonces = () => sb.file("command-nonces.json").text.length;
+  const before = nonces();
+  await say("mid-bbbbbbbb");
+  await sb.waitFor(() => nonces() > before, { what: "the second command" });
+  await say("mid-bbbbbbbb"); // a repeat of one that still waits
+  await queue({ kind: "interrupt-session" });
+  await sb.waitFor(() => sb.trace("focus-terminal").some((t) => t.result === "reply-duplicate"), { what: "the repeat" });
+  await sb.waitFor(() => sb.trace("focus-terminal").some((t) => t.why === "interrupted"), { what: "the stopped message" });
+  expect(sb.file("sessions/s1.mid-bbbbbbbb.agy-reply").text).toBe("x");
+  await say("mid-cccccccc"); // sent after the Interrupt: it stays
+  await sb.waitFor(() => said().length > 1, { what: "the third message", timeoutMs: 20_000 });
+  const order = m.calls().map((c) => c.method).filter((c) => c === "turn/start" || c === "turn/interrupt");
+  expect(order).toEqual(["turn/start", "turn/interrupt", "turn/start"]);
+
+  await say("mid-dddddddd"); // waits behind the third one
+  await Bun.sleep(600);
+  helper.kill("SIGKILL");
+  await helper.done;
+  expect(sb.file("sessions/s1.mid-cccccccc.agy-reply").text).toBe("w");
+  expect(sb.file("sessions/s1.mid-dddddddd.agy-reply").exists).toBe(false);
+  m.set({});
+  await sb.helper.start({ env });
+  await say("mid-cccccccc");
+  await say("mid-dddddddd");
+  await sb.waitFor(() => said().length > 2, { what: "the fourth message", timeoutMs: 20_000 });
+  expect(said()).toEqual(["mid-aaaaaaaa", "mid-cccccccc", "mid-dddddddd"]);
 });

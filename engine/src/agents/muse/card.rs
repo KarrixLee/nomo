@@ -1,35 +1,96 @@
 //! The card of one Muse Code approval: what the phone shows before it may say yes. Both routes build theirs here
 //! (`ask.rs` from a pending approval, `approval.rs` from a hook's tool call).
 //!
-//! NOTHING IS LEFT OUT SILENTLY: the whole text goes to the shared hold, which fits it and counts what it cut.
-//! Every text from Muse is untrusted and passes [`shown`]. What Muse says ABOUT the request stands before the
-//! command or the change, where that text can neither push it off the card nor imitate it.
+//! THE THING ITSELF STANDS ALONE. `permissionDetail` is the exact command, the change, the target or, for a tool
+//! this build does not know, all its arguments, and nothing else. What Muse says ABOUT the request are
+//! [`Fact`]s, and what else the call was given are [`Arg`]s: fields of their own, whose labels the app writes, so
+//! no text from Muse can pass for a command or for Nomo's own words. Every text passes [`shown`].
+//!
+//! NOTHING IS CUT SILENTLY: what does not fit of the detail, the facts or the arguments is counted. When the card is
+//! full the arguments go first, then the facts in the order of [`GOES`], and the detail is cut last
+//! ([`crate::hold::card::ExactCard`]).
+//!
+//! NO CARD, and the terminal asks, when the tool has no name, its arguments cannot be read, or there would be
+//! nothing to show.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::hook;
-use super::msp::{Approval, Requirement, Stage};
-use super::shown::{shown, shown_line};
+use super::msp::{Approval, Requirement};
+use super::shown::{shown, shown_line, shown_name};
 use crate::base::json::{JsonObject, parse_object, to_js_json};
 use crate::base::jsstr::{code_point_len, code_point_prefix};
-use crate::hold::diff::{build_permission_diff, render_v4a};
+use crate::hold::card::build_permission_summary;
+use crate::hold::diff::{DiffFile, build_permission_diff, render_v4a};
 use crate::hold::grant::grant_entry;
 
-/// A tool's name on a card, in code points.
+/// A tool's or an argument's name on a card, in code points.
 const NAME_MAX: usize = 80;
-/// An argument this long stands after the command instead of before it, and a fact is cut there (and says so).
-const LINE_MAX: usize = 300;
+/// The line above the thing itself, in code points.
+const SUMMARY_MAX: usize = 80;
+/// One fact's text, and all of them together.
+const FACT_MAX: usize = 300;
+const FACTS_MAX: usize = 1200;
+/// Every kind of fact, in the order the card has them.
+const FACTS: [&str; 9] = [
+    "protected",
+    "sandbox",
+    "reviewer",
+    "subagent",
+    "origin",
+    "file",
+    "folder",
+    "parts",
+    "description",
+];
+/// What a full card does without, first to last. The others always stay: they say that the request reaches
+/// further than it looks.
+const GOES: [&str; 5] = ["description", "parts", "origin", "subagent", "reviewer"];
+/// One argument's value, all names and values together, and how many arguments.
+const VALUE_MAX: usize = 300;
+const ARGS_TEXT_MAX: usize = 1200;
+const ARGS_MAX: usize = 32;
+
+/// One thing Muse says about the request: `{"k":"reviewer","t":"…"}`. The app writes the label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Fact {
+    pub k: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t: Option<String>,
+}
+
+/// One argument beside the thing itself: its name, and its value as JSON text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Arg {
+    pub n: String,
+    pub v: String,
+}
+
+/// What Always allow would save: the rule, and the folder it counts in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    pub grant: String,
+    pub folder: String,
+}
 
 /// The card for one pending request, in the shape the shared hold builds cards from.
 #[derive(Clone, PartialEq)]
 pub struct Card {
     pub tool_name: String,
     pub tool_input: JsonObject,
+    /// Instead of the line the shared card would write.
+    pub summary: Option<String>,
     pub detail: Option<String>,
-    /// What Always allow would save for this project (`permissionProjectGrant`).
-    pub project_grant: Option<String>,
+    pub facts: Vec<Fact>,
+    /// Facts there was no room for among the others.
+    pub facts_omitted: usize,
+    pub args: Vec<Arg>,
+    /// Characters cut from the arguments.
+    pub args_omitted: usize,
+    pub project: Option<Rule>,
     /// What the phone may offer beside the answer.
     pub controls: Value,
 }
@@ -40,6 +101,66 @@ impl std::fmt::Debug for Card {
         f.debug_struct("Card")
             .field("tool_name", &self.tool_name)
             .finish_non_exhaustive()
+    }
+}
+
+impl Card {
+    /// The keys beside the shared card's own, with every fact and argument.
+    pub fn full(&self) -> JsonObject {
+        self.extra(0, self.args.len())
+    }
+
+    /// The keys beside the shared card's own, without the facts of the first `gone` kinds of [`GOES`], and with
+    /// the first `args` arguments.
+    fn extra(&self, gone: usize, args: usize) -> JsonObject {
+        fn list<'a, T: Serialize + 'a>(items: impl Iterator<Item = &'a T>) -> Value {
+            items.filter_map(|i| serde_json::to_value(i).ok()).collect()
+        }
+        let mut extra = JsonObject::new();
+        let stays = |f: &&Fact| !GOES.iter().take(gone).any(|k| *k == f.k);
+        let facts = self.facts.iter().filter(stays).count();
+        if facts > 0 {
+            let facts = list(self.facts.iter().filter(stays));
+            extra.insert("permissionFacts".to_owned(), facts);
+        }
+        let facts_out = self.facts_omitted + self.facts.len() - facts;
+        if facts_out > 0 {
+            extra.insert("permissionFactsOmitted".to_owned(), facts_out.into());
+        }
+        if args > 0 && !self.args.is_empty() {
+            extra.insert(
+                "permissionArgs".to_owned(),
+                list(self.args.iter().take(args)),
+            );
+        }
+        let left_out: usize = self
+            .args
+            .iter()
+            .skip(args)
+            .map(|a| code_point_len(&a.n) + code_point_len(&a.v))
+            .sum();
+        let omitted = self.args_omitted + left_out;
+        if omitted > 0 {
+            extra.insert("permissionArgsOmitted".to_owned(), omitted.into());
+        }
+        if let Some(rule) = &self.project {
+            let (grant, folder) = (rule.grant.as_str(), rule.folder.as_str());
+            extra.insert("permissionProjectGrant".to_owned(), grant.into());
+            extra.insert("permissionProjectFolder".to_owned(), folder.into());
+        }
+        extra.insert("controls".to_owned(), self.controls.clone());
+        extra
+    }
+
+    /// [`Card::full`] with less and less in it: an argument at a time, then a fact at a time ([`GOES`]).
+    pub fn less(&self) -> Vec<JsonObject> {
+        let has = |k: &str| self.facts.iter().any(|f| f.k == k);
+        let facts = GOES.iter().enumerate().filter(|(_, k)| has(k));
+        (0..self.args.len())
+            .rev()
+            .map(|n| self.extra(0, n))
+            .chain(facts.map(|(at, _)| self.extra(at + 1, 0)))
+            .collect()
     }
 }
 
@@ -90,36 +211,81 @@ fn capped(text: &str, max: usize) -> String {
     }
 }
 
-/// A tool's own name. One that the phone would draw as something else (Claude Code's question and plan cards)
-/// says that it is a tool.
+/// Names the cards use themselves, for what this build knows, and those the phone draws in a way of its own.
+const OWN_NAMES: [&str; 19] = [
+    "Bash",
+    "PowerShell",
+    "shell",
+    "local_shell",
+    "Read",
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "NotebookEdit",
+    "apply_patch",
+    "Network",
+    "Socket",
+    "Process",
+    "WebFetch",
+    "WebSearch",
+    "AskUserQuestion",
+    "request_user_input",
+    "question",
+    "ExitPlanMode",
+];
+
+/// A tool's own name. One that merely has a name of ours, spaces around it or not, says that it is a tool.
 fn tool_title(name: &str) -> String {
-    let name = capped(&shown_line(name), NAME_MAX);
-    match name.as_str() {
-        "AskUserQuestion" | "request_user_input" | "question" | "ExitPlanMode" => {
-            format!("{name} (tool)")
-        }
-        _ => name,
+    let title = capped(&shown_name(name), NAME_MAX);
+    let name = name.trim();
+    if OWN_NAMES.iter().any(|own| own.eq_ignore_ascii_case(name)) {
+        format!("{title} (tool)")
+    } else {
+        title
     }
 }
 
-// ---- a tool call as a card ----------------------------------------------------------------------------
+// ---- the thing itself ---------------------------------------------------------------------------------
 
-/// One tool call, drawn: its name and input in the shared card's terms, the text under it, and the arguments
-/// neither of them shows.
-#[derive(PartialEq)]
-pub struct Drawn {
-    pub tool_name: String,
-    pub tool_input: JsonObject,
-    /// The command or the change; empty when only the arguments can say it.
-    pub body: String,
-    pub rest: JsonObject,
+/// One request, drawn: the thing itself in the shared card's terms, and what stands beside it.
+#[derive(Default)]
+struct Thing {
+    tool_name: String,
+    tool_input: JsonObject,
+    summary: Option<String>,
+    /// The command, the change, the target or all arguments.
+    detail: String,
+    /// Where the file really is, when that is not the path in `detail`.
+    file: Option<String>,
+    /// The working folder, when it is not the session's.
+    folder: Option<String>,
+    /// Every part of a command that has several.
+    parts: Option<String>,
+    description: Option<String>,
+    /// The arguments neither of them shows.
+    rest: JsonObject,
 }
 
-impl std::fmt::Debug for Drawn {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Drawn")
-            .field("tool_name", &self.tool_name)
-            .finish_non_exhaustive()
+impl Thing {
+    /// A target (a path, a host, a process) or a change.
+    fn target(name: &str, summary: Option<String>, detail: String, rest: JsonObject) -> Self {
+        let mut thing = Self {
+            tool_name: name.to_owned(),
+            summary,
+            detail,
+            rest,
+            ..Self::default()
+        };
+        thing.take_description();
+        thing
+    }
+
+    /// Muse's own description is a fact, not an argument.
+    fn take_description(&mut self) {
+        if let Some(Value::String(words)) = self.rest.get("description") {
+            self.description = Some(words.clone()).filter(|w| !w.is_empty());
+            self.rest.shift_remove("description");
+        }
     }
 }
 
@@ -200,92 +366,287 @@ fn change(
     }
 }
 
-/// Draw a call of Muse's tool `tool` with `args`, made in `folder`. Only Muse's own shell tools are a command;
-/// its file tools are the change they make; everything else is its real name and every argument.
-pub fn draw(tool: &str, args: &JsonObject, folder: &str) -> Drawn {
-    let shell = match tool {
+/// Muse's own shell tools, by the name of their card.
+fn shell_name(tool: &str) -> Option<&'static str> {
+    match tool {
         "bash" | "shell" => Some("Bash"),
         "powershell" => Some("PowerShell"),
         _ => None,
-    };
-    if let (Some(name), Some(command)) = (shell, args.get("command").and_then(Value::as_str))
-        && !command.is_empty()
-    {
-        let command = shown(command).into_owned();
-        let mut input = object(json!({ "command": command }));
-        let described = args.get("description").and_then(Value::as_str);
-        if let Some(words) = described.filter(|d| !d.is_empty()) {
-            input.insert("description".to_owned(), shown_line(words).into());
-        }
-        // How long Muse waits before it looks again changes nothing about the command.
-        let mut known = vec!["command", "yield_time_ms"];
-        known.extend(described.map(|_| "description"));
-        return Drawn {
-            tool_name: name.to_owned(),
-            tool_input: input,
-            body: command,
-            rest: without(args, &known),
+    }
+}
+
+/// The same path as text. The disk is not asked: a link would make two places look like one. macOS's own
+/// `/private/tmp` is `/tmp`, and on Windows `c:` is `C:`.
+fn same_path(a: &str, b: &str) -> bool {
+    fn plain(path: &str) -> &Path {
+        let linked = |rest: &&str| {
+            let rest = Path::new(rest);
+            ["/etc", "/tmp", "/var"].iter().any(|d| rest.starts_with(d))
         };
+        let rest = path.strip_prefix("/private").filter(linked);
+        Path::new(rest.filter(|_| cfg!(target_os = "macos")).unwrap_or(path))
     }
-    if let Some((name, input, known)) = change(tool, args, folder) {
-        let input = object(input);
-        if let Some(files) = build_permission_diff(name, &input) {
-            return Drawn {
-                tool_name: name.to_owned(),
-                body: render_v4a(&files),
-                tool_input: input,
-                rest: without(args, &known),
-            };
-        }
+    if cfg!(windows) {
+        return Path::new(&a.to_lowercase()) == Path::new(&b.to_lowercase());
     }
-    Drawn {
-        tool_name: tool_title(tool),
-        tool_input: JsonObject::new(),
-        body: String::new(),
-        rest: args.clone(),
-    }
+    plain(a) == plain(b)
 }
 
-/// The text of a card: `facts`, then the short arguments, then the body, then the long ones.
-fn detail(facts: Vec<String>, body: &str, rest: &JsonObject) -> String {
-    let mut head = facts;
-    let mut parts = Vec::new();
-    if body.is_empty() {
-        // The arguments are the request: as JSON, whose quotes show where each one ends.
-        if !rest.is_empty() {
-            parts.push(shown(&serde_json::to_string_pretty(rest).unwrap_or_default()).into_owned());
-        }
-    } else {
-        parts.push(body.to_owned());
-        for (key, value) in rest {
-            let line = shown_line(&format!(
-                "{key}: {}",
-                value
-                    .as_str()
-                    .map_or_else(|| to_js_json(value).unwrap_or_default(), str::to_owned)
-            ));
-            if code_point_len(&line) <= LINE_MAX {
-                head.push(line);
-            } else {
-                parts.push(line);
+/// Links followed on the way to one place, at most.
+const LINKS_MAX: usize = 32;
+
+/// Where `path` really leads: every link followed, also one to a file that does not exist yet.
+fn real_place(path: &Path, links: usize) -> PathBuf {
+    let Some((mut at, rest)) = path
+        .ancestors()
+        .find_map(|a| Some((std::fs::canonicalize(a).ok()?, path.strip_prefix(a).ok()?)))
+    else {
+        return path.to_path_buf();
+    };
+    let mut rest = rest.components();
+    while let Some(part) = rest.next() {
+        match part {
+            Component::ParentDir => {
+                at.pop();
             }
+            Component::Normal(name) => {
+                let next = at.join(name);
+                if let (Ok(to), true) = (std::fs::read_link(&next), links > 0) {
+                    return real_place(&at.join(to).join(rest.as_path()), links - 1);
+                }
+                at = next;
+            }
+            _ => {}
         }
     }
-    if !head.is_empty() {
-        parts.insert(0, head.join("\n"));
-    }
-    parts.join("\n\n")
+    at
 }
 
-/// The card of a tool call Muse has not asked about yet (the fallback): allow, deny, deny with a note.
-pub fn call_card(tool: &str, args: &JsonObject, folder: &str) -> Card {
-    let drawn = draw(tool, args, folder);
+/// Where `path` really leads, when that is another path than it says.
+fn elsewhere(path: &str) -> Option<String> {
+    let real = real_place(Path::new(path), LINKS_MAX);
+    let real = real.to_string_lossy();
+    // Windows writes a path it has looked up as `\\?\C:\…` or `\\?\UNC\server\…`.
+    let real = match real.strip_prefix(r"\\?\") {
+        Some(plain) => plain
+            .strip_prefix(r"UNC\")
+            .map_or_else(|| plain.to_owned(), |share| format!(r"\\{share}")),
+        None => real.into_owned(),
+    };
+    (!same_path(&real, path)).then_some(real)
+}
+
+fn resolved(path: &str, folder: &str) -> String {
+    Path::new(folder).join(path).to_string_lossy().into_owned()
+}
+
+/// A shell command. `runs_in` is where Muse runs it, `folder` the session's own folder.
+fn command(
+    name: &str,
+    command: &str,
+    mut rest: JsonObject,
+    runs_in: &str,
+    folder: &str,
+) -> Option<Thing> {
+    if command.trim().is_empty() {
+        return None;
+    }
+    if rest.get("command").and_then(Value::as_str) == Some(command) {
+        rest.shift_remove("command");
+    }
+    // How long Muse waits before it looks again changes nothing about the command.
+    rest.shift_remove("yield_time_ms");
+    let mut at = runs_in.to_owned();
+    // The one name Muse's own shell has for it. Any other stays an argument: who knows what it does.
+    if let Some(dir) = rest.get("workdir").and_then(Value::as_str) {
+        at = resolved(dir, runs_in);
+        rest.shift_remove("workdir");
+    }
+    let mut thing = Thing {
+        tool_name: name.to_owned(),
+        detail: shown(command).into_owned(),
+        summary: command
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .map(shown_line),
+        folder: (!same_path(&at, folder)).then(|| elsewhere(&at).unwrap_or(at)),
+        rest,
+        ..Thing::default()
+    };
+    thing.take_description();
+    thing
+        .tool_input
+        .insert("command".to_owned(), thing.detail.as_str().into());
+    Some(thing)
+}
+
+/// The places the files of a change really are at, when a path on the card says another.
+fn changed_elsewhere(files: &[DiffFile], folder: &str) -> Option<String> {
+    let paths = files.iter().flat_map(|f| f.from.iter().chain([&f.path]));
+    let places: Vec<String> = paths
+        .filter_map(|p| elsewhere(&resolved(p, folder)))
+        .collect();
+    match places.as_slice() {
+        [] => None,
+        [one] if files.len() == 1 => Some(one.clone()),
+        // Quoted: a name may have a comma in it.
+        many => to_js_json(many).ok(),
+    }
+}
+
+/// A call of Muse's tool `tool` with `args`, made in `folder`. Only Muse's own shell tools are a command; its
+/// file tools are the change they make; everything else is its real name and every argument.
+fn call(tool: &str, mut args: JsonObject, folder: &str) -> Option<Thing> {
+    if let (Some(name), Some(Value::String(text))) = (shell_name(tool), args.get("command")) {
+        let text = text.clone();
+        return command(name, &text, args, folder, folder);
+    }
+    if let Some((name, input, known)) = change(tool, &args, folder) {
+        let input = object(input);
+        let files = build_permission_diff(name, &input).unwrap_or_default();
+        let detail = render_v4a(&files);
+        if !detail.is_empty() {
+            for key in known {
+                args.shift_remove(key);
+            }
+            let mut thing = Thing::target(name, None, detail, args);
+            thing.tool_input = input;
+            thing.file = changed_elsewhere(&files, folder);
+            return Some(thing);
+        }
+    }
+    unknown_tool(tool, &args)
+}
+
+/// A tool this build does not know: its real name, and every argument.
+fn unknown_tool(name: &str, args: &JsonObject) -> Option<Thing> {
+    if args.is_empty() {
+        return None;
+    }
+    // As JSON, whose quotes show where each one ends.
+    let all = serde_json::to_string_pretty(args).ok()?;
+    let title = tool_title(name);
+    Some(Thing {
+        summary: Some(format!("Tool: {title}")),
+        tool_name: title,
+        detail: shown(&all).into_owned(),
+        ..Thing::default()
+    })
+}
+
+// ---- beside it ----------------------------------------------------------------------------------------
+
+/// The facts of one card, each kind once: its name and its text. BOUND: the kinds of [`FACTS`].
+#[derive(Default)]
+struct Facts(Vec<(&'static str, String)>);
+
+impl Facts {
+    /// `k` with its text, cleaned. An empty text says only `k`.
+    fn add(&mut self, k: &'static str, text: &str) {
+        self.0.push((k, shown_line(text)));
+    }
+
+    /// The facts in the card's order, and how many got no room. Those a full card keeps get theirs first.
+    fn allot(self) -> (Vec<Fact>, usize) {
+        let mut left = FACTS_MAX;
+        let mut omitted = 0;
+        let mut list = Vec::new();
+        let stay = FACTS.iter().filter(|k| !GOES.contains(k));
+        for kind in stay.chain(GOES.iter().rev()) {
+            let Some(&(k, ref text)) = self.0.iter().find(|(k, _)| k == kind) else {
+                continue;
+            };
+            if left == 0 {
+                omitted += 1;
+                continue;
+            }
+            let text = capped(text, FACT_MAX.min(left));
+            left -= code_point_len(&text);
+            list.push(Fact {
+                k,
+                t: Some(text).filter(|t| !t.is_empty()),
+            });
+        }
+        list.sort_by_key(|f| FACTS.iter().position(|k| *k == f.k));
+        (list, omitted)
+    }
+}
+
+/// Does the call ask for more than Muse's sandbox allows? Any value but the default one counts.
+fn leaves_sandbox(args: &JsonObject) -> bool {
+    args.get("sandbox_permissions")
+        .is_some_and(|v| !v.is_null() && v.as_str() != Some("use_default"))
+}
+
+/// How many of `text`'s own characters [`capped`] keeps (`…` is none of them).
+fn kept(text: &str, max: usize) -> usize {
+    let all = code_point_len(text);
+    if all <= max { all } else { max - 1 }
+}
+
+/// The arguments as names and JSON texts, and how many characters were cut.
+fn arguments(rest: &JsonObject) -> (Vec<Arg>, usize) {
+    let mut out: Vec<Arg> = Vec::new();
+    let mut omitted = 0;
+    let mut left = ARGS_TEXT_MAX;
+    for (key, value) in rest {
+        // The name as JSON writes it, without its quotes.
+        let name = to_js_json(key).unwrap_or_default();
+        let name = name.strip_prefix('"').unwrap_or(&name);
+        let name = shown_line(name.strip_suffix('"').unwrap_or(name));
+        let value = shown_line(&to_js_json(value).unwrap_or_default());
+        let all = code_point_len(&name) + code_point_len(&value);
+        let n = capped(&name, NAME_MAX);
+        let room = left.saturating_sub(code_point_len(&n)).min(VALUE_MAX);
+        if room == 0 || out.len() >= ARGS_MAX {
+            omitted += all;
+            continue;
+        }
+        let v = capped(&value, room);
+        left -= code_point_len(&n) + code_point_len(&v);
+        omitted += all - kept(&name, NAME_MAX) - kept(&value, room);
+        out.push(Arg { n, v });
+    }
+    (out, omitted)
+}
+
+/// The card of a tool call Muse has not asked about yet (the held hook): allow, deny, deny with a note.
+pub fn call_card(tool: &str, args: JsonObject, folder: &str) -> Option<Card> {
+    let thing = call(tool, args, folder)?;
+    Some(finish(thing, Facts::default(), None, hook::controls(false)))
+}
+
+/// `facts` so far, then the thing's own.
+fn finish(thing: Thing, mut facts: Facts, project: Option<Rule>, controls: Value) -> Card {
+    if leaves_sandbox(&thing.rest) {
+        facts.add("sandbox", "");
+    }
+    for (k, text) in [
+        ("file", &thing.file),
+        ("folder", &thing.folder),
+        ("parts", &thing.parts),
+        ("description", &thing.description),
+    ] {
+        if let Some(text) = text {
+            facts.add(k, text);
+        }
+    }
+    let (facts, facts_omitted) = facts.allot();
+    let (args, args_omitted) = arguments(&thing.rest);
+    let summary = thing
+        .summary
+        .unwrap_or_else(|| build_permission_summary(&thing.tool_name, &thing.tool_input));
     Card {
-        detail: Some(detail(Vec::new(), &drawn.body, &drawn.rest)),
-        tool_name: drawn.tool_name,
-        tool_input: drawn.tool_input,
-        project_grant: None,
-        controls: hook::controls(false),
+        tool_name: thing.tool_name,
+        tool_input: thing.tool_input,
+        summary: Some(capped(&summary, SUMMARY_MAX)),
+        detail: Some(thing.detail),
+        facts,
+        facts_omitted,
+        args,
+        args_omitted,
+        project,
+        controls,
     }
 }
 
@@ -310,308 +671,257 @@ pub fn covered(approval: &Approval) -> Vec<&Requirement> {
         .collect()
 }
 
-/// Past the first part, which ones an Allow answers, in words: the terminal has answered the others.
-fn part_words(approval: &Approval) -> Option<String> {
+/// The numbers, from 1, of the parts an Allow answers; none for a command Muse did not split. `None`: Muse asks
+/// about a part its list does not have, so nobody can say.
+fn answered_parts(approval: &Approval) -> Option<Vec<usize>> {
     let stages = &approval.subject.stages;
     if stages.is_empty() {
-        return None;
+        return Some(Vec::new());
     }
-    let numbered: Vec<(usize, &Stage)> = covered(approval)
+    covered(approval)
         .into_iter()
-        .filter_map(|r| {
-            let at = stages.iter().position(|s| s.requirement == *r)?;
-            Some((at + 1, stages.get(at)?))
+        .map(|r| {
+            stages
+                .iter()
+                .position(|s| s.requirement == *r)
+                .map(|n| n + 1)
         })
-        .collect();
-    let (Some((first, _)), Some((last, _))) = (numbered.first(), numbered.last()) else {
-        return Some("One part of this command".to_owned());
-    };
-    if *first == 1 {
+        .collect()
+}
+
+/// Those parts of a command with `of` of them, in Nomo's own words; `None` for a command in one piece.
+fn headline(numbers: &[usize], of: usize) -> Option<String> {
+    let (first, last) = (*numbers.first()?, *numbers.last()?);
+    Some(match (of, first, numbers.len()) {
+        (1, ..) => return None,
+        // The whole command goes on: a part that is not open needs nobody.
+        (_, 1, _) => format!("All {of} parts"),
+        (_, _, 1) => format!("Part {first} of {of}"),
+        (_, _, n) if last - first + 1 == n => format!("Parts {first}–{last} of {of}"),
+        _ => {
+            let all: Vec<String> = numbers.iter().map(usize::to_string).collect();
+            format!("Parts {} of {of}", all.join(", "))
+        }
+    })
+}
+
+/// Every part with its words quoted: `1: "git" "push"; 2: "make"`.
+fn part_list(approval: &Approval) -> Option<String> {
+    let stages = &approval.subject.stages;
+    if stages.len() < 2 {
         return None;
     }
-    let of = stages.len();
-    let numbers = if numbered.len() == 1 {
-        format!("Part {first}")
-    } else if last - first + 1 == numbered.len() {
-        format!("Parts {first}–{last}")
-    } else {
-        let all: Vec<String> = numbered.iter().map(|(n, _)| n.to_string()).collect();
-        format!("Parts {}", all.join(", "))
-    };
-    let commands: Vec<String> = numbered
+    let parts: Vec<String> = stages
         .iter()
-        .map(|(_, s)| {
-            let more = if s.argv_complete { "" } else { " …" };
-            format!("{}{more}", s.argv.join(" "))
+        .enumerate()
+        .map(|(at, stage)| {
+            let words: Vec<String> = stage
+                .argv
+                .iter()
+                .map(|w| to_js_json(w).unwrap_or_default())
+                .collect();
+            let more = if stage.argv_complete { "" } else { " …" };
+            format!("{}: {}{more}", at + 1, words.join(" "))
         })
         .collect();
-    Some(shown_line(&format!(
-        "{numbers} of {of}: {}",
-        commands.join("; ")
-    )))
+    Some(parts.join("; "))
 }
 
 /// Programs that run whatever they are given: a rule for one of them is a rule for everything.
-fn runs_anything(program: &str) -> bool {
-    const NAMES: [&str; 47] = [
-        "sh",
-        "bash",
-        "zsh",
-        "fish",
-        "dash",
-        "ksh",
-        "csh",
-        "tcsh",
-        "pwsh",
-        "powershell",
-        "cmd",
-        "wsl",
-        "busybox",
-        "node",
-        "bun",
-        "bunx",
-        "npx",
-        "deno",
-        "ruby",
-        "perl",
-        "php",
-        "lua",
-        "osascript",
-        "tclsh",
-        "rscript",
-        "awk",
-        "env",
-        "sudo",
-        "doas",
-        "su",
-        "xargs",
-        "nohup",
-        "nice",
-        "time",
-        "timeout",
-        "command",
-        "exec",
-        "eval",
-        "source",
-        ".",
-        "uv",
-        "uvx",
-        "pipx",
-        "ssh",
-        "script",
-        "nomo",
-        "nomo-ai",
-    ];
+#[rustfmt::skip]
+const RUN_ANYTHING: &[&str] = &[
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "pwsh", "powershell", "cmd", "wsl", "busybox",
+    "node", "nodejs", "bun", "bunx", "npx", "tsx", "deno", "ruby", "perl", "php", "lua", "python", "pypy",
+    "osascript", "tclsh", "rscript", "awk", "gawk", "mawk", "nawk", "find", "env", "sudo", "doas", "su", "xargs",
+    "nohup", "nice", "time", "timeout", "setsid", "stdbuf", "caffeinate", "xcrun", "command", "exec", "eval",
+    "source", "uv", "uvx", "pipx", "ssh", "script", "nomo",
+];
+
+/// Is a rule for commands that start with `words` a rule for everything?
+fn runs_anything(words: &[String]) -> bool {
+    let Some(program) = words.first() else {
+        return true;
+    };
     let name = program
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(program)
         .to_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
-    NAMES.contains(&name) || name.starts_with("python") || name.starts_with("nomo-")
+    let name = [".exe", ".cmd", ".bat", ".ps1"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .unwrap_or(&name);
+    // `python3.12`, `perl5.34`, and `.` itself.
+    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-'));
+    // A package manager fetches and runs any program, unless its next word says that it does something else.
+    let fetches = matches!(bare, "npm" | "pnpm" | "yarn")
+        && words.get(1).is_none_or(|word| {
+            word.starts_with('-')
+                || matches!(word.as_str(), "exec" | "x" | "dlx" | "create" | "init")
+        });
+    fetches || bare.is_empty() || RUN_ANYTHING.contains(&bare) || name.starts_with("nomo-")
 }
 
 /// The rule Always allow would save, when it can be shown for what it is: this project only, plain words, the
-/// ones Muse itself says it would save.
-fn rule(approval: &Approval, preview: Option<&str>) -> Option<String> {
+/// ones Muse itself says it would save, and the folder it counts in.
+fn rule(approval: &Approval, preview: Option<&str>) -> Option<Rule> {
     let stage = approval
         .subject
         .stages
         .iter()
         .find(|s| s.requirement == approval.requirement)?;
     let words = &stage.suggested.as_ref()?.argv;
-    let program = words.first()?;
+    let folder = approval.subject.workspace_root.as_deref()?;
     let plain =
         |w: &String| !w.is_empty() && !w.contains(char::is_whitespace) && shown_line(w) == *w;
     if !stage.argv_complete
         || !words.iter().all(plain)
         || !stage.argv.starts_with(words)
-        || program.contains('=')
-        || runs_anything(program)
+        || words.first()?.contains('=')
+        || runs_anything(words)
+        || !Path::new(folder).is_absolute()
+        || shown_line(folder) != folder
     {
         return None;
     }
     let prefix = words.join(" ");
-    let same = preview.is_none_or(|p| {
-        p.strip_prefix("Always allow in this workspace: ").map(|r| {
-            r.strip_suffix(" ...")
-                .or_else(|| r.strip_suffix(" …"))
-                .unwrap_or(r)
-        }) == Some(prefix.as_str())
-    });
-    same.then(|| grant_entry("cmd", Some(&prefix)))
+    let said = preview?.strip_prefix("Always allow in this workspace: ")?;
+    let said = said
+        .strip_suffix(" ...")
+        .or_else(|| said.strip_suffix(" …"))
+        .unwrap_or(said);
+    (said == prefix).then(|| Rule {
+        grant: grant_entry("cmd", Some(&prefix)),
+        folder: folder.to_owned(),
+    })
 }
 
-/// What Muse says about the request, a line each.
-fn facts(approval: &Approval) -> Vec<String> {
-    let line =
-        |label: &str, text: &str| capped(&format!("{label}: {}", shown_line(text)), LINE_MAX);
+/// What Muse says about the request.
+fn facts(approval: &Approval) -> Facts {
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
-    let mut out = Vec::new();
+    let mut out = Facts::default();
     if approval.protected_write {
-        out.push("Protected: this changes a file Muse guards".to_owned());
+        out.add("protected", "");
     }
-    let reason = approval
-        .reviewer_reason
-        .as_deref()
-        .filter(|r| !r.is_empty());
-    if let Some(reason) = reason {
-        out.push(line("Muse's reviewer", reason));
-    } else if approval.judge_escalated {
-        out.push("Muse's reviewer left this to you".to_owned());
+    let reason = approval.reviewer_reason.as_deref().unwrap_or("");
+    if approval.judge_escalated || !reason.is_empty() {
+        out.add("reviewer", reason);
     }
     if let Some(from) = approval.subagent_origin.as_ref().filter(|v| !v.is_null()) {
-        let name = text(from, "subagentId").unwrap_or_default();
-        out.push(line("Asked by a subagent", &name));
+        out.add("subagent", &text(from, "subagentId").unwrap_or_default());
     }
     if let Some(origin) = approval.subject.origin.as_ref().filter(|v| !v.is_null()) {
         let what = text(origin, "command")
             .or_else(|| text(origin, "url"))
             .unwrap_or_else(|| to_js_json(origin).unwrap_or_default());
-        out.push(line("Comes from", &what));
+        out.add("origin", &what);
     }
     out
 }
 
-/// The tool, its input and the text for a shell command.
-fn shell_parts(
+/// A request to reach one file. Its "file" fact is the place Muse asks about, when the card shows another path or
+/// that path leads elsewhere.
+fn file_access(
     approval: &Approval,
-    args: Option<JsonObject>,
-    facts: Vec<String>,
+    tool: &str,
+    mut args: JsonObject,
     folder: &str,
-) -> Option<(String, JsonObject, String)> {
-    let shell = match approval.tool_name.as_deref() {
-        Some("powershell") => "powershell",
-        _ => "bash",
+) -> Option<Thing> {
+    let path = approval.subject.path.as_deref().filter(|p| !p.is_empty())?;
+    let asked = resolved(path, folder);
+    let name = match approval.subject.access.as_deref()? {
+        "read" => "Read",
+        "write" if shell_name(tool).is_some() || args.is_empty() => "Edit",
+        "write" => {
+            let mut thing = call(tool, args, folder)?;
+            let files = build_permission_diff(&thing.tool_name, &thing.tool_input);
+            let on_card = match files.as_deref() {
+                Some([one]) => same_path(&resolved(&one.path, folder), &asked),
+                _ => false,
+            };
+            if !on_card {
+                let place = elsewhere(&asked).unwrap_or(asked);
+                // The change goes to one place and Muse asks about another: nobody can say what an Allow does.
+                if thing.file.as_ref().is_some_and(|f| !same_path(f, &place)) {
+                    return None;
+                }
+                thing.file = Some(place);
+            }
+            return Some(thing);
+        }
+        _ => return None,
     };
-    let command = approval
-        .subject
-        .command
-        .as_deref()
-        .filter(|c| !c.is_empty())?;
-    let args_unread = args.is_none() && !approval.raw_args.is_empty();
-    let mut call = args.unwrap_or_default();
-    // The command Muse asks about is the one on the card. Arguments that say another one are shown too.
-    let said = call.get("command").and_then(Value::as_str);
-    if said.is_some_and(|c| c != command) {
-        let said = said.unwrap_or_default().to_owned();
-        call.insert("command in the arguments".to_owned(), said.into());
+    for key in ["path", "file_path"] {
+        let said = args.get(key).and_then(Value::as_str);
+        if said.is_some_and(|p| same_path(&resolved(p, folder), &asked)) {
+            args.shift_remove(key);
+        }
     }
-    if args_unread {
-        call.insert("arguments".to_owned(), approval.raw_args.as_str().into());
-    }
-    call.insert("command".to_owned(), command.into());
-    let mut drawn = draw(shell, &call, folder);
-    if let Some(words) = part_words(approval) {
-        drawn
-            .tool_input
-            .insert("description".to_owned(), words.into());
-    }
-    let detail = detail(facts, &drawn.body, &drawn.rest);
-    Some((drawn.tool_name, drawn.tool_input, detail))
+    let path = shown_line(path);
+    let mut thing = Thing::target(name, None, path.clone(), args);
+    thing.tool_input.insert("file_path".to_owned(), path.into());
+    thing.file = elsewhere(&asked);
+    Some(thing)
 }
 
 /// The card for an approval, or `None` for a request the phone must not answer. `folder` is the session's.
 pub fn approval_card(approval: &Approval, offered: &Choices, folder: &str) -> Option<Card> {
     let subject = &approval.subject;
     let text = |v: &Option<String>| v.as_deref().filter(|t| !t.is_empty()).map(shown_line);
-    let folder = subject.workspace_root.as_deref().unwrap_or(folder);
-    let args = parse_object(&approval.raw_args);
-    let mut facts = facts(approval);
-    let tool = approval.tool_name.as_deref().unwrap_or("");
-    // What was called, for a request about one thing it wants to do.
-    let whole = |mut facts: Vec<String>, what: String| {
-        facts.push(what);
-        if !tool.is_empty() {
-            facts.push(format!("Tool: {}", tool_title(tool)));
+    let runs_in = subject.workspace_root.as_deref().unwrap_or(folder);
+    let tool = approval.tool_name.as_deref().filter(|t| !t.is_empty())?;
+    let args = parse_object(&approval.raw_args)?;
+    let thing = match subject.kind.as_str() {
+        "shell" => {
+            let name = shell_name(tool).unwrap_or("Bash");
+            // The command Muse asks about is the one on the card. Arguments that say another stay arguments.
+            let mut thing = command(name, subject.command.as_deref()?, args, runs_in, folder)?;
+            let parts = headline(&answered_parts(approval)?, subject.stages.len());
+            thing.summary = parts.or(thing.summary);
+            thing.parts = part_list(approval);
+            thing
         }
-        let raw = match &args {
-            Some(args) => detail(Vec::new(), "", args),
-            None => shown(&approval.raw_args).into_owned(),
-        };
-        if !raw.is_empty() {
-            facts.push(String::new());
-            facts.push(raw);
-        }
-        facts.join("\n")
-    };
-    let (tool_name, tool_input, detail) = match subject.kind.as_str() {
-        "shell" => shell_parts(approval, args, facts, folder)?,
-        "fileAccess" => {
-            let path = text(&subject.path)?;
-            let name = match subject.access.as_deref() {
-                Some("read") => "Read",
-                Some("write") => "Edit",
-                _ => return None,
-            };
-            let drawn = args
-                .as_ref()
-                .filter(|_| name == "Edit")
-                .map(|args| draw(tool, args, folder))
-                .filter(|d| {
-                    matches!(
-                        d.tool_name.as_str(),
-                        "Write" | "Edit" | "MultiEdit" | "apply_patch"
-                    )
-                })
-                .filter(|d| !d.body.is_empty());
-            if let Some(drawn) = drawn {
-                facts.push(format!("File: {path}"));
-                let detail = detail(facts, &drawn.body, &drawn.rest);
-                (drawn.tool_name, drawn.tool_input, detail)
-            } else {
-                let input = object(json!({ "file_path": path }));
-                (name.to_owned(), input, whole(facts, path))
-            }
-        }
+        "fileAccess" => file_access(approval, tool, args, runs_in)?,
         "network" => {
             let port = subject.port.map_or_else(String::new, |p| format!(":{p}"));
+            let host = subject.host.as_deref().filter(|h| !h.is_empty())?;
+            let target = format!("{}{port}", shown_name(host));
             let protocol = text(&subject.protocol).map_or_else(String::new, |p| format!(" ({p})"));
-            let what = format!("{}{port}{protocol}", text(&subject.host)?);
-            ("Network".to_owned(), JsonObject::new(), whole(facts, what))
+            let summary = format!("Network: {target}");
+            Thing::target(
+                "Network",
+                Some(summary),
+                format!("{target}{protocol}"),
+                args,
+            )
         }
         "unixSocket" => {
-            let what = text(&subject.path)?;
-            ("Socket".to_owned(), JsonObject::new(), whole(facts, what))
+            let path = text(&subject.path)?;
+            Thing::target("Socket", Some(format!("Socket: {path}")), path, args)
         }
         "process" => {
-            let access = text(&subject.access).unwrap_or_else(|| "control".to_owned());
-            let what = format!("{access} {}", text(&subject.target)?);
-            ("Process".to_owned(), JsonObject::new(), whole(facts, what))
+            let target = text(&subject.target)?;
+            let what = match text(&subject.access) {
+                Some(access) => format!("{access}, {target}"),
+                None => target,
+            };
+            Thing::target("Process", Some(format!("Process: {what}")), what, args)
         }
+        // Muse says it is none of its own commands or files: a name like `bash` does not make it one.
         "tool" => {
             let name = subject.tool_name.as_deref().filter(|n| !n.is_empty())?;
-            if let Some(args) = &args {
-                let drawn = draw(name, args, folder);
-                let text = detail(facts, &drawn.body, &drawn.rest);
-                (drawn.tool_name, drawn.tool_input, text)
-            } else {
-                facts.push(shown(&approval.raw_args).into_owned());
-                (tool_title(name), JsonObject::new(), facts.join("\n\n"))
-            }
+            unknown_tool(name, &args)?
         }
         _ => return None,
     };
-    Some(finish(approval, offered, (tool_name, tool_input, detail)))
-}
-
-fn finish(
-    approval: &Approval,
-    offered: &Choices,
-    (tool_name, tool_input, detail): (String, JsonObject, String),
-) -> Card {
-    Card {
-        tool_name,
-        tool_input,
-        detail: Some(detail),
-        project_grant: offered
-            .always
-            .as_ref()
-            .and_then(|(_, preview)| rule(approval, preview.as_deref())),
-        controls: if offered.deny_takes_note {
-            hook::controls(true)
-        } else {
-            json!(["reply", "interrupt"])
-        },
-    }
+    let project = offered
+        .always
+        .as_ref()
+        .and_then(|(_, preview)| rule(approval, preview.as_deref()));
+    let controls = if offered.deny_takes_note {
+        hook::controls(true)
+    } else {
+        json!(["reply", "interrupt"])
+    };
+    Some(finish(thing, facts(approval), project, controls))
 }

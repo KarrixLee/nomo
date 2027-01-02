@@ -242,6 +242,11 @@ impl Question {
 pub struct UserInput {
     #[serde(rename = "userInputId")]
     pub id: String,
+    /// The session that owns it: a subagent's question would name the subagent's own.
+    #[serde(rename = "sessionId", default)]
+    pub session: Option<String>,
+    #[serde(rename = "turnId", default)]
+    pub turn: Option<String>,
     pub questions: Vec<Question>,
 }
 

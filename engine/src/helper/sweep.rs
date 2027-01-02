@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::agents::antigravity::hook::Surface;
+use crate::agents::cursor::UNKNOWN_OWNER_PID;
 use crate::base::clock::UnixMillis;
 use crate::base::config::PairingId;
 use crate::base::procs::{self, Pid};
@@ -91,6 +92,11 @@ pub fn classify_session(
     if record.agent_literal() == Some("antigravity")
         && Surface::of(record.transcript()) == Some(Surface::Cli)
     {
+        return Verdict::Keep;
+    }
+    // A Muse whose process nobody found (pid 1: on Windows never a process) is not a dead one. The idle clocks
+    // end such a row.
+    if record.agent_literal() == Some("muse") && record.pid() == Some(UNKNOWN_OWNER_PID) {
         return Verdict::Keep;
     }
     // A precision-correlated Codex TUI owns the session; its app-server pid is no evidence.
@@ -191,6 +197,28 @@ pub async fn sweep_unpaired(env: &HelperEnv, state: &mut HelperState) -> SweepRe
     SweepResult::Done {
         remaining,
         delivered: false,
+    }
+}
+
+/// [`sweep_paired`], after the rows an app could not draw so far were put where they belong: one whose app has
+/// just said that it knows the agent goes out with this very sweep. Those that still wait keep the helper alive.
+pub async fn sweep_with_waiting(cx: &mut Cycle<'_>) -> SweepResult {
+    let waiting = cx.state.waiting.sync(
+        &cx.env.paths,
+        &cx.config.pairing_id,
+        cx.env.now(),
+        &procs::alive,
+        &mut cx.state.records,
+    );
+    match sweep_paired(cx).await {
+        SweepResult::Done {
+            remaining,
+            delivered,
+        } => SweepResult::Done {
+            remaining: remaining + waiting,
+            delivered,
+        },
+        SweepResult::Revoked => SweepResult::Revoked,
     }
 }
 

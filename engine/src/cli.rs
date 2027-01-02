@@ -471,6 +471,7 @@ fn hold_entry(agent: Agent, paths: StatePaths) -> i32 {
             grant: None,
             detail: None,
             card_extra: None,
+            exact: None,
             hold_id: None,
             request_id: None,
             on_granted: None,

@@ -27,7 +27,7 @@ use crate::hook::HookEnv;
 /// The hook's `timeout`, when the card is taken back, and when the process leaves whatever it is doing: each
 /// strictly inside the one before, with room for the last look and the withdrawal.
 pub const APPROVE_TIMEOUT_S: u32 = 300;
-pub const HOLD_DEADLINE_MS: u32 = 280_000;
+pub const HOLD_DEADLINE_MS: u32 = 275_000;
 pub const ENTRY_CAP_MS: u32 = 295_000;
 
 const DENIED: &str = "Denied from phone";
@@ -99,8 +99,14 @@ pub fn run_approval(
         return String::new();
     };
     let folder = input.cwd.get().unwrap_or("");
-    let args = input.tool_input.and_then(|raw| parse_object(raw.get()));
-    let card = call_card(tool, &args.unwrap_or_default(), folder);
+    // Arguments nobody can read, or nothing to show: Muse asks itself.
+    let Some(card) = input
+        .tool_input
+        .and_then(|raw| parse_object(raw.get()))
+        .and_then(|args| call_card(tool, args, folder))
+    else {
+        return String::new();
+    };
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a millisecond budget of minutes, from a whole-number seam"
