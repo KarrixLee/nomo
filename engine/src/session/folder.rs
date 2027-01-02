@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::base::fsx;
 use crate::base::jsstr::{is_js_line_terminator, js_trim, utf16_prefix};
 use crate::base::paths::node;
-use crate::base::places::{DISK, Disk};
+use crate::base::places::{DISK, Disk, is_network};
 use crate::crypto::{hex, kdf};
 
 /// Hex characters of the cwd digest in the blob: 48 bits, collision-free for one machine's folders.
@@ -88,7 +88,7 @@ pub fn folder_key_from_cwd(cwd: &str) -> Option<String> {
 /// The `gitdir:` target of a `.git` FILE (a worktree or submodule), resolved against the directory holding
 /// that file. Mirrors `/^[ \t]*gitdir:[ \t]*(.+?)[ \t\r]*$/m` exactly, backtracking included: the first
 /// line that matches wins, and a pointer of only whitespace keeps its last whitespace character.
-fn git_dir_pointer(content: &str, containing_dir: &str) -> Option<String> {
+fn git_dir_pointer(disk: Disk<'_>, content: &str, containing_dir: &str) -> Option<String> {
     for line in content.split(is_js_line_terminator) {
         let Some(rest) = line.trim_start_matches([' ', '\t']).strip_prefix("gitdir:") else {
             continue;
@@ -103,7 +103,8 @@ fn git_dir_pointer(content: &str, containing_dir: &str) -> Option<String> {
         } else {
             lead_trimmed.trim_end_matches([' ', '\t', '\r'])
         };
-        if target.is_empty() {
+        // Judged as it is written: resolving may turn `\\?\UNC\…` into a path below this folder.
+        if target.is_empty() || (disk.on_windows && is_network(target)) {
             return None;
         }
         return Some(if node::is_absolute(target) {
@@ -148,7 +149,7 @@ fn resolve_git_dir_on(disk: Disk<'_>, cwd: &str) -> Option<String> {
             if meta.is_file() {
                 let content =
                     fsx::read_limited_following(&place, GIT_FILE_READ_LIMIT).unwrap_or_default();
-                return git_dir_pointer(&content, &dir)
+                return git_dir_pointer(disk, &content, &dir)
                     .filter(|to| nearby(disk, Path::new(to)).is_some());
             }
         }
@@ -367,9 +368,7 @@ mod tests {
             r"\??\UNC\evil.example\x",
         ] {
             std::fs::write(&pointer, format!("gitdir: {far}\n")).unwrap();
-            if cfg!(windows) || far.starts_with('/') {
-                assert_eq!(resolve_git_dir_on(WINDOWS, cwd), None, "{far}");
-            }
+            assert_eq!(resolve_git_dir_on(WINDOWS, cwd), None, "{far}");
             assert_eq!(branch_from_head_on(WINDOWS, far), None, "{far}");
             assert_eq!(resolve_git_dir_on(WINDOWS, far), None, "{far}");
         }
