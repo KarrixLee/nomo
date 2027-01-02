@@ -610,12 +610,21 @@ BS-NEW-128  renames a folder a running helper has open (EBUSY)
 # plugin/build.ts runs on the developer's Mac/Linux machine, never on a user's Windows PC.
 BS-AG-38  developer build tooling, not run on Windows
 
-# ── Muse Code: attaching to a session is macOS and Linux only (7)
-# `muse attach` does not exist on Windows, where the PermissionRequest hold (BS-NEW-3108) is the only route, and the stand-in muse is a sh script.
+# ── Muse Code: attaching to a session is macOS and Linux only (16)
+# `muse attach` does not exist on Windows, where the PermissionRequest hold (BS-NEW-3108) is the only route, and the stand-in muse is a sh script. Not covered on Windows: that the helper does nothing for a Muse message there (the phone is offered none).
 BS-NEW-3102  muse attach is not on Windows
 BS-NEW-3103  muse attach is not on Windows
 BS-NEW-3104  muse attach is not on Windows
 BS-NEW-3105  muse attach is not on Windows
 BS-NEW-3106  muse attach is not on Windows
 BS-NEW-3110  muse attach is not on Windows
+BS-NEW-3107  the PermissionRequest hook is held on Windows
+BS-NEW-3114  muse attach is not on Windows
+BS-NEW-3115  muse attach is not on Windows
+BS-NEW-3116  muse attach is not on Windows
+BS-NEW-3117  muse attach is not on Windows
+BS-NEW-3118  muse attach is not on Windows
+BS-NEW-3119  muse attach is not on Windows
+BS-NEW-3120  muse attach is not on Windows
+BS-NEW-3121  muse attach is not on Windows
 BS-NEW-3109  the shell between Muse and the hold is /bin/sh here

@@ -6,25 +6,31 @@
 //! WHAT MAY BE ANSWERED: a kind of request this build knows, with the choices Muse itself offered for it. An
 //! unknown kind (and Computer Use's takeover, which needs eyes on the screen) only raises the yellow hand.
 //!
-//! IF ANYTHING HERE FAILS, the dialog in the terminal is untouched and the row says "needs you". A failed
-//! attach also turns this session over to the fallback hold for its next requests (`approval.rs`).
+//! A REQUEST THE PHONE DOES NOT GET (one of those, approvals paused, a free pairing, no network): the row says
+//! "needs you", and the connection stays, waiting for Muse's own word that the request is over. Nothing is
+//! asked again and again meanwhile. Then the row works, or is finished, again.
+//!
+//! IF ANYTHING HERE FAILS, the dialog in the terminal is untouched and the row says "needs you". The next
+//! request tries to attach again.
 
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::hook::{self, MuseEvent, MuseInput, Ready};
-use super::msp::{
-    self, Approval, Connection, Decided, MspError, Question, QuestionAnswer, UserInput,
-};
+use super::card::{Card, Choices, approval_card, choices, covered};
+use super::hook::{self, MuseInput};
+use super::msp::{self, Approval, Connection, Decided, MspError, Muse, Requirement, UserInput};
+use super::question::{answers, question_card};
 use crate::agents::Agent;
+use crate::agents::cursor::UNKNOWN_OWNER_PID;
 use crate::base::clock::UnixMillis;
 use crate::base::fsx::{self, MODE_OWNER_ONLY};
-use crate::base::json::{JsonObject, LenientStr, from_object_text, to_js_json};
-use crate::base::jsstr::{utf16_len, utf16_prefix};
+use crate::base::json::{JsonObject, from_object_text, to_js_json};
+use crate::base::jsstr::utf16_prefix;
 use crate::base::program::find_program;
-use crate::hold::grant::grant_entry;
 use crate::hold::run::{HoldCall, HoldEnv, Stdin, random_uuid, run_hold, trace_exit_event};
 use crate::hook::HookEnv;
 use crate::session::SessionId;
@@ -37,214 +43,21 @@ pub const ASK_TIMEOUT_S: u32 = 86_400;
 pub const HOLD_DEADLINE_MS: u32 = (ASK_TIMEOUT_S - 600) * 1000;
 pub const ENTRY_CAP_MS: u32 = (ASK_TIMEOUT_S - 300) * 1000;
 
-/// Muse's own limits for a typed answer and a note, in characters.
-const ANSWER_TEXT_MAX: usize = 500;
-/// A deny's note to the model.
+/// A deny's note to the model, at most (Muse's own limit).
 const FEEDBACK_MAX: usize = 500;
 /// The text the hold puts in a deny the user wrote nothing for.
 const NO_NOTE: &str = "Denied from phone";
 /// Stages of one command answered by one Allow, at most.
 const STAGES_MAX: usize = 32;
-/// Requests one process puts on the phone, one after the other.
-const ROUNDS_MAX: usize = 256;
-/// The detail of a card that is not a shell command.
-const DETAIL_MAX: usize = 4000;
-
-/// The card for one pending request, in the shape the shared hold builds cards from.
-#[derive(Clone, PartialEq)]
-pub struct Card {
-    pub tool_name: String,
-    pub tool_input: JsonObject,
-    pub detail: Option<String>,
-    /// What Always allow would save for this project (`permissionProjectGrant`).
-    pub project_grant: Option<String>,
-    /// What the phone may offer beside the answer.
-    pub controls: Value,
-}
-
-/// It holds the request's own text: `Debug` names only the tool.
-impl std::fmt::Debug for Card {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Card")
-            .field("tool_name", &self.tool_name)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The choices of one approval the phone can make. Never one Muse did not offer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Choices {
-    pub allow: String,
-    pub deny: String,
-    pub deny_takes_note: bool,
-    pub always: Option<String>,
-}
-
-/// `None` when Muse offers no plain yes or no plain no: then the phone is not asked.
-pub fn choices(approval: &Approval) -> Option<Choices> {
-    let find = |decisions: &[&str], scope: &str, note: bool| {
-        approval.choices.iter().find(|c| {
-            decisions.contains(&c.decision.as_str())
-                && c.scope == scope
-                && (!note || c.accepts_feedback)
-        })
-    };
-    let allow = find(&["approved"], "once", false)?;
-    let no = ["denied", "abort"];
-    let deny = find(&no, "once", true).or_else(|| find(&no, "once", false))?;
-    Some(Choices {
-        allow: allow.id.clone(),
-        deny: deny.id.clone(),
-        deny_takes_note: deny.accepts_feedback,
-        always: find(&["approvedPolicyAmendment"], "localPersistent", false).map(|c| c.id.clone()),
-    })
-}
-
-fn object(value: Value) -> JsonObject {
-    match value {
-        Value::Object(o) => o,
-        _ => JsonObject::new(),
-    }
-}
-
-fn clip(text: &str, max: usize) -> String {
-    utf16_prefix(text, max).into_owned()
-}
-
-/// The stage an answer would be for, and how many there are (`(1, 1)` for a plain command).
-fn stage_of(approval: &Approval) -> (usize, usize) {
-    let stages = &approval.subject.stages;
-    let at = stages
-        .iter()
-        .position(|s| s.requirement == approval.requirement)
-        .unwrap_or(0);
-    (at + 1, stages.len().max(1))
-}
-
-/// The card for an approval, or `None` for a request the phone must not answer.
-pub fn approval_card(approval: &Approval, offered: &Choices) -> Option<Card> {
-    #[derive(Default, Deserialize)]
-    struct Args<'a> {
-        #[serde(borrow, default)]
-        description: LenientStr<'a>,
-    }
-    let subject = &approval.subject;
-    let text = |v: &Option<String>| v.as_deref().filter(|t| !t.is_empty()).map(str::to_owned);
-    let (tool_name, tool_input, detail) = match subject.kind.as_str() {
-        "shell" => {
-            let command = text(&subject.command)?;
-            let mut scratch = None;
-            let args: Args<'_> =
-                from_object_text(&approval.raw_args, &mut scratch).unwrap_or_default();
-            let (at, of) = stage_of(approval);
-            let mut input = JsonObject::new();
-            input.insert("command".to_owned(), command.into());
-            // Past the first part, say which one Muse asks about now (the terminal may have answered others).
-            let part = (at > 1)
-                .then(|| subject.stages.get(at - 1))
-                .flatten()
-                .map(|s| format!("Part {at} of {of}: {}", s.argv.join(" ")));
-            if let Some(words) = part.or_else(|| args.description.non_empty().map(str::to_owned)) {
-                input.insert("description".to_owned(), clip(&words, DETAIL_MAX).into());
-            }
-            ("Bash".to_owned(), input, None)
-        }
-        "fileAccess" => {
-            let path = text(&subject.path)?;
-            let tool = match subject.access.as_deref() {
-                Some("read") => "Read",
-                Some("write") => "Edit",
-                _ => return None,
-            };
-            let detail = clip(&path, DETAIL_MAX);
-            (
-                tool.to_owned(),
-                object(json!({ "file_path": path })),
-                Some(detail),
-            )
-        }
-        "network" => {
-            let host = text(&subject.host)?;
-            let port = subject.port.map_or_else(String::new, |p| format!(":{p}"));
-            let protocol = text(&subject.protocol).map_or_else(String::new, |p| format!(" ({p})"));
-            plain("Network", &format!("{host}{port}{protocol}"))
-        }
-        "unixSocket" => plain("Socket", &text(&subject.path)?),
-        "process" => {
-            let access = text(&subject.access).unwrap_or_else(|| "control".to_owned());
-            plain("Process", &format!("{access} {}", text(&subject.target)?))
-        }
-        "tool" => {
-            let name = text(&subject.tool_name)?;
-            plain(&name, &approval.raw_args)
-        }
-        _ => return None,
-    };
-    // A saved rule is for the command part Muse named; without its words there is nothing honest to show.
-    let (at, _) = stage_of(approval);
-    let prefix = subject
-        .stages
-        .get(at - 1)
-        .and_then(|s| s.suggested.as_ref())
-        .map(|p| p.argv.join(" "))
-        .filter(|p| !p.is_empty());
-    let project_grant = match (&offered.always, prefix) {
-        (Some(_), Some(prefix)) => Some(grant_entry("cmd", Some(&prefix))),
-        _ => None,
-    };
-    Some(Card {
-        tool_name,
-        tool_input,
-        detail,
-        project_grant,
-        controls: if offered.deny_takes_note {
-            hook::controls(true)
-        } else {
-            json!(["reply", "interrupt"])
-        },
-    })
-}
-
-fn plain(tool: &str, detail: &str) -> (String, JsonObject, Option<String>) {
-    (
-        clip(tool, 80),
-        JsonObject::new(),
-        Some(clip(detail, DETAIL_MAX)),
-    )
-}
-
-/// The card for a question: Claude Code's `AskUserQuestion`, which the app's picker already answers. `None`
-/// when a phone answer could not be told apart (no question, or two with the same text).
-pub fn question_card(asked: &UserInput) -> Option<Card> {
-    let mut texts = std::collections::HashSet::new();
-    if asked.questions.is_empty() || !asked.questions.iter().all(|q| texts.insert(&q.question)) {
-        return None;
-    }
-    let questions: Vec<Value> = asked
-        .questions
-        .iter()
-        .map(|q| {
-            let options: Vec<Value> = q
-                .options
-                .iter()
-                .map(|o| json!({ "label": o.label, "description": o.description.as_deref().unwrap_or("") }))
-                .collect();
-            json!({
-                "question": q.question,
-                "header": q.header,
-                "options": options,
-                "multiSelect": q.multiple(),
-            })
-        })
-        .collect();
-    Some(Card {
-        tool_name: "AskUserQuestion".to_owned(),
-        tool_input: object(json!({ "questions": questions })),
-        detail: None,
-        project_grant: None,
-        controls: hook::controls(true),
-    })
-}
+/// Looks at the list one process takes, a card each or a piece of news.
+const ROUNDS_MAX: usize = 4096;
+/// Answers in a row that Muse did not take before the terminal has the request alone.
+const REFUSED_MAX: usize = 3;
+/// How long the news behind a refused answer may take.
+const REFUSED_NEWS: Duration = Duration::from_millis(300);
+/// Another process that is just leaving frees the session within this.
+const LOCK_TRIES: usize = 20;
+const LOCK_PAUSE: Duration = Duration::from_millis(150);
 
 // ---- the phone's answer -------------------------------------------------------------------------------
 
@@ -298,7 +111,7 @@ pub fn said(line: &str) -> Option<Said> {
             decision
                 .message
                 .filter(|m| m != NO_NOTE && !m.trim().is_empty())
-                .map(|m| clip(&m, FEEDBACK_MAX)),
+                .map(|m| utf16_prefix(&m, FEEDBACK_MAX).into_owned()),
         ),
         "allow" => match (decision.input, decision.permissions) {
             (Some(input), _) if input.contains_key("answers") => Said::Answers(input),
@@ -307,73 +120,6 @@ pub fn said(line: &str) -> Option<Said> {
         },
         _ => return None,
     })
-}
-
-/// The phone's answers as Muse takes them, or `None` when one of them cannot be said in Muse's terms: a partial
-/// or a guessed answer is never sent.
-pub fn answers(asked: &UserInput, input: &JsonObject) -> Option<Vec<QuestionAnswer>> {
-    let given = input.get("answers")?.as_object()?;
-    let notes = input.get("annotations").and_then(Value::as_object);
-    asked
-        .questions
-        .iter()
-        .map(|q| {
-            let text = given.get(&q.question)?.as_str()?;
-            let note = notes
-                .and_then(|n| n.get(&q.question)?.get("notes")?.as_str())
-                .filter(|n| !n.is_empty());
-            one_answer(q, text, note)
-        })
-        .collect()
-}
-
-fn one_answer(q: &Question, text: &str, note: Option<&str>) -> Option<QuestionAnswer> {
-    let fits = |t: &str| utf16_len(t) <= ANSWER_TEXT_MAX;
-    if text.is_empty() || note.is_some_and(|n| !fits(n)) {
-        return None;
-    }
-    let mut answer = QuestionAnswer {
-        question_id: q.id.clone(),
-        note: note.map(str::to_owned),
-        ..QuestionAnswer::default()
-    };
-    let label = |t: &str| q.options.iter().find(|o| o.label == t);
-    if !q.multiple() {
-        match label(text) {
-            Some(o) => answer.selected_label = Some(o.label.clone()),
-            None if fits(text) => answer.free_text = Some(text.to_owned()),
-            None => return None,
-        }
-        return Some(answer);
-    }
-    // The hold joins several picks with ", ". A label may hold a comma itself, so the longest one that fits is
-    // taken each time; what is left over is the user's own words.
-    let mut rest = text;
-    while !rest.is_empty() {
-        let next = q
-            .options
-            .iter()
-            .filter(|o| !o.label.is_empty() && !answer.selected_labels.contains(&o.label))
-            .filter_map(|o| {
-                let after = rest.strip_prefix(o.label.as_str())?;
-                if after.is_empty() {
-                    Some((o, after))
-                } else {
-                    Some((o, after.strip_prefix(", ")?))
-                }
-            })
-            .max_by_key(|(o, _)| o.label.len());
-        let Some((option, after)) = next else {
-            if !fits(rest) {
-                return None;
-            }
-            answer.free_text = Some(rest.to_owned());
-            break;
-        };
-        answer.selected_labels.push(option.label.clone());
-        rest = after;
-    }
-    Some(answer)
 }
 
 // ---- one request, from the card to the answer ---------------------------------------------------------
@@ -400,7 +146,8 @@ pub enum Held {
     NoAnswer,
 }
 
-/// Put `card` on the phone and wait. `gone` is asked about once a round.
+/// Put `card` on the phone and wait, until `deadline_at` at most: then the card is taken back. `gone` is asked
+/// about once a round.
 pub fn hold(
     env: &HookEnv,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -426,7 +173,9 @@ pub fn hold(
     extra.insert("controls".to_owned(), card.controls.clone());
     let mut line = None;
     let mut left = false;
+    let mut late = false;
     let mut not_asked = false;
+    let clock = env.seams.clock;
     let hold_env = HoldEnv {
         paths: env.paths.clone(),
         seams: env.seams.clone(),
@@ -438,10 +187,12 @@ pub fn hold(
             stdin: Stdin::Given(stdin),
             delegate: &mut || not_asked = true,
             emit: &mut |l| line = Some(l),
-            deadline_at: Some(deadline_at),
+            // The hold's own deadline would leave the card on the phone.
+            deadline_at: None,
             abandoned: Some(&mut || {
+                late = late || clock.now() >= deadline_at;
                 left = left || gone();
-                left
+                late || left
             }),
             stop: None,
             // Muse has no allow for the session alone; its one lasting allow is the project's, above.
@@ -463,10 +214,12 @@ pub fn hold(
     }
 }
 
-/// The same command and the same parts: an Allow for the whole command still stands.
+/// The same command and the same parts: an Allow given for it still stands.
 fn same_command(a: &Approval, b: &Approval) -> bool {
     a.id == b.id
+        && a.raw_args == b.raw_args
         && a.subject.command == b.subject.command
+        && a.subject.workspace_root == b.subject.workspace_root
         && a.subject.stages.len() == b.subject.stages.len()
         && a.subject
             .stages
@@ -475,13 +228,14 @@ fn same_command(a: &Approval, b: &Approval) -> bool {
             .all(|(x, y)| x.requirement == y.requirement && x.argv == y.argv)
 }
 
-/// Send the phone's Allow, and go on through the command's remaining parts: the card showed the whole command.
+/// Send the phone's Allow, and go on through the parts the card said it covers (`covered`), no further.
 fn allow(
     connection: &mut Connection,
     approval: &Approval,
     choice: &str,
     now: UnixMillis,
 ) -> Result<(), MspError> {
+    let parts: Vec<&Requirement> = covered(approval);
     let mut requirement = approval.requirement.clone();
     let mut choice = choice.to_owned();
     for _ in 0..STAGES_MAX {
@@ -497,8 +251,11 @@ fn allow(
         else {
             return Ok(());
         };
-        // Not the command the card showed, or the same part again: the next card asks about it.
-        if !same_command(approval, &next) || next.requirement == requirement {
+        // Not the command the card showed, a part it did not name, or the same one again: the next card asks.
+        if !same_command(approval, &next)
+            || next.requirement == requirement
+            || !parts.contains(&&next.requirement)
+        {
             return Ok(());
         }
         let Some(offered) = choices(&next) else {
@@ -510,15 +267,17 @@ fn allow(
     Ok(())
 }
 
+/// `rule`: did this card say what Always allow would save? Without that, Always is an Allow for this once.
 fn answer_approval(
     connection: &mut Connection,
     approval: &Approval,
     offered: &Choices,
+    rule: bool,
     said: &Said,
     now: UnixMillis,
 ) -> Result<(), MspError> {
-    match (said, &offered.always) {
-        (Said::Always, Some(always)) => connection
+    match (said, offered.always.as_ref().filter(|_| rule)) {
+        (Said::Always, Some((always, _))) => connection
             .decide(&approval.id, &approval.requirement, always, None, now.0)
             .map(|_| ()),
         (Said::Allow | Said::Always, _) => allow(connection, approval, &offered.allow, now),
@@ -556,7 +315,7 @@ fn answer_question(
 // ---- the hook -----------------------------------------------------------------------------------------
 
 /// One process per session has its requests on the phone. Held until dropped; `None`: another one has it, and
-/// it reads the whole list again before it leaves.
+/// it hears of this request over its connection.
 fn lock(env: &HookEnv, session: &SessionId) -> Option<File> {
     let path = muse_ask_lock_path(&env.paths.sessions_dir(), session);
     let mut options = OpenOptions::new();
@@ -565,21 +324,14 @@ fn lock(env: &HookEnv, session: &SessionId) -> Option<File> {
         .ok()?
         .open(&path)
         .ok()?;
-    file.try_lock().ok()?;
-    Some(file)
-}
-
-/// How the whole visit ended, for the row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Visit {
-    /// Nothing is waiting any more.
-    Clear,
-    /// Somebody still has to answer, in the terminal.
-    NeedsYou,
-    /// The session could not be attached to.
-    NoAttach,
-    /// The session is over: its `SessionEnd` hook retires the row.
-    Ended,
+    // The one that has it may be on its way out, past its last look at the list.
+    for _ in 0..LOCK_TRIES {
+        if file.try_lock().is_ok() {
+            return Some(file);
+        }
+        std::thread::sleep(LOCK_PAUSE);
+    }
+    None
 }
 
 #[derive(Serialize)]
@@ -626,22 +378,19 @@ pub fn run_ask(
     let Some(session) = input.session() else {
         return;
     };
-    let Some(before) = hook::ready(env, &session) else {
-        return;
-    };
     // A row is made by a prompt only.
-    let Some(record) = before.record.as_ref() else {
+    let Some(record) = hook::ready(env, &session).and_then(|r| r.record) else {
         return;
     };
     let now = env.seams.clock.now();
-    if !hook::attach_known(Some(record)) {
-        // The fallback hold has this request (approval.rs), or its time is over: then the terminal asks.
+    if !hook::attaches(env) {
+        // The fallback hold has a request on the phone (approval.rs), or its time is over: the terminal asks.
         if !crate::helper::nets::hold_prune::decision_hold_is_live(
             &env.paths.sessions_dir(),
             &session,
             now,
         ) {
-            hook::emit(env, &before, &input, &session, MuseEvent::Attention, false);
+            hook::needs_you(env, &input, &session, false);
         }
         return;
     }
@@ -649,164 +398,209 @@ pub fn run_ask(
         trace(env, &session, "already-asking", None);
         return;
     };
-    let was_done = record.last_event() == Some("done");
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a millisecond budget below a day, from a whole-number seam"
     )]
     let deadline_at = UnixMillis(now.0 + hold_deadline_ms as i64);
-    let (visit, asked) = visit(
+    let mut visit = Visit {
         env,
         lookup,
-        &session,
-        input.cwd.get().unwrap_or(""),
+        session: &session,
+        input: &input,
         parent_gone,
         deadline_at,
-    );
-    // The row as it is now: the holds (and maybe other hooks) have written it since.
-    let Some(after) = hook::ready(env, &session) else {
-        return;
+        terminal_only: HashSet::new(),
+        refused: 0,
     };
-    let event = match visit {
-        Visit::NeedsYou => MuseEvent::Attention,
-        Visit::NoAttach => {
-            hook::set_attach(&env.paths.sessions_dir(), &session, false);
-            MuseEvent::Attention
+    match visit.run(&record) {
+        End::Clear => hook::after_request(env, &input, &session),
+        End::NeedsYou => {
+            let attach =
+                hook::ready(env, &session).is_some_and(|r| hook::attach_known(r.record.as_ref()));
+            hook::needs_you(env, &input, &session, attach);
         }
-        // A request of a finished turn's subagent: the row goes back to finished, not to working.
-        Visit::Clear if asked && was_done => MuseEvent::Stop,
-        Visit::Clear | Visit::Ended => return,
-    };
-    settle(env, &after, &input, &session, event, visit);
-}
-
-/// The row's last word after the visit, as the hook itself would say it.
-fn settle(
-    env: &HookEnv,
-    ready: &Ready,
-    input: &MuseInput<'_>,
-    session: &SessionId,
-    event: MuseEvent,
-    visit: Visit,
-) {
-    // The Notification names whichever turn asked; the row's own turn is the one to finish.
-    let turn = ready.record.as_ref().and_then(Record::turn_id);
-    let own = MuseInput {
-        hook_event_name: LenientStr(Some(
-            if event == MuseEvent::Stop {
-                "Stop"
-            } else {
-                "Notification"
-            }
-            .into(),
-        )),
-        turn_id: LenientStr(turn.map(Into::into)),
-        cwd: LenientStr(input.cwd.get().map(Into::into)),
-        model: LenientStr(input.model.get().map(Into::into)),
-        ..MuseInput::default()
-    };
-    hook::emit(
-        env,
-        ready,
-        &own,
-        session,
-        event,
-        visit != Visit::NoAttach && hook::attach_known(ready.record.as_ref()),
-    );
-}
-
-/// Attach, and answer request after request until none is left. The second value: was anything asked?
-fn visit(
-    env: &HookEnv,
-    lookup: &dyn Fn(&str) -> Option<String>,
-    session: &SessionId,
-    cwd: &str,
-    parent_gone: &mut dyn FnMut() -> bool,
-    deadline_at: UnixMillis,
-) -> (Visit, bool) {
-    let clock = env.seams.clock;
-    let Ok(program) = find_program("muse", &lookup) else {
-        trace(env, session, "no-program", None);
-        return (Visit::NoAttach, false);
-    };
-    if !msp::attachable(&program, session) {
-        trace(env, session, "not-attachable", None);
-        return (Visit::NoAttach, false);
+        End::NoAttach => hook::needs_you(env, &input, &session, false),
+        End::Ended => {}
     }
-    let mut connection = match Connection::open(&program, session, clock.now().0) {
-        Ok(c) => c,
-        Err(e) => {
-            trace(env, session, "attach-failed", Some(e));
-            return (Visit::NoAttach, false);
+}
+
+/// How the whole visit ended, for the row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// Nothing is waiting any more.
+    Clear,
+    /// Somebody still has to answer, in the terminal.
+    NeedsYou,
+    /// The session could not be attached to.
+    NoAttach,
+    /// The session is over: its `SessionEnd` hook (or the helper, for a Muse that is gone) retires the row.
+    Ended,
+}
+
+/// One connection, from the first request to the last.
+struct Visit<'a> {
+    env: &'a HookEnv,
+    lookup: &'a dyn Fn(&str) -> Option<String>,
+    session: &'a SessionId,
+    input: &'a MuseInput<'a>,
+    parent_gone: &'a mut dyn FnMut() -> bool,
+    deadline_at: UnixMillis,
+    /// Requests the phone did not get, or whose answers Muse did not take. BOUND: one entry per round.
+    terminal_only: HashSet<String>,
+    /// Answers in a row that Muse did not take.
+    refused: usize,
+}
+
+impl Visit<'_> {
+    fn attach(&self, record: &Record) -> Option<Connection> {
+        let (env, session) = (self.env, self.session);
+        let Ok(program) = find_program("muse", &self.lookup) else {
+            trace(env, session, "no-program", None);
+            return None;
+        };
+        let muse = Muse {
+            program: &program,
+            folder: env.paths.root(),
+        };
+        if !msp::attachable(muse, session) {
+            trace(env, session, "not-attachable", None);
+            return None;
         }
-    };
-    let mut asked = false;
-    for _ in 0..ROUNDS_MAX {
-        let pending = match connection.pending() {
-            Ok(p) => p,
-            Err(MspError::Closed) => return (Visit::Ended, asked),
-            Err(e) => {
-                trace(env, session, "list-failed", Some(e));
-                return (Visit::NeedsYou, asked);
+        match Connection::open(muse, session, env.seams.clock.now().0) {
+            Ok(connection) => {
+                // The host of a session outlives its closed terminal, and would be waited on for a day.
+                if let Some(pid) = record.pid().filter(|p| *p != UNKNOWN_OWNER_PID) {
+                    connection.watch(pid);
+                }
+                hook::set_attach(env, session, true);
+                Some(connection)
             }
+            Err(e) => {
+                trace(env, session, "attach-failed", Some(e));
+                None
+            }
+        }
+    }
+
+    /// Attach, and answer request after request until none is left.
+    fn run(&mut self, record: &Record) -> End {
+        let Some(mut connection) = self.attach(record) else {
+            return End::NoAttach;
         };
-        let first = pending
-            .approvals
-            .iter()
-            .find_map(|a| {
-                let offered = choices(a)?;
-                let card = approval_card(a, &offered)?;
-                Some((Request::Approval(a, offered), card))
-            })
-            .or_else(|| {
-                pending
-                    .questions
-                    .iter()
-                    .find_map(|q| Some((Request::Question(q), question_card(q)?)))
-            });
-        let Some((request, card)) = first else {
-            let left = pending.unknown + pending.approvals.len() + pending.questions.len();
-            let visit = if left == 0 {
-                Visit::Clear
-            } else {
-                trace(env, session, "not-for-the-phone", None);
-                Visit::NeedsYou
+        for _ in 0..ROUNDS_MAX {
+            let pending = match connection.pending() {
+                Ok(p) => p,
+                Err(MspError::Closed) => return End::Ended,
+                Err(e) => {
+                    trace(self.env, self.session, "list-failed", Some(e));
+                    return End::NeedsYou;
+                }
             };
-            return (visit, asked);
-        };
-        asked = true;
-        let held = hold(env, lookup, session, cwd, &card, deadline_at, &mut || {
-            parent_gone() || connection.gone(request.id())
+            let waiting = pending.unknown + pending.approvals.len() + pending.questions.len();
+            if waiting == 0 {
+                return End::Clear;
+            }
+            let end = match self.first(&pending) {
+                Some((request, card)) => self.ask(&mut connection, &request, &card),
+                None => self.wait(&mut connection),
+            };
+            if let Some(end) = end {
+                return end;
+            }
+        }
+        End::NeedsYou
+    }
+
+    /// The first request the phone may answer, and its card.
+    fn first<'p>(&self, pending: &'p msp::Pending) -> Option<(Request<'p>, Card)> {
+        let folder = self.input.cwd.get().unwrap_or("");
+        let approval = pending.approvals.iter().find_map(|a| {
+            let offered = choices(a).filter(|_| !self.terminal_only.contains(&a.id))?;
+            let card = approval_card(a, &offered, folder)?;
+            Some((Request::Approval(a, offered), card))
         });
+        approval.or_else(|| {
+            pending.questions.iter().find_map(|q| {
+                let card = question_card(q).filter(|_| !self.terminal_only.contains(&q.id))?;
+                Some((Request::Question(q), card))
+            })
+        })
+    }
+
+    /// Everything that is left is the terminal's: say so, and wait for Muse's word that something changed.
+    fn wait(&mut self, connection: &mut Connection) -> Option<End> {
+        hook::needs_you(self.env, self.input, self.session, true);
+        let left = self.deadline_at.0 - self.env.seams.clock.now().0;
+        let left = Duration::from_millis(u64::try_from(left).unwrap_or(0));
+        trace(self.env, self.session, "left-to-the-terminal", None);
+        if !connection.news(left) {
+            return Some(End::NeedsYou);
+        }
+        connection.is_closed().then_some(End::Ended)
+    }
+
+    /// One card, and its answer. `None`: look at the list again.
+    fn ask(
+        &mut self,
+        connection: &mut Connection,
+        request: &Request<'_>,
+        card: &Card,
+    ) -> Option<End> {
+        let (env, session) = (self.env, self.session);
+        hook::before_request(env, self.input, session, request.own_turn());
+        let folder = self.input.cwd.get().unwrap_or("");
+        let parent_gone = &mut self.parent_gone;
+        let held = hold(
+            env,
+            self.lookup,
+            session,
+            folder,
+            card,
+            self.deadline_at,
+            &mut || parent_gone() || connection.gone(request.id(), request.approval()),
+        );
         let said = match held {
             Held::Said(said) => said,
-            Held::Gone if connection.is_closed() => return (Visit::Ended, asked),
-            Held::Gone if parent_gone() => return (Visit::Ended, asked),
+            Held::Gone if connection.is_closed() || parent_gone() => return Some(End::Ended),
             Held::Gone => {
                 trace(env, session, "answered-in-the-terminal", None);
-                continue;
+                return None;
             }
-            Held::NotAsked | Held::NoAnswer => return (Visit::NeedsYou, asked),
+            Held::NotAsked | Held::NoAnswer => {
+                self.terminal_only.insert(request.id().to_owned());
+                return None;
+            }
         };
-        let now = clock.now();
-        let sent = match &request {
+        let now = env.seams.clock.now();
+        let sent = match request {
             Request::Approval(a, offered) => {
-                answer_approval(&mut connection, a, offered, &said, now)
+                let rule = card.project_grant.is_some();
+                answer_approval(connection, a, offered, rule, &said, now)
             }
-            Request::Question(q) => answer_question(&mut connection, q, &said, now),
+            Request::Question(q) => answer_question(connection, q, &said, now),
         };
         match sent {
-            Ok(()) => trace(env, session, "answered", None),
-            Err(MspError::ALREADY_RESOLVED) => {
-                trace(env, session, "answered-in-the-terminal", None);
+            Ok(()) => {
+                trace(env, session, "answered", None);
+                self.refused = 0;
+                return None;
             }
-            Err(e) => {
-                trace(env, session, "answer-failed", Some(e));
-                return (Visit::NeedsYou, asked);
-            }
+            Err(MspError::Closed) => return Some(End::Ended),
+            Err(e) if e.settled() => trace(env, session, "answered-in-the-terminal", None),
+            Err(e) => trace(env, session, "answer-failed", Some(e)),
         }
+        // Somebody was faster, the request changed, or nobody knows: the list does. What is still in it gets a
+        // new card, a few times.
+        self.refused += 1;
+        if self.refused > REFUSED_MAX {
+            self.terminal_only.insert(request.id().to_owned());
+            self.refused = 0;
+        } else {
+            connection.news(REFUSED_NEWS);
+        }
+        None
     }
-    (Visit::NeedsYou, asked)
 }
 
 /// The request whose card is on the phone. Its id is the only one the answer can reach.
@@ -821,5 +615,19 @@ impl Request<'_> {
             Request::Approval(a, _) => &a.id,
             Request::Question(q) => &q.id,
         }
+    }
+
+    fn approval(&self) -> Option<&Approval> {
+        match self {
+            Request::Approval(a, _) => Some(a),
+            Request::Question(_) => None,
+        }
+    }
+
+    /// The turn that asks, when Muse says so and it is not a subagent's.
+    fn own_turn(&self) -> Option<&str> {
+        self.approval()
+            .filter(|a| a.subagent_origin.as_ref().is_none_or(Value::is_null))
+            .and_then(|a| a.turn.as_deref())
     }
 }

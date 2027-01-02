@@ -3,10 +3,12 @@
 
 use serde_json::{Value, json};
 
-use super::approval::{card as fallback_card, decision};
-use super::ask::{Held, Said, answers, approval_card, choices, question_card, said};
-use super::hook::{MuseEvent, MuseInput, event_kind, owner_pid, plan};
+use super::approval::decision;
+use super::ask::{Held, Said, said};
+use super::card::{Card, approval_card, call_card, choices, covered};
+use super::hook::{MuseEvent, MuseInput, event_kind, later_turn, owner_pid, plan};
 use super::msp::{Approval, UserInput, command_id};
+use super::question::{answers, question_card};
 use crate::agents::owner::Ancestor;
 use crate::base::clock::UnixMillis;
 use crate::base::json::JsonObject;
@@ -98,35 +100,129 @@ fn each_hook_event_and_the_row() {
     assert_eq!(asks, Some((Op::Update, Status::NeedsAttention, false, t1)));
 }
 
-/// After Stop, Muse runs its goal reminder as a turn of its own in the same session: tools, then a Stop.
+// Turn ids as Muse makes them (v7 UUIDs): the time first.
+const T1: &str = "01a2d3a1-7991-7672-906d-1a39106e9b37";
+const T2: &str = "01a2d3a1-80f6-79a0-ba9e-3b93fd11ea2a";
+const T3: &str = "01a2d3a1-90f6-7000-8000-000000000000";
+
+/// A goal goes on by itself after a Stop: a later turn nobody typed works, and ends, like any other.
 #[test]
-fn the_goal_reminder_never_wakes_a_finished_row() {
+fn a_goals_own_turn_opens_with_its_first_tool_and_ends_with_its_stop() {
+    for (a, b, want) in [
+        (T2, T1, true),
+        (T1, T2, false),
+        (T1, T1, false),
+        ("t2", "t1", false),
+        (T2, "t1", false),
+        (&T2.to_uppercase(), T1, false),
+        (&T2.replace("-79", "-49"), T1, false),
+    ] {
+        assert_eq!(later_turn(a, b), want, "{a} after {b}");
+    }
+    let t2 = Some(T2.to_owned());
+    for (name, row) in [
+        ("PostToolUse", done(T1)),
+        ("PostToolUseFailure", done(T1)),
+        ("PostToolUse", working(T1)),
+    ] {
+        let opened = planned(&event(name, T2), Some(&row));
+        assert_eq!(
+            opened,
+            Some((Op::Update, Status::Working, true, t2.clone())),
+            "{name}"
+        );
+    }
+    for name in ["Stop", "Interrupt", "StopFailure"] {
+        let ends = Some((Op::Done, Status::Done, false, t2.clone()));
+        assert_eq!(
+            planned(&event(name, T2), Some(&working(T2))),
+            ends,
+            "{name}"
+        );
+        // Its tools were never seen: the later turn is over all the same.
+        assert_eq!(
+            planned(&event(name, T2), Some(&working(T1))),
+            ends,
+            "{name}"
+        );
+        // Late, from the turn before: this one goes on.
+        assert_eq!(
+            planned(&event(name, T1), Some(&working(T2))),
+            None,
+            "{name}"
+        );
+        assert_eq!(planned(&event(name, T2), Some(&done(T1))), None, "{name}");
+    }
+    for row in [working(T2), done(T2)] {
+        assert_eq!(planned(&event("PostToolUse", T1), Some(&row)), None);
+    }
+}
+
+/// Between a goal's turns Muse asks itself whether to go on: a later turn id, no `agent_id`, one tool.
+#[test]
+fn the_goal_reminder_changes_nothing() {
+    for name in ["PostToolUse", "PostToolUseFailure", "Stop"] {
+        let mut reminder = event(name, T3);
+        reminder["tool_name"] = "submit_reminder_decision".into();
+        for row in [done(T1), working(T2)] {
+            assert_eq!(planned(&reminder, Some(&row)), None, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_subagent_or_a_turn_nobody_can_place_leaves_the_row_alone() {
     let row = done("t1");
     for name in ["PostToolUse", "Stop", "Interrupt"] {
+        assert_eq!(planned(&event(name, "other"), Some(&row)), None, "{name}");
         assert_eq!(
-            planned(&event(name, "reminder"), Some(&row)),
+            planned(&event(name, "other"), Some(&working("t2"))),
             None,
             "{name}"
         );
     }
     assert_eq!(planned(&event("PostToolUse", ""), Some(&row)), None);
-    // Nor may its Stop end the next real turn.
-    assert_eq!(
-        planned(&event("Stop", "reminder"), Some(&working("t2"))),
-        None
-    );
-    assert_eq!(
-        planned(&event("PostToolUse", "reminder"), Some(&working("t2"))),
-        None
-    );
-    // A subagent's late tool leaves a finished row alone; the same turn going on does not.
-    let mut child = event("PostToolUse", "c1");
+    // A subagent's late tool leaves a finished row alone, later turn or not; the same turn going on does not.
+    let mut child = event("PostToolUse", T3);
     child["agent_id"] = "a1".into();
     assert_eq!(planned(&child, Some(&row)), None);
+    assert_eq!(planned(&child, Some(&done(T1))), None);
     assert!(planned(&child, Some(&working("t2"))).is_some());
     assert!(planned(&event("PostToolUse", "t1"), Some(&row)).is_some());
     child["hook_event_name"] = "Stop".into();
     assert_eq!(planned(&child, Some(&working("t2"))), None);
+    assert_eq!(planned(&child, Some(&working(T1))), None);
+}
+
+/// A subagent asks after the turn's Stop: once its request is over the row is finished again.
+#[test]
+fn a_request_after_stop_gives_the_finished_row_back() {
+    let mut row = working(T1);
+    row["lastEvent"] = "needsAttention".into();
+    row["museAfterDone"] = true.into();
+    let mut child = event("PostToolUse", T2);
+    child["agent_id"] = "a1".into();
+    assert_eq!(
+        planned(&child, Some(&row)),
+        Some((Op::Done, Status::Done, false, Some(T1.to_owned())))
+    );
+    // Its own word for it, also when the hold left the record "done": the phone still shows the card.
+    for mut left in [row.clone(), done(T1)] {
+        left["museAfterDone"] = true.into();
+        assert_eq!(
+            planned(&event("Stop", T1), Some(&left)),
+            Some((Op::Done, Status::Done, false, Some(T1.to_owned())))
+        );
+    }
+    // The next real turn works, whoever opens it.
+    for name in ["UserPromptSubmit", "PostToolUse"] {
+        let next = planned(&event(name, T2), Some(&row));
+        assert_eq!(
+            next,
+            Some((Op::Update, Status::Working, true, Some(T2.to_owned()))),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -212,7 +308,7 @@ fn an_approval_is_offered_only_with_muses_own_choices() {
         (offered.deny.as_str(), offered.deny_takes_note),
         ("abort", true)
     );
-    let card = approval_card(&a, &offered).unwrap();
+    let card = approval_card(&a, &offered, "/w").unwrap();
     assert_eq!(card.tool_name, "Bash");
     assert_eq!(
         Value::from(card.tool_input),
@@ -224,7 +320,7 @@ fn an_approval_is_offered_only_with_muses_own_choices() {
     let mut second = shell("git push && make x");
     second["currentRequirementId"]["sourceIndex"] = 1.into();
     let a = approval(second);
-    let card = approval_card(&a, &choices(&a).unwrap()).unwrap();
+    let card = approval_card(&a, &choices(&a).unwrap(), "/w").unwrap();
     assert_eq!(
         card.tool_input.get("description"),
         Some(&json!("Part 2 of 2: make x"))
@@ -246,9 +342,11 @@ fn every_known_kind_has_a_card_and_an_unknown_one_has_none() {
         let mut v = shell("x");
         v["subject"] = subject;
         let a = approval(v);
-        approval_card(&a, &choices(&a).unwrap()).map(|c| (c.tool_name, c.detail))
+        approval_card(&a, &choices(&a).unwrap(), "/w").map(|c| (c.tool_name, c.detail))
     };
-    let card = |t: &str, d: &str| Some((t.to_owned(), Some(d.to_owned())));
+    // Whatever it is about, the call behind it is on the card in full.
+    let args = "{\n  \"command\": \"x\",\n  \"description\": \"why\"\n}";
+    let card = |t: &str, d: &str| Some((t.to_owned(), Some(format!("{d}\n\n{args}"))));
     assert_eq!(
         of(json!({ "kind": "fileAccess", "access": "write", "path": "/w/a" })),
         card("Edit", "/w/a")
@@ -269,7 +367,10 @@ fn every_known_kind_has_a_card_and_an_unknown_one_has_none() {
         of(json!({ "kind": "process", "access": "signal", "target": "42" })),
         card("Process", "signal 42")
     );
-    assert!(of(json!({ "kind": "tool", "toolName": "mcp_x" })).is_some());
+    assert_eq!(
+        of(json!({ "kind": "tool", "toolName": "mcp_x" })),
+        Some(("mcp_x".to_owned(), Some(args.to_owned())))
+    );
     for none in [
         json!({ "kind": "computerUseTakeover" }),
         json!({ "kind": "later" }),
@@ -378,17 +479,299 @@ fn the_fallback_says_yes_no_or_nothing() {
     ] {
         assert_eq!(decision(&held), "", "{held:?}");
     }
-    let input = |v: Value| serde_json::from_value::<JsonObject>(v).unwrap();
-    let c = fallback_card("bash", input(json!({ "command": "ls" })));
-    assert_eq!((c.tool_name.as_str(), c.detail), ("Bash", None));
-    let c = fallback_card(
-        "write_file",
-        input(json!({ "file_path": "/w/a", "content": "secret" })),
+}
+
+fn call(tool: &str, args: Value) -> Card {
+    let args: JsonObject = serde_json::from_value(args).unwrap();
+    call_card(tool, &args, "/nowhere/w")
+}
+
+/// A card names the real tool, and has all of the request: nothing is cut here, the shared fit counts.
+#[test]
+fn a_calls_card_hides_nothing() {
+    let long = "x".repeat(30_000);
+    let c = call(
+        "bash",
+        json!({ "command": long, "description": "why", "yield_time_ms": 5 }),
     );
+    assert_eq!(c.tool_name, "Bash");
+    assert_eq!(c.detail.as_deref(), Some(long.as_str()));
+    let c = call("powershell", json!({ "command": "ls", "workdir": "/etc" }));
     assert_eq!(
         (c.tool_name.as_str(), c.detail.as_deref()),
-        ("write_file", Some("/w/a"))
+        ("PowerShell", Some("workdir: /etc\n\nls"))
     );
+    // A long argument stands after the command, whole.
+    let c = call("shell", json!({ "command": "ls", "stdin": long }));
+    assert_eq!(c.detail, Some(format!("ls\n\nstdin: {long}")));
+
+    // `command` in another tool is not a shell command.
+    let c = call(
+        "mcp__db__run",
+        json!({ "command": "drop all", "path": "/w/a", "force": true }),
+    );
+    assert_eq!(c.tool_name, "mcp__db__run");
+    let all = c.detail.unwrap();
+    for part in ["drop all", "/w/a", "\"force\": true"] {
+        assert!(all.contains(part), "{part}: {all}");
+    }
+    assert!(c.tool_input.is_empty());
+    // A name that would be drawn as Claude Code's own card says that it is a tool.
+    assert_eq!(
+        call("ExitPlanMode", json!({})).tool_name,
+        "ExitPlanMode (tool)"
+    );
+    assert!(call(&"n".repeat(200), json!({})).tool_name.ends_with('…'));
+}
+
+#[test]
+fn file_tools_show_the_change_they_make() {
+    let c = call(
+        "write_file",
+        json!({ "path": "a.txt", "content": "one\ntwo", "description": "why" }),
+    );
+    assert_eq!(c.tool_name, "Write");
+    assert_eq!(c.tool_input["file_path"], "/nowhere/w/a.txt");
+    assert_eq!(
+        c.detail.as_deref(),
+        Some("description: why\n\n*** Add File: /nowhere/w/a.txt\n+one\n+two")
+    );
+    let c = call(
+        "edit_file",
+        json!({ "path": "/w/a", "find": "old", "replace": "new", "replace_all": true }),
+    );
+    assert_eq!(c.tool_name, "Edit");
+    assert_eq!(
+        c.detail.as_deref(),
+        Some("replace_all: true\n\n*** Update File: /w/a\n@@\n-old\n+new")
+    );
+    let c = call(
+        "edit_file",
+        json!({ "path": "/w/a", "edits": [{ "find": "a", "replace": "b" }] }),
+    );
+    assert_eq!(
+        (c.tool_name.as_str(), c.detail.unwrap().contains("+b")),
+        ("MultiEdit", true)
+    );
+    let patch = "*** Begin Patch\n*** Update File: /w/a\n@@\n-a\n+b\n*** End Patch";
+    let c = call("apply_patch", json!({ "path": "/w/a", "patch": patch }));
+    assert_eq!(c.tool_name, "apply_patch");
+    assert!(c.detail.unwrap().starts_with("path: /w/a\n\n*** "));
+
+    // A shape this build does not know is no change it could draw: every argument, under the real name.
+    for args in [
+        json!({ "path": "/w/a", "content": 7 }),
+        json!({ "path": "/w/a", "find": "a", "replace": "b" }),
+        json!({ "path": "/w/a\u{202e}", "content": "x" }),
+        json!({ "content": "x" }),
+    ] {
+        let c = call("write_file", args.clone());
+        assert_eq!(c.tool_name, "write_file", "{args}");
+        assert!(c.tool_input.is_empty());
+    }
+    for args in [
+        json!({ "path": "/w/a", "find": "a" }),
+        json!({ "path": "/w/a", "find": "a", "search": "b", "replace": "c" }),
+        json!({ "path": "/w/a", "edits": [{ "find": "a", "replace": "b" }, { "find": "c" }] }),
+    ] {
+        assert_eq!(
+            call("edit_file", args.clone()).tool_name,
+            "edit_file",
+            "{args}"
+        );
+    }
+}
+
+fn card_of(v: Value) -> Card {
+    let a = approval(v);
+    approval_card(&a, &choices(&a).unwrap(), "/w").unwrap()
+}
+
+/// What Muse says about a request stands before the command, a line each, and as plain text.
+#[test]
+fn muses_own_facts_are_on_the_card() {
+    let mut v = shell("git push");
+    v["protectedWrite"] = true.into();
+    v["judgeEscalated"] = true.into();
+    v["reviewerReason"] = "it\npushes".into();
+    v["subagentOrigin"] = json!({ "subagentId": "tester", "childRunId": "r" });
+    v["rawArgs"] = json!({ "command": "git push", "description": "why", "workdir": "/etc" })
+        .to_string()
+        .into();
+    let card = card_of(v.clone());
+    assert_eq!(
+        card.detail.as_deref(),
+        Some(
+            "Protected: this changes a file Muse guards\nMuse's reviewer: it⟨U+000A⟩pushes\n\
+             Asked by a subagent: tester\nworkdir: /etc\n\ngit push"
+        )
+    );
+    assert_eq!(card.tool_input["command"], "git push");
+    // Arguments that name another command than the one asked about.
+    v["rawArgs"] = json!({ "command": "git push --force" }).to_string().into();
+    let other = card_of(v.clone()).detail.unwrap();
+    assert!(
+        other.contains("command in the arguments: git push --force"),
+        "{other}"
+    );
+    v["rawArgs"] = "not json".into();
+    assert!(
+        card_of(v.clone())
+            .detail
+            .unwrap()
+            .contains("arguments: not json")
+    );
+
+    v["toolName"] = "write_file".into();
+    v["rawArgs"] = json!({ "path": "a", "content": "hi" }).to_string().into();
+    v["subject"] = json!({ "kind": "fileAccess", "access": "write", "path": "a", "workspaceRoot": "/nowhere/p",
+                           "origin": { "kind": "url", "url": "https://example.com" } });
+    let card = card_of(v);
+    assert_eq!(card.tool_name, "Write");
+    let detail = card.detail.unwrap();
+    assert!(
+        detail.contains(
+            "Comes from: https://example.com\nFile: a\n\n*** Add File: /nowhere/p/a\n+hi"
+        ),
+        "{detail}"
+    );
+}
+
+fn three(at: u64) -> Value {
+    let mut v = shell("a && b && c");
+    let stage = |i: u64, word: &str| json!({ "requirementId": { "approvalId": "ap1", "sourceIndex": i }, "argv": [word] });
+    v["subject"]["stages"] = json!([stage(0, "a"), stage(1, "b"), stage(2, "c")]);
+    v["currentRequirementId"]["sourceIndex"] = at.into();
+    v
+}
+
+/// A later part's headline names every part its Allow answers, and the Allow answers no other.
+#[test]
+fn a_later_parts_card_says_what_it_covers() {
+    let headline = |v: &Value| card_of(v.clone()).tool_input.get("description").cloned();
+    let parts = |v: &Value| -> Vec<u64> {
+        let a = approval(v.clone());
+        covered(&a).iter().map(|r| r.source_index).collect()
+    };
+    assert_eq!(
+        (headline(&three(0)), parts(&three(0))),
+        (Some(json!("why")), vec![0, 1, 2])
+    );
+    let mut v = three(1);
+    assert_eq!(
+        (headline(&v), parts(&v)),
+        (Some(json!("Parts 2–3 of 3: b; c")), vec![1, 2])
+    );
+    v["subject"]["stages"][2]["resolution"] = json!({ "kind": "knownSafe" });
+    assert_eq!(
+        (headline(&v), parts(&v)),
+        (Some(json!("Part 2 of 3: b")), vec![1])
+    );
+    // A part Muse did not list: nothing but that one, and no rule.
+    let v = three(7);
+    assert_eq!(
+        (headline(&v), parts(&v)),
+        (Some(json!("One part of this command")), vec![7])
+    );
+}
+
+/// Always allow is on the phone only with a rule that can be shown for what it is.
+#[test]
+fn a_rule_is_offered_only_when_it_says_what_it_allows() {
+    let grant = |argv: Value, preview: Option<&str>| {
+        let mut v = shell("x");
+        v["subject"]["stages"][0]["argv"] = argv.clone();
+        v["subject"]["stages"][0]["suggestedPrefix"]["argvPrefix"] = argv;
+        if let Some(p) = preview {
+            v["availableChoices"][1]["rulePreview"] = p.into();
+        }
+        card_of(v).project_grant
+    };
+    let git = || json!(["git", "push"]);
+    for preview in [
+        None,
+        Some("Always allow in this workspace: git push ..."),
+        Some("Always allow in this workspace: git push"),
+    ] {
+        assert_eq!(grant(git(), preview).as_deref(), Some("cmd:git push"));
+    }
+    for preview in [
+        "Always allow in this workspace: git ...",
+        "Always allow outside the sandbox in this workspace: git push ...",
+        "git push",
+        "",
+    ] {
+        assert_eq!(grant(git(), Some(preview)), None, "{preview}");
+    }
+    for argv in [
+        json!(["bash", "-c"]),
+        json!(["/usr/bin/env", "git"]),
+        json!(["sudo", "ls"]),
+        json!(["python3.12"]),
+        json!(["PowerShell.exe", "-c"]),
+        json!(["node"]),
+        json!(["nomo", "pair"]),
+        json!(["/x/bin/nomo-darwin"]),
+        json!(["A=1", "git"]),
+        json!(["git", "a b"]),
+        json!(["git", "pu\u{200b}sh"]),
+        json!([]),
+    ] {
+        assert_eq!(grant(argv.clone(), None), None, "{argv}");
+    }
+    let mut partly = shell("git push");
+    partly["subject"]["stages"][0]["argvComplete"] = false.into();
+    assert_eq!(card_of(partly).project_grant, None);
+    let mut unknown = shell("git push");
+    unknown["currentRequirementId"]["sourceIndex"] = 9.into();
+    assert_eq!(card_of(unknown).project_grant, None);
+}
+
+/// Labels with commas: the one way to read the answer, or no answer. Muse's own limits on the number of picks.
+#[test]
+fn an_unclear_multi_choice_answer_is_no_answer() {
+    let ask = |labels: &[&str], more: Value| -> UserInput {
+        let options: Vec<Value> = labels.iter().map(|l| json!({ "label": l })).collect();
+        let mut selection = json!({ "mode": "multiple" });
+        for (k, v) in more.as_object().unwrap() {
+            selection[k] = v.clone();
+        }
+        serde_json::from_value(json!({ "userInputId": "q", "questions": [
+            { "id": "a", "question": "Which?", "options": options, "selection": selection }] }))
+        .unwrap()
+    };
+    let say = |asked: &UserInput, text: &str| {
+        let shown = question_card(asked).unwrap().tool_input["questions"][0]["question"].clone();
+        let mut given = JsonObject::new();
+        given.insert(
+            "answers".to_owned(),
+            json!({ shown.as_str().unwrap(): text }),
+        );
+        answers(asked, &given).map(|a| (a[0].selected_labels.clone(), a[0].free_text.clone()))
+    };
+    let both = ask(&["A", "B", "A, B"], json!({}));
+    assert_eq!(say(&both, "A, B"), None, "two picks, or the third");
+    assert_eq!(say(&both, "B").unwrap().0, ["B"]);
+    let long = ask(&["Logs", "Logs, rotated"], json!({}));
+    assert_eq!(say(&long, "Logs, rotated, foo"), None);
+    assert_eq!(say(&long, "Logs, rotated").unwrap().0, ["Logs, rotated"]);
+
+    let two = ask(
+        &["A", "B", "C"],
+        json!({ "minSelections": 2, "maxSelections": 2 }),
+    );
+    assert_eq!(
+        question_card(&two).unwrap().tool_input["questions"][0]["question"],
+        "Which? (pick 2)"
+    );
+    assert_eq!(say(&two, "A"), None);
+    assert_eq!(say(&two, "A, B, C"), None);
+    assert_eq!(say(&two, "A, C").unwrap().0, ["A", "C"]);
+
+    // Hidden characters are written out, and the answer still finds its option. Two that read alike do not.
+    let odd = ask(&["A\u{200b}", "B"], json!({}));
+    assert_eq!(say(&odd, "A⟨U+200B⟩").unwrap().0, ["A\u{200b}"]);
+    assert!(question_card(&ask(&["A", "A"], json!({}))).is_none());
 }
 
 #[test]

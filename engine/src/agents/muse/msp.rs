@@ -7,6 +7,7 @@
 //!
 //! `muse attach` on a session that is NOT running starts a new one, so [`attachable`] is always asked first.
 
+use std::collections::VecDeque;
 use std::io::{BufReader, Read as _, Write as _};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -19,6 +20,7 @@ use serde_json::value::RawValue;
 
 use super::CLIENT_NAME;
 use crate::base::json::{JsonError, LenientStr, from_object_text, to_js_json};
+use crate::base::procs::Pid;
 use crate::base::version::PLUGIN_VERSION;
 use crate::crypto::random_bytes;
 use crate::opencode_bridge::{LineRead, read_capped_line};
@@ -35,7 +37,7 @@ const SESSIONS_MAX: u64 = 1024 * 1024;
 const LEAVE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Messages the reader may be ahead. Full: the reader waits, and so does `muse attach`, never Muse's turn.
 const QUEUE: usize = 256;
-/// Settled requests remembered between two looks at them.
+/// Settled and changed requests remembered between two looks at them: the newest.
 const SETTLED_MAX: usize = 64;
 /// Muse's ids are UUIDs; anything longer is not one of them.
 const ID_MAX: usize = 128;
@@ -61,6 +63,11 @@ impl MspError {
     /// The request was already answered (the terminal was first, or an earlier copy of this answer).
     pub const ALREADY_RESOLVED: MspError = MspError::Refused(-32051);
 
+    /// Muse says the request is over: resolved, settled, or not there any more.
+    pub const fn settled(self) -> bool {
+        matches!(self, MspError::Refused(-32050 | -32051 | -32055 | -32056))
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             MspError::Spawn => "spawn",
@@ -84,7 +91,7 @@ pub struct Requirement {
     pub source_index: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Choice {
     #[serde(rename = "choiceId")]
     pub id: String,
@@ -92,26 +99,48 @@ pub struct Choice {
     pub scope: String,
     #[serde(rename = "acceptsFeedback", default)]
     pub accepts_feedback: bool,
+    /// What a lasting choice would save, in Muse's words.
+    #[serde(rename = "rulePreview", default)]
+    pub rule_preview: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 pub struct Stage {
     #[serde(rename = "requirementId")]
     pub requirement: Requirement,
     #[serde(default)]
     pub argv: Vec<String>,
+    /// `false`: Muse could not read all of this part's words.
+    #[serde(rename = "argvComplete", default = "yes")]
+    pub argv_complete: bool,
     #[serde(rename = "suggestedPrefix", default)]
     pub suggested: Option<SuggestedPrefix>,
+    #[serde(default)]
+    pub resolution: Option<serde_json::Value>,
 }
 
-#[derive(Clone, Deserialize)]
+const fn yes() -> bool {
+    true
+}
+
+impl Stage {
+    /// Nobody and no rule has settled this part yet, as far as Muse says.
+    pub fn open(&self) -> bool {
+        self.resolution
+            .as_ref()
+            .and_then(|r| r.get("kind")?.as_str())
+            .is_none_or(|kind| kind == "unresolved")
+    }
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
 pub struct SuggestedPrefix {
     #[serde(rename = "argvPrefix", default)]
     pub argv: Vec<String>,
 }
 
 /// What the approval is about. `kind` is open: one this build does not know is never answered from the phone.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 pub struct Subject {
     pub kind: String,
     #[serde(default)]
@@ -132,6 +161,11 @@ pub struct Subject {
     pub target: Option<String>,
     #[serde(rename = "toolName", default)]
     pub tool_name: Option<String>,
+    /// The command or address the request comes from.
+    #[serde(default)]
+    pub origin: Option<serde_json::Value>,
+    #[serde(rename = "workspaceRoot", default)]
+    pub workspace_root: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -145,6 +179,19 @@ pub struct Approval {
     #[serde(rename = "rawArgs", default)]
     pub raw_args: String,
     pub subject: Subject,
+    #[serde(rename = "toolName", default)]
+    pub tool_name: Option<String>,
+    #[serde(rename = "turnId", default)]
+    pub turn: Option<String>,
+    #[serde(rename = "protectedWrite", default)]
+    pub protected_write: bool,
+    /// Muse's own reviewer would not decide this one, and why.
+    #[serde(rename = "judgeEscalated", default)]
+    pub judge_escalated: bool,
+    #[serde(rename = "reviewerReason", default)]
+    pub reviewer_reason: Option<String>,
+    #[serde(rename = "subagentOrigin", default)]
+    pub subagent_origin: Option<serde_json::Value>,
 }
 
 /// The command, its arguments and paths are user content: `Debug` names only the request.
@@ -168,6 +215,10 @@ pub struct QuestionOption {
 #[derive(Clone, Deserialize)]
 pub struct Selection {
     pub mode: String,
+    #[serde(rename = "minSelections", default)]
+    pub min: Option<serde_json::Value>,
+    #[serde(rename = "maxSelections", default)]
+    pub max: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -297,8 +348,33 @@ enum Incoming {
     Answer(u64, Result<Box<RawValue>, MspError>),
     /// An approval or a question with this id is settled, whoever answered it.
     Settled(String),
-    /// The session or the connection is over. Always the last one.
+    /// This approval is at another part, or offers other choices.
+    Updated(Box<Updated>),
+    /// A new approval or question.
+    Requested,
+    /// The session or the connection is over, or the row's Muse has exited. Always the last one.
     Closed,
+}
+
+/// An approval as its update names it. `now` is `None` in a shape this build cannot read.
+struct Updated {
+    id: String,
+    now: Option<Now>,
+}
+
+#[derive(Deserialize)]
+struct Now {
+    #[serde(rename = "currentRequirementId")]
+    requirement: Requirement,
+    #[serde(rename = "availableChoices", default)]
+    choices: Vec<Choice>,
+}
+
+impl Now {
+    /// What `shown` was built from still stands.
+    fn same_as(&self, shown: &Approval) -> bool {
+        self.requirement == shown.requirement && self.choices == shown.choices
+    }
 }
 
 fn read_message(line: &str) -> Option<Incoming> {
@@ -348,6 +424,17 @@ fn read_message(line: &str) -> Option<Incoming> {
                 .or(settled.question.non_empty())?;
             plain_id(id).then(|| Incoming::Settled(id.to_owned()))
         }
+        Some("approval/updated") => {
+            let params = wire.params?.get();
+            let mut scratch = None;
+            let named: Settled<'_> = from_object_text(params, &mut scratch)?;
+            let id = named.approval.non_empty().filter(|id| plain_id(id))?;
+            Some(Incoming::Updated(Box::new(Updated {
+                id: id.to_owned(),
+                now: serde_json::from_str(params).ok(),
+            })))
+        }
+        Some("approval/requested" | "userInput/requested") => Some(Incoming::Requested),
         Some("session/closed") => Some(Incoming::Closed),
         Some(_) => None,
     }
@@ -395,12 +482,14 @@ pub fn command_id(now_ms: i64) -> Option<String> {
 
 // ---- the program --------------------------------------------------------------------------------------
 
-/// `muse <args>` with nothing of ours on its terminal. Its launcher checks for an update once an hour; that is
-/// the user's `muse` to do, never one Nomo started.
-fn muse(program: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(program);
+/// `muse <args>` with nothing of ours on its terminal, run in Nomo's own folder: a project's files must not say
+/// how it behaves. Its launcher checks for an update once an hour; that is the user's `muse` to do, never one
+/// Nomo started.
+fn muse(muse: &Muse<'_>, args: &[&str]) -> Command {
+    let mut command = Command::new(muse.program);
     command
         .args(args)
+        .current_dir(muse.folder)
         .env("MUSE_NO_AUTO_UPDATE", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -408,6 +497,13 @@ fn muse(program: &Path, args: &[&str]) -> Command {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command
+}
+
+/// The user's `muse`, and the folder Nomo runs it in (its own).
+#[derive(Debug, Clone, Copy)]
+pub struct Muse<'a> {
+    pub program: &'a Path,
+    pub folder: &'a Path,
 }
 
 fn stop(child: &mut Child) {
@@ -425,8 +521,8 @@ fn stop(child: &mut Child) {
 
 /// Can this exact session be attached to right now (`muse sessions --json`: running, and its host offers it)?
 /// `false` on every doubt: attaching to one that is not running would start a second copy of it.
-pub fn attachable(program: &Path, session: &SessionId) -> bool {
-    let Ok(mut child) = muse(program, &["sessions", "--json"])
+pub fn attachable(program: Muse<'_>, session: &SessionId) -> bool {
+    let Ok(mut child) = muse(&program, &["sessions", "--json"])
         .stdin(Stdio::null())
         .spawn()
     else {
@@ -472,9 +568,14 @@ pub struct Connection {
     /// `None` once the connection is being closed.
     stdin: Option<ChildStdin>,
     incoming: Receiver<Incoming>,
+    /// For [`Connection::watch`]: another thread that has something to say.
+    tell: SyncSender<Incoming>,
     session: SessionId,
     next_id: u64,
-    settled: Vec<String>,
+    settled: VecDeque<String>,
+    updated: VecDeque<Updated>,
+    /// Something was asked since the last look at the list.
+    requested: bool,
     closed: bool,
 }
 
@@ -533,7 +634,7 @@ impl Connection {
     /// # Errors
     ///
     /// Muse could not be started, did not answer in time, or refused.
-    pub fn open(program: &Path, session: &SessionId, now_ms: i64) -> Result<Self, MspError> {
+    pub fn open(program: Muse<'_>, session: &SessionId, now_ms: i64) -> Result<Self, MspError> {
         #[derive(Serialize)]
         struct Hello {
             #[serde(rename = "clientInfo")]
@@ -551,7 +652,7 @@ impl Connection {
             #[serde(rename = "excludeItems")]
             exclude_items: bool,
         }
-        let mut child = muse(program, &["attach", "--stdio", session.as_str()])
+        let mut child = muse(&program, &["attach", "--stdio", session.as_str()])
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|_| MspError::Spawn)?;
@@ -560,15 +661,19 @@ impl Connection {
             return Err(MspError::Spawn);
         };
         let (tx, incoming) = sync_channel(QUEUE);
+        let tell = tx.clone();
         std::thread::spawn(move || read_all(stdout, &tx));
         let mut connection = Self {
             child,
             stdin: Some(stdin),
             incoming,
+            tell,
             // Cloned: the connection outlives the caller's borrow of the hook payload.
             session: session.clone(),
             next_id: 0,
-            settled: Vec::new(),
+            settled: VecDeque::new(),
+            updated: VecDeque::new(),
+            requested: false,
             closed: false,
         };
         let hello = Hello {
@@ -603,10 +708,44 @@ impl Connection {
             .map_err(|_| MspError::Closed)
     }
 
-    fn remember(&mut self, id: String) {
-        if self.settled.len() < SETTLED_MAX {
-            self.settled.push(id);
+    /// Keep what a message says for the next look: the newest [`SETTLED_MAX`] of each kind.
+    fn note(&mut self, message: Incoming) {
+        fn keep<T>(list: &mut VecDeque<T>, item: T) {
+            if list.len() >= SETTLED_MAX {
+                list.pop_front();
+            }
+            list.push_back(item);
         }
+        match message {
+            // An answer to an earlier request that timed out is dropped.
+            Incoming::Answer(..) => {}
+            Incoming::Settled(id) => keep(&mut self.settled, id),
+            Incoming::Updated(u) => keep(&mut self.updated, *u),
+            Incoming::Requested => self.requested = true,
+            Incoming::Closed => self.closed = true,
+        }
+    }
+
+    /// Everything that has arrived. Never waits.
+    fn take_all(&mut self) {
+        loop {
+            match self.incoming.try_recv() {
+                Ok(message) => self.note(message),
+                Err(TryRecvError::Disconnected) => {
+                    self.closed = true;
+                    return;
+                }
+                Err(TryRecvError::Empty) => return,
+            }
+        }
+    }
+
+    /// The connection counts as over once `pid` (the row's own Muse) has exited, though its host may live on.
+    pub fn watch(&self, pid: Pid) {
+        let tell = self.tell.clone();
+        crate::base::proc_exit::on_exit(pid, move || {
+            let _ = tell.send(Incoming::Closed);
+        });
     }
 
     /// One request and its answer. `params` is the finished JSON text, so its borrows end before the wait.
@@ -630,32 +769,46 @@ impl Connection {
                 .incoming
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
             {
-                // An answer to an earlier request that timed out is dropped.
-                Ok(Incoming::Answer(n, _)) if n != id => {}
-                Ok(Incoming::Answer(_, answer)) => {
+                Ok(Incoming::Answer(n, answer)) if n == id => {
                     return serde_json::from_str(answer?.get()).map_err(|_| MspError::Shape);
                 }
-                Ok(Incoming::Settled(id)) => self.remember(id),
-                Ok(Incoming::Closed) | Err(RecvTimeoutError::Disconnected) => self.closed = true,
+                Ok(message) => self.note(message),
+                Err(RecvTimeoutError::Disconnected) => self.closed = true,
                 Err(RecvTimeoutError::Timeout) => return Err(MspError::Timeout),
             }
         }
     }
 
-    /// Has the request `id` been settled by somebody else, or is the session gone? Never waits.
-    pub fn gone(&mut self, id: &str) -> bool {
+    /// Is the card of request `id` out of date: settled by somebody else, or (an approval, built from `shown`)
+    /// at another part or with other choices? Also when the session is gone. Never waits.
+    pub fn gone(&mut self, id: &str, shown: Option<&Approval>) -> bool {
+        self.take_all();
+        self.closed
+            || self.settled.iter().any(|s| s == id)
+            || self.updated.iter().any(|u| {
+                u.id == id
+                    && !matches!((&u.now, shown), (Some(now), Some(shown)) if now.same_as(shown))
+            })
+    }
+
+    /// Wait for news about what the session is waiting for, at most `limit`. `false`: none came.
+    pub fn news(&mut self, limit: Duration) -> bool {
+        let until = Instant::now() + limit;
         loop {
-            match self.incoming.try_recv() {
-                Ok(Incoming::Answer(..)) => {}
-                Ok(Incoming::Settled(id)) => self.remember(id),
-                Ok(Incoming::Closed) | Err(TryRecvError::Disconnected) => {
-                    self.closed = true;
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
+            self.take_all();
+            if self.closed || self.requested || !self.settled.is_empty() || !self.updated.is_empty()
+            {
+                return true;
+            }
+            match self
+                .incoming
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok(message) => self.note(message),
+                Err(RecvTimeoutError::Disconnected) => self.closed = true,
+                Err(RecvTimeoutError::Timeout) => return false,
             }
         }
-        self.closed || self.settled.iter().any(|s| s == id)
     }
 
     /// The session or the connection is over.
@@ -673,8 +826,12 @@ impl Connection {
             session: self.session.as_str(),
             command: None,
         });
-        let wire: PendingWire = self.call("approval/listPending", params)?;
+        // What is known so far is in the list that comes back; what arrives with it stays news.
+        self.take_all();
         self.settled.clear();
+        self.updated.clear();
+        self.requested = false;
+        let wire: PendingWire = self.call("approval/listPending", params)?;
         let mut unknown = 0;
         Ok(Pending {
             approvals: known(wire.approvals, |a| &a.id, &mut unknown),
@@ -835,6 +992,8 @@ mod tests {
             Some(Incoming::Answer(id, Ok(r))) => format!("{id}:{}", r.get()),
             Some(Incoming::Answer(id, Err(e))) => format!("{id}:{}", e.as_str()),
             Some(Incoming::Settled(id)) => format!("settled {id}"),
+            Some(Incoming::Updated(u)) => format!("updated {} {}", u.id, u.now.is_some()),
+            Some(Incoming::Requested) => "requested".to_owned(),
             Some(Incoming::Closed) => "closed".to_owned(),
         }
     }
@@ -865,6 +1024,19 @@ mod tests {
                 "dropped",
             ),
             (r#"{"method":"approval/resolved"}"#, "dropped"),
+            (
+                r#"{"method":"approval/updated","params":{"approvalId":"ap1","currentRequirementId":{"approvalId":"ap1","sourceIndex":1}}}"#,
+                "updated ap1 true",
+            ),
+            (
+                r#"{"method":"approval/updated","params":{"approvalId":"ap1","currentRequirementId":7}}"#,
+                "updated ap1 false",
+            ),
+            (
+                r#"{"method":"approval/requested","params":{}}"#,
+                "requested",
+            ),
+            (r#"{"method":"userInput/requested"}"#, "requested"),
             (r#"{"method":"session/closed"}"#, "closed"),
             (
                 r#"{"method":"item/delta","params":{"text":"secret"}}"#,

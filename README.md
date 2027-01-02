@@ -58,7 +58,8 @@ update and uninstall lives at **[docs.nomo.gg](https://docs.nomo.gg)**.
   crash — **fails open** to the agent's own prompt (the one exception: Cursor's opt-in shell gate blocks
   the command if the hook itself crashes, see [Cursor hooks](#cursor-hooks)). Nomo can delay a decision; it never makes one for
   you, except auto-approving its **own** status commands, matched byte for byte. Nomo's own pair,
-  unpair, reset and uninstall commands always ask.
+  unpair, reset and uninstall commands always ask. (In Muse Code Nomo approves nothing by itself, not even
+  its own commands, and Muse's own rules decide what asks: see [Muse Code hooks](#muse-code-hooks).)
   [Hooks security](#hooks-security)
 - **Phone commands are sealed and narrow.** Interrupt, Reply (Antigravity, OpenCode 2.x, Muse Code) and Open on Mac
   run only when sealed by your paired phone, fresh (under 2 minutes) and never replayed, for a session
@@ -806,33 +807,47 @@ real installs never set it, and anything that can set your agent's environment c
 ### Muse Code hooks
 
 - **The status hook observes only.** It prints nothing. From each event it reads `session_id`, `turn_id`,
-  `agent_id`, the event name, `cwd`, `model` and the first prompt (for the title). At each prompt it runs
-  `muse sessions --json` (3 s at most) to learn whether this session can be attached to.
-- **Muse is asked about only when it needs a person.** Muse's `PermissionRequest` hook runs before its own
-  Auto-review, so Nomo does not act on it. Its `Notification` hook runs once the dialog is on your screen:
-  only then does Nomo attach to that session with Muse's own `muse attach --stdio <session>` (macOS and
-  Linux), read what is pending and send it sealed to your phone. The dialog stays in the terminal; whoever
-  answers first wins, and the other side clears. Nomo leaves as soon as nothing is pending. It never stays
-  connected, and it asks Muse not to send the conversation (`excludeItems`).
+  `agent_id`, the event and tool name, `cwd`, `model` and the first prompt (for the title). At each prompt it
+  runs `muse sessions --json` (3 s at most) to learn whether this session can be attached to. Every `muse`
+  Nomo starts runs in Nomo's own state folder, never in your project.
+- **Muse is asked about only when it needs a person** (macOS and Linux). Muse's `PermissionRequest` hook runs
+  before its own Auto-review, so Nomo does not use it there. Its `Notification` hook runs once the dialog is
+  on your screen: only then does Nomo attach to that session with Muse's own `muse attach --stdio <session>`,
+  read what is pending and send it sealed to your phone. The dialog stays in the terminal; whoever answers
+  first wins, and the other side clears. Nomo stays attached only while a request is open, also one your
+  phone did not get (paused, a free pairing), so that the row stops saying "needs you" when you have
+  answered. It leaves when nothing is pending or your Muse has quit, and it asks Muse not to send the
+  conversation (`excludeItems`). If it cannot attach, the row says "needs you" and nothing else happens.
 - **An answer reaches only the request on the card.** It must be sealed by your paired phone for that exact
   card, and goes back with Muse's own ids for that request and that part of the command. Nomo picks only
-  among the choices Muse offered: Allow (this once; the card shows the whole command, so it covers that
-  command's remaining parts while the command is unchanged), Deny with your note, or Always allow, where
-  **Muse** saves its own rule for this project on this computer (remove it in Muse). A kind of request Nomo
-  does not know, and Computer Use's takeover, are never answered from the phone: the row only says it needs
-  you. Everything read from Muse is untrusted: sizes, counts and ids are capped, and only an error's number
-  is ever logged.
-- **Messages and Interrupt** (watchdog) use the same short connection. A message becomes your message in
-  that session, at once or not at all, at most once. Nomo first checks that the session is running:
+  among the choices Muse offered: Allow (this once; for exactly the parts the card names, while the command is
+  unchanged), Deny with your note, or Always allow, where **Muse** saves its own rule for this project on this
+  computer (remove it in Muse). Always allow is there only when the card shows that rule in full and Muse's
+  own preview of it says the same, and never for a shell, an interpreter, `env`, `sudo` or Nomo itself. If the
+  request changes, its card is withdrawn and a new one goes up. A multiple-choice answer that can be read two
+  ways (labels with commas) is not sent. A kind of request Nomo does not know, and Computer Use's takeover,
+  are never answered from the phone: the row only says it needs you.
+- **The card has all of it.** It names Muse's real tool, its arguments, and what Muse says about the request
+  (a protected file, its reviewer's reason, the subagent or page it comes from). What does not fit is counted
+  on the card. Everything read from Muse is untrusted: counts and ids are capped, and characters that hide or
+  turn text around are written out (`⟨U+202E⟩`).
+- **Messages and Interrupt** (watchdog) use the same short connection, apart from other phone commands, so a
+  Muse that does not answer delays none of them. A message becomes your message in that session, at once or
+  not at all, and is sent at most once. If Muse does not confirm it within 5 seconds, Nomo cannot know whether
+  it arrived: it is neither sent again nor called refused. Nomo first checks that the session is running:
   attaching to one that is not would start a copy of it.
-- **The fallback holds the `PermissionRequest` hook**, where a session cannot be attached to: on Windows, and
-  on a Muse without that feature. It can only print Muse's allow or deny, and has no Always allow, questions,
-  messages or Interrupt. While it waits (up to 10 minutes less than a day, as for Cursor, Antigravity and
-  Devin) Muse shows no dialog, and it also asks about requests Auto-review would have approved. **Fail-open:**
-  unpaired, paused, a free pairing, offline, expiry, crash or timeout print nothing, and Muse asks as usual.
-  If Muse stops waiting (Esc, session end), the card clears.
+- **On Windows the `PermissionRequest` hook is held instead**, because a session cannot be attached to there.
+  It can only print Muse's allow or deny, and has no Always allow, questions, messages or Interrupt. It waits
+  **5 minutes at most**. Meanwhile Muse shows "Waiting for your phone. Esc stops this turn." and no dialog of
+  its own, and it also asks about requests Auto-review would have approved. **Fail-open:** unpaired, paused, a
+  free pairing, offline, expiry, crash or timeout print nothing, and Muse asks as usual. If the time is over or
+  Muse stops waiting (Esc, session end), the card clears.
+- **What is logged.** In the local trace logs: the session and command ids, what became of a request or
+  message, and a short word for an error. Never a command, an argument, a question, an answer, a note, a
+  message or Muse's error text.
 - **An older app never sees Muse.** An app before 2.5.10 would draw a Muse session as Claude Code, so nothing
-  is sent or held until your paired app has said, in a sealed command, that it can draw Muse.
+  is sent or held until your paired app has said, in a sealed command, that it can draw Muse. (Going back to
+  an older app afterwards is not noticed: pair again to start over.)
 - **Writes.** The installer writes only its entries under `"hooks"` in Muse's `settings.json`, atomically,
   and leaves every other key and other tools' hooks alone (Contributor mode and `managed_hooks_path`
   included). Uninstall removes only those entries.
@@ -1259,13 +1274,15 @@ process. Codex has no plugin update verb: with a `local` marketplace (`source_ty
 ### Muse Code integration
 
 - Install: `bunx nomo-ai --muse`, then restart muse. Hooks: `muse-status` on `UserPromptSubmit`,
-  `PostToolUse`, `Stop`, `StopFailure`, `SessionEnd` and `Interrupt` (10 s), `muse-ask` on `Notification`
-  (in the background, 24 h), `muse-approve` on `PermissionRequest` (24 h). Muse Code has no Nomo skills:
-  use `nomo pair` and `nomo status muse` in a terminal.
-- After a turn Muse runs a goal reminder of its own in the same session. Its `turn_id` is another one, so a
-  finished row stays finished.
+  `PostToolUse`, `PostToolUseFailure`, `Stop`, `StopFailure`, `SessionEnd` and `Interrupt` (10 s), `muse-ask`
+  on `Notification` (in the background, 24 h) and, on Windows only, `muse-approve` on `PermissionRequest`
+  (5 minutes). Muse Code has no Nomo skills: use `nomo pair` and `nomo status muse` in a terminal.
+- With `/goal`, Muse goes on by itself after a turn. Such a turn has a later `turn_id` and no prompt, so the
+  row works again from its first tool on, and one that uses no tool stays "done". The reminder Muse runs in
+  between (`submit_reminder_decision`) changes nothing. A session that starts with `/goal` has no title until
+  the first prompt you type: Muse gives the hook no text for it.
 - Attaching needs Muse 1.5 or newer on macOS or Linux and a feature Meta turns on per account; until then the
-  fallback above is used. The helper finds a session only under Muse's default folders: with your own
+  row only says "needs you". The next request tries again. The helper finds a session only under Muse's default folders: with your own
   `XDG_*` folders set only in a shell, messages and Interrupt from the phone fail with a receipt.
 
 ### Installer (`nomo setup`)

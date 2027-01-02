@@ -597,11 +597,19 @@ fn devin_status_entry(args: impl Iterator<Item = OsString>) {
 fn muse_entry(name: &str) {
     use crate::agents::muse::{approval, ask, hook};
     match name {
-        "muse-approve" => muse_hold_entry(approval::run_approval),
-        "muse-ask" => muse_hold_entry(|env, lookup, raw, gone, deadline| {
-            ask::run_ask(env, lookup, raw, gone, deadline);
-            String::new()
-        }),
+        "muse-approve" => muse_hold_entry(
+            approval::run_approval,
+            approval::ENTRY_CAP_MS,
+            approval::HOLD_DEADLINE_MS,
+        ),
+        "muse-ask" => muse_hold_entry(
+            |env, lookup, raw, gone, deadline| {
+                ask::run_ask(env, lookup, raw, gone, deadline);
+                String::new()
+            },
+            ask::ENTRY_CAP_MS,
+            ask::HOLD_DEADLINE_MS,
+        ),
         _ => {
             if let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) {
                 hook::run_hook(&crate::hook::HookEnv::from_process(), &process_env, &raw);
@@ -623,13 +631,12 @@ type MuseHold = fn(
 /// path without a phone answer, the entry's own cap included. No signal handler: the hold owns the one signal
 /// path. Muse gives up by ending the shell in between (Esc, the session's end), which shows as our parent
 /// going away.
-fn muse_hold_entry(run: MuseHold) -> ! {
-    use crate::agents::muse::ask;
+fn muse_hold_entry(run: MuseHold, cap_ms: u32, deadline_ms: u32) -> ! {
     let parent_at_start = crate::base::procs::ParentAtStart::read();
     let cap = crate::base::seams::lower_only_ms(
         &process_env,
         "NOMO_APPROVE_ENTRY_CAP_MS",
-        f64::from(ask::ENTRY_CAP_MS),
+        f64::from(cap_ms),
     );
     start_entry_cap(cap, "");
     let Some(raw) = crate::hook::read_stdin_event(std::io::stdin().lock()) else {
@@ -638,7 +645,7 @@ fn muse_hold_entry(run: MuseHold) -> ! {
     let deadline = crate::base::seams::lower_only_ms(
         &process_env,
         "NOMO_APPROVE_HOLD_DEADLINE_MS",
-        f64::from(ask::HOLD_DEADLINE_MS),
+        f64::from(deadline_ms),
     );
     let mut gone = false;
     let mut abandoned = || {
