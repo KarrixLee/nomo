@@ -859,7 +859,7 @@ real installs never set it, and anything that can set your agent's environment c
   hook its last message (`last_assistant_message` of `Stop`). Nomo looks only at whether it has the frame of Muse's
   built-in plan skill: the closing line names `` `go` `` and repeats how the message began. Then the whole message goes
   to your phone as the plan, sealed like every plan, and the row needs you. It is also kept in that session's
-  record on this computer (`0600`) until the session's next event. Any other message is dropped:
+  record on this computer (`0600`) for as long as the plan waits. Any other message is dropped:
   not stored, sent or logged. Nomo does not open Muse's session log for this. Muse has no
   request to approve here, so the phone has no Approve button: you answer with a message.
 - **Muse is asked about only when it needs a person** (macOS and Linux). Muse's `PermissionRequest` hook runs

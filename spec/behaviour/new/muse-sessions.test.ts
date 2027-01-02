@@ -790,3 +790,61 @@ spec("BS-NEW-3135", "a turn ends with a plan while a subagent's request is still
   await ask.done;
   expect(await lastBlob(sb)).toMatchObject({ status: "needsAttention", plan });
 });
+
+spec("BS-NEW-3136", "a plan waits, a subagent's request is open, and a goal's later turn ends without a plan: the old plan is over", { ...S0, entries: ["muse-ask", "muse-status"] }, async (sb) => {
+  muse(sb, { approvals: [shell("ap1", "ls", { turnId: T1, subagentOrigin: { subagentId: "tester" } })] });
+  row(sb, { ts: Date.now() - 60_000, turnId: T1 });
+  await sb.run("muse-status", { stdin: hook("Stop", { turn_id: T1, last_assistant_message: planOf("1. Create the file.") }) });
+  const ask = sb.start("muse-ask", { stdin: asks });
+  const card = await sb.relay.waitFor("POST /v1/cc/decision");
+  await sb.waitFor(() => sb.file("sessions/s1.hold").exists, { what: "the card's marker" });
+  await sb.run("muse-status", { stdin: hook("Stop", { turn_id: T2, last_assistant_message: "All done." }) });
+  sb.relay.answer(card.json.requestId, await sb.phone.answer({ requestId: card.json.requestId, decision: "allow" }));
+  await ask.done;
+  const blob = await lastBlob(sb);
+  expect([blob.status, blob.plan]).toEqual(["done", undefined]);
+  const { planFull, musePlanWaits } = sb.file("sessions/s1.json").json();
+  expect([planFull, musePlanWaits || false]).toEqual([undefined, false]);
+});
+
+spec("BS-NEW-3137", "a subagent's request comes after a plan that waits: the phone shows the request, then the plan again", { ...S0, entries: ["muse-ask", "muse-status"] }, async (sb) => {
+  const origin = { turnId: T1, subagentOrigin: { subagentId: "tester" } };
+  const plan = planOf("1. Create the file.");
+  const m = muse(sb, { approvals: [shell("ap1", "ls", origin)] });
+  row(sb, { ts: Date.now() - 60_000, turnId: T1 });
+  await sb.run("muse-status", { stdin: hook("Stop", { turn_id: T1, last_assistant_message: plan }) });
+  // On a card.
+  const ask = sb.start("muse-ask", { stdin: asks });
+  const card = await sb.relay.waitFor("POST /v1/cc/decision");
+  sb.relay.answer(card.json.requestId, await sb.phone.answer({ requestId: card.json.requestId, decision: "allow" }));
+  await ask.done;
+  expect(await lastBlob(sb)).toMatchObject({ status: "needsAttention", plan });
+  // Only the terminal can answer: "needs you" without the plan, said once.
+  const takeover = { approvals: [shell("ap2", "ls", { ...origin, subject: { kind: "computerUseTakeover" } })] };
+  const needsYou = async (from: number) => {
+    await sb.waitFor(() => sb.relay.events().length > from, { what: "needs you about the request" });
+    const blob = await lastBlob(sb);
+    expect([blob.status, blob.plan]).toEqual(["needsAttention", undefined]);
+  };
+  m.set(takeover);
+  let sent = sb.relay.events().length;
+  const wait = sb.start("muse-ask", { stdin: asks });
+  await needsYou(sent);
+  m.set({ over: ["ap2"], news: [resolved("ap2")] });
+  await wait.done;
+  expect(sb.relay.events().length).toBe(sent + 2);
+  expect(await lastBlob(sb)).toMatchObject({ status: "needsAttention", plan });
+
+  // Nobody can attach: the subagent's next tool says that its request is over.
+  m.set({ refuse: true });
+  sent = sb.relay.events().length;
+  await sb.run("muse-ask", { stdin: asks });
+  await needsYou(sent);
+  await sb.run("muse-ask", { stdin: asks });
+  expect(sb.relay.events().length).toBe(sent + 1);
+  await sb.run("muse-status", { stdin: hook("PostToolUse", { turn_id: T2, tool_name: "bash", agent_id: "tester" }) });
+  expect(await lastBlob(sb)).toMatchObject({ status: "needsAttention", plan });
+  await sb.run("muse-status", { stdin: hook("UserPromptSubmit", { turn_id: T3, prompt: "go" }) });
+  const blob = await lastBlob(sb);
+  expect([blob.status, blob.plan]).toEqual(["working", undefined]);
+});
