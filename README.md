@@ -391,6 +391,7 @@ computer names from the app's own App Group container. It never leaves the devic
 | `~/.config/cc-status/sessions/*.json` (`0600`) | one record per live session (agent pid, last sealed blob, and the agent's command line reduced to its program and the few flags Nomo checks, every argument and value replaced by `‹…›`) | hooks, watchdog |
 | `~/.config/cc-status/sessions/<id>.devin-allow` (owner-only) | Devin "Always allow (this session)" grants; deleted by unpair, reset and pairing again | Devin approval hook |
 | `~/.config/cc-status/sessions/<id>.muse-ask` (owner-only, empty) | a lock: one process per Muse Code session has its requests on your phone; deleted with the session | Muse Code hook |
+| `~/.config/cc-status/sessions-waiting/*.json` (`0600`) | the same record for a Muse Code session your app cannot draw yet; never sent, moved to `sessions/` once the app can; deleted by unpair | Muse Code hook, watchdog |
 | `~/.config/cc-status/app-agents.json` (`0600`) | which newer agents your paired app said it can draw, and for which pairing; deleted by unpair | watchdog |
 | `~/.config/cc-status/sessions/<conv>.<id>.agy-inbox` (owner-only) | queued Antigravity and OpenCode 2.x phone replies, deleted after a day | watchdog |
 | `~/.config/cc-status/sessions/<id>.oc-interrupt` (owner-only) | an OpenCode 2.x Interrupt waiting for the plugin (consumed within ~1 s; ignored after 2 minutes) | watchdog |
@@ -435,7 +436,7 @@ Every folder Nomo creates for these files (`~/.config/cc-status` and the folders
 owner-only (`0700`).
 
 **State folder guard.** Before any hook, the watchdog or a command reads or writes there, the engine checks
-`~/.config/cc-status`, `sessions/` and `cursor-ignored/`: each must be a real folder, not a symbolic link,
+`~/.config/cc-status`, `sessions/`, `sessions-waiting/` and `cursor-ignored/`: each must be a real folder, not a symbolic link,
 owned by the user Nomo runs as. A folder of yours that other users can enter (a `umask` of `002` makes it
 group-writable, and on macOS every local user shares the `staff` group) is tightened to `0700` on the spot,
 so nobody else can reach, let alone swap, a file in it. If the check fails (say an agent started with
@@ -467,7 +468,7 @@ folder only when it lies inside your user folder (a `NOMO_CC_DIR` elsewhere is r
 with a `.` or `..` folder name, a name made only of dots and spaces, or another kind of path prefix than your user
 folder's, such as `\\?\` or `\\server\share`, so no key is ever written where other users could read it), and only when no folder on the way from your user folder to it is a
 symbolic link or a junction (a folder link any user can make without administrator rights) or any other
-reparse point. The state folder, `sessions/`, `cursor-ignored/`, `outbox/` and `outbox-locks/` must each be a
+reparse point. The state folder, `sessions/`, `sessions-waiting/`, `cursor-ignored/`, `outbox/` and `outbox-locks/` must each be a
 real folder, and every file in them is opened as itself, never through a link or junction: Nomo refuses
 junctions on Windows everywhere it refuses symbolic links on macOS and Linux. Nomo does not check who owns (by SID) the folder
 or its files: that needs Windows calls Rust reaches only through `unsafe` code or another library, and inside
@@ -792,31 +793,42 @@ real installs never set it, and anything that can set your agent's environment c
   before its own Auto-review, so Nomo does not use it there. Its `Notification` hook runs once the dialog is
   on your screen: only then does Nomo attach to that session with Muse's own `muse attach --stdio <session>`,
   read what is pending and send it sealed to your phone. The dialog stays in the terminal; whoever answers
-  first wins, and the other side clears. Nomo stays attached only while a request is open, also one your
+  first wins, and the other side clears. Your phone therefore hears of it a moment after the dialog has
+  appeared, and an answer you give in the terminal meanwhile never reaches it. Nomo stays attached only while a request is open, also one your
   phone did not get (paused, a free pairing), so that the row stops saying "needs you" when you have
   answered. It leaves when nothing is pending or your Muse has quit, and it asks Muse not to send the
   conversation (`excludeItems`). If it cannot attach, the row says "needs you" and nothing else happens.
 - **An answer reaches only the request on the card.** It must be sealed by your paired phone for that exact
   card, and goes back with Muse's own ids for that request and that part of the command. Nomo picks only
-  among the choices Muse offered: Allow (this once; for exactly the parts the card names, while the command is
-  unchanged), Deny with your note, or Always allow, where **Muse** saves its own rule for this project on this
-  computer (remove it in Muse). Always allow is there only when the card shows that rule in full and Muse's
-  own preview of it says the same, and never for a shell, an interpreter, `env`, `sudo` or Nomo itself. If the
-  request changes, its card is withdrawn and a new one goes up. A multiple-choice answer that can be read two
-  ways (labels with commas) is not sent. A kind of request Nomo does not know, and Computer Use's takeover,
-  are never answered from the phone: the row only says it needs you.
-- **The card has all of it.** It names Muse's real tool, its arguments, and what Muse says about the request
-  (a protected file, its reviewer's reason, the subagent or page it comes from). What does not fit is counted
-  on the card. Everything read from Muse is untrusted: counts and ids are capped, and characters that hide or
-  turn text around are written out (`⟨U+202E⟩`).
+  among the choices Muse offered: Allow (this once), Deny with your note, or Always allow. A command with
+  several parts asks once: the first card says "All 3 parts", and its Allow answers every part while the
+  command is unchanged. When Muse is already past the first one, the card says which are left ("Parts 2–3 of
+  3"). If the request changes, its card is withdrawn and a new one goes up. A multiple-choice answer that can
+  be read two ways (labels with commas) is not sent.
+- **Always allow is Muse's own rule**, which **Muse** saves for this project on this computer (remove it in
+  Muse). It is there only when Muse says itself what it would save and for which folder, and the card shows
+  exactly that; never for a program that runs whatever it is given (a shell, an interpreter, `env`, `sudo`,
+  `find`, `npx`, `npm exec` and the like) or for Nomo itself.
+- **The card shows the thing itself, alone.** The command, the change, the target, or for a tool Nomo does not
+  know all its arguments: nothing else stands in that place. What Muse says about the request (a protected
+  file, its reviewer's reason, the subagent or page it comes from, another folder, its own description) and the
+  call's other arguments are sealed as fields of their own, and the app writes their labels, so no argument can
+  pass for a warning or for the command. When a card is full the arguments give way first, then what Muse says,
+  and the command last; what is cut from the command or the arguments is counted. A tool that merely has the
+  name of one of Nomo's cards says "(tool)". Everything read from Muse is untrusted: counts and ids are capped,
+  and characters that hide, turn text around or look like other letters in a name are written out (`⟨U+202E⟩`).
+- **No card when nobody could judge it**: no tool name, arguments Nomo cannot read, nothing to show, a kind of
+  request Nomo does not know, or Computer Use's takeover. The row says it needs you, and the terminal asks.
 - **Messages and Interrupt** (watchdog) use the same short connection, apart from other phone commands, so a
   Muse that does not answer delays none of them. A message becomes your message in that session, at once or
-  not at all, and is sent at most once. If Muse does not confirm it within 5 seconds, Nomo cannot know whether
+  not at all, and is sent at most once. Several for one session wait for each other, and an Interrupt goes
+  ahead of them; one whose turn comes more than 2 minutes after you sent it, or after this computer was paired
+  with another phone, is refused. If Muse does not confirm it within 5 seconds, Nomo cannot know whether
   it arrived: it is neither sent again nor called refused. Nomo first checks that the session is running:
   attaching to one that is not would start a copy of it.
 - **On Windows the `PermissionRequest` hook is held instead**, because a session cannot be attached to there.
   It can only print Muse's allow or deny, and has no Always allow, questions, messages or Interrupt. It waits
-  **5 minutes at most**. Meanwhile Muse shows "Waiting for your phone. Esc stops this turn." and no dialog of
+  **under 5 minutes** (275 seconds). Meanwhile Muse shows "Waiting for your phone. Esc stops this turn." and no dialog of
   its own, and it also asks about requests Auto-review would have approved. **Fail-open:** unpaired, paused, a
   free pairing, offline, expiry, crash or timeout print nothing, and Muse asks as usual. If the time is over or
   Muse stops waiting (Esc, session end), the card clears.
@@ -824,8 +836,11 @@ real installs never set it, and anything that can set your agent's environment c
   message, and a short word for an error. Never a command, an argument, a question, an answer, a note, a
   message or Muse's error text.
 - **An older app never sees Muse.** An app before 2.5.10 would draw a Muse session as Claude Code, so nothing
-  is sent or held until your paired app has said, in a sealed command, that it can draw Muse. (Going back to
-  an older app afterwards is not noticed: pair again to start over.)
+  about it is sent or held until your paired app has said, in a sealed command, that it can draw Muse. Until
+  then, and on a free pairing, the session is only kept on this computer (`sessions-waiting/`), and "coding
+  now" counts `muse` among the agents at work, as it does for every other agent. Once the app says so, a
+  session that is running appears at once. (Going back to an older app afterwards is not noticed: pair again to
+  start over.)
 - **Writes.** The installer writes only its entries under `"hooks"` in Muse's `settings.json`, atomically,
   and leaves every other key and other tools' hooks alone (Contributor mode and `managed_hooks_path`
   included). Uninstall removes only those entries.
