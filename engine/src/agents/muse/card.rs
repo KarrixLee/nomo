@@ -23,6 +23,7 @@ use super::msp::{Approval, Requirement};
 use super::shown::{shown, shown_line, shown_name};
 use crate::base::json::{JsonObject, parse_object, to_js_json};
 use crate::base::jsstr::{code_point_len, code_point_prefix};
+use crate::base::places::{DISK, Disk, is_far, is_network, same_place};
 use crate::hold::card::build_permission_summary;
 use crate::hold::diff::{DiffFile, build_permission_diff, render_v4a};
 use crate::hold::grant::grant_entry;
@@ -324,7 +325,7 @@ fn change(
     if path.is_empty() || shown_line(path) != path {
         return None;
     }
-    let path = if Path::new(path).is_absolute() {
+    let path = if Path::new(path).is_absolute() || is_far(path) {
         path.to_owned()
     } else if Path::new(folder).is_absolute() {
         Path::new(folder).join(path).to_string_lossy().into_owned()
@@ -392,48 +393,64 @@ fn same_path(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
-/// Links followed on the way to one place, at most.
-const LINKS_MAX: usize = 32;
-
-/// Where `path` really leads: every link followed, also one to a file that does not exist yet.
-fn real_place(path: &Path, links: usize) -> PathBuf {
-    let Some((mut at, rest)) = path
-        .ancestors()
-        .find_map(|a| Some((std::fs::canonicalize(a).ok()?, path.strip_prefix(a).ok()?)))
-    else {
-        return path.to_path_buf();
-    };
-    let mut rest = rest.components();
-    while let Some(part) = rest.next() {
-        match part {
-            Component::ParentDir => {
-                at.pop();
-            }
-            Component::Normal(name) => {
-                let next = at.join(name);
-                if let (Ok(to), true) = (std::fs::read_link(&next), links > 0) {
-                    return real_place(&at.join(to).join(rest.as_path()), links - 1);
-                }
-                at = next;
-            }
-            _ => {}
-        }
-    }
-    at
+/// Where the file or folder `path` (as Muse wrote it, from `folder`) really lies, when that is another place than it
+/// says. The folder itself may be a link: what lies in it is not elsewhere. On Windows a path on another computer is
+/// always named, and never looked up.
+fn elsewhere(path: &str, folder: &str) -> Option<String> {
+    elsewhere_on(path, folder, DISK)
 }
 
-/// Where `path` really leads, when that is another path than it says.
-fn elsewhere(path: &str) -> Option<String> {
-    let real = real_place(Path::new(path), LINKS_MAX);
-    let real = real.to_string_lossy();
-    // Windows writes a path it has looked up as `\\?\C:\…` or `\\?\UNC\server\…`.
-    let real = match real.strip_prefix(r"\\?\") {
+fn elsewhere_on(path: &str, folder: &str, disk: Disk<'_>) -> Option<String> {
+    if disk.on_windows && is_network(path) {
+        return Some(path.to_owned());
+    }
+    let full = resolved(path, folder);
+    let full = Path::new(&full);
+    let real = match disk.follow(full) {
+        Ok(real) => without_verbatim(&real),
+        Err(stopped) => return Some(without_verbatim(&stopped)),
+    };
+    let says = match full.strip_prefix(folder) {
+        Ok(rest) => {
+            inside(rest).and_then(|rest| Some(disk.follow(Path::new(folder)).ok()?.join(rest)))
+        }
+        Err(_) => Some(full.to_path_buf()),
+    };
+    let there = says.is_some_and(|says| same_path(&without_verbatim(&says), &real));
+    (!there).then_some(real)
+}
+
+/// `rest` without its `.` and `..`, unless they lead out.
+fn inside(rest: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in rest.components() {
+        match part {
+            Component::Normal(name) => out.push(name),
+            Component::CurDir => {}
+            _ => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Windows may write a path it has looked up as `\\?\C:\…` or `\\?\UNC\server\…`.
+fn without_verbatim(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
         Some(plain) => plain
             .strip_prefix(r"UNC\")
             .map_or_else(|| plain.to_owned(), |share| format!(r"\\{share}")),
-        None => real.into_owned(),
-    };
-    (!same_path(&real, path)).then_some(real)
+        None => text.into_owned(),
+    }
+}
+
+/// The same file or folder, whatever links or letter case lead to it.
+fn same(a: &str, b: &str) -> bool {
+    same_path(a, b) || same_place(a, b)
 }
 
 fn resolved(path: &str, folder: &str) -> String {
@@ -457,9 +474,14 @@ fn command(
     // How long Muse waits before it looks again changes nothing about the command.
     rest.shift_remove("yield_time_ms");
     let mut at = runs_in.to_owned();
+    let mut real = elsewhere(runs_in, folder);
+    let mut far = false;
     // The one name Muse's own shell has for it. Any other stays an argument: who knows what it does.
     if let Some(dir) = rest.get("workdir").and_then(Value::as_str) {
+        far = is_far(dir);
+        real = elsewhere(dir, runs_in);
         at = resolved(dir, runs_in);
+        far |= is_far(&at);
         rest.shift_remove("workdir");
     }
     let mut thing = Thing {
@@ -469,7 +491,7 @@ fn command(
             .lines()
             .find(|l| !l.trim().is_empty())
             .map(shown_line),
-        folder: (!same_path(&at, folder)).then(|| elsewhere(&at).unwrap_or(at)),
+        folder: (far || !same(&at, folder)).then(|| real.unwrap_or(at)),
         rest,
         ..Thing::default()
     };
@@ -483,9 +505,7 @@ fn command(
 /// The places the files of a change really are at, when a path on the card says another.
 fn changed_elsewhere(files: &[DiffFile], folder: &str) -> Option<String> {
     let paths = files.iter().flat_map(|f| f.from.iter().chain([&f.path]));
-    let places: Vec<String> = paths
-        .filter_map(|p| elsewhere(&resolved(p, folder)))
-        .collect();
+    let places: Vec<String> = paths.filter_map(|p| elsewhere(p, folder)).collect();
     match places.as_slice() {
         [] => None,
         [one] if files.len() == 1 => Some(one.clone()),
@@ -617,9 +637,12 @@ pub fn call_card(tool: &str, args: JsonObject, folder: &str) -> Option<Card> {
 }
 
 /// `facts` so far, then the thing's own.
-fn finish(thing: Thing, mut facts: Facts, project: Option<Rule>, controls: Value) -> Card {
+fn finish(mut thing: Thing, mut facts: Facts, project: Option<Rule>, controls: Value) -> Card {
     if leaves_sandbox(&thing.rest) {
         facts.add("sandbox", "");
+    } else {
+        // The default says nothing, and an argument on the card keeps Allow off the Lock Screen.
+        thing.rest.shift_remove("sandbox_permissions");
     }
     for (k, text) in [
         ("file", &thing.file),
@@ -836,11 +859,11 @@ fn file_access(
             let mut thing = call(tool, args, folder)?;
             let files = build_permission_diff(&thing.tool_name, &thing.tool_input);
             let on_card = match files.as_deref() {
-                Some([one]) => same_path(&resolved(&one.path, folder), &asked),
+                Some([one]) => same(&resolved(&one.path, folder), &asked),
                 _ => false,
             };
             if !on_card {
-                let place = elsewhere(&asked).unwrap_or(asked);
+                let place = elsewhere(path, folder).unwrap_or(asked);
                 // The change goes to one place and Muse asks about another: nobody can say what an Allow does.
                 if thing.file.as_ref().is_some_and(|f| !same_path(f, &place)) {
                     return None;
@@ -853,14 +876,15 @@ fn file_access(
     };
     for key in ["path", "file_path"] {
         let said = args.get(key).and_then(Value::as_str);
-        if said.is_some_and(|p| same_path(&resolved(p, folder), &asked)) {
+        if said.is_some_and(|p| same(&resolved(p, folder), &asked)) {
             args.shift_remove(key);
         }
     }
+    let file = elsewhere(path, folder);
     let path = shown_line(path);
     let mut thing = Thing::target(name, None, path.clone(), args);
     thing.tool_input.insert("file_path".to_owned(), path.into());
-    thing.file = elsewhere(&asked);
+    thing.file = file;
     Some(thing)
 }
 
@@ -924,4 +948,58 @@ pub fn approval_card(approval: &Approval, offered: &Choices, folder: &str) -> Op
         json!(["reply", "interrupt"])
     };
     Some(finish(thing, facts(approval), project, controls))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As on Windows: a path on another computer is named as Muse wrote it, and nothing is asked of the disk.
+    #[test]
+    fn a_path_on_another_computer_is_named_and_never_looked_up() {
+        let disk = Disk {
+            on_windows: true,
+            link: &|path| panic!("looked up {}", path.display()),
+        };
+        let folder = if cfg!(windows) { r"C:\w" } else { "/w" };
+        for far in [
+            r"\\evil.example\x",
+            "//evil.example/x",
+            r"/\evil.example\x",
+            r"\\?\UNC\evil.example\x",
+            r"\\.\pipe\x",
+        ] {
+            assert_eq!(elsewhere_on(far, folder, disk).as_deref(), Some(far));
+        }
+        // A project that lies there itself.
+        let here = resolved("a", "//evil.example/w");
+        let real = elsewhere_on("a", "//evil.example/w", disk);
+        assert_eq!(real, Some(here));
+        // A link in the project that leads there.
+        let disk = Disk {
+            on_windows: true,
+            link: &|path| path.ends_with("link").then(|| "//evil.example/s".into()),
+        };
+        let real = elsewhere_on("link", folder, disk).unwrap();
+        assert_eq!(real, "//evil.example/s");
+        assert_eq!(elsewhere_on("plain", folder, disk), None);
+    }
+
+    /// The same on the whole card.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_card_names_another_computer() {
+        let fact = |tool: &str, args: Value| {
+            let args = serde_json::from_value(args).unwrap();
+            let card = call_card(tool, args, r"C:\w").unwrap();
+            card.facts.into_iter().map(|f| (f.k, f.t)).next().unwrap()
+        };
+        for far in [r"\\127.0.0.1\none\x", "//127.0.0.1/none/x"] {
+            let said = Some(far.to_owned());
+            let args = json!({ "command": "ls", "workdir": far });
+            assert_eq!(fact("bash", args), ("folder", said.clone()));
+            let args = json!({ "path": far, "find": "a", "replace": "b" });
+            assert_eq!(fact("edit_file", args), ("file", said));
+        }
+    }
 }

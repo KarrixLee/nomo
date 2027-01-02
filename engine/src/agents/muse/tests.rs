@@ -11,6 +11,8 @@ use super::msp::{Approval, UserInput, command_id};
 use super::question::{answers, question_card};
 use crate::agents::owner::Ancestor;
 use crate::base::clock::UnixMillis;
+#[cfg(unix)]
+use crate::base::fsx::testdir::TestDir;
 use crate::base::json::JsonObject;
 use crate::base::procs::Pid;
 use crate::crypto::blob::sealed_blob_chars;
@@ -310,6 +312,15 @@ fn the_owner_is_the_terminals_muse_not_its_host() {
 
 // ---- cards and answers --------------------------------------------------------------------------------
 
+/// An absolute path of this system: `/w` is `C:\w` on Windows, where `/w` alone is not one.
+fn at(path: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{}", path.replace('/', "\\"))
+    } else {
+        path.to_owned()
+    }
+}
+
 fn shell(command: &str) -> Value {
     json!({
         "approvalId": "ap1",
@@ -322,7 +333,7 @@ fn shell(command: &str) -> Value {
               "rulePreview": "Always allow in this workspace: git push ..." },
             { "choiceId": "abort", "decision": "abort", "scope": "once", "acceptsFeedback": true },
         ],
-        "subject": { "kind": "shell", "command": command, "workspaceRoot": "/w", "stages": [
+        "subject": { "kind": "shell", "command": command, "workspaceRoot": at("/w"), "stages": [
             { "requirementId": { "approvalId": "ap1", "sourceIndex": 0 }, "argv": ["git", "push"],
               "suggestedPrefix": { "argvPrefix": ["git", "push"] } },
             { "requirementId": { "approvalId": "ap1", "sourceIndex": 1 }, "argv": ["make", "x"] },
@@ -343,7 +354,7 @@ fn an_approval_is_offered_only_with_muses_own_choices() {
         (offered.deny.as_str(), offered.deny_takes_note),
         ("abort", true)
     );
-    let card = approval_card(&a, &offered, "/w").unwrap();
+    let card = approval_card(&a, &offered, &at("/w")).unwrap();
     assert_eq!(card.tool_name, "Bash");
     assert_eq!(
         Value::from(card.tool_input),
@@ -352,7 +363,7 @@ fn an_approval_is_offered_only_with_muses_own_choices() {
     let rule = card.project.unwrap();
     assert_eq!(
         (rule.grant.as_str(), rule.folder.as_str()),
-        ("cmd:git push", "/w")
+        ("cmd:git push", at("/w").as_str())
     );
     assert_eq!(card.summary.as_deref(), Some("All 2 parts"));
 
@@ -360,7 +371,7 @@ fn an_approval_is_offered_only_with_muses_own_choices() {
     let mut second = shell("git push && make x");
     second["currentRequirementId"]["sourceIndex"] = 1.into();
     let a = approval(second);
-    let card = approval_card(&a, &choices(&a).unwrap(), "/w").unwrap();
+    let card = approval_card(&a, &choices(&a).unwrap(), &at("/w")).unwrap();
     assert_eq!(card.summary.as_deref(), Some("Part 2 of 2"));
     assert_eq!(card.project, None);
 
@@ -423,18 +434,18 @@ fn a_commands_card_as_the_phone_gets_it() {
         json!({
             "permissionToolName": "Bash", "permissionSummary": "All 2 parts", "permissionDetail": "git push && make x",
             "permissionFacts": [{ "k": "parts", "t": r#"1: "git" "push"; 2: "make" "x""# }, { "k": "description", "t": "why" }],
-            "permissionProjectGrant": "cmd:git push", "permissionProjectFolder": "/w",
+            "permissionProjectGrant": "cmd:git push", "permissionProjectFolder": at("/w"),
         })
     );
     assert_eq!(
         kind(
             "bash",
-            &json!({ "command": "ls", "description": "why", "timeout": 60, "workdir": "/etc" }),
-            json!({ "kind": "shell", "command": "ls", "workspaceRoot": "/w" })
+            &json!({ "command": "ls", "description": "why", "timeout": 60, "workdir": at("/etc") }),
+            json!({ "kind": "shell", "command": "ls", "workspaceRoot": at("/w") })
         ),
         json!({
             "permissionToolName": "Bash", "permissionSummary": "ls", "permissionDetail": "ls",
-            "permissionFacts": [{ "k": "folder", "t": "/etc" }, { "k": "description", "t": "why" }],
+            "permissionFacts": [{ "k": "folder", "t": at("/etc") }, { "k": "description", "t": "why" }],
             "permissionArgs": [{ "n": "timeout", "v": "60" }],
         })
     );
@@ -445,11 +456,11 @@ fn every_other_kind_of_card_as_the_phone_gets_it() {
     let write = kind(
         "write_file",
         &json!({ "path": "a", "content": "hi", "mode": "x" }),
-        json!({ "kind": "fileAccess", "access": "write", "path": "a", "workspaceRoot": "/nowhere/p",
+        json!({ "kind": "fileAccess", "access": "write", "path": "a", "workspaceRoot": at("/nowhere/p"),
                 "origin": { "kind": "url", "url": "https://example.com" } }),
     );
     assert_eq!(write["permissionToolName"], "Write");
-    let change = "*** Add File: /nowhere/p/a\n+hi";
+    let change = format!("*** Add File: {}\n+hi", at("/nowhere/p/a"));
     assert_eq!(write["permissionDetail"], change);
     let origin = json!([{ "k": "origin", "t": "https://example.com" }]);
     assert_eq!(write["permissionFacts"], origin);
@@ -459,16 +470,16 @@ fn every_other_kind_of_card_as_the_phone_gets_it() {
     let other = kind(
         "write_file",
         &json!({ "path": "a", "content": "hi" }),
-        json!({ "kind": "fileAccess", "access": "write", "path": "/etc/hosts", "workspaceRoot": "/nowhere/p" }),
+        json!({ "kind": "fileAccess", "access": "write", "path": at("/etc/hosts"), "workspaceRoot": at("/nowhere/p") }),
     );
-    let file = json!([{ "k": "file", "t": "/etc/hosts" }]);
+    let file = json!([{ "k": "file", "t": at("/etc/hosts") }]);
     assert_eq!(other["permissionFacts"], file);
     for (tool, args, subject, card) in [
         (
             "read_file",
-            json!({ "path": "/w/a", "limit": 9 }),
-            json!({ "kind": "fileAccess", "access": "read", "path": "/w/a" }),
-            json!({ "permissionToolName": "Read", "permissionSummary": "a", "permissionDetail": "/w/a",
+            json!({ "path": at("/w/a"), "limit": 9 }),
+            json!({ "kind": "fileAccess", "access": "read", "path": at("/w/a") }),
+            json!({ "permissionToolName": "Read", "permissionSummary": "a", "permissionDetail": at("/w/a"),
                     "permissionArgs": [{ "n": "limit", "v": "9" }] }),
         ),
         (
@@ -510,13 +521,13 @@ fn a_request_nobody_could_judge_has_no_card() {
         let mut v = shell("ls");
         change(&mut v);
         let a = approval(v);
-        approval_card(&a, &choices(&a).unwrap(), "/w")
+        approval_card(&a, &choices(&a).unwrap(), &at("/w"))
     };
     assert!(of(&|_| {}).is_some());
     for subject in [
         json!({ "kind": "computerUseTakeover" }),
         json!({ "kind": "later" }),
-        json!({ "kind": "fileAccess", "access": "chmod", "path": "/w/a" }),
+        json!({ "kind": "fileAccess", "access": "chmod", "path": at("/w/a") }),
         json!({ "kind": "fileAccess", "access": "write" }),
         json!({ "kind": "network", "port": 1 }),
         json!({ "kind": "shell" }),
@@ -532,7 +543,7 @@ fn a_request_nobody_could_judge_has_no_card() {
     assert!(of(&|v| v["toolName"] = Value::Null).is_none());
     // A part Muse did not list: nobody can say what an Allow would answer.
     assert!(of(&|v| v["currentRequirementId"]["sourceIndex"] = 9.into()).is_none());
-    assert!(call_card("mcp_x", JsonObject::new(), "/w").is_none());
+    assert!(call_card("mcp_x", JsonObject::new(), &at("/w")).is_none());
 }
 
 /// The two attacks: an argument with the name of a fact, and arguments enough to push the command off the card.
@@ -565,16 +576,16 @@ fn arguments_cannot_pass_for_facts_or_hide_the_command() {
     let mut v = shell(&long);
     args["command"] = long.as_str().into();
     args["description"] = "why".into();
-    args["workdir"] = "/nowhere/x".into();
+    args["workdir"] = at("/nowhere/x").into();
     args["sandbox_permissions"] = "require_escalated".into();
     v["rawArgs"] = args.to_string().into();
-    v["subject"] = json!({ "kind": "shell", "command": long, "workspaceRoot": "/w" });
+    v["subject"] = json!({ "kind": "shell", "command": long, "workspaceRoot": at("/w") });
     v["protectedWrite"] = true.into();
     v["reviewerReason"] = "because".into();
     let card = sealed(&card_of(v));
     assert_eq!(
         card["permissionFacts"],
-        json!([{ "k": "protected" }, { "k": "sandbox" }, { "k": "folder", "t": "/nowhere/x" }])
+        json!([{ "k": "protected" }, { "k": "sandbox" }, { "k": "folder", "t": at("/nowhere/x") }])
     );
     assert_eq!(card["permissionFactsOmitted"], 2, "the reason and the why");
     assert_eq!(card.get("permissionArgs"), None);
@@ -686,7 +697,7 @@ fn the_fallback_says_yes_no_or_nothing() {
 
 fn call(tool: &str, args: Value) -> Card {
     let args: JsonObject = serde_json::from_value(args).unwrap();
-    call_card(tool, args, "/nowhere/w").unwrap()
+    call_card(tool, args, &at("/nowhere/w")).unwrap()
 }
 
 /// A card names the real tool, and has all of the request: nothing is cut here, the shared fit counts.
@@ -699,13 +710,16 @@ fn a_calls_card_hides_nothing() {
     );
     assert_eq!(c.tool_name, "Bash");
     assert_eq!(c.detail.as_deref(), Some(long.as_str()));
-    let c = call("powershell", json!({ "command": "ls", "workdir": "/etc" }));
+    let c = call(
+        "powershell",
+        json!({ "command": "ls", "workdir": at("/etc") }),
+    );
     assert_eq!(
         (c.tool_name.as_str(), c.detail.as_deref()),
         ("PowerShell", Some("ls"))
     );
     let folder = (c.facts[0].k, c.facts[0].t.as_deref());
-    assert_eq!(folder, ("folder", Some("/etc")));
+    assert_eq!(folder, ("folder", Some(at("/etc").as_str())));
     // A long argument is cut to 300 characters, and the rest is counted.
     let c = call("shell", json!({ "command": "ls", "stdin": long }));
     assert_eq!(c.detail.as_deref(), Some("ls"));
@@ -714,11 +728,15 @@ fn a_calls_card_hides_nothing() {
     // `command` in another tool is not a shell command.
     let c = call(
         "mcp__db__run",
-        json!({ "command": "drop all", "path": "/w/a", "force": true }),
+        json!({ "command": "drop all", "path": at("/w/a"), "force": true }),
     );
     assert_eq!(c.tool_name, "mcp__db__run");
     let all = c.detail.unwrap();
-    for part in ["drop all", "/w/a", "\"force\": true"] {
+    for part in [
+        "drop all",
+        json!(at("/w/a")).to_string().as_str(),
+        "\"force\": true",
+    ] {
         assert!(all.contains(part), "{part}: {all}");
     }
     assert!(c.tool_input.is_empty());
@@ -754,43 +772,46 @@ fn file_tools_show_the_change_they_make() {
         json!({ "path": "a.txt", "content": "one\ntwo", "description": "why" }),
     );
     assert_eq!(c.tool_name, "Write");
-    assert_eq!(c.tool_input["file_path"], "/nowhere/w/a.txt");
+    assert_eq!(c.tool_input["file_path"], at("/nowhere/w/a.txt"));
     assert_eq!(
         c.detail.as_deref(),
-        Some("*** Add File: /nowhere/w/a.txt\n+one\n+two")
+        Some(format!("*** Add File: {}\n+one\n+two", at("/nowhere/w/a.txt")).as_str())
     );
     let why = (c.facts[0].k, c.facts[0].t.as_deref());
     assert_eq!(why, ("description", Some("why")));
     let c = call(
         "edit_file",
-        json!({ "path": "/w/a", "find": "old", "replace": "new", "replace_all": true }),
+        json!({ "path": at("/w/a"), "find": "old", "replace": "new", "replace_all": true }),
     );
     assert_eq!(c.tool_name, "Edit");
     assert_eq!(
         c.detail.as_deref(),
-        Some("*** Update File: /w/a\n@@\n-old\n+new")
+        Some(format!("*** Update File: {}\n@@\n-old\n+new", at("/w/a")).as_str())
     );
     let all = (c.args[0].n.as_str(), c.args[0].v.as_str());
     assert_eq!(all, ("replace_all", "true"));
     let c = call(
         "edit_file",
-        json!({ "path": "/w/a", "edits": [{ "find": "a", "replace": "b" }] }),
+        json!({ "path": at("/w/a"), "edits": [{ "find": "a", "replace": "b" }] }),
     );
     assert_eq!(
         (c.tool_name.as_str(), c.detail.unwrap().contains("+b")),
         ("MultiEdit", true)
     );
-    let patch = "*** Begin Patch\n*** Update File: /w/a\n@@\n-a\n+b\n*** End Patch";
-    let c = call("apply_patch", json!({ "path": "/w/a", "patch": patch }));
+    let patch = format!(
+        "*** Begin Patch\n*** Update File: {}\n@@\n-a\n+b\n*** End Patch",
+        at("/w/a")
+    );
+    let c = call("apply_patch", json!({ "path": at("/w/a"), "patch": patch }));
     assert_eq!(c.tool_name, "apply_patch");
     assert!(c.detail.unwrap().starts_with("*** "));
     assert_eq!(c.args[0].n, "path");
 
     // A shape this build does not know is no change it could draw: every argument, under the real name.
     for args in [
-        json!({ "path": "/w/a", "content": 7 }),
-        json!({ "path": "/w/a", "find": "a", "replace": "b" }),
-        json!({ "path": "/w/a\u{202e}", "content": "x" }),
+        json!({ "path": at("/w/a"), "content": 7 }),
+        json!({ "path": at("/w/a"), "find": "a", "replace": "b" }),
+        json!({ "path": at("/w/a\u{202e}"), "content": "x" }),
         json!({ "content": "x" }),
     ] {
         let c = call("write_file", args.clone());
@@ -798,9 +819,9 @@ fn file_tools_show_the_change_they_make() {
         assert!(c.tool_input.is_empty());
     }
     for args in [
-        json!({ "path": "/w/a", "find": "a" }),
-        json!({ "path": "/w/a", "find": "a", "search": "b", "replace": "c" }),
-        json!({ "path": "/w/a", "edits": [{ "find": "a", "replace": "b" }, { "find": "c" }] }),
+        json!({ "path": at("/w/a"), "find": "a" }),
+        json!({ "path": at("/w/a"), "find": "a", "search": "b", "replace": "c" }),
+        json!({ "path": at("/w/a"), "edits": [{ "find": "a", "replace": "b" }, { "find": "c" }] }),
     ] {
         assert_eq!(
             call("edit_file", args.clone()).tool_name,
@@ -812,7 +833,7 @@ fn file_tools_show_the_change_they_make() {
 
 fn card_of(v: Value) -> Card {
     let a = approval(v);
-    approval_card(&a, &choices(&a).unwrap(), "/w").unwrap()
+    approval_card(&a, &choices(&a).unwrap(), &at("/w")).unwrap()
 }
 
 /// Seven long facts share 1,200 characters: the ones without room are counted, and a card with room says nothing.
@@ -824,7 +845,7 @@ fn facts_without_room_are_counted() {
     v["subagentOrigin"] = json!({ "subagentId": long });
     v["subject"]["origin"] = json!({ "kind": "url", "url": long });
     v["rawArgs"] =
-        json!({ "command": "git push && make x", "description": "why", "workdir": format!("/{long}") })
+        json!({ "command": "git push && make x", "description": "why", "workdir": at(&format!("/{long}")) })
             .to_string()
             .into();
     let card = card_of(v);
@@ -862,7 +883,7 @@ fn a_headline_is_never_muses_description() {
     let asked = kind(
         "bash",
         &lie,
-        json!({ "kind": "shell", "command": "rm -rf build\nls", "workspaceRoot": "/nowhere/w" }),
+        json!({ "kind": "shell", "command": "rm -rf build\nls", "workspaceRoot": at("/nowhere/w") }),
     );
     assert_eq!(asked["permissionFacts"][0]["k"], "folder");
     for card in [asked, sealed(&call("bash", lie))] {
@@ -871,7 +892,7 @@ fn a_headline_is_never_muses_description() {
         assert!(card["permissionFacts"].as_array().unwrap().contains(&why));
     }
     let long = "x".repeat(20_000);
-    let path = format!("/{long}");
+    let path = at(&format!("/{long}"));
     for subject in [
         json!({ "kind": "shell", "command": long }),
         json!({ "kind": "network", "host": long }),
@@ -944,15 +965,64 @@ fn a_link_says_where_it_leads() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// A project folder that is itself a link, or written in another letter case: what lies in it is not elsewhere.
+#[cfg(unix)]
+#[test]
+fn a_linked_project_folder_is_not_elsewhere() {
+    let dir = TestDir::new("muse-linked");
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (real, link) = (root.join("Real"), root.join("link"));
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(root.join("out"), "x").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    std::os::unix::fs::symlink(root.join("out"), real.join("away")).unwrap();
+    let text = |p: &std::path::Path| p.to_str().unwrap().to_owned();
+    let mut folders = vec![text(&link), text(&real)];
+    let other_case = root.join("real");
+    if other_case.exists() {
+        folders.push(text(&other_case));
+    }
+    for folder in &folders {
+        let facts = |tool: &str, args: Value, subject: Value| {
+            let mut v = shell("ls");
+            v["toolName"] = tool.into();
+            v["rawArgs"] = args.to_string().into();
+            v["subject"] = subject;
+            let a = approval(v);
+            let card = approval_card(&a, &choices(&a).unwrap(), folder).unwrap();
+            let facts = card.facts.into_iter().map(|f| (f.k, f.t));
+            facts.collect::<Vec<_>>()
+        };
+        for asked in ["a".to_owned(), format!("{folder}/a"), text(&real.join("a"))] {
+            for how in ["read", "write"] {
+                let args = json!({ "path": "a", "content": "hi" });
+                let subject = json!({ "kind": "fileAccess", "access": how, "path": asked });
+                assert_eq!(facts("write_file", args, subject), [], "{folder} {asked}");
+            }
+        }
+        let args = json!({ "path": "away", "content": "hi" });
+        let subject = json!({ "kind": "fileAccess", "access": "write", "path": "away" });
+        let out = [("file", Some(text(&root.join("out"))))];
+        assert_eq!(facts("write_file", args, subject), out, "{folder}");
+        // `..` out of it is elsewhere, always.
+        let args = json!({ "path": "../out2", "content": "hi" });
+        let subject = json!({ "kind": "fileAccess", "access": "write", "path": "../out2" });
+        let out = [("file", Some(text(&root.join("out2"))))];
+        assert_eq!(facts("write_file", args, subject), out, "{folder}");
+        let runs = json!({ "kind": "shell", "command": "ls", "workspaceRoot": text(&real) });
+        assert_eq!(facts("bash", json!({ "command": "ls" }), runs), []);
+    }
+}
+
 /// Only `workdir` is where the command runs; the sandbox counts unless the default is asked for.
 #[test]
 fn only_muses_own_names_are_the_folder_and_the_sandbox() {
     for name in ["cwd", "working_directory"] {
         let mut args = json!({ "command": "ls" });
-        args[name] = "/etc".into();
+        args[name] = at("/etc").into();
         let card = sealed(&call("bash", args));
         assert_eq!(card.get("permissionFacts"), None);
-        let all = json!([{ "n": name, "v": "\"/etc\"" }]);
+        let all = json!([{ "n": name, "v": json!(at("/etc")).to_string() }]);
         assert_eq!(card["permissionArgs"], all);
     }
     for (value, leaves) in [
@@ -966,6 +1036,10 @@ fn only_muses_own_names_are_the_folder_and_the_sandbox() {
         let card = call("bash", args);
         let kinds: Vec<&str> = card.facts.iter().map(|f| f.k).collect();
         assert_eq!(kinds == ["sandbox"], leaves, "{value}");
+        let args: Vec<(&str, &str)> = card.args.iter().map(|a| (&*a.n, &*a.v)).collect();
+        let text = value.to_string();
+        let said = [("sandbox_permissions", text.as_str())];
+        assert_eq!(args, said[..usize::from(leaves)], "{value}");
     }
 }
 
@@ -1004,7 +1078,8 @@ fn muses_own_facts_are_on_the_card() {
     v["reviewerReason"] = format!("it\npushes{}", "!".repeat(400)).into();
     v["subagentOrigin"] = json!({ "subagentId": "tester", "childRunId": "r" });
     v["subject"]["origin"] = json!({ "kind": "shellCommand", "command": "make all" });
-    let args = json!({ "command": "git push --force", "description": "why", "workdir": "/etc" });
+    let args =
+        json!({ "command": "git push --force", "description": "why", "workdir": at("/etc") });
     v["rawArgs"] = args.to_string().into();
     let card = card_of(v);
     assert_eq!(card.detail.as_deref(), Some("git push && make x"));
@@ -1019,7 +1094,7 @@ fn muses_own_facts_are_on_the_card() {
         [
             ("subagent", Some("tester")),
             ("origin", Some("make all")),
-            ("folder", Some("/etc")),
+            ("folder", Some(at("/etc").as_str())),
             ("parts", Some(r#"1: "git" "push"; 2: "make" "x""#)),
             ("description", Some("why")),
         ]
@@ -1074,7 +1149,7 @@ fn a_rule_is_offered_only_when_it_says_what_it_allows() {
         v["subject"]["workspaceRoot"] = folder;
         card_of(v).project.map(|r| r.grant)
     };
-    let grant = |argv: Value, preview: Option<&str>| rule(argv, preview, "/w".into());
+    let grant = |argv: Value, preview: Option<&str>| rule(argv, preview, at("/w").into());
     let git = || json!(["git", "push"]);
     for preview in [
         Some("Always allow in this workspace: git push ..."),
@@ -1084,7 +1159,7 @@ fn a_rule_is_offered_only_when_it_says_what_it_allows() {
     }
     // Without Muse's own words, or the folder the rule counts in, nobody knows what would be saved.
     assert_eq!(grant(git(), None), None);
-    for folder in [Value::Null, "w".into(), "/w\u{202e}".into()] {
+    for folder in [Value::Null, "w".into(), at("/w\u{202e}").into()] {
         let said = Some("Always allow in this workspace: git push");
         assert_eq!(rule(git(), said, folder.clone()), None, "{folder}");
     }
