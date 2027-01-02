@@ -549,6 +549,8 @@ spec("BS-NEW-3124", "Muse still waits: a tool that ends beside it leaves the row
   const last = () => sb.file("sessions/s1.json").json();
   await sb.waitFor(() => last().lastEvent === "needsAttention", { what: "the yellow row" });
   expect(last().turnId).toBe(T3);
+  // The row is written before it is sent: working, then needs you.
+  await sb.waitFor(() => sb.relay.events().length >= 2, { what: "the yellow row at the relay" });
   const sent = sb.relay.events().length;
   await sb.run("muse-status", { stdin: hook("PostToolUse", { turn_id: T3, tool_name: "bash" }) });
   await sb.run("muse-status", { stdin: hook("PostToolUse", { turn_id: T2, tool_name: "bash", agent_id: "tester" }) });

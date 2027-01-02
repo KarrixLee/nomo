@@ -26,10 +26,12 @@ spec("BS-AG-308", "a working frame queued behind a slow POST never lands on the 
   let release!: () => void;
   const parked = new Promise<void>((r) => { release = r; });
   let first = true;
-  sb.relay.on("POST /v1/cc/event", async () => { if (first) { first = false; await parked; } return undefined; });
+  // The ask does not wait for the chain, so on a slow machine it could reach the relay before the start that is to be parked.
+  const started = join(sb.root, "tmp", "started");
+  sb.relay.on("POST /v1/cc/event", async () => { if (first) { first = false; sb.write(started, ""); await parked; } return undefined; });
   const todo = ev("todo.updated", { sessionID: S, todos: [{ content: "a", status: "pending" }] });
   const go = join(sb.root, "tmp", "go");
-  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), todo, asked("per_1", S), { waitFile: go }] });
+  const run = sb.opencode({ mode: "v1", client: {}, steps: [...opened(S), { waitFile: started }, todo, asked("per_1", S), { waitFile: go }] });
   await sb.relay.waitFor("POST /v1/cc/decision");
   release();
   await Bun.sleep(400);
