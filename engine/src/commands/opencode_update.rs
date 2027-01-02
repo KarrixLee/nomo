@@ -29,6 +29,7 @@ use crate::base::jsstr::js_trim;
 use crate::base::paths::{
     node, opencode_stub_paths, opencode_stub_target, process_env, remote_is_ours,
 };
+use crate::base::places::is_far;
 
 use super::print;
 
@@ -159,10 +160,11 @@ pub fn manifest_version(text: &str) -> Option<String> {
 
 /// The stub's target, accepted only when it is what the installer writes: an ABSOLUTE
 /// `<checkout>/plugin/dist/opencode.js` (its root comes from `pwd -P`). A relative path would resolve
-/// against whatever cwd this runs in; a file elsewhere is not a stub we wrote.
+/// against whatever cwd this runs in; a file elsewhere is not a stub we wrote. Nor is one on another computer
+/// (Windows; the installer refuses it): a project's own stub could name any.
 pub fn accepted_target(stub_text: &str) -> Option<std::borrow::Cow<'_, str>> {
     opencode_stub_target(stub_text)
-        .filter(|t| node::is_absolute(t) && t.ends_with("/plugin/dist/opencode.js"))
+        .filter(|t| node::is_absolute(t) && !is_far(t) && t.ends_with("/plugin/dist/opencode.js"))
 }
 
 /// The first readable stub: `(path, accepted target, project scope)`. A stub too large to be ours reads as
@@ -817,6 +819,10 @@ mod tests {
         assert_eq!(accepted_target(&stub("./a/plugin/dist/opencode.js")), None);
         assert_eq!(accepted_target(&stub("/a/other/opencode.js")), None);
         assert_eq!(accepted_target("export default {};\n"), None);
+        assert_eq!(
+            accepted_target(&stub("//evil.example/a/plugin/dist/opencode.js")).is_some(),
+            !cfg!(windows)
+        );
     }
 
     /// A scripted git: answers by the exact argument line, anything else exits 1.

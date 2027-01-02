@@ -999,7 +999,9 @@ section is what runs and how it is kept safe.
   replaces, and where a path in a Muse Code request really leads. On Windows, looking at a path that starts with two
   slashes (`\\server\share`) connects to that computer and may offer it your sign-in proof, so Nomo never looks
   one up, and never follows a link that leads to one: a Write there has no diff, and a Muse Code card always names the
-  place (plugin 2.5.10).
+  place (plugin 2.5.10). The same holds for the branch name on a session's row: a project's `.git` file can name such a
+  path, so the row then shows no branch, and neither does a project that is itself opened from `\\server\share` or
+  `\\wsl.localhost` (a mapped drive letter is fine). `opencode-update` refuses a project's plugin stub that names one.
 - **State folder privacy.** Windows has no `0600`/`0700` modes. Nomo changes no access list either: it
   relies on the one Windows already gives your user folder (your account, SYSTEM and the Administrators
   group). It uses the state folder only inside your user folder, and only when no folder on the way is a

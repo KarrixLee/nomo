@@ -3,12 +3,15 @@
 //! `branchFromHead`, `sessionBranch`, `folderIdentity`).
 //!
 //! File reads only, never a `git` subprocess: this runs on every hook event and a hook blocks the agent.
+//! A project's own files say where its git folder is, so on Windows a place on another computer is never looked
+//! up (`base::places`): such a folder has no branch.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::base::fsx;
 use crate::base::jsstr::{is_js_line_terminator, js_trim, utf16_prefix};
 use crate::base::paths::node;
+use crate::base::places::{DISK, Disk};
 use crate::crypto::{hex, kdf};
 
 /// Hex characters of the cwd digest in the blob: 48 bits, collision-free for one machine's folders.
@@ -112,25 +115,41 @@ fn git_dir_pointer(content: &str, containing_dir: &str) -> Option<String> {
     None
 }
 
+/// The file or folder `path` leads to; `None` when that may be on another computer, before anything there is
+/// asked for. Only Windows needs it: elsewhere the path is used as it is.
+fn nearby(disk: Disk<'_>, path: &Path) -> Option<PathBuf> {
+    if disk.on_windows {
+        disk.follow(path).ok()
+    } else {
+        Some(path.to_path_buf())
+    }
+}
+
 /// The git directory governing `cwd`, walking UP (sessions often start in a subdirectory). A `.git` FILE
 /// ends the walk whether or not it parses: it IS the repository boundary, and an ancestor's branch would
 /// be a confident wrong answer for a submodule.
 pub fn resolve_git_dir(cwd: &str) -> Option<String> {
+    resolve_git_dir_on(DISK, cwd)
+}
+
+fn resolve_git_dir_on(disk: Disk<'_>, cwd: &str) -> Option<String> {
     if cwd.is_empty() {
         return None;
     }
+    nearby(disk, Path::new(cwd))?;
     let mut dir = cwd.to_owned();
     for _ in 0..GIT_DIR_WALK_MAX_DEPTH {
         let candidate = node::join(&dir, ".git");
-        if let Ok(meta) = std::fs::metadata(&candidate) {
+        let place = nearby(disk, Path::new(&candidate))?;
+        if let Ok(meta) = std::fs::metadata(&place) {
             if meta.is_dir() {
                 return Some(candidate);
             }
             if meta.is_file() {
                 let content =
-                    fsx::read_limited_following(Path::new(&candidate), GIT_FILE_READ_LIMIT)
-                        .unwrap_or_default();
-                return git_dir_pointer(&content, &dir);
+                    fsx::read_limited_following(&place, GIT_FILE_READ_LIMIT).unwrap_or_default();
+                return git_dir_pointer(&content, &dir)
+                    .filter(|to| nearby(disk, Path::new(to)).is_some());
             }
         }
         let parent = node::dirname(&dir);
@@ -145,11 +164,15 @@ pub fn resolve_git_dir(cwd: &str) -> Option<String> {
 /// The branch (or a detached HEAD's 7-char short id) `<gitDir>/HEAD` names, capped at 60 UTF-16 units;
 /// `None` for any other ref, an empty or malformed file, or none at all.
 pub fn branch_from_head(git_dir: &str) -> Option<String> {
+    branch_from_head_on(DISK, git_dir)
+}
+
+fn branch_from_head_on(disk: Disk<'_>, git_dir: &str) -> Option<String> {
     if git_dir.is_empty() {
         return None;
     }
-    let head =
-        fsx::read_limited_following(&Path::new(git_dir).join("HEAD"), GIT_FILE_READ_LIMIT).ok()?;
+    let head = nearby(disk, &Path::new(git_dir).join("HEAD"))?;
+    let head = fsx::read_limited_following(&head, GIT_FILE_READ_LIMIT).ok()?;
     let first = js_trim(head.split('\n').next().unwrap_or(""));
     if first.is_empty() {
         return None;
@@ -321,6 +344,70 @@ mod tests {
             "no pinned cwd, no branch"
         );
         assert_eq!(session_branch(None, None), None);
+    }
+
+    const WINDOWS: Disk<'static> = Disk {
+        on_windows: true,
+        ..DISK
+    };
+
+    /// On Windows a `.git` file that names another computer gives no git folder, and a pin from before is not
+    /// read either.
+    #[test]
+    fn a_git_folder_on_another_computer_is_never_used() {
+        let dir = TestDir::new("far-gitdir");
+        let cwd = dir.path().to_str().unwrap();
+        let pointer = dir.path().join(".git");
+        for far in [
+            r"\\evil.example\x",
+            "//evil.example/x",
+            r"/\evil.example\x",
+            r"\\?\UNC\evil.example\x",
+            r"\\.\UNC\evil.example\x",
+            r"\??\UNC\evil.example\x",
+        ] {
+            std::fs::write(&pointer, format!("gitdir: {far}\n")).unwrap();
+            if cfg!(windows) || far.starts_with('/') {
+                assert_eq!(resolve_git_dir_on(WINDOWS, cwd), None, "{far}");
+            }
+            assert_eq!(branch_from_head_on(WINDOWS, far), None, "{far}");
+            assert_eq!(resolve_git_dir_on(WINDOWS, far), None, "{far}");
+        }
+        std::fs::create_dir(dir.path().join("near")).unwrap();
+        std::fs::write(dir.path().join("near/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(&pointer, "gitdir: near\n").unwrap();
+        let near = resolve_git_dir_on(WINDOWS, cwd).unwrap();
+        assert_eq!(branch_from_head_on(WINDOWS, &near).as_deref(), Some("main"));
+    }
+
+    /// Two slashes in front are one on macOS and Linux, so there the "other computer" is a real folder: a look at it
+    /// would find the branch. Named by the `.git` file, by a link on the way, or by a link in place of `HEAD`.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_on_another_computer_is_opened() {
+        use std::os::unix::fs::symlink;
+        let dir = TestDir::new("far-opened");
+        let root = dir.path().to_str().unwrap();
+        let at = |rel: &str| dir.path().join(rel);
+        for d in ["real", "named", "linked", "head", "head/.git", "dot"] {
+            std::fs::create_dir(at(d)).unwrap();
+        }
+        std::fs::write(at("real/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let far = format!("/{root}/real");
+        std::fs::write(at("named/.git"), format!("gitdir: {far}\n")).unwrap();
+        symlink(&far, at("linked/to")).unwrap();
+        std::fs::write(at("linked/.git"), "gitdir: to\n").unwrap();
+        symlink(format!("{far}/HEAD"), at("head/.git/HEAD")).unwrap();
+        symlink(&far, at("dot/.git")).unwrap();
+        for project in ["named", "linked", "head", "dot"] {
+            let branch = |disk| {
+                let git_dir = resolve_git_dir_on(disk, at(project).to_str().unwrap())?;
+                branch_from_head_on(disk, &git_dir)
+            };
+            assert_eq!(branch(DISK).as_deref(), Some("main"), "{project}");
+            assert_eq!(branch(WINDOWS), None, "{project}");
+        }
+        assert_eq!(branch_from_head_on(WINDOWS, &far), None);
     }
 
     /// `spec/vectors/ledger-shared-folder.json`: `sessionBranch({cwd, gitDir})` over a layout built under a
