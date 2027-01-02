@@ -11,6 +11,7 @@ pub mod jsstr;
 pub mod no_inherit;
 pub mod parsed_files;
 pub mod paths;
+pub mod proc_exit;
 pub mod procs;
 pub mod program;
 pub mod seams;

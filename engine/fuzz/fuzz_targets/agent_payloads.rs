@@ -7,7 +7,9 @@ use libfuzzer_sys::fuzz_target;
 use nomo::agents::antigravity::{approval as agy_approval, hook as agy};
 use nomo::agents::cursor;
 use nomo::agents::devin::{approval as devin_approval, hook as devin};
-use nomo::agents::muse::{ask as muse_ask, hook as muse, msp};
+use nomo::agents::muse::{
+    ask as muse_ask, card as muse_card, hook as muse, msp, question as muse_question,
+};
 use nomo::base::clock::UnixMillis;
 use nomo::session::record::Record;
 
@@ -70,12 +72,12 @@ fuzz_target!(|data: &[u8]| {
     }
     // What a Muse session says it is waiting for, and the phone's answer to it.
     if let Ok(approval) = serde_json::from_str::<msp::Approval>(&text)
-        && let Some(offered) = muse_ask::choices(&approval)
+        && let Some(offered) = muse_card::choices(&approval)
     {
-        let _ = muse_ask::approval_card(&approval, &offered);
+        let _ = muse_card::approval_card(&approval, &offered, "/w");
     }
     if let Ok(asked) = serde_json::from_str::<msp::UserInput>(&text) {
-        let _ = muse_ask::question_card(&asked);
+        let _ = muse_question::question_card(&asked);
     }
     let _ = muse_ask::said(&text);
 

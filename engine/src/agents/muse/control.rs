@@ -1,9 +1,7 @@
 //! The helper's half: a phone message or Interrupt for a Muse Code session, over one short connection. Blocking
 //! (the helper runs it on its blocking pool); every step has its own limit, so the whole of it has one too.
 
-use std::path::Path;
-
-use super::msp::{self, Connection, MspError};
+use super::msp::{self, Connection, MspError, Muse};
 use crate::session::SessionId;
 
 /// What the phone asked for.
@@ -26,19 +24,25 @@ impl std::fmt::Debug for Act {
     }
 }
 
-/// Why nothing was done (or, after [`MspError::Timeout`], why nobody knows).
+/// Why nothing was done, or why nobody knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotDone {
     /// The session is not running, or this Muse does not offer a connection to it.
     NotAttachable,
+    /// Too many at once (`helper/muse_work.rs`).
+    Busy,
+    /// Muse was never asked, or said no.
     Msp(MspError),
+    /// Muse was asked, and then there was no answer, or none this build can read: it may have been done.
+    Unknown(MspError),
 }
 
 impl NotDone {
     pub const fn as_str(self) -> &'static str {
         match self {
             NotDone::NotAttachable => "not-attachable",
-            NotDone::Msp(e) => e.as_str(),
+            NotDone::Busy => "busy",
+            NotDone::Msp(e) | NotDone::Unknown(e) => e.as_str(),
         }
     }
 }
@@ -48,14 +52,17 @@ impl NotDone {
 /// # Errors
 ///
 /// See [`NotDone`].
-pub fn perform(program: &Path, session: &SessionId, act: &Act, now_ms: i64) -> Result<(), NotDone> {
-    if !msp::attachable(program, session) {
+pub fn perform(muse: Muse<'_>, session: &SessionId, act: &Act, now_ms: i64) -> Result<(), NotDone> {
+    if !msp::attachable(muse, session) {
         return Err(NotDone::NotAttachable);
     }
-    let mut connection = Connection::open(program, session, now_ms).map_err(NotDone::Msp)?;
+    let mut connection = Connection::open(muse, session, now_ms).map_err(NotDone::Msp)?;
     match act {
         Act::Interrupt { turn } => connection.interrupt(turn.as_deref(), now_ms),
         Act::Say(text) => connection.say(text, now_ms),
     }
-    .map_err(NotDone::Msp)
+    .map_err(|e| match e {
+        MspError::Spawn | MspError::Refused(_) => NotDone::Msp(e),
+        MspError::Timeout | MspError::Closed | MspError::Shape => NotDone::Unknown(e),
+    })
 }

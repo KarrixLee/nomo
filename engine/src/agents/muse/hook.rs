@@ -6,22 +6,31 @@
 //!   SessionStart                       not registered (only a prompt creates a row)
 //!   UserPromptSubmit                   start (no row yet) / update · working; asks Muse whether this session
 //!                                      can be attached to (ATTACH_KEY)
-//!   PostToolUse                        update · working, keep-alive ≤ every 15 s; clears a needs-attention
-//!                                      row at once
+//!   PostToolUse / PostToolUseFailure   update · working, keep-alive ≤ every 15 s; clears a needs-attention
+//!                                      row at once; opens a turn nobody typed (see below)
 //!   Notification                       ask.rs: the phone answers; needs-attention when it cannot
 //!   PermissionRequest                  approval.rs: nothing, or the fallback hold
 //!   Stop / StopFailure / Interrupt     done (`outcome`: absent / failed / interrupted)
 //!   SessionEnd                         end (row retired)
 //! ```
 //!
-//! THE GOAL REMINDER: after Stop, Muse runs a turn of its own under the SAME session id, with tools and a Stop
-//! but no prompt. Its `turn_id` is not the one the last prompt named, so its events are dropped: a finished
-//! row stays finished. A subagent's events also name another turn, but carry `agent_id`.
+//! A GOAL (`/goal`) goes on by itself after a Stop: each of its turns has a new `turn_id`, fires no
+//! `UserPromptSubmit` and ends with an ordinary Stop. So the first tool of a LATER turn opens it: the row works
+//! again and takes that turn's id. Turn ids are v7 UUIDs, which sort by time, so an event of an older turn that
+//! comes late changes nothing. A turn of a goal in which no tool runs is never seen starting.
+//!
+//! THE GOAL REMINDER runs between them under the same session id, with a later turn id and no `agent_id`. It
+//! is known by its one tool, [`GOAL_REMINDER_TOOL`], and dropped. A subagent's events carry `agent_id`.
+//!
+//! A REQUEST AFTER STOP (a subagent that is still running) raises the yellow hand on a finished row;
+//! [`AFTER_DONE_KEY`] remembers that, and the row is finished again once the request is over. Every frame of a
+//! turn writes the record anew, without that note: a turn that began meanwhile is left alone.
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::ATTACH_KEY;
+use super::msp::Muse;
+use super::{AFTER_DONE_KEY, ATTACH_KEY};
 use crate::agents::antigravity::inbox;
 use crate::agents::cursor::{KEEPALIVE_MS, UNKNOWN_OWNER_PID};
 use crate::agents::owner::{Ancestor, ancestor_chain, argv0, basename};
@@ -41,6 +50,9 @@ use crate::session::record::Record;
 use crate::session::{ConversationId, SessionId};
 use crate::wire::blob::Status;
 use crate::wire::envelope::{Op, Prio};
+
+/// The one tool of the turn Muse runs by itself to ask whether a goal should go on.
+pub const GOAL_REMINDER_TOOL: &str = "submit_reminder_decision";
 
 /// The fields of a Muse hook payload Nomo reads (lenient, borrowed).
 #[derive(Default, Deserialize)]
@@ -94,7 +106,7 @@ impl<'a> MuseInput<'a> {
             .and_then(hook_safe_id)
     }
 
-    fn subagent(&self) -> bool {
+    pub fn subagent(&self) -> bool {
         self.agent_id.non_empty().is_some()
     }
 }
@@ -116,7 +128,7 @@ pub enum MuseEvent {
 pub fn event_kind(input: &MuseInput<'_>) -> Option<MuseEvent> {
     Some(match input.hook_event_name.non_empty()? {
         "UserPromptSubmit" => MuseEvent::Prompt,
-        "PostToolUse" => MuseEvent::Tool,
+        "PostToolUse" | "PostToolUseFailure" => MuseEvent::Tool,
         "Notification" => MuseEvent::Attention,
         "Stop" => MuseEvent::Stop,
         "StopFailure" => MuseEvent::Failed,
@@ -132,8 +144,21 @@ pub struct MusePlan<'a> {
     pub plan: OpPlan,
     /// Epoch SECONDS: re-stamped by a new turn's prompt, else the cached anchor.
     pub turn_started_at: Option<UnixSeconds>,
-    /// The turn the last prompt named.
+    /// The turn the row is about: the last prompt's, or the later one a goal went on with.
     pub turn: Option<&'a str>,
+}
+
+/// Did turn `a` begin after turn `b`? Only for two v7 UUIDs (the time first); anything else says nothing.
+pub fn later_turn(a: &str, b: &str) -> bool {
+    let v7 = |id: &str| {
+        id.len() == 36
+            && id.bytes().enumerate().all(|(at, c)| match at {
+                8 | 13 | 18 | 23 => c == b'-',
+                14 => c == b'7',
+                _ => c.is_ascii_digit() || matches!(c, b'a'..=b'f'),
+            })
+    };
+    v7(a) && v7(b) && a > b
 }
 
 /// The state mapping, pure. ONLY A PROMPT CREATES A ROW.
@@ -146,6 +171,9 @@ pub fn plan<'a>(
     let op_plan = |op, prio, status| OpPlan { op, prio, status };
     let working = op_plan(Op::Update, Prio::Normal, Status::Working);
     let named = input.turn_id.non_empty();
+    if input.tool_name.get() == Some(GOAL_REMINDER_TOOL) {
+        return None;
+    }
     let Some(record) = record else {
         return (event == MuseEvent::Prompt && !input.subagent()).then_some(MusePlan {
             plan: op_plan(Op::Start, Prio::Normal, Status::Working),
@@ -155,9 +183,10 @@ pub fn plan<'a>(
     };
     let turn = record.turn_id().filter(|t| !t.is_empty());
     let cached = record.turn_started_at();
-    let done = record.op() == Some(Op::Done) || record.last_event() == Some("done");
+    let done = is_done(record);
     // Either side unnamed: nothing says it is another turn.
     let another_turn = matches!((named, turn), (Some(a), Some(b)) if a != b);
+    let later = matches!((named, turn), (Some(a), Some(b)) if later_turn(a, b));
     let carried = |plan| {
         Some(MusePlan {
             plan,
@@ -166,11 +195,18 @@ pub fn plan<'a>(
         })
     };
     let finished = || {
-        // A subagent's stop is not the turn's; a second Stop for a turn already reported done adds nothing.
-        if input.subagent() || another_turn || (done && !record.done_pending()) {
+        // A subagent's stop is not the turn's; a second Stop for a turn already reported done adds nothing
+        // (unless a card went up over it: the phone shows that one, whatever the record says).
+        let told = done && !record.done_pending() && !record.flag(AFTER_DONE_KEY);
+        if input.subagent() || (another_turn && !later) || told {
             return None;
         }
-        carried(op_plan(Op::Done, Prio::Normal, Status::Done))
+        Some(MusePlan {
+            plan: op_plan(Op::Done, Prio::Normal, Status::Done),
+            turn_started_at: cached,
+            // A later turn in which no tool ran is over all the same.
+            turn: if later { named } else { turn },
+        })
     };
     match event {
         MuseEvent::Prompt if input.subagent() => None,
@@ -184,7 +220,16 @@ pub fn plan<'a>(
             },
             turn: named.or(turn),
         }),
+        MuseEvent::Tool if later && !input.subagent() => Some(MusePlan {
+            plan: working,
+            turn_started_at: Some(now.to_seconds()),
+            turn: named,
+        }),
         MuseEvent::Tool => {
+            // The subagent's request is over, and its turn was before it.
+            if input.subagent() && !done && record.flag(AFTER_DONE_KEY) {
+                return carried(op_plan(Op::Done, Prio::Normal, Status::Done));
+            }
             if done {
                 // The same turn went on after all (the helper's idle guess); anything else is a straggler.
                 return (!input.subagent() && named.is_some() && named == turn)
@@ -235,6 +280,13 @@ pub fn controls(attach: bool) -> serde_json::Value {
     } else {
         serde_json::json!(["denyNote"])
     }
+}
+
+/// `muse attach` exists on macOS and Linux only. Elsewhere a request is answered through the held
+/// `PermissionRequest` hook (`approval.rs`), and nowhere else. (`NOMO_TEST_PLATFORM=win32`: a case that plays
+/// Windows on another system.)
+pub fn attaches(env: &HookEnv) -> bool {
+    cfg!(unix) && env.seams.test_platform.as_deref() != Some("win32")
 }
 
 /// Can this row's Muse be attached to, as far as the last look at it knows?
@@ -293,18 +345,23 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str) {
     };
     // Asked once per prompt, while Muse is not waiting for a tool: this turn's requests then know who answers.
     let attach = if event == MuseEvent::Prompt && !input.subagent() {
-        can_attach(lookup, &session)
+        can_attach(env, lookup, &session)
     } else {
         attach_known(ready.record.as_ref())
     };
     emit(env, &ready, &input, &session, event, attach);
 }
 
-/// `muse attach` exists on macOS and Linux only; there, only while Muse's host offers it for this session.
-fn can_attach(lookup: &impl EnvLookup, session: &SessionId) -> bool {
-    cfg!(unix)
-        && find_program("muse", lookup)
-            .is_ok_and(|program| super::msp::attachable(&program, session))
+/// Does Muse's host offer to be attached to, for this session?
+fn can_attach(env: &HookEnv, lookup: &impl EnvLookup, session: &SessionId) -> bool {
+    attaches(env)
+        && find_program("muse", lookup).is_ok_and(|program| {
+            let muse = Muse {
+                program: &program,
+                folder: env.paths.root(),
+            };
+            super::msp::attachable(muse, session)
+        })
 }
 
 /// Plan `event` against the row, and send its frame.
@@ -338,6 +395,8 @@ pub fn emit(
     });
     let name = input.hook_event_name.non_empty().unwrap_or("");
     let extra = extra_keys(&sessions, session, event, attach, now);
+    let after_done = event == MuseEvent::Attention
+        && record.is_some_and(|r| is_done(r) || r.flag(AFTER_DONE_KEY));
     let frame = producer::Frame {
         agent: Agent::Muse,
         session,
@@ -358,18 +417,131 @@ pub fn emit(
         extra: Some(&extra),
     };
     producer::emit(env, &ready.config, &frame, || {
-        set_attach(&sessions, session, attach);
+        set_notes(
+            &sessions,
+            session,
+            &[(ATTACH_KEY, attach), (AFTER_DONE_KEY, after_done)],
+        );
     });
 }
 
-/// Keep (or withdraw) this row's attach note, which the frame just written knows nothing of.
-pub fn set_attach(sessions: &std::path::Path, session: &SessionId, attach: bool) {
-    if let Some(mut record) = Record::read(sessions, session)
-        && attach_known(Some(&record)) != attach
-    {
-        record.set_value(ATTACH_KEY, attach.into());
-        // Best effort: without the note this session's requests are answered through the fallback.
+fn is_done(record: &Record) -> bool {
+    record.op() == Some(Op::Done) || record.last_event() == Some("done")
+}
+
+/// Keep (or withdraw) this row's own notes, which the frame just written knows nothing of.
+fn set_notes(sessions: &std::path::Path, session: &SessionId, notes: &[(&str, bool)]) {
+    let Some(mut record) = Record::read(sessions, session) else {
+        return;
+    };
+    let mut changed = false;
+    for (key, value) in notes {
+        if record.flag(key) != *value {
+            record.set_value(key, (*value).into());
+            changed = true;
+        }
+    }
+    if changed {
+        // Best effort: without them the phone offers less, and a finished row may read "working" for a while.
         let _ = record.write(sessions, session);
+    }
+}
+
+/// What the last try to attach found.
+pub fn set_attach(env: &HookEnv, session: &SessionId, attach: bool) {
+    set_notes(&env.paths.sessions_dir(), session, &[(ATTACH_KEY, attach)]);
+}
+
+// ---- around one request (ask.rs, approval.rs) ---------------------------------------------------------
+
+/// The row's own event, as the hook itself would say it: about the row's turn, or about `turn`.
+fn say(
+    env: &HookEnv,
+    ready: &Ready,
+    input: &MuseInput<'_>,
+    session: &SessionId,
+    event: MuseEvent,
+    turn: Option<&str>,
+) {
+    let name = match event {
+        MuseEvent::Stop => "Stop",
+        MuseEvent::Attention => "Notification",
+        _ => "PostToolUse",
+    };
+    let turn = turn.or_else(|| ready.record.as_ref().and_then(Record::turn_id));
+    let own = MuseInput {
+        hook_event_name: LenientStr(Some(name.into())),
+        turn_id: LenientStr(turn.map(Into::into)),
+        cwd: LenientStr(input.cwd.get().map(Into::into)),
+        model: LenientStr(input.model.get().map(Into::into)),
+        ..MuseInput::default()
+    };
+    let attach = attach_known(ready.record.as_ref());
+    emit(env, ready, &own, session, event, attach);
+}
+
+/// Before a card goes up. `turn`: the turn that asks, when it is the session's own and not a subagent's; one
+/// that began after the row's is opened first. A row that is finished all the same is noted as such.
+pub fn before_request(
+    env: &HookEnv,
+    input: &MuseInput<'_>,
+    session: &SessionId,
+    turn: Option<&str>,
+) {
+    let Some(ready) = ready(env, session) else {
+        return;
+    };
+    let Some(record) = ready.record.as_ref() else {
+        return;
+    };
+    let later = turn.filter(|t| record.turn_id().is_some_and(|own| later_turn(t, own)));
+    if later.is_some() {
+        say(env, &ready, input, session, MuseEvent::Tool, later);
+    } else if is_done(record) {
+        set_notes(
+            &env.paths.sessions_dir(),
+            session,
+            &[(AFTER_DONE_KEY, true)],
+        );
+    }
+}
+
+/// Nothing waits for a person any more: a finished row is finished again, a yellow one works.
+pub fn after_request(env: &HookEnv, input: &MuseInput<'_>, session: &SessionId) {
+    let Some(ready) = ready(env, session) else {
+        return;
+    };
+    let Some(record) = ready.record.as_ref() else {
+        return;
+    };
+    let event = if record.flag(AFTER_DONE_KEY) {
+        MuseEvent::Stop
+    } else if record.last_event() == Some("needsAttention") {
+        MuseEvent::Tool
+    } else {
+        return;
+    };
+    say(env, &ready, input, session, event, None);
+}
+
+/// Somebody has to answer in the terminal. Said once, and again only when the phone's buttons change
+/// (`attach`: can this session be attached to?).
+pub fn needs_you(env: &HookEnv, input: &MuseInput<'_>, session: &SessionId, attach: bool) {
+    let Some(before) = ready(env, session) else {
+        return;
+    };
+    let Some(record) = before.record.as_ref() else {
+        return;
+    };
+    let known = attach_known(Some(record));
+    if record.last_event() == Some("needsAttention") && known == attach {
+        return;
+    }
+    if known != attach {
+        set_attach(env, session, attach);
+    }
+    if let Some(now) = ready(env, session) {
+        say(env, &now, input, session, MuseEvent::Attention, None);
     }
 }
 

@@ -4,8 +4,10 @@
 //!   hook.rs      the status hook: prompt → working, stop / interrupt → done, end → row retired
 //!   ask.rs       Muse needs a person (its Notification hook): attach to the live session, put the pending
 //!                approval or question on the phone, send the answer back, leave
-//!   approval.rs  the fallback where a session cannot be attached to (Windows, and Muse builds or accounts
-//!                without that feature): the PermissionRequest hook is held for the phone
+//!   approval.rs  the fallback on Windows, where no session can be attached to: the PermissionRequest hook is
+//!                held for the phone, five minutes at most
+//!   card.rs      what a card shows of an approval or a tool call; question.rs: of a question, and its answer
+//!   shown.rs     hidden characters written out
 //!   control.rs   the helper's side: a phone message or Interrupt, over one short connection
 //!   msp.rs       the connection itself: `muse attach --stdio <session>`, one JSON-RPC message per line
 //! ```
@@ -15,18 +17,24 @@
 //! only once a person is really being waited for, with the dialog already on screen; the first answer wins.
 //!
 //! NO PERMANENT CONNECTION: a session is attached to only while it waits for an answer, or for the seconds a
-//! message or an Interrupt takes.
+//! message or an Interrupt takes. On macOS and Linux a Muse that offers no connection (an older one, or an
+//! account without the feature) is not held up instead: its row only says "needs you".
 
 pub mod approval;
 pub mod ask;
+pub mod card;
 pub mod control;
 pub mod hook;
 pub mod msp;
+pub mod question;
+pub mod shown;
 
-/// The record key that says this session's Muse can be attached to (found out at each prompt, cleared when an
-/// attach failed). It decides who answers the next request ([`ask`] or [`approval`]) and which buttons the
-/// phone shows.
+/// The record key that says this session's Muse can be attached to (found out at each prompt and at each
+/// request). It decides which buttons the phone shows, never whether the next request tries again.
 pub const ATTACH_KEY: &str = "museAttach";
+
+/// The record key of a request that came after its row had finished (`hook.rs`).
+pub const AFTER_DONE_KEY: &str = "museAfterDone";
 
 /// The tag in every command and window that Nomo asks Muse's own protocol for.
 pub const CLIENT_NAME: &str = "nomo";

@@ -14,8 +14,8 @@
 //! - `schema_version` is written only into a file this installer creates.
 //!
 //! Three lines (`agents/muse/`): `muse-status` for the state, `muse-ask` in the background (`async`) for what
-//! Muse is waiting for, `muse-approve` for the hold where a session cannot be attached to. Muse's `Interrupt`
-//! hook has to be `async` (Muse refuses it otherwise). No skills: Muse has none of Nomo's commands, and
+//! Muse is waiting for and, on Windows only, `muse-approve` for the hold where a session cannot be attached to.
+//! Muse's `Interrupt` hook has to be `async` (Muse refuses it otherwise). No skills: Muse has none of Nomo's commands, and
 //! `nomo pair` / `nomo status` in a terminal do the same.
 
 use std::path::Path;
@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use super::jsonfile::{self, Failure, Policy};
 use super::out::Out;
 use crate::agents::installer_lines::{CMD_SPECIAL, muse_command, muse_entry, muse_windows_command};
+use crate::agents::muse::approval::APPROVE_TIMEOUT_S;
 use crate::agents::muse::ask::ASK_TIMEOUT_S;
 use crate::base::json::remove_key;
 use crate::base::paths::{muse_config_dir, process_env};
@@ -45,24 +46,28 @@ pub fn muse_hooks(root: &str, windows: bool) -> Vec<(&'static str, Value)> {
     };
     let status = || json!({ "hooks": [{ "type": "command", "command": line("status"), "timeout": STATUS_TIMEOUT }] });
     let background = |entry: &str, timeout: u32| json!({ "hooks": [{ "type": "command", "command": line(entry), "timeout": timeout, "async": true }] });
-    vec![
+    let mut hooks = vec![
         ("UserPromptSubmit", status()),
         ("PostToolUse", status()),
+        ("PostToolUseFailure", status()),
         ("Stop", status()),
         ("StopFailure", status()),
         ("SessionEnd", status()),
         ("Interrupt", background("status", STATUS_TIMEOUT)),
         ("Notification", background("ask", ASK_TIMEOUT_S)),
-        (
+    ];
+    if windows {
+        hooks.push((
             "PermissionRequest",
             json!({ "hooks": [{
                 "type": "command",
                 "command": line("approve"),
-                "timeout": ASK_TIMEOUT_S,
-                "statusMessage": "Nomo: checking your phone",
+                "timeout": APPROVE_TIMEOUT_S,
+                "statusMessage": "Waiting for your phone. Esc stops this turn.",
             }] }),
-        ),
-    ]
+        ));
+    }
+    hooks
 }
 
 fn policy() -> Policy {
@@ -232,7 +237,6 @@ fn put_in(out: Out, root: &str, settings: &str) -> Result<i32, Failure> {
         &[
             "dist/muse-status.mjs",
             "dist/muse-ask.mjs",
-            "dist/muse-approve.mjs",
             "scripts/run.sh",
         ]
     };
@@ -313,6 +317,15 @@ mod tests {
                 doc.pointer("/hooks/Interrupt/0/hooks/0/async"),
                 Some(&json!(true))
             );
+            // The held hook is Windows' only route, and nobody else's: an older install's line goes.
+            assert_eq!(
+                doc.pointer("/hooks/PermissionRequest/0/hooks/0/timeout"),
+                windows.then_some(&json!(300))
+            );
+            let mut moved = doc.clone();
+            merge_hooks(&mut moved, ROOT, true).unwrap();
+            merge_hooks(&mut moved, ROOT, windows).unwrap();
+            assert_eq!(moved, doc);
             for (event, entry) in muse_hooks(ROOT, windows) {
                 assert!(muse_entry(&entry), "{event}");
             }

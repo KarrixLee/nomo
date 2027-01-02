@@ -7,6 +7,7 @@ pub mod command_nonces;
 pub mod commands;
 pub mod discover;
 pub mod envelope;
+pub mod muse_work;
 pub mod nets;
 pub mod ownership;
 pub mod pairing_heal;

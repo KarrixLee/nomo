@@ -185,6 +185,8 @@ pub struct HelperState {
     /// The dead holders' card resolves still owed a retry (`nets/hold_prune.rs`). BOUND: rebuilt by every
     /// sweep from the `.hold` markers it listed, each entry at most three sweeps.
     pub hold_resolves: nets::hold_prune::ResolveRetries,
+    /// Phone messages and Interrupts on their way to Muse Code (`muse_work.rs`, which bounds them).
+    pub muse: super::muse_work::MuseWork,
 }
 
 impl HelperState {
@@ -204,6 +206,7 @@ impl HelperState {
             records: RecordCache::default(),
             cursor_questions: nets::cursor_question::CursorQuestions::new(),
             hold_resolves: nets::hold_prune::ResolveRetries::default(),
+            muse: super::muse_work::MuseWork::new(),
         }
     }
 
@@ -825,13 +828,19 @@ impl Lane {
                 wake = wake.min(next_question);
             }
             self.phase.set(Phase::Waiting);
-            let pushed =
-                next_pushed_command(&mut state.lan_commands, &mut state.socket_commands, wake)
-                    .await;
+            let pushed = next_pushed_command(
+                &mut state.lan_commands,
+                &mut state.socket_commands,
+                &mut state.muse,
+                wake,
+            )
+            .await;
             self.phase.set(Phase::Working);
             match pushed {
                 Some(Pushed::Lan(command)) => state.commands.accept_lan(command),
                 Some(Pushed::Socket(command)) => state.commands.buffer(vec![command]),
+                // The drain tells the phone.
+                Some(Pushed::MuseEnded) => {}
                 None => continue,
             }
             take_pushed(state);
@@ -855,6 +864,8 @@ impl Lane {
 enum Pushed {
     Lan(LanCommand),
     Socket(SealedCommand),
+    /// Something for a Muse Code session has been done (or not).
+    MuseEnded,
 }
 
 /// The pause: wait until `wake` or the first pushed command. A closed channel only means that service
@@ -862,11 +873,13 @@ enum Pushed {
 async fn next_pushed_command(
     lan: &mut Option<mpsc::Receiver<LanCommand>>,
     socket: &mut Option<mpsc::Receiver<SealedCommand>>,
+    muse: &mut super::muse_work::MuseWork,
     wake: tokio::time::Instant,
 ) -> Option<Pushed> {
     tokio::select! {
         Some(command) = recv_from(lan) => Some(Pushed::Lan(command)),
         Some(command) = recv_from(socket) => Some(Pushed::Socket(command)),
+        () = muse.ended() => Some(Pushed::MuseEnded),
         () = tokio::time::sleep_until(wake) => None,
     }
 }

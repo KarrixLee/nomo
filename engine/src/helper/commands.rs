@@ -28,7 +28,7 @@ use crate::agents::antigravity::inbox::{
     self, ReplyDeps, ReplyFields, ReplyKind, ReplyResult, reply_message_id,
 };
 use crate::agents::locate::{self, LocateReason};
-use crate::agents::muse::control::{self, Act, NotDone};
+use crate::agents::muse::control::Act;
 use crate::agents::phone_interrupt::{PhoneInterrupt, phone_interrupt};
 use crate::agents::{Agent, app_gate};
 use crate::base::bounded::BoundedSet;
@@ -37,8 +37,6 @@ use crate::base::json::{
     JsonObject, LenientNumber, LenientStr, from_json_text, from_object_text, js_number_text,
     set_key, to_js_json,
 };
-use crate::base::paths::process_env;
-use crate::base::program::find_program;
 use crate::base::version::PluginVersion;
 use crate::crypto::blob;
 use crate::session::marker::{
@@ -51,6 +49,7 @@ use crate::wire::relay;
 
 use super::command_nonces::{CommandNonces, NonceRefusal};
 use super::envelope::record_agent;
+use super::muse_work::MuseJob;
 use super::nets::hold_prune::decision_hold_is_live;
 use super::replies::{self, open_object, seal_object};
 use super::run::Cycle;
@@ -556,6 +555,8 @@ impl Outcome {
 struct Line {
     fields: Vec<(&'static str, Option<Value>)>,
     focused: bool,
+    /// Work that goes on in the background and writes this line when it is done (Muse Code).
+    later: Option<MuseJob>,
 }
 
 impl Line {
@@ -599,6 +600,10 @@ impl Line {
 /// here for the same reason the allow-list does: a blind relay cannot dedupe what it cannot read. Every
 /// outcome is traced.
 pub async fn drain(cx: &mut Cycle<'_>) -> usize {
+    for session in cx.state.muse.take_finished() {
+        let dir = cx.env.paths.sessions_dir();
+        replies::publish_reply_receipts(cx, &session, &dir).await;
+    }
     let pending = std::mem::take(&mut cx.state.commands.buffer);
     if pending.is_empty() {
         return 0;
@@ -620,7 +625,11 @@ pub async fn drain(cx: &mut Cycle<'_>) -> usize {
                 set_key(&mut base, key, value);
             }
         }
-        cx.env.trace(&base);
+        if let Some(job) = line.later {
+            cx.state.muse.start(cx.env, base, job, now);
+        } else {
+            cx.env.trace(&base);
+        }
     }
     focused
 }
@@ -981,10 +990,14 @@ async fn interrupt_session(
                 .turn_id()
                 .filter(|t| !t.is_empty())
                 .map(str::to_owned);
-            match muse_act(id, Act::Interrupt { turn }, now).await {
-                Ok(()) => Line::agent(agent, Outcome::InterruptSent),
-                Err(why) => Line::agent(agent, Outcome::InterruptFailed)
-                    .with("why", Some(why.as_str().into())),
+            Line {
+                later: Some(MuseJob {
+                    // Cloned: the job outlives this drain.
+                    session: id.clone(),
+                    act: Act::Interrupt { turn },
+                    message: None,
+                }),
+                ..Line::default()
             }
         }
         PhoneInterrupt::Unsupported => Line::agent(agent, Outcome::Unsupported),
@@ -1012,7 +1025,7 @@ async fn reply_command(
         return Line::agent(agent, Outcome::Unsupported);
     };
     if Agent::parse(agent) == Some(Agent::Muse) {
-        return muse_reply(cx, dir, &conv, id, kind, payload, now).await;
+        return muse_reply(cx, dir, conv, id, kind, payload).await;
     }
     if !inbox::replies_supported(agent) {
         // An honest refusal, not silence: the phone re-sends a message until it sees a receipt, so without
@@ -1040,57 +1053,43 @@ async fn reply_command(
     Line::agent(agent, Outcome::Reply(result)).with("mid", payload.mid.clone())
 }
 
-/// One thing for a live Muse Code session, off the helper's own thread (`agents/muse/control.rs` bounds it).
-async fn muse_act(id: &SessionId, act: Act, now: UnixMillis) -> Result<(), NotDone> {
-    let program = find_program("muse", &process_env).map_err(|_| NotDone::NotAttachable)?;
-    // Cloned: the blocking task outlives this borrow of the command's session id.
-    let session = id.clone();
-    tokio::task::spawn_blocking(move || control::perform(&program, &session, &act, now.0))
-        .await
-        .unwrap_or(Err(NotDone::NotAttachable))
-}
-
 /// A phone message for a Muse Code session. It is said at once or not at all: nothing waits on this computer,
 /// so there is never one to cancel. At most once: the `w` receipt is on disk before Muse is asked, so a helper
 /// that dies in between never says it twice.
 async fn muse_reply(
     cx: &mut Cycle<'_>,
     dir: &Path,
-    conv: &ConversationId,
+    conv: ConversationId,
     id: &SessionId,
     kind: ReplyKind,
     payload: &CommandPayload,
-    now: UnixMillis,
 ) -> Line {
     let name = Agent::Muse.as_str();
+    let (Some(mid), ReplyKind::Send) = (reply_message_id(payload.mid.as_ref()), kind) else {
+        return Line::agent(name, Outcome::Unsupported);
+    };
+    if read_receipt(dir, &conv, &mid).is_some() {
+        replies::publish_reply_receipts(cx, id, dir).await;
+        return Line::agent(name, Outcome::Reply(ReplyResult::Duplicate))
+            .with("mid", payload.mid.clone());
+    }
     let text = payload
         .text
         .as_ref()
         .and_then(Value::as_str)
         .and_then(reply_text);
-    let (Some(mid), ReplyKind::Send) = (reply_message_id(payload.mid.as_ref()), kind) else {
-        return Line::agent(name, Outcome::Unsupported);
-    };
-    let (result, why) = match text {
-        _ if read_receipt(dir, conv, &mid).is_some() => (ReplyResult::Duplicate, None),
-        Some(text) if write_receipt(dir, conv, &mid, Receipt::Waking).is_ok() => {
-            match muse_act(id, Act::Say(text.to_owned()), now).await {
-                Ok(()) => {
-                    drop(write_receipt(dir, conv, &mid, Receipt::Delivered));
-                    (ReplyResult::Resumed, None)
-                }
-                Err(why) => {
-                    drop(write_receipt(dir, conv, &mid, Receipt::Refused));
-                    (ReplyResult::Rejected, Some(why))
-                }
-            }
-        }
-        _ => return Line::agent(name, Outcome::Reply(ReplyResult::Malformed)),
-    };
-    replies::publish_reply_receipts(cx, id, dir).await;
-    Line::agent(name, Outcome::Reply(result))
-        .with("why", why.map(|w| w.as_str().into()))
-        .with("mid", payload.mid.clone())
+    match text {
+        Some(text) if write_receipt(dir, &conv, &mid, Receipt::Waking).is_ok() => Line {
+            later: Some(MuseJob {
+                // Cloned: the job outlives this drain.
+                session: id.clone(),
+                act: Act::Say(text.to_owned()),
+                message: Some((conv, mid)),
+            }),
+            ..Line::default()
+        },
+        _ => Line::agent(name, Outcome::Reply(ReplyResult::Malformed)),
+    }
 }
 
 /// Open on Mac: ask the agent's locate seam WHICH live process is this session's interactive TUI, then
