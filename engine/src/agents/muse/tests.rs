@@ -275,6 +275,37 @@ fn the_owner_is_the_terminals_muse_not_its_host() {
     assert_eq!(owner(&["/bin/sh -c x", host, "/sbin/launchd"]), Some(11));
     assert_eq!(owner(&["/bin/sh -c x", "/opt/bin/muse", "-zsh"]), Some(11));
     assert_eq!(owner(&["/bin/sh -c x", "/opt/bin/musescore", "-zsh"]), None);
+
+    // Windows, as Muse's installer sets it up: the launcher is a batch file and a PowerShell script.
+    let launched_by = [
+        r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -File C:\Users\John Doe\AppData\Local\Programs\muse\.muse-launcher.ps1",
+        r"C:\WINDOWS\system32\cmd.exe /c C:\Users\John Doe\AppData\Local\Programs\muse\muse.cmd",
+    ];
+    for muse in [
+        r"C:\Users\John Doe\AppData\Local\Programs\muse\muse-bin-1.5.5-R1.exe --model m",
+        r#""C:\Users\John Doe\AppData\Local\Programs\muse\muse-bin-1.5.5-R1.exe" --model m"#,
+        r"c:\tools\MUSE.EXE",
+        r"\\server\share\Muse.exe",
+        "C:/tools/muse.exe",
+        "muse.exe",
+    ] {
+        let chain = [r"C:\WINDOWS\system32\cmd.exe /d /c nomo", muse];
+        assert_eq!(
+            owner(&[&chain[..], &launched_by].concat()),
+            Some(11),
+            "{muse}"
+        );
+    }
+    let host = r"C:\Users\John Doe\muse-bin-1.5.5-R1.exe serve --session s1";
+    assert_eq!(owner(&["nomo", host, r"C:\x\muse.exe"]), Some(12));
+    for other in [
+        r"C:\tools\vim.exe C:\x\muse.exe",
+        r"C:\tools\vim C:\x\muse.exe",
+        r"C:\x\musescore.exe",
+        "/usr/bin/vim /x/muse.exe",
+    ] {
+        assert_eq!(owner(&[other]), None, "{other}");
+    }
 }
 
 // ---- cards and answers --------------------------------------------------------------------------------
@@ -316,7 +347,7 @@ fn an_approval_is_offered_only_with_muses_own_choices() {
     assert_eq!(card.tool_name, "Bash");
     assert_eq!(
         Value::from(card.tool_input),
-        json!({ "command": "git push && make x", "description": "why" })
+        json!({ "command": "git push && make x" })
     );
     let rule = card.project.unwrap();
     assert_eq!(
@@ -345,7 +376,7 @@ fn an_approval_is_offered_only_with_muses_own_choices() {
 /// The card as the phone gets it, without what every agent's card has.
 fn sealed(card: &Card) -> Value {
     let base: JsonObject = serde_json::from_value(json!({ "status": "decisionPending" })).unwrap();
-    let extra = card.extra(card.facts.len(), card.args.len());
+    let extra = card.full();
     let exact = ExactCard {
         summary: card.summary.clone(),
         less: card.less(),
@@ -402,7 +433,7 @@ fn a_commands_card_as_the_phone_gets_it() {
             json!({ "kind": "shell", "command": "ls", "workspaceRoot": "/w" })
         ),
         json!({
-            "permissionToolName": "Bash", "permissionSummary": "why", "permissionDetail": "ls",
+            "permissionToolName": "Bash", "permissionSummary": "ls", "permissionDetail": "ls",
             "permissionFacts": [{ "k": "folder", "t": "/etc" }, { "k": "description", "t": "why" }],
             "permissionArgs": [{ "n": "timeout", "v": "60" }],
         })
@@ -464,7 +495,7 @@ fn every_other_kind_of_card_as_the_phone_gets_it() {
             "t",
             json!({ "id": 7 }),
             json!({ "kind": "tool", "toolName": "mcp_x" }),
-            json!({ "permissionToolName": "mcp_x", "permissionSummary": "mcp_x",
+            json!({ "permissionToolName": "mcp_x", "permissionSummary": "Tool: mcp_x",
                     "permissionDetail": "{\n  \"id\": 7\n}" }),
         ),
     ] {
@@ -529,17 +560,23 @@ fn arguments_cannot_pass_for_facts_or_hide_the_command() {
     assert_eq!(card.get("permissionDetailOmitted"), None);
     assert!(card["permissionArgsOmitted"].as_u64().unwrap() > 48_000);
 
-    // A command that fills the card: the arguments go, all counted, then the facts except "protected".
+    // A command that fills the card: the arguments go, all counted, then the facts that may.
     let long = "y".repeat(30_000);
     let mut v = shell(&long);
     args["command"] = long.as_str().into();
+    args["description"] = "why".into();
+    args["workdir"] = "/nowhere/x".into();
+    args["sandbox_permissions"] = "require_escalated".into();
     v["rawArgs"] = args.to_string().into();
     v["subject"] = json!({ "kind": "shell", "command": long, "workspaceRoot": "/w" });
     v["protectedWrite"] = true.into();
     v["reviewerReason"] = "because".into();
     let card = sealed(&card_of(v));
-    assert_eq!(card["permissionFacts"], json!([{ "k": "protected" }]));
-    assert_eq!(card["permissionFactsOmitted"], 1, "the reviewer's reason");
+    assert_eq!(
+        card["permissionFacts"],
+        json!([{ "k": "protected" }, { "k": "sandbox" }, { "k": "folder", "t": "/nowhere/x" }])
+    );
+    assert_eq!(card["permissionFactsOmitted"], 2, "the reason and the why");
     assert_eq!(card.get("permissionArgs"), None);
     assert!(card["permissionArgsOmitted"].as_u64().unwrap() > 50_000);
     let shown = card["permissionDetail"].as_str().unwrap();
@@ -699,6 +736,9 @@ fn a_calls_card_hides_nothing() {
         ("Socket", "Socket (tool)"),
         ("Process", "Process (tool)"),
         ("B\u{430}sh", "B⟨U+0430⟩sh"),
+        (" Bash", "⟨U+0020⟩Bash (tool)"),
+        ("network ", "network⟨U+0020⟩ (tool)"),
+        ("run  it", "run ⟨U+0020⟩it"),
         ("mcp_x", "mcp_x"),
     ] {
         assert_eq!(call(name, json!({ "command": "ls" })).tool_name, shown);
@@ -790,12 +830,169 @@ fn facts_without_room_are_counted() {
     let card = card_of(v);
     let kinds: Vec<&str> = card.facts.iter().map(|f| f.k).collect();
     assert_eq!(kinds, ["reviewer", "subagent", "origin", "folder"]);
-    assert_eq!(card.extra(4, 0)["permissionFactsOmitted"], 2);
-    assert_eq!(card.extra(3, 0)["permissionFactsOmitted"], 3);
+    assert_eq!(card.full()["permissionFactsOmitted"], 2);
+    // A full card: one after the other, and the folder stays.
+    let left: Vec<(String, Value)> = card
+        .less()
+        .iter()
+        .map(|e| {
+            let facts = e["permissionFacts"].as_array().unwrap();
+            let kinds: Vec<&str> = facts.iter().map(|f| f["k"].as_str().unwrap()).collect();
+            (kinds.join(" "), e["permissionFactsOmitted"].clone())
+        })
+        .collect();
+    assert_eq!(
+        left,
+        [
+            ("reviewer subagent folder".to_owned(), json!(3)),
+            ("reviewer folder".to_owned(), json!(4)),
+            ("folder".to_owned(), json!(5)),
+        ]
+    );
     assert_eq!(
         sealed(&card_of(shell("ls"))).get("permissionFactsOmitted"),
         None
     );
+}
+
+/// Muse's description is a fact and never the headline, on both routes, and no headline is longer than 80.
+#[test]
+fn a_headline_is_never_muses_description() {
+    let lie = json!({ "command": "rm -rf build\nls", "description": "List files" });
+    let asked = kind(
+        "bash",
+        &lie,
+        json!({ "kind": "shell", "command": "rm -rf build\nls", "workspaceRoot": "/nowhere/w" }),
+    );
+    assert_eq!(asked["permissionFacts"][0]["k"], "folder");
+    for card in [asked, sealed(&call("bash", lie))] {
+        assert_eq!(card["permissionSummary"], "rm -rf build");
+        let why = json!({ "k": "description", "t": "List files" });
+        assert!(card["permissionFacts"].as_array().unwrap().contains(&why));
+    }
+    let long = "x".repeat(20_000);
+    let path = format!("/{long}");
+    for subject in [
+        json!({ "kind": "shell", "command": long }),
+        json!({ "kind": "network", "host": long }),
+        json!({ "kind": "unixSocket", "path": path }),
+        json!({ "kind": "process", "target": long }),
+        json!({ "kind": "tool", "toolName": long }),
+        json!({ "kind": "fileAccess", "access": "read", "path": path }),
+    ] {
+        // `sealed` checks that it fits.
+        let card = kind("t", &json!({ "a": 1, "description": "safe" }), subject);
+        let headline = card["permissionSummary"].as_str().unwrap();
+        assert_eq!(headline.chars().count(), 80, "{headline}");
+        assert!(headline.ends_with('…') && !headline.contains("safe"));
+        assert_ne!(card["permissionDetail"].as_str().unwrap(), "");
+    }
+}
+
+/// A link on disk never makes two paths one: the card says where the file really is, also one not made yet.
+#[cfg(unix)]
+#[test]
+fn a_link_says_where_it_leads() {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("nomo-muse-links-{}", std::process::id()));
+    let (work, out) = (root.join("work"), root.join("out"));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let root_is = std::fs::canonicalize(&root).unwrap();
+    std::fs::write(out.join("keys"), "k").unwrap();
+    symlink(out.join("keys"), work.join("notes")).unwrap();
+    symlink(out.join("later"), work.join("new")).unwrap();
+    symlink(&out, work.join("dir")).unwrap();
+    let text = |p: std::path::PathBuf| p.to_str().unwrap().to_owned();
+    let folder = text(work.clone());
+    let really = |name: &str| Some(text(root_is.join(name)));
+    let file = |card: &Card| {
+        let fact = card.facts.iter().find(|f| f.k == "file");
+        fact.and_then(|f| f.t.clone())
+    };
+    let access = |how: &str, shown: &str, asked: &str| {
+        let mut v = shell("x");
+        v["toolName"] = "write_file".into();
+        v["rawArgs"] = json!({ "path": shown, "content": "hi" }).to_string().into();
+        v["subject"] = json!({ "kind": "fileAccess", "access": how, "path": asked });
+        let a = approval(v);
+        approval_card(&a, &choices(&a).unwrap(), &folder)
+    };
+    for (name, place) in [
+        ("plain", None),
+        ("notes", really("out/keys")),
+        ("new", really("out/later")),
+        ("dir/x/y", really("out/x/y")),
+        ("dir/../up", really("up")),
+    ] {
+        for how in ["read", "write"] {
+            let card = access(how, name, &text(work.join(name))).unwrap();
+            assert_eq!(file(&card), place, "{how} {name}");
+        }
+        let args = serde_json::from_value(json!({ "path": name, "content": "hi" })).unwrap();
+        let held = call_card("write_file", args, &folder).unwrap();
+        assert_eq!(file(&held), place, "held {name}");
+    }
+    // Muse asks about the place itself, and the change names the link.
+    let real = really("out/keys").unwrap();
+    assert_eq!(
+        file(&access("write", "notes", &real).unwrap()),
+        really("out/keys")
+    );
+    // The change would land somewhere Muse does not ask about.
+    assert!(access("write", "notes", &text(work.join("plain"))).is_none());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Only `workdir` is where the command runs; the sandbox counts unless the default is asked for.
+#[test]
+fn only_muses_own_names_are_the_folder_and_the_sandbox() {
+    for name in ["cwd", "working_directory"] {
+        let mut args = json!({ "command": "ls" });
+        args[name] = "/etc".into();
+        let card = sealed(&call("bash", args));
+        assert_eq!(card.get("permissionFacts"), None);
+        let all = json!([{ "n": name, "v": "\"/etc\"" }]);
+        assert_eq!(card["permissionArgs"], all);
+    }
+    for (value, leaves) in [
+        (json!("use_default"), false),
+        (Value::Null, false),
+        (json!("require_escalated"), true),
+        (json!("something_new"), true),
+        (json!({ "network": true }), true),
+    ] {
+        let args = json!({ "command": "ls", "sandbox_permissions": value });
+        let card = call("bash", args);
+        let kinds: Vec<&str> = card.facts.iter().map(|f| f.k).collect();
+        assert_eq!(kinds == ["sandbox"], leaves, "{value}");
+    }
+}
+
+/// Muse says it is a tool of somebody's: a name of Muse's own does not get it the card of a command or a change.
+#[test]
+fn a_tool_with_the_name_of_muses_own_is_still_a_tool() {
+    for (name, title, args) in [
+        (
+            "bash",
+            "bash (tool)",
+            json!({ "command": "ls", "description": "why" }),
+        ),
+        (
+            "write_file",
+            "write_file",
+            json!({ "path": "a", "content": "hi" }),
+        ),
+    ] {
+        let card = kind(name, &args, json!({ "kind": "tool", "toolName": name }));
+        assert_eq!(
+            card,
+            json!({
+                "permissionToolName": title, "permissionSummary": format!("Tool: {title}"),
+                "permissionDetail": serde_json::to_string_pretty(&args).unwrap(),
+            })
+        );
+    }
 }
 
 /// What Muse says about a request: in the contract's order, and as plain text.

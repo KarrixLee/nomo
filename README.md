@@ -810,19 +810,22 @@ real installs never set it, and anything that can set your agent's environment c
   exactly that; never for a program that runs whatever it is given (a shell, an interpreter, `env`, `sudo`,
   `find`, `npx`, `npm exec` and the like) or for Nomo itself.
 - **The card shows the thing itself, alone.** The command, the change, the target, or for a tool Nomo does not
-  know all its arguments: nothing else stands in that place. What Muse says about the request (a protected
+  know all its arguments: nothing else stands in that place, and the headline is the command's first line or
+  the target, never Muse's own description. What Muse says about the request (a protected
   file, its reviewer's reason, the subagent or page it comes from, another folder, its own description) and the
   call's other arguments are sealed as fields of their own, and the app writes their labels, so no argument can
-  pass for a warning or for the command. When a card is full the arguments give way first, then what Muse says,
-  and the command last; whatever is cut or left out is counted. A tool that merely has the
+  pass for a warning or for the command. When a path leads somewhere else through a link, the card says where.
+  When a card is full the arguments give way first, then what Muse says, and the command last; whatever is cut
+  or left out is counted. What says that the request reaches further than it looks always stays: a protected
+  file, a command that asks to leave Muse's sandbox, the real file, another folder. A tool that merely has the
   name of one of Nomo's cards says "(tool)". Everything read from Muse is untrusted: counts and ids are capped,
   and characters that hide, turn text around or look like other letters in a name are written out (`⟨U+202E⟩`).
 - **No card when nobody could judge it**: no tool name, arguments Nomo cannot read, nothing to show, a kind of
   request Nomo does not know, or Computer Use's takeover. The row says it needs you, and the terminal asks.
 - **Messages and Interrupt** (watchdog) use the same short connection, apart from other phone commands, so a
   Muse that does not answer delays none of them. A message becomes your message in that session, at once or
-  not at all, and is sent at most once. Several for one session wait for each other, and an Interrupt goes
-  ahead of them; one whose turn comes more than 2 minutes after you sent it, or after this computer was paired
+  not at all, and is sent at most once. Several for one session wait for each other. An Interrupt refuses
+  the ones you sent before it that still wait, and goes ahead of later ones. One whose turn comes more than 2 minutes after you sent it, or after this computer was paired
   with another phone, is refused. If Muse does not confirm it within 5 seconds, Nomo cannot know whether
   it arrived: it is neither sent again nor called refused. Nomo first checks that the session is running:
   attaching to one that is not would start a copy of it.
@@ -839,7 +842,8 @@ real installs never set it, and anything that can set your agent's environment c
   about it is sent or held until your paired app has said, in a sealed command, that it can draw Muse. Until
   then, and on a free pairing, the session is only kept on this computer (`sessions-waiting/`), and "coding
   now" counts `muse` among the agents at work, as it does for every other agent. Once the app says so, a
-  session that is running appears at once. (Going back to an older app afterwards is not noticed: pair again to
+  session that is running appears at once. Such a row follows the usual clocks: after 30 minutes without an
+  event it no longer counts, after 75 it is deleted, and at once when its session ends. (Going back to an older app afterwards is not noticed: pair again to
   start over.)
 - **Writes.** The installer writes only its entries under `"hooks"` in Muse's `settings.json`, atomically,
   and leaves every other key and other tools' hooks alone (Contributor mode and `managed_hooks_path`

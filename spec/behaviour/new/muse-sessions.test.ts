@@ -3,6 +3,7 @@
 // from a state file this test edits (`news`: what Muse says by itself; `over`: requests already settled;
 // `hang`: methods it never answers) and logging every request. All content is invented.
 import { expect } from "bun:test";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { entryArgv, type Sandbox, spec, TEST_PAIRING } from "../../harness";
 
@@ -519,6 +520,14 @@ spec("BS-NEW-3123", "an app that does not know Muse yet: the running session cou
   expect(free).toContain("counts in your coding time");
   expect(free).not.toContain("waiting for the app");
 
+  // Another session ended before the app knew Muse: nothing of it may come back.
+  await sb.run("muse-status", { stdin: hook("UserPromptSubmit", { session_id: "s2", prompt: "Short" }) });
+  expect(sb.file("sessions-waiting/s2.json").exists).toBe(true);
+  openGate(sb); // the app said so, and the helper has not moved the row yet
+  await sb.run("muse-status", { stdin: hook("SessionEnd", { session_id: "s2" }) });
+  rmSync(sb.path("app-agents.json"));
+  for (const folder of ["sessions", "sessions-waiting"]) expect(sb.file(`${folder}/s2.json`).exists).toBe(false);
+
   await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,usage", NOMO_POLL_MS: "100" } });
   expect((await sb.relay.waitFor("POST /v1/cc/presence")).json).toMatchObject({ coding: ["muse"], waiting: false });
   sb.relay.queueCommand(await sb.phone.seal({ kind: "app-agents", ts: Date.now(), nonce: "n1", agents: ["muse"] }), "c1");
@@ -553,7 +562,7 @@ spec("BS-NEW-3124", "Muse still waits: a tool that ends beside it leaves the row
   expect(last().lastEvent).toBe("working");
 });
 
-spec("BS-NEW-3125", "a helper that dies with a message waiting: the phone's next try is said, the one under way is not said twice, an Interrupt goes first", { ...S0, entries: ["cc-watchdog"] }, async (sb) => {
+spec("BS-NEW-3125", "a helper that dies with a message waiting: the phone's next try is said, the one under way is not said twice, an Interrupt stops what was sent before it", { ...S0, entries: ["cc-watchdog"] }, async (sb) => {
   const m = muse(sb, { hang: ["turn/start"] });
   row(sb);
   const env = { NOMO_NO_SERVICES: "lan,bridge,activity,presence,usage", NOMO_POLL_MS: "100" };
@@ -571,20 +580,23 @@ spec("BS-NEW-3125", "a helper that dies with a message waiting: the phone's next
   await say("mid-bbbbbbbb"); // a repeat of one that still waits
   await queue({ kind: "interrupt-session" });
   await sb.waitFor(() => sb.trace("focus-terminal").some((t) => t.result === "reply-duplicate"), { what: "the repeat" });
-  await sb.waitFor(() => said().length > 1, { what: "the second message", timeoutMs: 20_000 });
+  await sb.waitFor(() => sb.trace("focus-terminal").some((t) => t.why === "interrupted"), { what: "the stopped message" });
+  expect(sb.file("sessions/s1.mid-bbbbbbbb.agy-reply").text).toBe("x");
+  await say("mid-cccccccc"); // sent after the Interrupt: it stays
+  await sb.waitFor(() => said().length > 1, { what: "the third message", timeoutMs: 20_000 });
   const order = m.calls().map((c) => c.method).filter((c) => c === "turn/start" || c === "turn/interrupt");
   expect(order).toEqual(["turn/start", "turn/interrupt", "turn/start"]);
 
-  await say("mid-cccccccc"); // waits behind the second one
+  await say("mid-dddddddd"); // waits behind the third one
   await Bun.sleep(600);
   helper.kill("SIGKILL");
   await helper.done;
-  expect(sb.file("sessions/s1.mid-bbbbbbbb.agy-reply").text).toBe("w");
-  expect(sb.file("sessions/s1.mid-cccccccc.agy-reply").exists).toBe(false);
+  expect(sb.file("sessions/s1.mid-cccccccc.agy-reply").text).toBe("w");
+  expect(sb.file("sessions/s1.mid-dddddddd.agy-reply").exists).toBe(false);
   m.set({});
   await sb.helper.start({ env });
-  await say("mid-bbbbbbbb");
   await say("mid-cccccccc");
-  await sb.waitFor(() => said().length > 2, { what: "the third message", timeoutMs: 20_000 });
-  expect(said()).toEqual(["mid-aaaaaaaa", "mid-bbbbbbbb", "mid-cccccccc"]);
+  await say("mid-dddddddd");
+  await sb.waitFor(() => said().length > 2, { what: "the fourth message", timeoutMs: 20_000 });
+  expect(said()).toEqual(["mid-aaaaaaaa", "mid-cccccccc", "mid-dddddddd"]);
 });

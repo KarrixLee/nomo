@@ -53,15 +53,20 @@ pub fn shown_line(text: &str) -> String {
 }
 
 /// A name that is plain letters everywhere (a tool, a host): every other character is written out, so no
-/// look-alike letter can pass for the one it copies.
+/// look-alike letter can pass for the one it copies. So is a space nobody would notice: at an end, or after
+/// another one.
 pub fn shown_name(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c == ' ' || c.is_ascii_graphic() {
+    let mut before = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let between = before.is_some_and(|b| b != ' ') && chars.peek().is_some();
+        if c.is_ascii_graphic() || (c == ' ' && between) {
             out.push(c);
         } else {
             let _ = write!(out, "⟨U+{:04X}⟩", u32::from(c));
         }
+        before = Some(c);
     }
     out
 }
@@ -95,5 +100,6 @@ mod tests {
         }
         assert_eq!(shown_line("a\nb\tc"), "a⟨U+000A⟩b c");
         assert_eq!(shown_name("B\u{430}sh x\n"), "B⟨U+0430⟩sh x⟨U+000A⟩");
+        assert_eq!(shown_name(" a  b "), "⟨U+0020⟩a ⟨U+0020⟩b⟨U+0020⟩");
     }
 }

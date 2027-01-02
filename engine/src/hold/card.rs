@@ -437,16 +437,17 @@ pub struct AssembledCard {
 ///
 /// Only if a value cannot be serialised.
 pub fn assemble(input: &CardInput<'_>) -> Result<AssembledCard, JsonError> {
+    let drawn = Drawn::of(input);
     let Some(poorest) = input.exact.and_then(|e| e.less.last()) else {
-        return Ok(assemble_once(input, input.card_extra)?.0);
+        return Ok(assemble_once(input, &drawn, input.card_extra)?.0);
     };
-    let (fallback, most_shown) = assemble_once(input, Some(poorest))?;
+    let (fallback, most_shown) = assemble_once(input, &drawn, Some(poorest))?;
     if most_shown.omitted > 0 {
         return Ok(fallback);
     }
     let less = input.exact.into_iter().flat_map(|e| &e.less);
     for extra in input.card_extra.into_iter().chain(less) {
-        let (card, shown) = assemble_once(input, Some(extra))?;
+        let (card, shown) = assemble_once(input, &drawn, Some(extra))?;
         if shown == most_shown {
             return Ok(card);
         }
@@ -462,6 +463,35 @@ struct Shown {
     diff: usize,
 }
 
+/// What every form of one card has in common. Made once: a diff can be long.
+struct Drawn<'a> {
+    summary: String,
+    diff: Option<Vec<DiffFile>>,
+    raw_detail: Cow<'a, str>,
+    questions_full: Vec<PermissionQuestion<'a>>,
+    questions: Vec<PermissionQuestion<'a>>,
+}
+
+impl<'a> Drawn<'a> {
+    fn of(input: &CardInput<'a>) -> Self {
+        let (tool_name, tool_input) = (input.tool_name, input.tool_input);
+        let diff = super::diff::build_permission_diff(tool_name, tool_input);
+        Self {
+            summary: input.exact.and_then(|e| e.summary.as_deref()).map_or_else(
+                || build_permission_summary(tool_name, tool_input),
+                str::to_owned,
+            ),
+            raw_detail: match input.detail {
+                Some(d) => Cow::Borrowed(d),
+                None => build_permission_detail(tool_name, tool_input, diff.as_deref()),
+            },
+            diff,
+            questions_full: build_permission_questions(tool_input, Caps::Uncut),
+            questions: build_permission_questions(tool_input, Caps::Wire),
+        }
+    }
+}
+
 /// Build the card exactly as `runPermissionHook` does: summary, diff, detail; the diff preview fitted
 /// first (against the worst-case omitted count, so the full-text pointer always fits beside it), then the
 /// questions and the detail; and the shell refit, where a model-written description that crowded the
@@ -472,43 +502,34 @@ struct Shown {
 /// Only if a value cannot be serialised.
 fn assemble_once(
     input: &CardInput<'_>,
+    drawn: &Drawn<'_>,
     extra: Option<&JsonObject>,
 ) -> Result<(AssembledCard, Shown), JsonError> {
-    let (tool_name, tool_input) = (input.tool_name, input.tool_input);
-    let own = input.exact.and_then(|e| e.summary.as_deref());
-    let summary = own.map_or_else(
-        || build_permission_summary(tool_name, tool_input),
-        str::to_owned,
-    );
+    let tool_name = input.tool_name;
+    let own = input.exact.is_some_and(|e| e.summary.is_some());
+    let (summary, raw_detail) = (drawn.summary.as_str(), &*drawn.raw_detail);
     let mut card = CardBase {
         base: input.base,
-        summary: Cow::Borrowed(summary.as_str()),
+        summary: Cow::Borrowed(summary),
         request_id: input.request_id,
         tool_name,
         grant: input.grant,
         card_tail: extra.filter(|e| !e.is_empty()),
     };
-    let diff_files = super::diff::build_permission_diff(tool_name, tool_input);
-    let raw_detail: Cow<'_, str> = match input.detail {
-        Some(d) => Cow::Borrowed(d),
-        None => build_permission_detail(tool_name, tool_input, diff_files.as_deref()),
-    };
-    let worst_omitted = code_point_len(&raw_detail);
-    let diff_tail = super::diff::fit_permission_diff(diff_files.as_deref(), |summary, preview| {
+    let worst_omitted = code_point_len(raw_detail);
+    let diff_tail = super::diff::fit_permission_diff(drawn.diff.as_deref(), |summary, preview| {
         card.diff_fit_chars(worst_omitted, summary, preview)
             .is_ok_and(|chars| chars <= BLOB_FIT_CHARS)
     });
-    let questions_full = build_permission_questions(tool_input, Caps::Uncut);
-    let questions = build_permission_questions(tool_input, Caps::Wire);
     let mut fitted = fit_permission_detail(
         &card,
-        &raw_detail,
+        raw_detail,
         BLOB_FIT_CHARS,
-        &questions,
+        &drawn.questions,
         &diff_tail,
-        Some(&questions_full),
+        Some(&drawn.questions_full),
     )?;
-    if own.is_none()
+    if !own
         && fitted.detail.is_empty()
         && !raw_detail.is_empty()
         && summary != tool_name
@@ -518,7 +539,7 @@ fn assemble_once(
         // As TypeScript: refitted with no questions and no diff tail (a shell tool has neither).
         fitted = fit_permission_detail(
             &card,
-            &raw_detail,
+            raw_detail,
             BLOB_FIT_CHARS,
             &[],
             &DiffTail::default(),
@@ -543,8 +564,8 @@ fn assemble_once(
     let assembled = AssembledCard {
         card: frame.to_json(None)?,
         marker: frame.with_debug(input.marker_dbg)?,
-        detail_full: full_text_for_record(Some(&raw_detail), Some(&fitted.detail)),
-        questions_full_text: questions_full_text(&questions_full, fitted.questions_truncated),
+        detail_full: full_text_for_record(Some(raw_detail), Some(&fitted.detail)),
+        questions_full_text: questions_full_text(&drawn.questions_full, fitted.questions_truncated),
     };
     Ok((assembled, shown))
 }

@@ -167,7 +167,7 @@ pub fn hold(
     }) else {
         return Held::NoAnswer;
     };
-    let extra = card.extra(card.facts.len(), card.args.len());
+    let extra = card.full();
     let mut line = None;
     let mut left = false;
     let mut late = false;
