@@ -140,7 +140,7 @@ spec("BS-NEW-3101", "the old-app gate: no Muse frame and no hold until the phone
   await trigger(sb);
   await sb.waitFor(() => sb.trace("focus-terminal").length >= 3, { what: "3 command trace lines" });
   expect(sb.trace("focus-terminal").map((t) => [t.id, t.result])).toEqual([["c0", "malformed"], ["c1", "app-agents"], ["c2", "replay"]]);
-  expect(sb.file("app-agents.json").json()).toEqual({ pairing: TEST_PAIRING.pairingId, agents: ["muse"] });
+  expect<unknown>(sb.file("app-agents.json").json()).toEqual({ pairing: TEST_PAIRING.pairingId, agents: ["muse"] });
   await prompt();
   expect(await lastBlob(sb)).toMatchObject({ agent: "muse" });
 });
@@ -333,7 +333,7 @@ spec("BS-NEW-3111", "setup adds, repairs and removes only Nomo's lines in Muse's
   expect(sb.file(at).json().hooks.Stop).toHaveLength(2);
   expect(sb.file(at).json().hooks.Notification).toHaveLength(1);
   expect((await setup("--uninstall")).exitCode).toBe(0);
-  expect(sb.file(at).json()).toEqual(settings);
+  expect<unknown>(sb.file(at).json()).toEqual(settings);
 
   sb.write(at, "{ not json");
   expect((await setup()).exitCode).toBe(1);

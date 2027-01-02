@@ -356,9 +356,11 @@ Antigravity: agy does not report them. Your phone's pull-to-refresh can ask for 
 `usage-refresh` command. It is checked like every phone command (your phone's seal, under 2 minutes old,
 never replayed), names no session, does nothing else, and is honored at most once a minute.
 
-**Muse Code is read the same way (plugin 2.5.10)**, on macOS and Linux (not tested on Windows yet), one tool
-after the other: `muse usage --json` (Muse Code
-1.4.13 or newer). The version is checked first with `muse --version`, because an older muse could take the word
+**Muse Code is read the same way (plugin 2.5.10)**, on macOS, Linux and Windows (there not yet tried with a real
+Muse), one tool after the other: `muse usage --json` (Muse Code
+1.4.13 or newer). On Windows Meta's installer puts only a batch file, `muse.cmd`, on `PATH`, which Nomo never runs:
+it starts a `muse.exe` on `PATH`, else `%LOCALAPPDATA%\Programs\muse\muse-bin-<version>.exe` itself. The version comes
+from `.muse-version` in that folder, read as untrusted text (a short plain version, and that file must be in the folder). The version is checked first with `muse --version`, because an older muse could take the word
 `usage` for a prompt: it is reported as too old and never asked. Another program that is also named `muse` is
 asked nothing else and counts as not installed. **muse reads (and when needed renews) its own
 sign-in, inside its own process**, and muse, not Nomo, makes the request for the numbers: Nomo never opens Muse's sign-in file or the
@@ -836,7 +838,8 @@ real installs never set it, and anything that can set your agent's environment c
   the target, never Muse's own description. What Muse says about the request (a protected
   file, its reviewer's reason, the subagent or page it comes from, another folder, its own description) and the
   call's other arguments are sealed as fields of their own, and the app writes their labels, so no argument can
-  pass for a warning or for the command. When a path leads somewhere else through a link, the card says where.
+  pass for a warning or for the command. When a path leads somewhere else through a link, the card says where (a
+  project folder that is itself a link is not somewhere else).
   When a card is full the arguments give way first, then what Muse says, and the command last; whatever is cut
   or left out is counted. What says that the request reaches further than it looks always stays: a protected
   file, a command that asks to leave Muse's sandbox, the real file, another folder. A tool that merely has the
@@ -844,10 +847,13 @@ real installs never set it, and anything that can set your agent's environment c
   and characters that hide, turn text around or look like other letters in a name are written out (`⟨U+202E⟩`).
 - **No card when nobody could judge it**: no tool name, arguments Nomo cannot read, nothing to show, a kind of
   request Nomo does not know, or Computer Use's takeover. The row says it needs you, and the terminal asks.
+  When Nomo could not find the session's process (usual on Windows), a row that still waits for you is finished after
+  30 quiet minutes, like a working one.
 - **Messages and Interrupt** (watchdog) use the same short connection, apart from other phone commands, so a
   Muse that does not answer delays none of them. A message becomes your message in that session, at once or
   not at all, and is sent at most once. Several for one session wait for each other. An Interrupt refuses
-  the ones you sent before it that still wait, and goes ahead of later ones. One whose turn comes more than 2 minutes after you sent it, or after this computer was paired
+  the ones you sent before it that still wait, and goes ahead of later ones. At most 16 wait or run at once; an
+  Interrupt always gets in. One whose turn comes more than 2 minutes after you sent it, or after this computer was paired
   with another phone, is refused. If Muse does not confirm it within 5 seconds, Nomo cannot know whether
   it arrived: it is neither sent again nor called refused. Nomo first checks that the session is running:
   attaching to one that is not would start a copy of it.
@@ -988,6 +994,11 @@ section is what runs and how it is kept safe.
   path, which updates never change. Declined or blocked, the phone uses the relay. The addresses the phone is
   told (sealed, [LAN fast path](#lan-fast-path)) come from the adapters Windows lists as up, without loopback
   and without adapters that have no hardware address (VPN tunnels).
+- **Paths on another computer.** Before you have answered, Nomo looks a file up for its card: what a Write
+  replaces, and where a path in a Muse Code request really leads. On Windows, looking at a path that starts with two
+  slashes (`\\server\share`) connects to that computer and may offer it your sign-in proof, so Nomo never looks
+  one up, and never follows a link that leads to one: a Write there has no diff, and a Muse Code card always names the
+  place (plugin 2.5.10).
 - **State folder privacy.** Windows has no `0600`/`0700` modes. Nomo changes no access list either: it
   relies on the one Windows already gives your user folder (your account, SYSTEM and the Administrators
   group). It uses the state folder only inside your user folder, and only when no folder on the way is a
