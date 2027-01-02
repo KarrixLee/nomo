@@ -10,6 +10,8 @@
 //
 // Re-recording is a deliberate act: NOMO_SPEC_RECORD_OC=1 writes the fixture from the current run instead of
 // comparing (only ever against the M1 build: `git stash` the bridge work, `bun build.ts`, record, restore).
+// One wanted difference, edited by hand: since 2.5.10 the last frame of a session that ended offers no reply and no
+// interrupt (BS-AG-701), because nothing can take them any more.
 import { expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

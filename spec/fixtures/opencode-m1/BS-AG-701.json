@@ -134,8 +134,6 @@
           "sid": "ses_701",
           "pluginVersion": "<plugin version>",
           "controls": [
-            "reply",
-            "interrupt",
             "denyNote"
           ],
           "replies": {
