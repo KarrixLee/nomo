@@ -246,6 +246,58 @@ fn a_request_after_stop_gives_the_finished_row_back() {
     }
 }
 
+/// A Stop whose message is a plan that waits is the one Stop that needs a person; then the row is as good as
+/// finished, until the next turn, an Interrupt or the session's end takes the plan away.
+#[test]
+fn a_plan_waits_until_the_next_turn_an_interrupt_or_the_end() {
+    let with_plan = |name: &str, turn: &str| {
+        let mut e = event(name, turn);
+        e["last_assistant_message"] = "Here's the plan. Nothing has changed yet. Reply `go` to start.\n\n1. Create it.\n\nReply `go` to start.".into();
+        e
+    };
+    let t1 = Some(T1.to_owned());
+    let waits = Some((Op::Update, Status::NeedsAttention, false, t1.clone()));
+    assert_eq!(planned(&with_plan("Stop", T1), Some(&working(T1))), waits);
+    // Any other message, a turn that failed or was interrupted, a subagent's: as ever.
+    let over = Some((Op::Done, Status::Done, false, t1.clone()));
+    let mut other = event("Stop", T1);
+    other["last_assistant_message"] = "Done. `go build` passes.".into();
+    for e in [
+        other,
+        with_plan("StopFailure", T1),
+        with_plan("Interrupt", T1),
+    ] {
+        assert_eq!(planned(&e, Some(&working(T1))), over, "{e}");
+    }
+    let mut child = with_plan("Stop", T1);
+    child["agent_id"] = "a1".into();
+    assert_eq!(planned(&child, Some(&working(T1))), None);
+
+    let mut row = working(T1);
+    row["lastEvent"] = "needsAttention".into();
+    row["musePlanWaits"] = true.into();
+    // The go-ahead, or a goal that goes on by itself: a new turn, with its own clock.
+    for name in ["UserPromptSubmit", "PostToolUse"] {
+        let next = planned(&event(name, T2), Some(&row));
+        let works = Some((Op::Update, Status::Working, true, Some(T2.to_owned())));
+        assert_eq!(next, works, "{name}");
+    }
+    for name in ["Interrupt", "StopFailure"] {
+        assert_eq!(planned(&event(name, T1), Some(&row)), over, "{name}");
+    }
+    let end = planned(&event("SessionEnd", T1), Some(&row));
+    assert_eq!(end, Some((Op::End, Status::Done, false, t1)));
+    // Said already; a subagent's late tool leaves it alone.
+    let mut late = event("PostToolUse", T2);
+    late["agent_id"] = "a1".into();
+    for e in [with_plan("Stop", T1), event("Stop", T1), late] {
+        assert_eq!(planned(&e, Some(&row)), None, "{e}");
+    }
+    // An older turn's tool too.
+    row["turnId"] = T2.into();
+    assert_eq!(planned(&event("PostToolUse", T1), Some(&row)), None);
+}
+
 #[test]
 fn keep_alives_are_rare_but_an_answer_shows_at_once() {
     let mut row = working("t1");

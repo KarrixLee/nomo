@@ -855,6 +855,13 @@ real installs never set it, and anything that can set your agent's environment c
   `agent_id`, the event and tool name, `cwd`, `model` and the first prompt (for the title). At each prompt it
   runs `muse sessions --json` (3 s at most) to learn whether this session can be attached to. Every `muse`
   Nomo starts runs in Nomo's own state folder, never in your project.
+- **A plan that waits for your go-ahead is sent, and no other answer of Muse's.** At the end of a turn Muse gives the
+  hook its last message (`last_assistant_message` of `Stop`). Nomo looks only at whether it has the frame of Muse's
+  built-in plan skill: the closing line names `` `go` `` and repeats how the message began. Then the whole message goes
+  to your phone as the plan, sealed like every plan, and the row needs you. It is also kept in that session's
+  record on this computer (`0600`) until the session's next event. Any other message is dropped:
+  not stored, sent or logged. Nomo does not open Muse's session log for this. Muse has no
+  request to approve here, so the phone has no Approve button: you answer with a message.
 - **Muse is asked about only when it needs a person** (macOS and Linux). Muse's `PermissionRequest` hook runs
   before its own Auto-review, so Nomo does not use it there. Its `Notification` hook runs once the dialog is
   on your screen: only then does Nomo attach to that session with Muse's own `muse attach --stdio <session>`,
@@ -1373,6 +1380,9 @@ to share one app-server process. Codex has no plugin update verb: with a `local`
   row works again from its first tool on, and one that uses no tool stays "done". The reminder Muse runs in
   between (`submit_reminder_decision`) changes nothing. A session that starts with `/goal` has no title until
   the first prompt you type: Muse gives the hook no text for it.
+- A turn that ends with a plan from Muse's own plan skill (`/plan`, or when you ask for a plan) shows "needs you" with the
+  plan, until the next turn, an Interrupt or the session's end. A plan that Muse writes without that skill, saves
+  only to a file, or closes in other words than it began with shows as "done".
 - Attaching needs Muse 1.5.5 or newer on macOS or Linux and a feature Meta turns on per account; until then the
   row only says "needs you". The next request tries again. The helper finds a session only under Muse's default folders: with your own
   `XDG_*` folders set only in a shell, messages and Interrupt from the phone fail with a receipt.

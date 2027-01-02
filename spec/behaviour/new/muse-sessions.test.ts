@@ -703,3 +703,68 @@ spec("BS-NEW-3125", "a helper that dies with a message waiting: the phone's next
   await sb.waitFor(() => said().length > 2, { what: "the fourth message", timeoutMs: 20_000 });
   expect(said()).toEqual(["mid-aaaaaaaa", "mid-cccccccc", "mid-dddddddd"]);
 });
+
+// The frame Muse's built-in plan skill puts around a plan (waiting_plan.rs); the plan itself is invented.
+const GO = "Reply `go` to start, or tell me what to adjust.";
+const planOf = (body: string) => `Here's the plan. I haven't made any changes yet. ${GO}\n\n${body}\n\n${GO}`;
+
+spec("BS-NEW-3134", "a plan that waits for a go-ahead: the row needs you and carries the plan, until the next turn, an Interrupt or the end", { ...S0, entries: ["muse-status"] }, async (sb) => {
+  muse(sb, {});
+  const run = (name: string, turn_id: string, more: object = {}) => sb.run("muse-status", { stdin: hook(name, { turn_id, ...more }) });
+  const stop = (turn_id: string, last_assistant_message: string) => run("Stop", turn_id, { last_assistant_message });
+  const plan = planOf("## Steps\n\n1. Create the file.\n2. Check it.");
+  const record = () => sb.file("sessions/s1.json").json();
+  await run("UserPromptSubmit", T1, { prompt: "Plan it" });
+  await stop(T1, plan);
+  expect(sb.relay.events().at(-1)).toMatchObject({ op: "update", prio: 1 });
+  expect(JSON.stringify(sb.relay.events().at(-1))).not.toContain("Create the file"); // sealed
+  expect(await lastBlob(sb)).toMatchObject({ status: "needsAttention", plan, ...(WINDOWS ? {} : { controls: ["reply", "interrupt", "denyNote"] }) });
+  expect(record()).toMatchObject({ lastEvent: "needsAttention", musePlanWaits: true });
+  const sent = sb.relay.events().length;
+  await stop(T1, plan); // once more
+  expect(sb.relay.events().length).toBe(sent);
+
+  await run("UserPromptSubmit", T2, { prompt: "go" });
+  let blob = await lastBlob(sb);
+  expect([blob.status, blob.plan, record().planFull, record().musePlanWaits]).toEqual(["working", undefined, undefined, undefined]);
+  await stop(T2, "Done: I used `go` to build it.\n\nRun `go` test next.");
+  blob = await lastBlob(sb);
+  expect([blob.status, blob.plan]).toEqual(["done", undefined]);
+  expect(sb.relay.find("POST /v1/cc/full")).toEqual([]); // nothing was cut
+
+  // Too long for the card: shortened there, and the whole of it sealed beside it.
+  const long = planOf(Array.from({ length: 200 }, (_, n) => `${n + 1}. Invented step number ${n + 1}.`).join("\n"));
+  await run("UserPromptSubmit", T3, { prompt: "Plan more" });
+  await stop(T3, long);
+  blob = await lastBlob(sb);
+  expect(blob.status).toBe("needsAttention");
+  expect(blob.plan).toEndWith("\n…");
+  const [full] = sb.relay.find("POST /v1/cc/full");
+  expect(full!.json).toMatchObject({ sessionId: "s1", what: "plan" });
+  expect(await sb.phone.open(full!.json.blob)).toMatchObject({ sessionId: "s1", what: "plan", content: long, complete: true });
+  await run("Interrupt", T3);
+  blob = await lastBlob(sb);
+  expect([blob.status, blob.outcome, blob.plan]).toEqual(["done", "interrupted", undefined]);
+
+  const T4 = T3.replace("-3000-", "-4000-");
+  await run("UserPromptSubmit", T4, { prompt: "Plan again" });
+  await stop(T4, plan);
+  await run("SessionEnd", T4, { reason: "exit" });
+  expect(sb.relay.events().at(-1)).toMatchObject({ op: "end" });
+  expect((await lastBlob(sb)).plan).toBeUndefined();
+});
+
+spec("BS-NEW-3135", "a turn ends with a plan while a subagent's request is still open: the plan is told once the request is over", { ...S0, entries: ["muse-ask", "muse-status"] }, async (sb) => {
+  muse(sb, { approvals: [shell("ap1", "ls", { turnId: T1, subagentOrigin: { subagentId: "tester" } })] });
+  row(sb, { ts: Date.now() - 60_000, turnId: T1 });
+  const ask = sb.start("muse-ask", { stdin: asks });
+  const card = await sb.relay.waitFor("POST /v1/cc/decision");
+  await sb.waitFor(() => sb.file("sessions/s1.hold").exists, { what: "the card's marker" });
+  const before = sb.relay.events().length;
+  const plan = planOf("1. Create the file.");
+  await sb.run("muse-status", { stdin: hook("Stop", { turn_id: T1, last_assistant_message: plan }) });
+  expect(sb.relay.events().length).toBe(before);
+  sb.relay.answer(card.json.requestId, await sb.phone.answer({ requestId: card.json.requestId, decision: "allow" }));
+  await ask.done;
+  expect(await lastBlob(sb)).toMatchObject({ status: "needsAttention", plan });
+});

@@ -8,6 +8,7 @@
 //!                held for the phone, five minutes at most
 //!   card.rs      what a card shows of an approval or a tool call; question.rs: of a question, and its answer
 //!   shown.rs     hidden characters written out
+//!   waiting_plan.rs  is a turn's last message a plan that waits for a go-ahead?
 //!   control.rs   the helper's side: a phone message or Interrupt, over one short connection
 //!   msp.rs       the connection itself: `muse attach --stdio <session>`, one JSON-RPC message per line
 //! ```
@@ -28,6 +29,7 @@ pub mod hook;
 pub mod msp;
 pub mod question;
 pub mod shown;
+pub mod waiting_plan;
 
 /// The record key that says this session's Muse can be attached to (found out at each prompt and at each
 /// request). It decides which buttons the phone shows, never whether the next request tries again.
@@ -35,6 +37,9 @@ pub const ATTACH_KEY: &str = "museAttach";
 
 /// The record key of a request that came after its row had finished (`hook.rs`).
 pub const AFTER_DONE_KEY: &str = "museAfterDone";
+
+/// The record key of a turn that ended with a plan waiting for a go-ahead (`waiting_plan.rs`).
+pub const PLAN_WAITS_KEY: &str = "musePlanWaits";
 
 /// The tag in every command and window that Nomo asks Muse's own protocol for.
 pub const CLIENT_NAME: &str = "nomo";

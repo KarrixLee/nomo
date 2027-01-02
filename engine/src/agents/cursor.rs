@@ -580,6 +580,7 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str) {
         send_event: None,
         outcome: None,
         extra: None,
+        proposed_plan: None,
     };
     super::producer::emit(env, &config, &frame, || {
         // The record is rebuilt whole and has no slot for Cursor's own keys: patched on right behind it

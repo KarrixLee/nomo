@@ -12,7 +12,8 @@
 //!   Notification                       ask.rs: the phone answers; needs-attention when it cannot
 //!   PermissionRequest                  approval.rs: nothing, or the fallback hold
 //!   Stop / StopFailure / Interrupt     done (`outcome`: absent / failed / interrupted; a limit or a refused
-//!                                      sign-in adds its `stopCode`)
+//!                                      sign-in adds its `stopCode`); a Stop whose message is a plan that
+//!                                      waits for a go-ahead: needs-attention, with the plan
 //!   SessionEnd                         end (row retired)
 //! ```
 //!
@@ -28,12 +29,16 @@
 //! [`AFTER_DONE_KEY`] remembers that, and the row is finished again once the request is over. Every frame of a
 //! turn writes the record anew, without that note: a turn that began meanwhile is left alone. A turn that ends
 //! while a request waits gets the same note ([`beside_a_request`]).
+//!
+//! A WAITING PLAN ([`PLAN_WAITS_KEY`]) is the end of its turn in everything but the phone's word for it: what
+//! holds for a finished row holds for it too. The next frame of any kind takes it off the phone.
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::msp::Muse;
-use super::{AFTER_DONE_KEY, ATTACH_KEY};
+use super::waiting_plan::waiting_plan;
+use super::{AFTER_DONE_KEY, ATTACH_KEY, PLAN_WAITS_KEY};
 use crate::agents::antigravity::inbox;
 use crate::agents::cursor::{KEEPALIVE_MS, UNKNOWN_OWNER_PID};
 use crate::agents::owner::{Ancestor, ancestor_chain, argv0};
@@ -52,7 +57,7 @@ use crate::hook::{HookEnv, stamp_liveness};
 use crate::session::marker::muse_ask_lock_path;
 use crate::session::record::{Failure, Outcome, Record, record_path, turn_keys};
 use crate::session::{ConversationId, SessionId};
-use crate::wire::blob::Status;
+use crate::wire::blob::{Status, full_text_for_record};
 use crate::wire::envelope::{Op, Prio};
 
 /// The one tool of the turn Muse runs by itself to ask whether a goal should go on.
@@ -83,9 +88,12 @@ pub struct MuseInput<'a> {
     /// Why a `StopFailure` ended the turn: a closed code, compared and never shown.
     #[serde(borrow, default)]
     pub error: LenientStr<'a>,
+    /// What Muse said last, on a `Stop`. Only a plan that waits for an answer is used ([`waiting_plan`]).
+    #[serde(borrow, default)]
+    pub last_assistant_message: LenientStr<'a>,
 }
 
-/// The prompt and the tool's input are user content: `Debug` says only whether they are there.
+/// The prompt, the tool's input and Muse's message are user content: `Debug` says only whether they are there.
 impl std::fmt::Debug for MuseInput<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MuseInput")
@@ -95,6 +103,10 @@ impl std::fmt::Debug for MuseInput<'_> {
             .field("tool_name", &self.tool_name.get())
             .field("tool_input", &self.tool_input.map(|_| "<redacted>"))
             .field("prompt", &self.prompt.get().map(|_| "<redacted>"))
+            .field(
+                "last_assistant_message",
+                &self.last_assistant_message.get().map(|_| "<redacted>"),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -115,6 +127,11 @@ impl<'a> MuseInput<'a> {
 
     pub fn subagent(&self) -> bool {
         self.agent_id.non_empty().is_some()
+    }
+
+    /// The plan this turn ended with, when it waits for a go-ahead.
+    pub fn waiting_plan(&self) -> Option<&str> {
+        self.last_assistant_message.get().and_then(waiting_plan)
     }
 }
 
@@ -191,6 +208,7 @@ pub fn plan<'a>(
     let turn = record.turn_id().filter(|t| !t.is_empty());
     let cached = record.turn_started_at();
     let done = is_done(record);
+    let plan_waits = record.flag(PLAN_WAITS_KEY);
     // Either side unnamed: nothing says it is another turn.
     let another_turn = matches!((named, turn), (Some(a), Some(b)) if a != b);
     let later = matches!((named, turn), (Some(a), Some(b)) if later_turn(a, b));
@@ -204,12 +222,20 @@ pub fn plan<'a>(
     let finished = || {
         // A subagent's stop is not the turn's; a second Stop for a turn already reported done adds nothing
         // (unless a card went up over it: the phone shows that one, whatever the record says).
-        let told = done && !record.done_pending() && !record.flag(AFTER_DONE_KEY);
+        // A waiting plan is still taken back by an Interrupt, a failure, or a later turn's end.
+        let told = done
+            && !record.done_pending()
+            && !record.flag(AFTER_DONE_KEY)
+            && !(plan_waits && (later || event != MuseEvent::Stop));
         if input.subagent() || (another_turn && !later) || told {
             return None;
         }
         Some(MusePlan {
-            plan: op_plan(Op::Done, Prio::Normal, Status::Done),
+            plan: if event == MuseEvent::Stop && input.waiting_plan().is_some() {
+                op_plan(Op::Update, Prio::High, Status::NeedsAttention)
+            } else {
+                op_plan(Op::Done, Prio::Normal, Status::Done)
+            },
             turn_started_at: cached,
             // A later turn in which no tool ran is over all the same.
             turn: if later { named } else { turn },
@@ -234,7 +260,7 @@ pub fn plan<'a>(
         }),
         MuseEvent::Tool => {
             // The subagent's request is over, and its turn was before it.
-            if input.subagent() && !done && record.flag(AFTER_DONE_KEY) {
+            if input.subagent() && (!done || plan_waits) && record.flag(AFTER_DONE_KEY) {
                 return carried(op_plan(Op::Done, Prio::Normal, Status::Done));
             }
             if done {
@@ -468,7 +494,8 @@ fn beside_a_request(
         MuseEvent::Prompt => own_turn && has_request(env, session),
         MuseEvent::Stop => ends.is_some_and(|turn| {
             has_request(env, session) && {
-                note_end(&env.paths.sessions_dir(), session, turn);
+                let sessions = env.paths.sessions_dir();
+                note_end(&sessions, session, turn, input.waiting_plan());
                 // Over in this very moment, and perhaps before the note: then it is said here.
                 has_request(env, session)
             }
@@ -525,6 +552,9 @@ pub fn emit(
     let extra = extra_keys(&sessions, session, outcome, reachable, now);
     let after_done = event == MuseEvent::Attention
         && record.is_some_and(|r| is_done(r) || r.flag(AFTER_DONE_KEY));
+    let waiting_plan = input
+        .waiting_plan()
+        .filter(|_| event == MuseEvent::Stop && plan.plan.status == Status::NeedsAttention);
     let frame = producer::Frame {
         agent: Agent::Muse,
         session,
@@ -544,8 +574,13 @@ pub fn emit(
         send_event: Some(name),
         outcome,
         extra: Some(&extra),
+        proposed_plan: waiting_plan,
     };
-    let notes = [(ATTACH_KEY, attach), (AFTER_DONE_KEY, after_done)];
+    let notes = [
+        (ATTACH_KEY, attach),
+        (AFTER_DONE_KEY, after_done),
+        (PLAN_WAITS_KEY, waiting_plan.is_some()),
+    ];
     let after = |dir: &std::path::Path| {
         set_notes(dir, session, &notes);
         if plan.plan.op == Op::Start {
@@ -560,8 +595,11 @@ pub fn emit(
     }
 }
 
+/// Is the row's turn over? Also when it ended with a plan that waits.
 fn is_done(record: &Record) -> bool {
-    record.op() == Some(Op::Done) || record.last_event() == Some("done")
+    record.op() == Some(Op::Done)
+        || record.last_event() == Some("done")
+        || record.flag(PLAN_WAITS_KEY)
 }
 
 /// Keep (or withdraw) this row's own notes, which the frame just written knows nothing of.
@@ -582,11 +620,16 @@ fn set_notes(sessions: &std::path::Path, session: &SessionId, notes: &[(&str, bo
     }
 }
 
-/// `turn` ended while a request waits: the row is about it from now on, and is finished after the request.
-fn note_end(sessions: &std::path::Path, session: &SessionId, turn: &str) {
+/// `turn` ended while a request waits: the row is about it from now on, and is finished after the request. The
+/// `plan` it ended with is kept for then ([`say`]).
+fn note_end(sessions: &std::path::Path, session: &SessionId, turn: &str, plan: Option<&str>) {
     if let Some(mut record) = Record::read(sessions, session) {
         record.set_value("turnId", turn.into());
         record.set_value(AFTER_DONE_KEY, true.into());
+        if let Some(plan) = full_text_for_record(plan, None) {
+            record.set_value(PLAN_WAITS_KEY, true.into());
+            record.set_value("planFull", plan.into());
+        }
         // Best effort: without it the row works until the helper's idle guess.
         let _ = record.write(sessions, session);
     }
@@ -623,11 +666,17 @@ fn say(
         _ => "PostToolUse",
     };
     let turn = turn.or_else(|| ready.record.as_ref().and_then(Record::turn_id));
+    let noted_plan = ready
+        .record
+        .as_ref()
+        .filter(|r| event == MuseEvent::Stop && r.flag(PLAN_WAITS_KEY))
+        .and_then(Record::plan_full);
     let own = MuseInput {
         hook_event_name: LenientStr(Some(name.into())),
         turn_id: LenientStr(turn.map(Into::into)),
         cwd: LenientStr(input.cwd.get().map(Into::into)),
         model: LenientStr(input.model.get().map(Into::into)),
+        last_assistant_message: LenientStr(noted_plan.map(Into::into)),
         ..MuseInput::default()
     };
     let attach = attach_known(ready.record.as_ref());
@@ -674,7 +723,7 @@ pub fn after_request(env: &HookEnv, input: &MuseInput<'_>, session: &SessionId) 
     };
     let event = if record.flag(AFTER_DONE_KEY) {
         MuseEvent::Stop
-    } else if record.last_event() == Some("needsAttention") {
+    } else if record.last_event() == Some("needsAttention") && !record.flag(PLAN_WAITS_KEY) {
         MuseEvent::Tool
     } else {
         return;
@@ -705,7 +754,10 @@ pub fn needs_you(env: &HookEnv, input: &MuseInput<'_>, session: &SessionId, atta
         return;
     };
     let known = attach_known(Some(record));
-    if record.last_event() == Some("needsAttention") && known == attach {
+    // "Needs you" about a plan says nothing of a request that comes after it.
+    let said = record.last_event() == Some("needsAttention")
+        && (!record.flag(PLAN_WAITS_KEY) || record.flag(AFTER_DONE_KEY));
+    if said && known == attach {
         return;
     }
     if known != attach {

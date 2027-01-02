@@ -486,6 +486,7 @@ pub fn run_hook(env: &HookEnv, lookup: &impl EnvLookup, raw: &str, out: &mut imp
         send_event: Some(hook_event_name),
         outcome: None,
         extra: None,
+        proposed_plan: None,
     };
     super::super::producer::emit(env, &config, &frame, || {});
 }

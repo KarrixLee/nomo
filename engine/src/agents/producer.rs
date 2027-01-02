@@ -16,10 +16,12 @@ use crate::base::procs::Pid;
 use crate::base::version::PLUGIN_VERSION;
 use crate::helper::ownership::ensure_helper;
 use crate::hook::plan::{HookEvent, OpPlan};
+use crate::hook::run::{FullTextKind, start_full_text_upload};
 use crate::hook::{HookEnv, HookInput, SealedFrame, seal_frame};
 use crate::outbox::deliver::{SendEnv, SendMeta, send_hook_frame};
 use crate::session::SessionId;
 use crate::session::record::{Origin, Outcome, Record, SessionOrigin, Track, track_session_at};
+use crate::wire::blob::full_text_for_record;
 use crate::wire::envelope::{Op, next_envelope_ts};
 
 /// One frame a producer has fully decided.
@@ -51,6 +53,9 @@ pub struct Frame<'a> {
     pub outcome: Option<Outcome>,
     /// Append-last blob keys (Antigravity's `surface` and `replies`).
     pub extra: Option<&'a JsonObject>,
+    /// A plan that waits for the person (Muse Code). Shortened to fit; the whole one is kept on the record and,
+    /// when it was cut, uploaded sealed.
+    pub proposed_plan: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -157,6 +162,20 @@ pub fn emit(
         return Emitted::Nothing;
     };
     after_record();
+    // Started before the hand-over, in parallel with it, and joined at the end.
+    let upload = start_full_text_upload(
+        &env.paths,
+        config,
+        env.seams.clock,
+        frame.session.as_str(),
+        FullTextKind::Plan,
+        full_text_for_record(
+            frame.proposed_plan,
+            sealed.frame.blob.fitted_plan.as_deref(),
+        )
+        .as_deref(),
+        None,
+    );
     // The frame's `event` is the ROW's origin event for every later frame, not the current one.
     let origin_event = origin
         .as_ref()
@@ -183,6 +202,9 @@ pub fn emit(
         },
         || {},
     );
+    if let Some(upload) = upload {
+        let _ = upload.join();
+    }
     Emitted::Sent
 }
 
@@ -216,7 +238,7 @@ fn record(
         model: frame.model,
         plan_override: Some(frame.plan),
         attention_override: None,
-        proposed_plan: None,
+        proposed_plan: frame.proposed_plan,
         dbg_override: None,
         detail_override: None,
         extra: frame.extra,
@@ -250,7 +272,7 @@ fn record(
             dbg: None,
             origin: origin.as_ref().map(Origin::Existing),
             attention_kind: None,
-            plan_full: None,
+            plan_full: full_text_for_record(frame.proposed_plan, None).as_deref(),
             awaiting_prompt: false,
             last_env_ts: Some(envelope_ts),
             outcome: frame.outcome,
@@ -330,6 +352,7 @@ mod tests {
                 send_event: Some(event),
                 outcome: None,
                 extra: None,
+                proposed_plan: None,
             };
             emit(&self.env, &self.config, &frame, || {})
         }
