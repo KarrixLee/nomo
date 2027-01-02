@@ -1,7 +1,7 @@
 //! Phone messages and Interrupts for Muse Code, off the helper's own thread and out of the drain's way
 //! (`agents/muse/control.rs`): one of them may take 18 seconds when Muse does not answer, and the next phone
-//! command must not wait for that. Messages for the same session keep their order; an Interrupt goes ahead of the
-//! messages that still wait, because it is about what runs now.
+//! command must not wait for that. Messages for the same session keep their order. An Interrupt means "stop": the messages
+//! sent before it that still wait are refused, and it goes ahead of the later ones.
 //!
 //! A job whose turn comes late is checked again: the phone may have asked more than two minutes ago, or this
 //! computer may be paired with another phone by then.
@@ -59,18 +59,22 @@ struct Waiting {
 }
 
 impl Order {
-    /// Behind everything that waits, or for an Interrupt ahead of the messages.
-    fn push(&self, next: Waiting) {
+    /// Behind everything that waits. An Interrupt goes ahead of the messages sent after it, and takes out those
+    /// sent before it: they come back, never to be said.
+    fn push(&self, next: Waiting) -> Vec<Waiting> {
+        let is_interrupt = |w: &Waiting| matches!(w.job.act, Act::Interrupt { .. });
         let mut waiting = self.waiting.borrow_mut();
-        let at = if matches!(next.job.act, Act::Interrupt { .. }) {
-            waiting
-                .iter()
-                .position(|w| !matches!(w.job.act, Act::Interrupt { .. }))
-        } else {
-            None
-        };
-        let at = at.unwrap_or(waiting.len());
-        waiting.insert(at, next);
+        if !is_interrupt(&next) {
+            waiting.push_back(next);
+            return Vec::new();
+        }
+        let (stopped, mut stay): (VecDeque<Waiting>, VecDeque<Waiting>) = waiting
+            .drain(..)
+            .partition(|w| !is_interrupt(w) && w.job.sent <= next.job.sent);
+        let at = stay.iter().position(|w| !is_interrupt(w));
+        stay.insert(at.unwrap_or(stay.len()), next);
+        *waiting = stay;
+        stopped.into()
     }
 }
 
@@ -147,12 +151,20 @@ impl MuseWork {
         }
         self.open += 1;
         let order = Rc::clone(self.order.entry(job.session.clone()).or_default());
-        order.push(Waiting { job, line });
+        let session = job.session.clone();
+        // Their receipts go out with the session's next job that ends: the one they waited for, or their own task.
+        for Waiting { job, mut line } in order.push(Waiting { job, line }) {
+            let why = Err(NotDone::Interrupted);
+            report(&mut line, &paths.sessions_dir(), &job, why);
+            trace.write(clock.now(), &line);
+        }
         let tell = self.tell.clone();
         drop(tokio::task::spawn_local(async move {
             let _turn = order.turn.lock().await;
-            // One task per job: there is always one. No pause from here to the receipt.
-            let Some(Waiting { job, mut line }) = order.waiting.borrow_mut().pop_front() else {
+            // One task per job, so there is one, unless an Interrupt took it out. No pause from here to the receipt.
+            let next = order.waiting.borrow_mut().pop_front();
+            let Some(Waiting { job, mut line }) = next else {
+                let _ = tell.send(session).await;
                 return;
             };
             let now = clock.now();
@@ -168,7 +180,7 @@ impl MuseWork {
             report(&mut line, &sessions, &job, result);
             trace.write(clock.now(), &line);
             // Room for every open job: this never waits.
-            let _ = tell.send(job.session).await;
+            let _ = tell.send(session).await;
         }));
     }
 }
@@ -337,25 +349,44 @@ mod tests {
         assert!(!MuseWork::new().is_queued(&session, &mid(0)));
     }
 
-    /// Messages keep their order, Interrupts go ahead of them, and each is refused when its turn comes too late.
+    /// An Interrupt refuses the waiting messages sent before it, at once and with their receipt, and goes ahead of
+    /// one sent after it. Every job is counted out again, and each is refused when its turn comes too late.
     #[test]
-    fn an_interrupt_goes_first_and_a_late_turn_is_refused() {
+    fn an_interrupt_stops_what_was_sent_before_it_and_a_late_turn_is_refused() {
         let rig = Rig::new("muse-order");
+        let receipt = |n: usize| read_receipt(&rig.sessions(), &conv(), &mid(n));
         tokio::task::LocalSet::new().block_on(&runtime(), async {
             let mut work = MuseWork::new();
-            for (id, message) in [("m1", Some(1)), ("m2", Some(2)), ("i1", None), ("i2", None)] {
-                work.start(&rig.env, line(id), job(&rig, message, 121_000));
+            for (id, message, ago) in [
+                ("m1", Some(1), 125_000),
+                ("m2", Some(2), 124_000),
+                ("m3", Some(3), 122_000),
+                ("i1", None, 123_000),
+                ("m4", Some(4), 121_000),
+            ] {
+                work.start(&rig.env, line(id), job(&rig, message, ago));
             }
-            for _ in 0..4 {
+            // Nothing has run yet.
+            let refused = Some(Receipt::Refused);
+            assert_eq!([1, 2, 3, 4].map(receipt), [refused, refused, None, None]);
+            let session = SessionId::parse("s1").unwrap();
+            assert!(!work.is_queued(&session, &mid(1)));
+            assert!(work.is_queued(&session, &mid(3)));
+            for _ in 0..5 {
                 work.ended().await;
             }
-            assert_eq!(work.take_finished().len(), 4);
+            assert_eq!((work.take_finished().len(), work.open), (5, 0));
         });
-        let old = |id: &str| (id.to_owned(), "too-old".to_owned());
-        assert_eq!(traced(&rig), [old("i1"), old("i2"), old("m1"), old("m2")]);
+        let line = |id: &str, why: &str| (id.to_owned(), why.to_owned());
         assert_eq!(
-            read_receipt(&rig.sessions(), &conv(), &mid(1)),
-            Some(Receipt::Refused)
+            traced(&rig),
+            [
+                line("m1", "interrupted"),
+                line("m2", "interrupted"),
+                line("i1", "too-old"),
+                line("m3", "too-old"),
+                line("m4", "too-old"),
+            ]
         );
     }
 

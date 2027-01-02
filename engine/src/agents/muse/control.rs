@@ -35,6 +35,8 @@ pub enum NotDone {
     TooOld,
     /// This computer is not paired with the phone that asked any more.
     OtherPairing,
+    /// The phone sent an Interrupt after it, before its turn came.
+    Interrupted,
     /// The message's receipt could not be written, so nobody could tell later whether it was said.
     Unsaved,
     /// Muse was never asked, or said no.
@@ -50,6 +52,7 @@ impl NotDone {
             NotDone::Busy => "busy",
             NotDone::TooOld => "too-old",
             NotDone::OtherPairing => "other-pairing",
+            NotDone::Interrupted => "interrupted",
             NotDone::Unsaved => "unsaved",
             NotDone::Msp(e) | NotDone::Unknown(e) => e.as_str(),
         }
