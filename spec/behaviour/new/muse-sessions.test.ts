@@ -79,6 +79,20 @@ const shell = (id: string, command: string, more: object = {}) => ({
   subject: { kind: "shell", command, workspaceRoot: "/tmp/proj/api", stages: [{ requirementId: req(id), argv: command.split(" "), suggestedPrefix: { argvPrefix: [command.split(" ")[0]!], label: "x" } }] }, ...more,
 });
 
+/** A command Muse asks to run outside its sandbox, as Muse 1.5.5 sends it: in one piece, without parts. */
+const outsideShell = (id: string, command: string) => {
+  const asked = shell(id, command), [word] = command.split(" ");
+  return {
+    ...asked, rawArgs: JSON.stringify({ command, description: "Say why", sandbox_permissions: "require_escalated" }),
+    availableChoices: [
+      { choiceId: "allow_once", label: "Allow once", decision: "approved", scope: "once" },
+      { choiceId: "allow_local_prefix", label: "Always allow", decision: "approvedPolicyAmendment", scope: "localPersistent", rulePreview: `Always allow outside the sandbox in this workspace: ${word} ...` },
+      { choiceId: "abort", label: "Reject", decision: "abort", scope: "once", acceptsFeedback: true },
+    ],
+    subject: { kind: "shell", command, workspaceRoot: "/tmp/proj/api", stages: [] },
+  };
+};
+
 /** Install the stand-in, open the gate (`gate: false` leaves it shut) and set what Muse is waiting for. */
 function muse(sb: Sandbox, state: Record<string, unknown>, gate = true) {
   const script = sb.write("~/fake-muse.mjs", FAKE);
@@ -437,7 +451,7 @@ spec("BS-NEW-3116", "Muse says the request on the card changed: that card is wit
 
 spec("BS-NEW-3133", "Always allow outside Muse's sandbox says so on the card, and saves only the very rule the card named", { ...S0, entries: ["muse-ask"] }, async (sb) => {
   const inside = shell("ap1", "touch a");
-  const outside = shell("ap1", "touch a", { availableChoices: inside.availableChoices.map((c) => c.rulePreview ? { ...c, rulePreview: "Always allow outside the sandbox in this workspace: touch ..." } : c) });
+  const outside = outsideShell("ap1", "touch a");
   const m = muse(sb, { approvals: [inside] });
   row(sb);
   const ask = sb.start("muse-ask", { stdin: asks });
@@ -455,6 +469,29 @@ spec("BS-NEW-3133", "Always allow outside Muse's sandbox says so on the card, an
   await sb.phone.answerNextDecision({ decision: "allow_always" }, { count: 3 });
   await ask.done;
   expect(m.sent("approval/decide").map((p) => [p.approvalId, p.choiceId])).toEqual([["ap1", "allow_local_prefix"]]);
+});
+
+spec("BS-NEW-3138", "a request outside the sandbox comes without parts: Always saves the rule Muse named, only while it stays the same; Allow is once", { ...S0, entries: ["muse-ask"] }, async (sb) => {
+  const asked = outsideShell("ap1", "touch ~/Desktop/a.txt");
+  const other = { ...asked, availableChoices: asked.availableChoices.map((c) => c.rulePreview ? { ...c, rulePreview: "Always allow outside the sandbox in this workspace: touch ~/Desktop/a.txt ..." } : c) };
+  const m = muse(sb, { approvals: [asked, outsideShell("ap2", "touch a > b")] });
+  row(sb);
+  const ask = sb.start("muse-ask", { stdin: asks });
+  const first = await sb.relay.waitFor("POST /v1/cc/decision");
+  expect(await sb.phone.open(first.json.blob)).toMatchObject({
+    permissionSummary: "touch ~/Desktop/a.txt", permissionDetail: "touch ~/Desktop/a.txt", permissionFacts: [{ k: "sandbox" }, { k: "description", t: "Say why" }],
+    permissionProjectGrant: "cmd:touch", permissionProjectFolder: "/tmp/proj/api", permissionProjectOutsideSandbox: true,
+  });
+  m.set({ approvals: [other, outsideShell("ap2", "touch a > b")] }); // another rule, and no notice says so
+  sb.relay.answer(first.json.requestId, await sb.phone.answer({ requestId: first.json.requestId, decision: "allow_always" }));
+  const second = await sb.relay.waitFor("POST /v1/cc/decision", { count: 2 });
+  expect(m.sent("approval/decide")).toEqual([]);
+  expect((await sb.phone.open(second.json.blob)).permissionProjectGrant).toBe("cmd:touch ~/Desktop/a.txt");
+  await sb.phone.answerNextDecision({ decision: "allow_always" }, { count: 2 });
+  const third = await sb.phone.answerNextDecision({ decision: "allow" }, { count: 3 });
+  expect(await sb.phone.open(third.blob)).not.toHaveProperty("permissionProjectGrant"); // a redirect: no rule
+  await ask.done;
+  expect(m.sent("approval/decide").map((p) => [p.approvalId, p.requirementId, p.choiceId])).toEqual([["ap1", req("ap1"), "allow_local_prefix"], ["ap2", req("ap2"), "allow_once"]]);
 });
 
 spec("BS-NEW-3117", "approvals paused: the row needs you without a card, Muse is not asked over and over, and the terminal's answer ends it", { ...S0, entries: ["muse-ask"] }, async (sb) => {

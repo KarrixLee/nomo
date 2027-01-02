@@ -885,7 +885,8 @@ real installs never set it, and anything that can set your agent's environment c
   card named. It is never there for a program that runs whatever it is given (a shell, an interpreter, `env`, `sudo`,
   `find`, `watch`, `npx`, `npm exec` and the like) or for Nomo itself. Outside the sandbox it is there only for
   `touch`, `mkdir`, `ls`, `pwd`, `stat`, `wc`, `du` and `df`, by that bare name: `make`, `npm test` or a script would
-  run what Muse can edit in your project. Every other command outside the sandbox has Allow for this once.
+  run what Muse can edit in your project. There Muse asks about the command as a whole, so it must also be one
+  simple command, with no redirect, pipe, substitution or second command. Every other command outside the sandbox has Allow for this once.
 - **The card shows the thing itself, alone.** The command, the change, the target, or for a tool Nomo does not
   know all its arguments: nothing else stands in that place, and the headline is the command's first line or
   the target, never Muse's own description. What Muse says about the request (a protected

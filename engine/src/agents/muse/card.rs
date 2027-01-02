@@ -813,41 +813,69 @@ fn runs_anything(words: &[String]) -> bool {
 const SAVES_INSIDE: &str = "Always allow in this workspace: ";
 const SAVES_OUTSIDE: &str = "Always allow outside the sandbox in this workspace: ";
 
+/// Muse's preview of a rule: the words it is for, and whether it leaves the sandbox.
+fn previewed(preview: &str) -> Option<(&str, bool)> {
+    let (said, outside_sandbox) = match preview.strip_prefix(SAVES_INSIDE) {
+        Some(said) => (said, false),
+        None => (preview.strip_prefix(SAVES_OUTSIDE)?, true),
+    };
+    let said = said
+        .strip_suffix(" ...")
+        .or_else(|| said.strip_suffix(" …"))
+        .unwrap_or(said);
+    Some((said, outside_sandbox))
+}
+
+/// The words of `said`, when `command` is one simple command that starts with them. For a request Muse did not
+/// split into parts: nobody has read the command then, so one with anything in it that a shell acts on (another
+/// command, a redirect, a substitution, an escape, a second line) has no rule.
+fn simple_start(said: &str, command: &str) -> Option<Vec<String>> {
+    let acts = |c: char| c.is_control() || "|&;<>()$`\\".contains(c);
+    let plain = |c: char| c.is_ascii_alphanumeric() || " -_./~+,:@%".contains(c);
+    if command.contains(acts) || shown_line(command) != command || !said.chars().all(plain) {
+        return None;
+    }
+    let words: Vec<String> = said.split(' ').map(str::to_owned).collect();
+    let mut given = command.split(' ').filter(|w| !w.is_empty());
+    let starts = words.iter().all(|w| given.next() == Some(w.as_str()));
+    starts.then_some(words)
+}
+
 /// The rule Always allow would save, when it can be shown for what it is: this project only, plain words, the
 /// ones Muse itself says it would save, inside its sandbox or outside it, and the folder it counts in.
 fn rule(approval: &Approval, preview: Option<&str>) -> Option<Rule> {
-    let stage = approval
-        .subject
-        .stages
-        .iter()
-        .find(|s| s.requirement == approval.requirement)?;
-    let words = &stage.suggested.as_ref()?.argv;
-    let folder = approval.subject.workspace_root.as_deref()?;
+    let subject = &approval.subject;
+    let (said, outside_sandbox) = previewed(preview?)?;
+    let words = if subject.stages.is_empty() {
+        // Muse asks about a command that leaves its sandbox as a whole.
+        if !outside_sandbox || subject.kind != "shell" {
+            return None;
+        }
+        simple_start(said, subject.command.as_deref()?)?
+    } else {
+        let stage = subject
+            .stages
+            .iter()
+            .find(|s| s.requirement == approval.requirement)?;
+        let words = &stage.suggested.as_ref()?.argv;
+        if !stage.argv_complete || !stage.argv.starts_with(words) {
+            return None;
+        }
+        words.clone()
+    };
+    let folder = subject.workspace_root.as_deref()?;
     let plain =
         |w: &String| !w.is_empty() && !w.contains(char::is_whitespace) && shown_line(w) == *w;
-    if !stage.argv_complete
-        || !words.iter().all(plain)
-        || !stage.argv.starts_with(words)
+    if !words.iter().all(plain)
         || words.first()?.contains('=')
-        || runs_anything(words)
+        || runs_anything(&words)
+        || (outside_sandbox && !harmless(&words))
         || !Path::new(folder).is_absolute()
         || shown_line(folder) != folder
     {
         return None;
     }
     let prefix = words.join(" ");
-    let preview = preview?;
-    let (said, outside_sandbox) = match preview.strip_prefix(SAVES_INSIDE) {
-        Some(said) => (said, false),
-        None => (preview.strip_prefix(SAVES_OUTSIDE)?, true),
-    };
-    if outside_sandbox && !harmless(words) {
-        return None;
-    }
-    let said = said
-        .strip_suffix(" ...")
-        .or_else(|| said.strip_suffix(" …"))
-        .unwrap_or(said);
     (said == prefix).then(|| Rule {
         grant: grant_entry("cmd", Some(&prefix)),
         folder: folder.to_owned(),

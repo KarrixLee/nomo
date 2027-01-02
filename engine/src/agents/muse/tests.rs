@@ -504,15 +504,92 @@ fn kind(tool: &str, args: &Value, subject: Value) -> Value {
 /// A rule that leaves Muse's sandbox says so in a field of its own; inside it that key is absent.
 #[test]
 fn a_rule_outside_the_sandbox_says_so() {
-    let mut v = shell("touch a");
-    v["subject"]["stages"] = json!([{ "requirementId": { "approvalId": "ap1", "sourceIndex": 0 },
-        "argv": ["touch", "a"], "suggestedPrefix": { "argvPrefix": ["touch"] } }]);
+    assert_eq!(
+        sealed(&card_of(unsplit("touch ~/Desktop/a.txt", "touch"))),
+        json!({
+            "permissionToolName": "Bash", "permissionSummary": "touch ~/Desktop/a.txt",
+            "permissionDetail": "touch ~/Desktop/a.txt",
+            "permissionFacts": [{ "k": "sandbox" }, { "k": "description", "t": "why" }],
+            "permissionArgs": [{ "n": "sandbox_permissions", "v": "\"require_escalated\"" }],
+            "permissionProjectGrant": "cmd:touch", "permissionProjectFolder": at("/w"),
+            "permissionProjectOutsideSandbox": true,
+        })
+    );
+}
+
+/// A command Muse asks to run outside its sandbox: in one piece, without parts.
+fn unsplit(command: &str, rule: &str) -> Value {
+    let mut v = shell(command);
+    v["rawArgs"] = json!({ "command": command, "description": "why", "sandbox_permissions": "require_escalated" })
+        .to_string()
+        .into();
     v["availableChoices"][1]["rulePreview"] =
-        "Always allow outside the sandbox in this workspace: touch ...".into();
-    let card = sealed(&card_of(v));
-    assert_eq!(card["permissionProjectGrant"], "cmd:touch");
-    assert_eq!(card["permissionProjectFolder"], at("/w"));
-    assert_eq!(card["permissionProjectOutsideSandbox"], true);
+        format!("Always allow outside the sandbox in this workspace: {rule} ...").into();
+    v["subject"]["stages"] = json!([]);
+    v
+}
+
+/// Without parts Muse's preview names the rule, and only for one simple command that starts with it.
+#[test]
+fn a_rule_without_parts_is_for_one_simple_command() {
+    let rule = |v: Value| card_of(v).project.map(|r| (r.grant, r.outside_sandbox));
+    for (command, words) in [
+        ("touch a", "touch"),
+        ("touch", "touch"),
+        ("mkdir  -p 'my files'", "mkdir -p"),
+        ("ls *.md", "ls"),
+    ] {
+        let said = Some((format!("cmd:{words}"), true));
+        assert_eq!(rule(unsplit(command, words)), said, "{command}");
+    }
+    for command in [
+        "touch a > b",
+        "touch a 2>b",
+        "touch < a",
+        "touch a | sh",
+        "touch a; sh",
+        "touch a && sh",
+        "touch a & sh",
+        "touch $(sh)",
+        "touch `sh`",
+        "touch $HOME/a",
+        "touch a\nsh",
+        "touch a\rsh",
+        "touch a\\\nb",
+        "touch\ta",
+        "touch a\u{202e}",
+        "(touch a)",
+        "A=1 touch a",
+        "touch2 a",
+        "touchy",
+        "./touch a",
+        "\"touch\" a",
+        "sudo touch a",
+        "mkdir a",
+    ] {
+        assert_eq!(rule(unsplit(command, "touch")), None, "{command:?}");
+    }
+    for (command, words) in [
+        ("make x", "make"),
+        ("./touch a", "./touch"),
+        ("touch a", ""),
+        ("touch a", "touch b"),
+        ("touch 'a b'", "touch 'a"),
+        ("touch  a", "touch  a"),
+        ("git status", "git status"),
+        ("A=1 touch", "A=1 touch"),
+    ] {
+        assert_eq!(rule(unsplit(command, words)), None, "{command} / {words}");
+    }
+    // Inside the sandbox a rule needs the part it is for; and a rule needs the folder it counts in.
+    let mut v = unsplit("touch a", "touch");
+    v["availableChoices"][1]["rulePreview"] = "Always allow in this workspace: touch ...".into();
+    assert_eq!(rule(v), None);
+    for folder in [Value::Null, "w".into()] {
+        let mut v = unsplit("touch a", "touch");
+        v["subject"]["workspaceRoot"] = folder;
+        assert_eq!(rule(v), None);
+    }
 }
 
 /// The command stands alone; what Muse says about it or gives it besides has fields of its own.
