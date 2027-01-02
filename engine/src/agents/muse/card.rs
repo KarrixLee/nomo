@@ -603,6 +603,11 @@ fn leaves_sandbox(args: &JsonObject) -> bool {
         .is_some_and(|v| !v.is_null() && v.as_str() != Some("use_default"))
 }
 
+/// Is the argument `key` exactly the text `value`?
+fn says(args: &JsonObject, key: &str, value: &str) -> bool {
+    args.get(key).and_then(|v| v.as_str()) == Some(value)
+}
+
 /// How many of `text`'s own characters [`capped`] keeps (`…` is none of them).
 fn kept(text: &str, max: usize) -> usize {
     let all = code_point_len(text);
@@ -643,10 +648,13 @@ pub fn call_card(tool: &str, args: JsonObject, folder: &str) -> Option<Card> {
 
 /// `facts` so far, then the thing's own.
 fn finish(mut thing: Thing, mut facts: Facts, project: Option<Rule>, controls: Value) -> Card {
-    if leaves_sandbox(&thing.rest) {
+    let leaves = leaves_sandbox(&thing.rest);
+    if leaves {
         facts.add("sandbox", "");
-    } else {
-        // The default says nothing, and an argument on the card keeps Allow off the Lock Screen.
+    }
+    // The default says nothing, and the warning says all of the usual other value. As an argument it would only make
+    // the card longer than the phone's preview, which then leaves Always allow out. Any other value is shown.
+    if !leaves || says(&thing.rest, "sandbox_permissions", "require_escalated") {
         thing.rest.shift_remove("sandbox_permissions");
     }
     for (k, text) in [

@@ -510,7 +510,6 @@ fn a_rule_outside_the_sandbox_says_so() {
             "permissionToolName": "Bash", "permissionSummary": "touch ~/Desktop/a.txt",
             "permissionDetail": "touch ~/Desktop/a.txt",
             "permissionFacts": [{ "k": "sandbox" }, { "k": "description", "t": "why" }],
-            "permissionArgs": [{ "n": "sandbox_permissions", "v": "\"require_escalated\"" }],
             "permissionProjectGrant": "cmd:touch", "permissionProjectFolder": at("/w"),
             "permissionProjectOutsideSandbox": true,
         })
@@ -1205,7 +1204,9 @@ fn only_muses_own_names_are_the_folder_and_the_sandbox() {
         let args: Vec<(&str, &str)> = card.args.iter().map(|a| (&*a.n, &*a.v)).collect();
         let text = value.to_string();
         let said = [("sandbox_permissions", text.as_str())];
-        assert_eq!(args, said[..usize::from(leaves)], "{value}");
+        // The warning says it all for the usual value; any other is on the card word for word.
+        let shown = leaves && value != "require_escalated";
+        assert_eq!(args, said[..usize::from(shown)], "{value}");
     }
 }
 
