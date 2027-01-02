@@ -726,7 +726,7 @@ fn render_cmd_socket(raw: &str, now: f64) -> Option<String> {
 /// The `Usage` row (NOM-307): what the usage collector last read, how, and when it last reached the phone,
 /// from `usage-state.json`. One line per provider, then the upload.
 fn usage_rows(state: &crate::usage::UsageState, opted_out: bool, now: f64) -> Vec<String> {
-    use crate::usage::{Provider, ReadState, error_backoff_ms};
+    use crate::usage::{Provider, ReadState, Why, error_backoff_ms};
     if opted_out {
         return vec!["off (no-usage file) — usage limits are not read or sent".to_owned()];
     }
@@ -763,6 +763,11 @@ fn usage_rows(state: &crate::usage::UsageState, opted_out: bool, now: f64) -> Ve
             ),
             ReadState::SignedOut => format!(
                 "{name}: {tool} is not signed in (checked {}) — run {tool} once to sign in",
+                age(checked)
+            ),
+            // Meta sends none until muse is used in a new 5-hour window: nothing failed.
+            ReadState::Error if p == Provider::Muse && st.why == Some(Why::NoData) => format!(
+                "{name}: no limits from Meta yet (asked {}) — they come after your next message in {tool}",
                 age(checked)
             ),
             ReadState::Error => {
@@ -1042,6 +1047,8 @@ fn hooks_row(q: &HooksQuery<'_>) -> HooksRow {
         format!("firing · last {}", human_age(q.now - stamp))
     } else if q.own {
         "no activity yet — it stamps on your next turn".to_owned()
+    } else if q.installed {
+        "set up · nothing heard yet".to_owned()
     } else {
         "not set up here".to_owned()
     };

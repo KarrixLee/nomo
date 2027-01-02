@@ -554,7 +554,13 @@ fn the_usage_row_says_what_was_read_how_and_when_it_reached_the_phone() {
     );
     assert_eq!(
         muse(Read::failed(ReadState::Error, Some(Why::NoData), None)).as_deref(),
-        Some("Muse Code: last read failed 0s ago (no-data), retrying within 15 min")
+        Some(
+            "Muse Code: no limits from Meta yet (asked 0s ago) — they come after your next message in muse"
+        )
+    );
+    assert_eq!(
+        muse(Read::failed(ReadState::Error, Some(Why::Timeout), None)).as_deref(),
+        Some("Muse Code: last read failed 0s ago (timeout), retrying within 15 min")
     );
 }
 
