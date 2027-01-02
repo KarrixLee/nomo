@@ -70,11 +70,13 @@ pub struct Arg {
     pub v: String,
 }
 
-/// What Always allow would save: the rule, and the folder it counts in.
+/// What Always allow would save: the rule, the folder it counts in, and whether it lets its commands run outside
+/// Muse's sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
     pub grant: String,
     pub folder: String,
+    pub outside_sandbox: bool,
 }
 
 /// The card for one pending request, in the shape the shared hold builds cards from.
@@ -148,6 +150,9 @@ impl Card {
             let (grant, folder) = (rule.grant.as_str(), rule.folder.as_str());
             extra.insert("permissionProjectGrant".to_owned(), grant.into());
             extra.insert("permissionProjectFolder".to_owned(), folder.into());
+            if rule.outside_sandbox {
+                extra.insert("permissionProjectOutsideSandbox".to_owned(), true.into());
+            }
         }
         extra.insert("controls".to_owned(), self.controls.clone());
         extra
@@ -785,8 +790,12 @@ fn runs_anything(words: &[String]) -> bool {
     fetches || bare.is_empty() || RUN_ANYTHING.contains(&bare) || name.starts_with("nomo-")
 }
 
+/// Muse's words before the rule a lasting choice would save: inside its sandbox, and outside it.
+const SAVES_INSIDE: &str = "Always allow in this workspace: ";
+const SAVES_OUTSIDE: &str = "Always allow outside the sandbox in this workspace: ";
+
 /// The rule Always allow would save, when it can be shown for what it is: this project only, plain words, the
-/// ones Muse itself says it would save, and the folder it counts in.
+/// ones Muse itself says it would save, inside its sandbox or outside it, and the folder it counts in.
 fn rule(approval: &Approval, preview: Option<&str>) -> Option<Rule> {
     let stage = approval
         .subject
@@ -808,7 +817,11 @@ fn rule(approval: &Approval, preview: Option<&str>) -> Option<Rule> {
         return None;
     }
     let prefix = words.join(" ");
-    let said = preview?.strip_prefix("Always allow in this workspace: ")?;
+    let preview = preview?;
+    let (said, outside_sandbox) = match preview.strip_prefix(SAVES_INSIDE) {
+        Some(said) => (said, false),
+        None => (preview.strip_prefix(SAVES_OUTSIDE)?, true),
+    };
     let said = said
         .strip_suffix(" ...")
         .or_else(|| said.strip_suffix(" …"))
@@ -816,6 +829,7 @@ fn rule(approval: &Approval, preview: Option<&str>) -> Option<Rule> {
     (said == prefix).then(|| Rule {
         grant: grant_entry("cmd", Some(&prefix)),
         folder: folder.to_owned(),
+        outside_sandbox,
     })
 }
 

@@ -435,6 +435,28 @@ spec("BS-NEW-3116", "Muse says the request on the card changed: that card is wit
   expect(m.sent("approval/decide").map((p) => [p.requirementId.sourceIndex, p.choiceId])).toEqual([[1, "abort"]]);
 });
 
+spec("BS-NEW-3133", "Always allow outside Muse's sandbox says so on the card, and saves only the very rule the card named", { ...S0, entries: ["muse-ask"] }, async (sb) => {
+  const inside = shell("ap1", "touch a");
+  const outside = shell("ap1", "touch a", { availableChoices: inside.availableChoices.map((c) => c.rulePreview ? { ...c, rulePreview: "Always allow outside the sandbox in this workspace: touch ..." } : c) });
+  const m = muse(sb, { approvals: [inside] });
+  row(sb);
+  const ask = sb.start("muse-ask", { stdin: asks });
+  const first = await sb.relay.waitFor("POST /v1/cc/decision");
+  expect(await sb.phone.open(first.json.blob)).not.toHaveProperty("permissionProjectOutsideSandbox");
+  m.set({ approvals: [outside] }); // the same choice id now saves another rule, and no notice says so
+  sb.relay.answer(first.json.requestId, await sb.phone.answer({ requestId: first.json.requestId, decision: "allow_always" }));
+  const second = (await sb.relay.waitFor("POST /v1/cc/decision", { count: 2 })) as typeof first;
+  expect(m.sent("approval/decide")).toEqual([]);
+  expect(await sb.phone.open(second.json.blob)).toMatchObject({ permissionProjectGrant: "cmd:touch", permissionProjectFolder: "/tmp/proj/api", permissionProjectOutsideSandbox: true });
+  m.set({ approvals: [inside] }); // and the reverse
+  sb.relay.answer(second.json.requestId, await sb.phone.answer({ requestId: second.json.requestId, decision: "allow_always" }));
+  await sb.relay.waitFor("POST /v1/cc/decision", { count: 3 });
+  expect(m.sent("approval/decide")).toEqual([]);
+  await sb.phone.answerNextDecision({ decision: "allow_always" }, { count: 3 });
+  await ask.done;
+  expect(m.sent("approval/decide").map((p) => [p.approvalId, p.choiceId])).toEqual([["ap1", "allow_local_prefix"]]);
+});
+
 spec("BS-NEW-3117", "approvals paused: the row needs you without a card, Muse is not asked over and over, and the terminal's answer ends it", { ...S0, entries: ["muse-ask"] }, async (sb) => {
   const m = muse(sb, { approvals: [shell("ap1", "ls")] });
   row(sb);

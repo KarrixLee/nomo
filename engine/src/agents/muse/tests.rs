@@ -443,6 +443,18 @@ fn kind(tool: &str, args: &Value, subject: Value) -> Value {
     sealed(&card_of(v))
 }
 
+/// A rule that leaves Muse's sandbox says so in a field of its own; inside it that key is absent.
+#[test]
+fn a_rule_outside_the_sandbox_says_so() {
+    let mut v = shell("git push && make x");
+    v["availableChoices"][1]["rulePreview"] =
+        "Always allow outside the sandbox in this workspace: git push ...".into();
+    let card = sealed(&card_of(v));
+    assert_eq!(card["permissionProjectGrant"], "cmd:git push");
+    assert_eq!(card["permissionProjectFolder"], at("/w"));
+    assert_eq!(card["permissionProjectOutsideSandbox"], true);
+}
+
 /// The command stands alone; what Muse says about it or gives it besides has fields of its own.
 #[test]
 fn a_commands_card_as_the_phone_gets_it() {
@@ -1164,15 +1176,19 @@ fn a_rule_is_offered_only_when_it_says_what_it_allows() {
         v["subject"]["stages"][0]["suggestedPrefix"]["argvPrefix"] = argv;
         v["availableChoices"][1]["rulePreview"] = preview.into();
         v["subject"]["workspaceRoot"] = folder;
-        card_of(v).project.map(|r| r.grant)
+        card_of(v).project.map(|r| (r.grant, r.outside_sandbox))
     };
     let grant = |argv: Value, preview: Option<&str>| rule(argv, preview, at("/w").into());
     let git = || json!(["git", "push"]);
     for preview in [
-        Some("Always allow in this workspace: git push ..."),
-        Some("Always allow in this workspace: git push"),
+        "Always allow in this workspace: git push ...",
+        "Always allow in this workspace: git push",
     ] {
-        assert_eq!(grant(git(), preview).as_deref(), Some("cmd:git push"));
+        let inside = Some(("cmd:git push".to_owned(), false));
+        assert_eq!(grant(git(), Some(preview)), inside);
+        let preview = preview.replace("allow in", "allow outside the sandbox in");
+        let outside = Some(("cmd:git push".to_owned(), true));
+        assert_eq!(grant(git(), Some(&preview)), outside);
     }
     // Without Muse's own words, or the folder the rule counts in, nobody knows what would be saved.
     assert_eq!(grant(git(), None), None);
@@ -1182,7 +1198,11 @@ fn a_rule_is_offered_only_when_it_says_what_it_allows() {
     }
     for preview in [
         "Always allow in this workspace: git ...",
-        "Always allow outside the sandbox in this workspace: git push ...",
+        "Always allow outside the sandbox in this workspace: git ...",
+        "Always allow outside the sandbox: git push ...",
+        "Always allow without the sandbox in this workspace: git push ...",
+        "always allow outside the sandbox in this workspace: git push ...",
+        "Always allow outside the sandbox in this workspace: Always allow in this workspace: git push ...",
         "git push",
         "",
     ] {
@@ -1191,8 +1211,15 @@ fn a_rule_is_offered_only_when_it_says_what_it_allows() {
     // Muse's own words are right for each of these; the words themselves decide.
     let offered = |words: &str| {
         let argv: Vec<&str> = words.split('|').collect();
-        let said = format!("Always allow in this workspace: {} ...", argv.join(" "));
-        grant(json!(argv), Some(&said)).is_some()
+        let offered = ["", "outside the sandbox "].map(|place| {
+            let said = format!(
+                "Always allow {place}in this workspace: {} ...",
+                argv.join(" ")
+            );
+            grant(json!(argv), Some(&said)).is_some()
+        });
+        assert_eq!(offered[0], offered[1], "{words}");
+        offered[0]
     };
     for words in [
         "bash|-c",

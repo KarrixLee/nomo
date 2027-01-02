@@ -873,7 +873,9 @@ real installs never set it, and anything that can set your agent's environment c
   be read two ways (labels with commas) is not sent.
 - **Always allow is Muse's own rule**, which **Muse** saves for this project on this computer (remove it in
   Muse). It is there only when Muse says itself what it would save and for which folder, and the card shows
-  exactly that; never for a program that runs whatever it is given (a shell, an interpreter, `env`, `sudo`,
+  exactly that; a rule that also lets its commands run outside Muse's sandbox says so on the card, in a field of
+  its own. Just before choosing it Nomo asks Muse once more, and saves nothing if the rule is no longer the one the
+  card named. It is never there for a program that runs whatever it is given (a shell, an interpreter, `env`, `sudo`,
   `find`, `npx`, `npm exec` and the like) or for Nomo itself.
 - **The card shows the thing itself, alone.** The command, the change, the target, or for a tool Nomo does not
   know all its arguments: nothing else stands in that place, and the headline is the command's first line or

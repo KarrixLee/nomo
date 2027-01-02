@@ -269,6 +269,24 @@ fn allow(
     Ok(())
 }
 
+/// Does Muse still offer the lasting choice the card was made from, word for word, for the same part of the same
+/// command? The rule is saved for good, so the list is read again before it is chosen: a notice may be late.
+fn still_offered(
+    connection: &mut Connection,
+    shown: &Approval,
+    offered: &Choices,
+) -> Result<(), MspError> {
+    let pending = connection.pending()?.approvals;
+    let now = pending
+        .iter()
+        .find(|a| a.id == shown.id)
+        .ok_or(MspError::ALREADY_RESOLVED)?;
+    let same = now.requirement == shown.requirement
+        && same_command(shown, now)
+        && choices(now).is_some_and(|c| c.always == offered.always);
+    same.then_some(()).ok_or(MspError::Shape)
+}
+
 /// `rule`: did this card say what Always allow would save? Without that, Always is an Allow for this once.
 fn answer_approval(
     connection: &mut Connection,
@@ -279,9 +297,12 @@ fn answer_approval(
     now: UnixMillis,
 ) -> Result<(), MspError> {
     match (said, offered.always.as_ref().filter(|_| rule)) {
-        (Said::Always, Some((always, _))) => connection
-            .decide(&approval.id, &approval.requirement, always, None, now.0)
-            .map(|_| ()),
+        (Said::Always, Some((always, _))) => {
+            still_offered(connection, approval, offered)?;
+            connection
+                .decide(&approval.id, &approval.requirement, always, None, now.0)
+                .map(|_| ())
+        }
         (Said::Allow | Said::Always, _) => allow(connection, approval, &offered.allow, now),
         (Said::Deny(note), _) => connection
             .decide(
