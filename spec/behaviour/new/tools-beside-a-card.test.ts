@@ -4,6 +4,7 @@ import { expect } from "bun:test";
 import { spec, type Sandbox } from "../../harness";
 
 const S0 = { env: { NOMO_OUTBOX: "0", NOMO_HOLD_POLL_MS: "100", DEVIN_PROJECT_DIR: "/tmp/proj/api" } };
+const WINDOWS = process.platform === "win32"; // no signals: every kill there is TerminateProcess, nothing of the hook runs after it
 const ASKED = { command: "rm -rf build", description: "Clean" };
 const claude = (hook_event_name: string, extra: object = {}) => ({ session_id: "s1", hook_event_name, cwd: "/tmp/p", transcript_path: "", permission_mode: "default", ...extra });
 const bash = (hook_event_name: string, tool_input: object, extra: object = {}) => claude(hook_event_name, { tool_name: "Bash", tool_input, ...extra });
@@ -14,11 +15,11 @@ async function card(sb: Sandbox, entry: string, stdin: object, id: string) {
   const count = sb.relay.find("POST /v1/cc/decision").length + 1;
   const hold = sb.start(entry, { stdin });
   const { requestId } = (await sb.relay.waitFor("POST /v1/cc/decision", { count })).json;
-  await sb.waitFor(() => sb.file(`sessions/${id}.hold`).exists || null, { what: "the card's marker" });
+  await sb.waitFor(() => (sb.file(`sessions/${id}.hold`).exists && sb.file(`sessions/${id}.hold`).json().requestId === requestId) || null, { what: "this card's marker" });
   return { hold, requestId, answer: async (a: any) => sb.relay.answer(requestId, await sb.phone.answer({ requestId, ...a })) };
 }
 
-spec("BS-NEW-3131", "Claude Code: tools beside a waiting prompt send nothing; the row works again after Allow, Deny and an answer in the terminal", { ...S0, entries: ["cc-permission", "cc-status"] }, async (sb) => {
+spec("BS-NEW-3131", "Claude Code: tools beside a waiting prompt send nothing; the row works again after Allow, Deny and an answer in the terminal", { ...S0, entries: ["cc-permission", "cc-status", "cc-watchdog"] }, async (sb) => {
   const status = (stdin: object) => sb.run("cc-status", { stdin });
   const quiet = async () => {
     const before = [sb.relay.events().length, sb.file("sessions/s1.json").text];
@@ -59,8 +60,9 @@ spec("BS-NEW-3131", "Claude Code: tools beside a waiting prompt send nothing; th
   await flip();
   c.hold.kill("SIGTERM");
   await c.hold.done;
-  expect(sb.relay.find("POST /v1/cc/decision/resolve").map((q) => q.json)).toEqual([{ requestId: c.requestId }]);
-  expect(row(sb)).toMatchObject({ prio: 0, lastEvent: "working" });
+  const resolved = () => sb.relay.find("POST /v1/cc/decision/resolve").map((q) => q.json.requestId);
+  expect(resolved()).toEqual(WINDOWS ? [] : [c.requestId]);
+  if (!WINDOWS) expect(row(sb)).toMatchObject({ prio: 0, lastEvent: "working" });
 
   // A question answered in the terminal: its own PostToolUse is never held back.
   const questions = [{ question: "Which one?", header: "Pick", multiSelect: false, options: [{ label: "A", description: "" }, { label: "B", description: "" }] }];
@@ -70,6 +72,24 @@ spec("BS-NEW-3131", "Claude Code: tools beside a waiting prompt send nothing; th
   expect(sb.relay.events().length).toBe(sent + 1);
   q.hold.kill("SIGTERM");
   await q.hold.done;
+
+  // The hook is ended outright (Claude Code on Windows, on a terminal No): its marker stays behind, but holds no
+  // tool back any more, so the row works again; the helper takes the card down.
+  const k = await card(sb, "cc-permission", bash("PermissionRequest", ASKED), "s1");
+  await flip();
+  await quiet();
+  k.hold.kill("SIGKILL");
+  await k.hold.done;
+  expect(resolved()).not.toContain(k.requestId);
+  expect(sb.file("sessions/s1.hold").exists).toBe(true);
+  const last = sb.relay.events().length;
+  await status(bash("PostToolUse", { command: "ls" }));
+  expect(sb.relay.events().length).toBe(last + 1);
+  expect(await lastStatus()).toBe("working");
+  expect(row(sb)).toMatchObject({ prio: 0, lastEvent: "working" });
+  await sb.helper.start({ env: { NOMO_NO_SERVICES: "lan,bridge,activity,presence,usage", NOMO_POLL_MS: "100" } });
+  await sb.waitFor(() => !sb.file("sessions/s1.hold").exists || null, { what: "the helper's prune" });
+  expect(resolved()).toContain(k.requestId);
 });
 
 spec("BS-NEW-3132", "Devin: a tool beside a waiting prompt sends nothing; the row works again after Allow and Deny, and an Interrupt still stops the turn", { ...S0, entries: ["devin-approve", "devin-status"] }, async (sb) => {
