@@ -626,6 +626,30 @@ spec("BS-NEW-3126", "a card is on the phone: nothing that happens beside it take
   expect(await lastBlob(sb)).toMatchObject({ status: "needsAttention" });
 });
 
+spec("BS-NEW-3129", "a subagent's request outlives a goal's turns: a later turn's end is held back too, and told for that turn once the request is over", { ...S0, entries: ["muse-ask", "muse-status"] }, async (sb) => {
+  const m = muse(sb, { approvals: [shell("ap1", "ls", { turnId: T1, subagentOrigin: { subagentId: "tester" } })] });
+  row(sb, { ts: Date.now() - 60_000, turnId: T1 });
+  const status = (name: string, turn_id: string, more: object = {}) => sb.run("muse-status", { stdin: hook(name, { turn_id, ...more }) });
+  const ask = sb.start("muse-ask", { stdin: asks });
+  const card = await sb.relay.waitFor("POST /v1/cc/decision");
+  await sb.waitFor(() => sb.file("sessions/s1.hold").exists, { what: "the card's marker" });
+  const before = sb.relay.events().length;
+  await status("PostToolUse", T2, { tool_name: "bash" });
+  await status("Stop", T3, { tool_name: "submit_reminder_decision" }); // the goal reminder is no turn
+  await status("Stop", T3, { agent_id: "tester" });
+  expect(sb.file("sessions/s1.json").json()).toMatchObject({ lastEvent: "working", turnId: T1 });
+  await status("Stop", T2);
+  expect(sb.relay.events().length).toBe(before);
+  expect(sb.relay.find("POST /v1/cc/decision/resolve")).toEqual([]);
+  sb.relay.answer(card.json.requestId, await sb.phone.answer({ requestId: card.json.requestId, decision: "allow" }));
+  await ask.done;
+  expect(m.sent("approval/decide")).toHaveLength(1);
+  expect(await lastBlob(sb)).toMatchObject({ status: "done" });
+  expect(sb.file("sessions/s1.json").json()).toMatchObject({ lastEvent: "done", turnId: T2 });
+  await status("PostToolUse", T3, { tool_name: "bash" }); // the goal goes on
+  expect(await lastBlob(sb)).toMatchObject({ status: "working" });
+});
+
 spec("BS-NEW-3127", "the held hook (Windows): a subagent's tool and the turn's end leave its card alone", { ...HELD, entries: ["muse-approve", "muse-status"] }, async (sb) => {
   openGate(sb);
   row(sb, { museAttach: false, turnId: T1, ts: Date.now() - 60_000 });

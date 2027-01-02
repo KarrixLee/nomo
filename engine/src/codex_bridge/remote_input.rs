@@ -843,6 +843,7 @@ impl Relay {
                 pid: deps.hold_pid,
                 hold_id: None,
                 request_id: None,
+                call: None,
             },
         )
         .map_err(|_| Failure::Marker)?;

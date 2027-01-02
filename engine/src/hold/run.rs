@@ -44,7 +44,7 @@ use crate::hook::plan::{HookEvent, OpPlan, compose_frame};
 use crate::outbox::frame::NewResolveFrame;
 use crate::outbox::resolve::{Claim, QueuedResolve, RESOLVE_CLAIM_POLL, Refused, queue_resolve};
 use crate::session::SessionId;
-use crate::session::marker::{DecisionHold, clear_decision_hold, write_decision_hold};
+use crate::session::marker::{DecisionHold, clear_decision_hold, held_call, write_decision_hold};
 use crate::session::record::{
     FieldValue, PermissionFull, Record, settle_decision_hold_record_at, stamp_permission_full_at,
     turn_keys,
@@ -1094,6 +1094,10 @@ impl<'h, 'c> Hold<'h, 'c> {
         if let Some(granted) = self.call.on_granted.as_mut() {
             granted();
         }
+        // Only Claude Code can be answered in the terminal while its hook holds the card.
+        let call = (self.call.agent == Agent::Claude)
+            .then(|| held_call(tool_name, tool_input))
+            .flatten();
         // Best-effort: a failed stamp costs the phone the LAN card; the worker poll still carries it.
         let _ = write_decision_hold(
             &env.paths.sessions_dir(),
@@ -1104,6 +1108,7 @@ impl<'h, 'c> Hold<'h, 'c> {
                 pid,
                 hold_id: self.call.hold_id.as_deref(),
                 request_id: Some(&request_id),
+                call: call.as_deref(),
             },
         );
         // The process that owns the hold owns the record's exit from it (field reports R2/R3).

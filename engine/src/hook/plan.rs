@@ -47,7 +47,7 @@ const DONE: OpPlan = OpPlan {
 /// Tools that block on the USER: a `PreToolUse` for one is the earliest signal the session waits for a
 /// human, so it plans exactly like a permission request. The computer-use access dialog is notify-only
 /// (no hook can answer it) but blocks the same way.
-fn is_user_blocking_tool(tool: &str) -> bool {
+pub(super) fn is_user_blocking_tool(tool: &str) -> bool {
     matches!(
         tool,
         "AskUserQuestion" | "ExitPlanMode" | "request_user_input"

@@ -13,6 +13,8 @@ spec("BS-HK-39", "mid-turn events are dropped whole under a live hold; turn ends
   const hold = (fields: Record<string, unknown> = {}) => sb.write("sessions/s1.hold", { blob: "x", at: Date.now(), pid: sb.livePid(), ...fields });
   const yielding = [
     hook("PostToolUseFailure", { tool_name: "Bash" }),
+    hook("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" } }),
+    hook("PostToolUse", { tool_name: "Bash", tool_input: { command: "ls" } }),
     hook("PreCompact", { trigger: "auto" }),
     hook("PostCompact", { trigger: "auto" }),
     hook("Elicitation"),

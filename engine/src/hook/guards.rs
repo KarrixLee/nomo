@@ -11,13 +11,16 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::HookInput;
-use super::plan::{has_running_background_agent, is_permission_notification};
+use super::plan::{
+    has_running_background_agent, is_permission_notification, is_user_blocking_tool,
+};
 use crate::agents::TrackedSession;
 use crate::agents::codex::discover::Provisional;
 use crate::base::clock::UnixMillis;
+use crate::base::json::parse_object;
 use crate::base::procs::{self, Pid};
 use crate::session::SessionId;
-use crate::session::marker::{parse_hold, read_decision_hold_text};
+use crate::session::marker::{held_call, parse_hold, read_decision_hold_text};
 use crate::session::record::Record;
 
 /// A hold older than this is inert (`STATE_HOLD_MAX_AGE_MS`).
@@ -64,9 +67,11 @@ pub fn read_provisionals(sessions_dir: &Path) -> Vec<Provisional> {
         .collect()
 }
 
-/// `yieldsToLiveHold`: the MID-TURN events added after the approval hold existed yield to a live hold
-/// instead of writing over its card (the worker clears its decision overlay on any prio-0 frame, and the
-/// answerable card is then gone for good). Turn ends are NOT here: a turn cannot end while its own
+/// `yieldsToLiveHold`: the MID-TURN events yield to a live hold instead of writing over its card (the worker
+/// clears its decision overlay on any prio-0 frame, and the answerable card is then gone for good). A tool
+/// that runs beside the prompt, or a subagent's, is one of them. A tool that itself waits for the user is not:
+/// its `PreToolUse` asks, and its `PostToolUse` means the user answered ([`held_call_ended`] is that for the
+/// other tools). Turn ends are NOT here: a turn cannot end while its own
 /// permission prompt is genuinely open, so a turn end under a "live" hold means the hold is an orphan.
 /// `SessionStart(compact)` is the last of an auto compaction's three events and mid-turn like the other
 /// two (`planOp` makes it `op:start prio:0`); any other `SessionStart` under a live hold still lands.
@@ -74,6 +79,7 @@ pub fn yields_to_live_hold(input: &HookInput<'_>) -> bool {
     match input.event() {
         "PostToolUseFailure" | "PreCompact" | "PostCompact" | "Elicitation"
         | "ElicitationResult" => true,
+        "PreToolUse" | "PostToolUse" => !is_user_blocking_tool(input.tool_name.get().unwrap_or("")),
         "SessionStart" => input.source.get() == Some("compact"),
         "Stop" => has_running_background_agent(input),
         "Notification" => !is_permission_notification(input),
@@ -109,6 +115,28 @@ pub fn session_hold_is_live(sessions_dir: &Path, session_id: &SessionId, now: Un
             .is_some_and(procs::alive)
 }
 
+/// Is this the `PostToolUse` of the very call the live hold asks about? Then the user answered in the terminal
+/// and the tool has run, though the hook that holds the card does not know yet: on Windows Claude Code never
+/// tells it, and the transcript does not always show it the call. This event takes the card down.
+pub fn held_call_ended(sessions_dir: &Path, session_id: &SessionId, input: &HookInput<'_>) -> bool {
+    if input.event() != "PostToolUse" {
+        return false;
+    }
+    let Some(text) = read_decision_hold_text(sessions_dir, session_id) else {
+        return false;
+    };
+    let mut scratch = None;
+    let asked = parse_hold(&text, &mut scratch).and_then(|hold| hold.call.0);
+    asked.is_some_and(|asked| {
+        input
+            .tool_name
+            .get()
+            .zip(input.tool_input.and_then(|i| parse_object(i.get())))
+            .and_then(|(name, tool_input)| held_call(name, &tool_input))
+            .is_some_and(|ended| ended == asked)
+    })
+}
+
 /// The `suppress` trace line: `{event, sessionId, agent, hook_event_name, source?, guard, reason, …extra}`.
 #[derive(Debug, Serialize)]
 pub struct SuppressTrace<'a> {
@@ -137,7 +165,6 @@ pub struct SuppressTrace<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use crate::base::fsx::testdir::TestDir;
 
     #[cfg(unix)] // Windows: hold liveness reads process facts, not built yet (NOM-321)
@@ -160,6 +187,42 @@ mod tests {
         assert!(!session_hold_is_live(dir.path(), &id, now), "no blob");
         write(format!(r#"{{"blob":"x","at":{},"pid":999999999}}"#, now.0));
         assert!(!session_hold_is_live(dir.path(), &id, now), "dead holder");
+    }
+
+    /// Only the end of the asked call itself says that the question is over: same tool, same input.
+    #[test]
+    fn the_asked_calls_own_end() {
+        let dir = TestDir::new("held-call");
+        let id = SessionId::parse("s1").unwrap();
+        let asked = parse_object(r#"{"command":"ls","timeout":5}"#).unwrap();
+        let call = held_call("Bash", &asked).unwrap();
+        let ended = |raw: &str| {
+            let mut scratch = None;
+            held_call_ended(
+                dir.path(),
+                &id,
+                &HookInput::parse(raw, &mut scratch).unwrap(),
+            )
+        };
+        let own = r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"timeout":5,"command":"ls"}}"#;
+        assert!(!ended(own), "no marker");
+        let marker = dir.path().join("s1.hold");
+        std::fs::write(&marker, r#"{"blob":"x","at":1,"pid":1}"#).unwrap();
+        assert!(!ended(own), "a marker that names no call");
+        std::fs::write(
+            &marker,
+            format!(r#"{{"blob":"x","at":1,"pid":1,"call":"{call}"}}"#),
+        )
+        .unwrap();
+        assert!(ended(own));
+        for other in [
+            r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+            r#"{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"command":"ls","timeout":5}}"#,
+            r#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#,
+            r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls","timeout":5}}"#,
+        ] {
+            assert!(!ended(other), "{other}");
+        }
     }
 
     #[test]

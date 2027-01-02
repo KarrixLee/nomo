@@ -20,7 +20,7 @@ spec("BS-HD-38", "a granted hold stamps a 0600 marker with the sealed card, and 
   const file = sb.file("sessions/s1.hold");
   expect(file.mode).toBe("0600");
   const marker = file.json();
-  expect(Object.keys(marker)).toEqual(["blob", "at", "pid", "requestId"]);
+  expect(Object.keys(marker)).toEqual(["blob", "at", "pid", "requestId", "call"]);
   expect(marker).toMatchObject({ pid: hold.pid, requestId: post.requestId, at: expect.any(Number) });
   const card = await sb.phone.open(post.blob);
   const sealed = await sb.phone.open(marker.blob);

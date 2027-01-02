@@ -446,8 +446,9 @@ fn card_is_up(env: &HookEnv, session: &SessionId) -> bool {
 }
 
 /// Muse waits for a person while something else happens: another tool or a subagent's ends, a message joins the
-/// running turn, or the turn ends with a subagent's request still open. None of it may be said now: any frame
-/// that is not the card's own takes the card off the phone. A turn's end is noted, and said after the request.
+/// running turn, or a turn ends with a subagent's request still open (the row's own turn, or a later one a goal
+/// went on with, whose tools were held back too). None of it may be said now: any frame that is not the card's
+/// own takes the card off the phone. A turn's end is noted, and said after the request.
 /// An Interrupt, a failure, a new turn's prompt and the session's end are never held back: they end the request.
 fn beside_a_request(
     env: &HookEnv,
@@ -457,19 +458,21 @@ fn beside_a_request(
     event: MuseEvent,
 ) -> bool {
     let rows_turn = ready.record.as_ref().and_then(Record::turn_id);
-    let own_turn = !input.subagent() && rows_turn.is_some_and(|t| input.turn_id.get() == Some(t));
+    let named = input.turn_id.get().filter(|_| !input.subagent());
+    let own_turn = named.is_some() && named == rows_turn;
+    let ends = named
+        .filter(|_| input.tool_name.get() != Some(GOAL_REMINDER_TOOL))
+        .filter(|t| own_turn || rows_turn.is_some_and(|own| later_turn(t, own)));
     match event {
         MuseEvent::Tool => has_request(env, session),
         MuseEvent::Prompt => own_turn && has_request(env, session),
-        MuseEvent::Stop if own_turn && has_request(env, session) => {
-            set_notes(
-                &env.paths.sessions_dir(),
-                session,
-                &[(AFTER_DONE_KEY, true)],
-            );
-            // Over in this very moment, and perhaps before the note: then it is said here.
-            has_request(env, session)
-        }
+        MuseEvent::Stop => ends.is_some_and(|turn| {
+            has_request(env, session) && {
+                note_end(&env.paths.sessions_dir(), session, turn);
+                // Over in this very moment, and perhaps before the note: then it is said here.
+                has_request(env, session)
+            }
+        }),
         _ => false,
     }
 }
@@ -573,6 +576,16 @@ fn set_notes(sessions: &std::path::Path, session: &SessionId, notes: &[(&str, bo
     }
     if changed {
         // Best effort: without them the phone offers less, and a finished row may read "working" for a while.
+        let _ = record.write(sessions, session);
+    }
+}
+
+/// `turn` ended while a request waits: the row is about it from now on, and is finished after the request.
+fn note_end(sessions: &std::path::Path, session: &SessionId, turn: &str) {
+    if let Some(mut record) = Record::read(sessions, session) {
+        record.set_value("turnId", turn.into());
+        record.set_value(AFTER_DONE_KEY, true.into());
+        // Best effort: without it the row works until the helper's idle guess.
         let _ = record.write(sessions, session);
     }
 }

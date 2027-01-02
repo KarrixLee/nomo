@@ -990,6 +990,7 @@ fn run(
     if !interrupted
         && guards::yields_to_live_hold(&input)
         && guards::session_hold_is_live(&sessions_dir, session_id, clock.now())
+        && !guards::held_call_ended(&sessions_dir, session_id, &input)
     {
         env.trace.write(
             clock.now(),
